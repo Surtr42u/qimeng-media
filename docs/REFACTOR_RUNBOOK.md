@@ -62,12 +62,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 1 进行中**（大瘦身 + 本地灾备恢复闭环） |
-| **当前活跃分支 / PR** | 本地分支 `refactor/phase-1-slimdown`（基于 PR #70 `802a14ba`） |
-| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`）；PR #70 队列中（`802a14ba`） |
-| **当前并行执行模块** | **严格 ≤ 2 活跃批次**：当前仅复活 `verifier`（审 `P1-1` `da2745b6`）与 `server-slim`（续做 `P1-2`）；`web-ai-slim`/`android-slim` 保留隔离进度暂静默待下一批 |
+| **当前阶段** | **Phase 1 云端全套 CI 验收中（`P1-1`–`P1-5` 全部完成过审并合入）** |
+| **当前活跃分支 / PR** | 分支 `refactor/phase-1-slimdown`（PR 创建并触发全套云端 CI） |
+| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`）；PR #70 处于 CLEAN（`802a14ba`/`fcad4c24`） |
+| **当前并行执行模块** | `P1-6`（云端全套 CI 验收：`ci.yml` + `docs.yml` + `security.yml` + `ai-api-pilot.yml` + `build-apk.yml`） |
 | **当前已占用的最新 Migration** | `0026_device_apply_verification`（下一可用编号：`0027`） |
-| **当前阻塞项 / 待拍板项** | 无（用户已全权授权持续推进，执行/审查 Worker 统一固定 `gemini-4-neon-high`） |
+| **当前阻塞项 / 待拍板项** | 等待 Phase 1 PR 全套云端 CI 绿灯 |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -75,12 +75,12 @@
 
 | 模块 ID | 所属阶段 | 模块名称 | 前置依赖 | 可并行组 | 状态 | 分支 / PR | 已验证 SHA | 云端 CI 凭证 | 备注 / 剩余未验边界 |
 |---|---|---|---|---|---|---|---|---|---|
-| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `REVIEW` | `swarm-backup-cli-3358849e` | `da2745b6` | 待云端 CI | `backup-cli` 已提交（`#9`），`verifier` 审查中（见 `D-03`、`D-15`） |
-| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（仅 `main.go` 入口整合） | `G1-A` | `IN_PROGRESS` | `swarm-server-slim-e1a19105` | — | — | `server-slim` 续做收尾中（含 `D-01`、`D-02`、`D-15`） |
-| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-B` | `IN_PROGRESS` | `swarm-android-slim-7cc5781e` | — | — | 工作区已有大半进度，按 ≤2 并发节流暂静默待下一批唤醒（见 `D-04`） |
-| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-B` | `IN_PROGRESS` | `swarm-web-ai-slim-49f23fb9` | — | — | 工作区已有大半进度，按 ≤2 并发节流暂静默待下一批唤醒 |
-| `P1-5` | Phase 1 | 研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 决策记录 | `P1-2`（避免 `config` 冲突） | `G1-C` | `TODO` | — | — | — | 支持 FlClash TUN fake-IP 环境，fail-closed 禁静默直连，不动 Lens sidecar（见 `D-17`） |
-| `P1-6` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-5` | 串行收口 | `TODO` | — | — | — | 完成后向用户汇报并请示合并/放行 Phase 2 |
+| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `CI_PENDING` | `refactor/phase-1-slimdown` | `681b5f20` | 待 PR CI | `verifier` 独立审查通过（`#17`），已零冲突合入（见 `D-03`、`D-15`） |
+| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（仅 `main.go` 入口整合） | `G1-A` | `CI_PENDING` | `refactor/phase-1-slimdown` | `da013bab` / `023fa341` | `codegen` `46441229034` ✓ | `verifier` 独立审查通过（`#21`），云端 `codegen.yml` 全绿已回收 `api/sdk.lock` 与 `store/db`（见 `D-01`、`D-02`） |
+| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-B` | `CI_PENDING` | `refactor/phase-1-slimdown` | `99234cf9` | 待 PR CI | `verifier` 独立审查通过（`#29`），净删 13,313 行（见 `D-04`） |
+| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-B` | `CI_PENDING` | `refactor/phase-1-slimdown` | `a35e31b2` | 待 PR CI | `verifier` 独立审查通过（`#24`），净删 3,473 行，规则与 OpenAPI 交叉校验 0 错（见 `D-02`） |
+| `P1-5` | Phase 1 | 研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 决策记录 | `P1-2`（避免 `config` 冲突） | `G1-C` | `CI_PENDING` | `refactor/phase-1-slimdown` | `f2cf2ef2` | 待 PR CI | `verifier` 独立审查通过（`#27`），零新增依赖，双保险 fail-closed，未碰 `sidecar.go`（见 `D-17`） |
+| `P1-6` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-5` | 串行收口 | `IN_PROGRESS` | `refactor/phase-1-slimdown` | — | 运行中 | 全套 GitHub Actions 验收中 |
 | `P2-1` | Phase 2 | 服务端缩略图单档 `1024px`（策略 `v5`、异常视频容器头探测、后台低并发、兼容映射） | Phase 1 `DONE` | `G2-A` | `TODO` | — | — | — | 过渡期 `sm/md/lg` 统一映射 `1024px`，`thumbUrl == thumbUrlMd`（见 `D-05`） |
 | `P2-2` | Phase 2 | 缩略图全量孤儿缓存对账清理（仅扫 `dataDir/thumbs/`，租约避让，零触碰原件） | `P2-1` | `G2-B` | `TODO` | — | — | — | 支持只读估算与安全清理，含并发与不删有效缓存单测 |
 | `P2-3` | Phase 2 | Web / Android 缩略图消费核查（Coil 网格下采样/缓存上限、移除双层冗余）+ Phase 2 收口 | `P2-1`, `P2-2` | 串行收口 | `TODO` | — | — | — | 确认双端兼容稳定后再评估协议正式删 `size`/`thumbUrlMd` |
