@@ -2,7 +2,7 @@
 
 > **文档角色**：本轮 `qimeng-media` 原地重构（Phase 1–7）的唯一调度总控台、模块化任务卡集与实时进度台账。面向**主代理（调度/规划/验收）**与**跨会话/换模型无缝接手**设计。
 >
-> - **基线版本**：分支 `master`，起始代码基线 `8f20740a`，当前数据库 schema `0026`
+> - **基线版本**：分支 `master`（`8f20740a`）+ PR #70 基线提交 `802a14ba`（含本流程书初版与 `tools/twitter_skill/`），当前数据库 schema `0026`
 > - **目标形态**：单中心 Go 服务端（PC 原生 / 未来 NAS Docker）+ 纯客户端（Android / Web / Tauri 2 薄壳）+ 轻量外部 AI（MCP + Go 服务端硬约束）
 > - **权威边界**：协议以 [`api/openapi.yaml`](../api/openapi.yaml) 为准，红线与审查口径以 [`AGENTS.md`](../AGENTS.md) 为准，协作与文档同步以 [`AI_README_FIRST.md`](../AI_README_FIRST.md) 为准，当前运行包与真机/PC 现场记录以 [`HANDOVER.md`](HANDOVER.md) 为准。
 
@@ -62,12 +62,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | 规划就绪，待用户批准启动 **Phase 1** |
-| **当前活跃分支 / PR** | 无（基线 `master` @ `8f20740a`） |
-| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`） |
-| **下一个待派发模块** | `P1-1`（与 `P1-2` 共享前置调研，或按依赖顺序依次推进） |
+| **当前阶段** | **Phase 1 进行中**（大瘦身 + 本地灾备恢复闭环） |
+| **当前活跃分支 / PR** | 本地分支 `refactor/phase-1-slimdown`（基于 PR #70 `802a14ba`） |
+| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`）；PR #70 队列中（`802a14ba`） |
+| **当前并行执行模块** | `P1-1`（`backup-cli`）、`P1-2`（`server-slim`），`verifier` 同步跟进 PR #70 与 `P1-3`/`P1-4` 前置只读盘点 |
 | **当前已占用的最新 Migration** | `0026_device_apply_verification`（下一可用编号：`0027`） |
-| **当前阻塞项 / 待拍板项** | `/swarm` 模型清单已确认支持 `gemini-4-neon-high`；等待用户确认流程书通过并下令启动 Phase 1 |
+| **当前阻塞项 / 待拍板项** | 无（用户已全权授权持续推进，执行/审查 Worker 统一固定 `gemini-4-neon-high`） |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -75,8 +75,8 @@
 
 | 模块 ID | 所属阶段 | 模块名称 | 前置依赖 | 可并行组 | 状态 | 分支 / PR | 已验证 SHA | 云端 CI 凭证 | 备注 / 剩余未验边界 |
 |---|---|---|---|---|---|---|---|---|---|
-| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `TODO` | — | — | — | 先立灾备与跨机迁移闭环，再拆旧备份（见 `D-03`） |
-| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | `P1-1` | `G1-B` | `TODO` | — | — | — | 含 `device.apply` 存量凭据防 fail-closed 兼容（见 `D-01`、`D-02`） |
+| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `IN_PROGRESS` | `refactor/phase-1-slimdown` | — | — | Worker `backup-cli` 实施中（见 `D-03`、`D-15`） |
+| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（与 `P1-1` 并行，仅 `main.go` 入口整合） | `G1-A` | `IN_PROGRESS` | `refactor/phase-1-slimdown` | — | — | Worker `server-slim` 实施中，含 `D-01`、`D-02`、`D-15` |
 | `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-C` | `TODO` | — | — | — | 保留 `image_cache_nas` 目录承接存量缓存（见 `D-04`） |
 | `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-C` | `TODO` | — | — | — | 与 `P1-3` 可在独立工作区并行 |
 | `P1-5` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-4` | 串行收口 | `TODO` | — | — | — | 完成后向用户汇报并请示合并/放行 Phase 2 |
@@ -95,7 +95,8 @@
 | `P4-5` | Phase 4 | Phase 4 云端 Linux race + Windows 原生文件 CI + 独立只读审查 + 收口汇报 | `P4-1..P4-4` | 串行收口 | `TODO` | — | — | — | 汇报并请示放行 Phase 5 |
 | `P5-1` | Phase 5 | Migration `0028`：出处/角色真相化（`source_origin` + `asset_characters.source_name` 复合主键与 FTS 触发器） | Phase 4 `DONE` | `G5-A` | `TODO` | — | — | — | 非空 `source_name DEFAULT ''`，带 EXPLAIN 计划断言（见 `D-12`） |
 | `P5-2` | Phase 5 | 显式标注 API、重扫防覆盖、词表降级为“兜底+别名归一”、Web/Android 跨出处同名消歧胶囊 | `P5-1` | `G5-B` | `TODO` | — | — | — | 仅同名跨多出处时加后缀消歧 |
-| `P5-3` | Phase 5 | AI 工具层（`tools/ai_maintenance/`）收敛提纯 + `maintenance` 去留终审决策与执行 + Phase 5 收口 | `P5-2` | 串行收口 | `TODO` | — | — | — | 含 `ai-api-pilot.yml` 全绿验收（见 `D-02`） |
+| `P5-3` | Phase 5 | **AI API 专项优化**：Go 服务端 AI 端点/错误契约/最小 scope/硬约束精简升级 + `maintenance` 去留终审 | `P5-2` | `G5-C` | `TODO` | — | — | — | 见 `D-02`、`D-16` |
+| `P5-4` | Phase 5 | **MCP 专项优化**：`tools/ai_maintenance/` 工具清单与 Schema 瘦身降噪、任务卡重构、测试卫生清理 + Phase 5 收口 | `P5-3` | 串行收口 | `TODO` | — | — | — | 含 `ai-api-pilot.yml` 全绿验收（见 `D-16`） |
 | `P6-1` | Phase 6 | Migration `0029`：感知哈希（dHash/pHash）基于 `1024px` 缩略图纯 Go 后台补算与汉明聚类 API | Phase 5 `DONE` | `G6-A` | `TODO` | — | — | — | 零重解码原件、静图+视频统一覆盖，严禁自动删原件（见 `D-13`） |
 | `P6-2` | Phase 6 | Web 重复体检页新增「相似图候选」视图 + Phase 6 验收收口 | `P6-1` | 串行收口 | `TODO` | — | — | — | 仅人工审阅合并/替换建议 |
 | `P7-1` | Phase 7 | 服务端包结构务实收口 + `httpapi` 残余编排下沉 + 权威文档/能力地图终版同步 | Phase 6 `DONE` | 串行收口 | `TODO` | — | — | — | 守住 `purity_test.go` 与 `depguard`，无协议/Schema 变动（见 `D-14`） |
@@ -122,6 +123,8 @@
 | `D-12` | Phase 5 | **出处/角色真相化 Schema 与消歧展示** | `assets` 增 `source_origin TEXT NOT NULL DEFAULT 'inferred'`（`explicit` 免疫扫描/改名覆盖）；在事务迁移中将 `asset_characters` 演进为携带非空 `source_name TEXT NOT NULL DEFAULT ''`（存量回填 `COALESCE(assets.source, '')`，**禁 `NULL`**），主键 `(asset_id, source_name, character_name)`，同步重建 FTS 触发器并补复合覆盖索引 `(source_name, character_name, asset_id)` 与 `(character_name, source_name, asset_id)`（附 EXPLAIN 计划断言）。前端胶囊**仅当同一角色名在当前结果中跨 ≥2 个出处时显示 `角色 (出处)` 消歧**。 |
 | `D-13` | Phase 6 | **视觉相似去重直接复算 `1024px` 缩略图** | Phase 6 计算 dHash/pHash **直接读取 Phase 2 生成的 `1024px` WebP 缩略图**并用纯 Go 解码计算，静图与视频一次全覆盖、不重读原件、不额外启动 ffmpeg 子进程；Web 体检页「相似图候选」仅提供人工审阅合并/替换，严禁自动删原件。 |
 | `D-14` | Phase 7 | **服务端包整理守住纯函数门禁、按收益务实收口** | 合并包时保持 `recommend`/`stats`/`authoring`/`sourcematcher` 纯算法零 IO 边界，同步维护 [`purity_test.go`](../server/internal/architecture/purity_test.go) 与 `depguard`；优先合并确实细碎的领域组（如 `author*`、`thumbnail*`），不为凑包数制造无意义的大范围搬移噪音。 |
+| `D-15` | 全阶段 | **代码规范、简洁性与架构清晰度强制门禁** | 所有执行 Worker 必须严守 [`AI_README_FIRST.md`](../AI_README_FIRST.md) 代码规范与卫生约束：① 单职责与规模警戒线（Go 函数 ≤100 行 / 文件 ≤600 行、React 渲染 ≤300 行 / 文件 ≤500 行、无无谓过度抽象）；② 零死代码、零注释掉的废弃块、零裸魔法数（常量/config 具名并注单位）；③ 错误处理清晰显式、早返回减少深嵌套、中文注释解释“为什么/契约”而非复述代码；④ 禁止在 `httpapi` 堆业务编排或在 UI 复制服务端规则。`verifier` 必须把代码洁净度、可读性与架构边界作为阻断级审查项，不达标直接打回重构。 |
+| `D-16` | Phase 1 / Phase 5 | **MCP 与 AI API 专项优化路线** | 分两步推进：① **Phase 1 (`P1-4`) 先止血做减法**：砍除已退役的跨端/ADB/内嵌设备工具与分支，显著压低工具数与误调用面；② **Phase 5 (`P5-3` + `P5-4`) 专项重构提质**：服务端侧统一精简 AI 专用端点与结构化错误/回读契约、收紧最小 scope 与 `ai_audit` 审计、补齐显式出处/角色标注 + 无损替换 + 同指纹核查，并按 `D-02` 终审 `maintenance` 去留；MCP 侧按“高内聚、低 Token 消耗、少工具多复用”合并碎片原语、精简 Tool Schema 描述文本、升级任务卡（recipes）让新 AI 一次命中正确链路，并清理冗余/重复的 Python 辅助层与测试夹具。 |
 
 ---
 
@@ -241,10 +244,15 @@
 - **改动范围**：`api/openapi.yaml`、`server/internal/scanner/enrich.go`、`server/internal/sourcematcher/`、`server/internal/httpapi/`、`web/src/`、`android/`、`docs/domain/matching.md`、`docs/api/authors.md`、`docs/GUIDE_UI.md`
 - **核心任务**：`explicit` 出处/角色在重扫、改名与引擎自愈中永不被覆盖（支持显式清空回退 `inferred`）；词表降级为“别名自动归一 + 裸文件初始兜底”；双端胶囊按 `D-12` 仅在同角色名跨多出处时加后缀消歧。
 
-#### `P5-3`：AI 工具层收敛提纯 + `maintenance` 去留终审与 Phase 5 收口
+#### `P5-3`：AI API 专项优化（Go 服务端硬约束、契约精简与 `maintenance` 终审）
 - **依赖**：`P5-2`
-- **改动范围**：`tools/ai_maintenance/`、`tools/test_ai_*.py`、视 `D-02` 终审结论决定是否同批退役 `server/internal/maintenance/` 与 Web 任务中心、`docs/AI_PLATFORM_TASKBOOK.md`、`tools/ai_maintenance/README.md`
-- **核心任务**：将新端点（显式标注出处/角色、原件无损替换、重复项只读核查）接入 MCP 工具与精简任务卡；核对 `ai-api-pilot.yml`、全套 `ci.yml`、`docs.yml`、`security.yml` 全绿 + 独立只读审查 → 汇报用户放行 Phase 6。
+- **改动范围**：`api/openapi.yaml`、`server/internal/aiauth/`、`server/internal/httpapi/`、视 `D-02` 终审结论处置 `server/internal/maintenance/` 与 Web 任务中心、`docs/SECURITY.md`、`docs/api/`
+- **核心任务**：按 `D-16` 梳理并精简 Go 侧 AI 端点契约、结构化错误码与回读字段，核验所有 AI 写入口均受 `os.Root`/读根/防覆盖/回收站/`content_version` 硬约束保护，精简 scope 矩阵与 `ai_audit` 查账字段，终审 `maintenance` 去留。
+
+#### `P5-4`：MCP 专项优化（`tools/ai_maintenance/` 瘦身提纯、Schema 降噪与任务卡升级）+ Phase 5 收口
+- **依赖**：`P5-3`
+- **改动范围**：`tools/ai_maintenance/`、`tools/test_ai_*.py`、`docs/AI_PLATFORM_TASKBOOK.md`、`tools/ai_maintenance/README.md`、`tools/README.md`
+- **核心任务**：按 `D-16` 合并碎片化 MCP 工具、压低全量 Schema 字节占用与描述噪声、接线显式标注出处/角色 + 原件无损替换 + 同指纹只读核查、精简并校准任务流程卡（recipes），清理冗余辅助代码与历史测试债务；核对 `ai-api-pilot.yml`、全套 `ci.yml`、`docs.yml`、`security.yml` 全绿 + 独立只读审查 → 汇报用户放行 Phase 6。
 
 ---
 
