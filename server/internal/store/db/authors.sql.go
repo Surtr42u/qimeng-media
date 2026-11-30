@@ -232,6 +232,126 @@ func (q *Queries) DeleteOrphanCosAuthors(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
+const exportAssetAuthors = `-- name: ExportAssetAuthors :many
+SELECT aa.author_id AS author_id,
+       aa.asset_id  AS asset_id,
+       aa.created_at AS created_at,
+       aa.origin     AS origin
+FROM asset_authors AS aa
+ORDER BY aa.author_id, aa.asset_id
+`
+
+type ExportAssetAuthorsRow struct {
+	AuthorID  string
+	AssetID   string
+	CreatedAt sql.NullString
+	Origin    string
+}
+
+// ExportAssetAuthors: full author-asset link projection used by
+// authorattach.MasterTXT to materialize regular author work lines.
+func (q *Queries) ExportAssetAuthors(ctx context.Context) ([]ExportAssetAuthorsRow, error) {
+	rows, err := q.db.QueryContext(ctx, exportAssetAuthors)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExportAssetAuthorsRow
+	for rows.Next() {
+		var i ExportAssetAuthorsRow
+		if err := rows.Scan(
+			&i.AuthorID,
+			&i.AssetID,
+			&i.CreatedAt,
+			&i.Origin,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const exportListAssets = `-- name: ExportListAssets :many
+SELECT a.asset_id         AS asset_id,
+       l.name             AS library_name,
+       a.file_name        AS file_name,
+       a.rel_path         AS rel_path,
+       a.media_type       AS media_type,
+       a.size_bytes       AS size_bytes,
+       a.mtime            AS mtime,
+       a.duration_ms      AS duration_ms,
+       a.width            AS width,
+       a.height           AS height,
+       a.created_at       AS created_at,
+       a.tag_set_updated_at AS tag_set_updated_at,
+       l.kind             AS library_kind
+FROM assets AS a
+JOIN libraries AS l ON l.id = a.library_id
+ORDER BY a.file_name, a.rel_path, a.asset_id
+`
+
+type ExportListAssetsRow struct {
+	AssetID         string
+	LibraryName     string
+	FileName        string
+	RelPath         string
+	MediaType       string
+	SizeBytes       int64
+	Mtime           string
+	DurationMs      sql.NullInt64
+	Width           sql.NullInt64
+	Height          sql.NullInt64
+	CreatedAt       string
+	TagSetUpdatedAt string
+	LibraryKind     string
+}
+
+// ExportListAssets: full asset dump used by authorattach.MasterTXT to project
+// author-work lines in deterministic (file_name, rel_path, asset_id) order.
+func (q *Queries) ExportListAssets(ctx context.Context) ([]ExportListAssetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, exportListAssets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExportListAssetsRow
+	for rows.Next() {
+		var i ExportListAssetsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.LibraryName,
+			&i.FileName,
+			&i.RelPath,
+			&i.MediaType,
+			&i.SizeBytes,
+			&i.Mtime,
+			&i.DurationMs,
+			&i.Width,
+			&i.Height,
+			&i.CreatedAt,
+			&i.TagSetUpdatedAt,
+			&i.LibraryKind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAssetsForEnrichmentByLibrary = `-- name: ListAssetsForEnrichmentByLibrary :many
 SELECT asset_id, file_name, rel_path FROM assets WHERE library_id = ?
 `
