@@ -1,154 +1,344 @@
-// vacuum.go：库文件在线快照的 SQL 执行（VACUUM INTO）与快照完整性校验。
+// vacuum.go：库文件在线快照的原子落盘（VACUUM INTO → .tmp → integrity_check → .sha256 → Rename）
+// 以及快照完整性与 SHA-256 sidecar 只读校验原语。
 //
 // 为什么放在 store 包而不是 backup 包：SQL 属 store 边界（ARCHITECTURE §5，
 // store 是唯一数据访问层）；backup 包只负责调度/轮转/目录管理，快照执行器
-// 由组装方（main）以函数注入，两层解耦各自可测。完整性校验要经 SQLite 驱动
-// 只读打开快照文件，同属 SQL 边界，故与 VACUUM INTO 同文件。
+// 由组装方（main）以函数注入，两层解耦各自可测。完整性校验与恢复期核验要经
+// SQLite 驱动只读打开快照文件，同属 SQL 边界，故与 VACUUM INTO 同文件。
 //
 // VACUUM INTO 语义（SQLite ≥3.27）：把当前数据库的一致性快照写入目标文件，
-// 主库继续可读可写（WAL 模式下不停服）；目标文件若已存在则报错（本项目的
-// 快照文件名带秒级时间戳，正常流程不会撞名）。与 sqlc 的关系：VACUUM 是
-// 非常规语句，sqlc 不支持解析，故此处为 store 包内唯一手写 SQL——文件名
-// 走参数绑定（?），不存在字符串拼接注入面。
+// 主库继续可读可写（WAL 模式下不停服）。为杜绝「半成品被误当成正式快照」或
+// 「覆盖已有健康快照」，本实现统一写同目录 .tmp 临时文件 → 只读执行全量
+// PRAGMA integrity_check → 流式计算并原子写入 .sha256 sidecar → 原子
+// os.Rename 转正；任一步失败均清理临时产物与残留 sidecar。
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // driverName 是 database/sql 注册的 SQLite 驱动名（store.go blank import
 // modernc.org/sqlite 完成注册；单一来源，Open 与快照校验共用）。
 const driverName = "sqlite"
 
-// quickCheckSQL 快照完整性校验语句：PRAGMA quick_check 做全库 B 树一致性
-// 快扫（比 full_check 少索引间交叉核对，够发现截断/页损坏——快照的损坏
-// 形态是落盘位腐与半途拷贝，不是索引与表数据的轻度不一致）。
-const quickCheckSQL = "PRAGMA quick_check"
+// integrityCheckSQL 快照全量完整性校验语句：PRAGMA integrity_check 覆盖全部
+// B 树、索引交叉一致性、UNIQUE/NOT NULL/CHECK 约束（Phase 1 D-03 从
+// quick_check 升级而来，确保恢复前即拦截静默损坏）。
+const integrityCheckSQL = "PRAGMA integrity_check"
 
-// quickCheckOK 是 quick_check 在健康库上返回的唯一一行结果；出现任何其他
-// 行即视为损坏。
-const quickCheckOK = "ok"
+// integrityCheckOK 是 integrity_check 在健康库上返回的唯一一行结果；出现任何
+// 其他行即视为损坏。
+const integrityCheckOK = "ok"
 
-// quickCheckReportMaxLines 校验失败记日志的异常行上限：损坏库可能返回海量
-// 行，日志只取头部（够定性损坏即可——日志纪律「循环内禁止逐条日志」见
-// docs/OBSERVABILITY.md）。
-const quickCheckReportMaxLines = 5
+// integrityCheckReportMaxLines 校验失败记日志/报错的异常行上限：损坏库可能
+// 返回海量行，只取头部（够定性损坏即可——日志纪律见 docs/OBSERVABILITY.md）。
+const integrityCheckReportMaxLines = 5
 
 // snapshotReadOnlyDSN 快照校验的只读连接 DSN：mode=ro 经 SQLITE_OPEN_URI
 // 由 SQLite 核心转为只读打开（缺文件直接报错，绝不静默建库——空库的
-// quick_check 恰好也是 "ok"，不锁只读会把「快照丢了」误判成「快照完好」），
+// integrity_check 恰好也是 "ok"，不锁只读会把「快照丢了」误判成「快照完好」），
 // 叠加 _query_only=1（连接级 PRAGMA，modernc 驱动原生支持）双保险杜绝任何
-// 写路径。路径以 file: 前缀 + ToSlash 拼 DSN，与 Open() 的 file: DSN 同款
-// 写法（仓库既有先例）；快照路径由服务端从 DataDir 拼接而来，不含 ?/# 等
-// URI 保留字符。
+// 写路径。
 const snapshotReadOnlyDSN = "file:%s?mode=ro&_query_only=1"
 
-// VacuumInto 把 db 的一致性快照写入 destPath（VACUUM INTO，在线不停服），
-// 写完随即对快照文件做完整性校验（quick_check）。校验不过会删除损坏文件
-// 并返回错误——备份是唯一灾备手段，「快照存在但坏」比「没有快照」更危险
-// （要等到恢复日才发现），故默认强制校验、不做配置开关（主流备份工具同样
-// 默认校验）；性能口径：quick_check 是全量读扫，与 VACUUM INTO 的全量写
-// 同量级，个人库规模（数十 MB 级）下单次快照耗时约翻倍，可接受。
-// 调用方（backup 包）负责目标目录存在性与轮转清理；destPath 必须指向
-// 一个不存在的文件（SQLite 语义：已存在报错，防误覆盖）。
+// snapshotTempSuffix 是原子写盘阶段使用的同目录临时文件后缀。
+const snapshotTempSuffix = ".tmp"
+
+// SnapshotSHA256Suffix 是快照 SHA-256 校验 sidecar 文件后缀（与 backup 包内
+// sidecarSHA256Suffix 语义一致，两处注释互指）。
+const SnapshotSHA256Suffix = ".sha256"
+
+// snapshotSidecarMode 是 .sha256 sidecar 文件权限（仅服务端属主可读写，
+// 与密钥/数据库隐私边界及 gosec G306 一致）。
+const snapshotSidecarMode fs.FileMode = 0o600
+
+// sha256HexLength 是标准 SHA-256 十六进制摘要字符长度（32 字节 = 64 hex）。
+const sha256HexLength = 64
+
+// 快照校验与落盘哨兵错误，供调用方与测试按语义判定。
+var (
+	// ErrIntegrityCheckFailed 表示 integrity_check 可执行但返回了非 "ok" 异常行。
+	ErrIntegrityCheckFailed = errors.New("store: integrity_check 结果异常")
+	// ErrSnapshotExists 表示目标快照已存在，拒绝覆盖已有健康快照。
+	ErrSnapshotExists = errors.New("store: 目标快照已存在，拒绝覆盖")
+	// ErrSHA256Mismatch 表示快照内容与同路径 .sha256 sidecar 摘要不匹配。
+	ErrSHA256Mismatch = errors.New("store: 快照 SHA-256 摘要校验不匹配")
+	// errSnapshotTempExists 表示同路径临时快照文件已存在，拒绝覆写。
+	errSnapshotTempExists = errors.New("store: 临时快照文件已存在")
+)
+
+// VacuumInto 把 db 的一致性快照原子写入 destPath（VACUUM INTO，在线不停服）：
+//  1. 校验 destPath 与同目录 .tmp 均不存在（绝不覆盖已有健康快照）；
+//  2. VACUUM INTO 写入同目录 .tmp 临时文件；
+//  3. 只读连接执行 PRAGMA integrity_check 并关闭句柄（Windows 释放文件锁）；
+//  4. 流式计算 .tmp 的 SHA-256 并原子写入 <destPath>.sha256；
+//  5. 再次确认 destPath 不存在后原子 os.Rename 转正；
+//
+// 任意步骤失败都会清理本次生成的 .tmp 与 .sha256，绝不暴露半成品。
 func VacuumInto(db *sql.DB, destPath string) error {
-	if _, err := db.Exec("VACUUM INTO ?", destPath); err != nil {
-		return fmt.Errorf("store: VACUUM INTO 快照 %s: %w", destPath, err)
+	return vacuumInto(db, destPath, os.Rename)
+}
+
+// vacuumInto 是 VacuumInto 的内部实现，允许单测注入 renameFn 确定性验证
+// 「转正失败时联动清理 .tmp 与 .sha256、不覆盖健康快照」的故障恢复路径。
+func vacuumInto(db *sql.DB, destPath string, renameFn func(string, string) error) error {
+	if err := ensurePathAbsent(destPath, ErrSnapshotExists); err != nil {
+		return err
 	}
-	if err := verifySnapshotIntegrity(destPath); err != nil {
-		return fmt.Errorf("store: 快照完整性校验未通过 %s: %w", destPath, err)
+	tmpPath := destPath + snapshotTempSuffix
+	shaPath := destPath + SnapshotSHA256Suffix
+	shaTmpPath := shaPath + snapshotTempSuffix
+	if err := ensurePathAbsent(tmpPath, errSnapshotTempExists); err != nil {
+		return err
+	}
+	if err := ensurePathAbsent(shaTmpPath, errSnapshotTempExists); err != nil {
+		return err
+	}
+
+	if _, err := db.Exec("VACUUM INTO ?", tmpPath); err != nil {
+		return cleanupOnFailure(fmt.Errorf("store: VACUUM INTO 快照 %s: %w", destPath, err), tmpPath)
+	}
+	if err := VerifySnapshotIntegrity(tmpPath); err != nil {
+		return cleanupOnFailure(fmt.Errorf("store: 快照完整性校验未通过 %s: %w", destPath, err), tmpPath)
+	}
+	digest, err := ComputeFileSHA256(tmpPath)
+	if err != nil {
+		return cleanupOnFailure(fmt.Errorf("store: 计算快照 SHA-256 失败 %s: %w", destPath, err), tmpPath)
+	}
+	sidecarBody := fmt.Sprintf("%s  %s\n", digest, filepath.Base(destPath))
+	if err := writeFileSynced(shaTmpPath, []byte(sidecarBody), snapshotSidecarMode); err != nil {
+		return cleanupOnFailure(fmt.Errorf("store: 写入快照校验临时文件失败 %s: %w", shaTmpPath, err), tmpPath, shaTmpPath)
+	}
+	// 转正任何正式文件（含 .sha256）前先二次核验目标快照不存在：
+	// 若并发窗口内已有健康快照落盘，只清理本次 .tmp/.sha256.tmp，绝不覆写或误删健康快照的 .sha256。
+	if err := ensurePathAbsent(destPath, ErrSnapshotExists); err != nil {
+		return cleanupOnFailure(err, tmpPath, shaTmpPath)
+	}
+	if err := os.Rename(shaTmpPath, shaPath); err != nil {
+		return cleanupOnFailure(fmt.Errorf("store: 原子转正校验文件 %s 失败: %w", shaPath, err), tmpPath, shaTmpPath)
+	}
+	if err := renameFn(tmpPath, destPath); err != nil {
+		return cleanupOnFailure(fmt.Errorf("store: 原子转正快照 %s 失败: %w", destPath, err), tmpPath, shaPath)
 	}
 	return nil
 }
 
-// verifySnapshotIntegrity 对写盘完成的快照文件做 quick_check 校验：健康
-// 返回 nil；损坏（打不开/查询报错/结果非 "ok"）则 slog.Warn 记录异常行、
-// 删除损坏文件并返回错误——不允许「快照存在但坏」静默留存（轮转会把它
-// 当可信副本保留），删除后由调用方（backup.Manager.Create）的既有错误
-// 路径自然上抛，本轮快照按失败处理。
-func verifySnapshotIntegrity(destPath string) error {
-	if _, err := os.Stat(destPath); err != nil {
-		// 快照刚写完就 stat 不到 = 落盘本身不可信，与损坏同口径处理
-		//（此时无文件可删，直接报错）。
-		return fmt.Errorf("store: 快照文件不可访问 %s: %w", destPath, err)
+// VerifySnapshotIntegrity 以只读方式打开 SQLite 快照并执行全量 PRAGMA integrity_check。
+// 本函数严格只读、绝不删除或修改被检文件（热备创建期由 VacuumInto 清理 .tmp，
+// 离线恢复命令 restore-snapshot 复用本函数时不会误删用户的快照副本）。
+func VerifySnapshotIntegrity(path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("store: 快照文件不可访问 %s: %w", path, err)
 	}
-	// 连接在删文件前必须关干净：损坏路径要物理删除快照，Windows 下句柄
-	// 未释放时 Remove 撞 sharing violation（连接池归还≠句柄已关）。
-	problems, qerr := func() ([]string, error) {
-		check, err := sql.Open(driverName, fmt.Sprintf(snapshotReadOnlyDSN, filepath.ToSlash(destPath)))
-		if err != nil {
-			return nil, fmt.Errorf("打开快照校验连接失败: %w", err)
-		}
-		defer func() {
-			// 校验连接只读快照；Close 失败（句柄未释放，Windows 下会挡住
-			// 后续 Remove）记录告警留痕（Q6 忽略错误清理批）。
-			if err := check.Close(); err != nil {
-				slog.Warn("store: 关闭快照校验连接失败", "error", err)
-			}
-		}()
-		return collectQuickCheck(check)
-	}()
+	if st.IsDir() {
+		return fmt.Errorf("store: 快照路径是目录而非文件 %s", path)
+	}
+	// 连接必须在返回前完全关闭：Windows 下未释放句柄会阻断调用方后续
+	// Rename/Remove（连接池归还 ≠ 句柄已关）。
+	problems, qerr := runIntegrityCheck(path)
 	if qerr != nil {
-		return dropCorruptSnapshot(destPath, qerr, nil)
+		slog.Warn("快照 integrity_check 执行失败", "path", path, "err", qerr)
+		return fmt.Errorf("store: 执行 integrity_check 失败 %s: %w", path, qerr)
 	}
 	if len(problems) > 0 {
-		return dropCorruptSnapshot(destPath, errQuickCheckFailed, problems)
+		report := problems
+		if len(report) > integrityCheckReportMaxLines {
+			report = report[:integrityCheckReportMaxLines]
+		}
+		slog.Warn("快照 integrity_check 发现异常", "path", path, "problems", report)
+		return fmt.Errorf("%w (%s): %s", ErrIntegrityCheckFailed, path, strings.Join(report, "; "))
 	}
 	return nil
 }
 
-// errQuickCheckFailed 是 quick_check 可执行但结果非 "ok" 的哨兵（区别于
-// 打不开/查询失败——日志里可区分「文件坏了」与「校验器跑不了」）。
-var errQuickCheckFailed = errors.New("store: quick_check 结果异常")
-
-// collectQuickCheck 执行 quick_check 并收集异常行；problems 为空且 err 为
-// nil 表示健康（结果恰为一行 "ok"）。
-func collectQuickCheck(db *sql.DB) ([]string, error) {
-	rows, err := db.Query(quickCheckSQL)
-	if err != nil {
-		return nil, fmt.Errorf("执行 quick_check 失败: %w", err)
+// runIntegrityCheck 在独立只读连接上执行 PRAGMA integrity_check 并确保退出前
+// 关闭连接句柄。
+func runIntegrityCheck(path string) (problems []string, err error) {
+	check, openErr := sql.Open(driverName, sqliteReadOnlyURI(path))
+	if openErr != nil {
+		return nil, fmt.Errorf("打开快照校验连接失败: %w", openErr)
 	}
 	defer func() {
-		// 完整迭代后的 Rows.Close 是预期 no-op；中途路径的 Close 失败随
-		// rows.Err() 一并可见，此处告警留痕兜底（Q6 忽略错误清理批）。
-		if err := rows.Close(); err != nil {
-			slog.Warn("store: 关闭 quick_check 结果集失败", "error", err)
+		if closeErr := check.Close(); closeErr != nil {
+			slog.Warn("store: 关闭快照校验连接失败", "path", path, "error", closeErr)
+			if err == nil {
+				err = fmt.Errorf("关闭快照校验连接失败: %w", closeErr)
+			}
 		}
 	}()
-	var problems []string
+	return collectIntegrityCheck(check)
+}
+
+// collectIntegrityCheck 执行 integrity_check 并收集非 "ok" 的异常行；
+// 健康库必须返回至少一行 "ok" 且零异常行。
+func collectIntegrityCheck(db *sql.DB) ([]string, error) {
+	rows, err := db.Query(integrityCheckSQL)
+	if err != nil {
+		return nil, fmt.Errorf("执行 integrity_check 失败: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			slog.Warn("store: 关闭 integrity_check 结果集失败", "error", closeErr)
+		}
+	}()
+	var (
+		problems []string
+		sawOK    bool
+	)
 	for rows.Next() {
 		var line string
 		if err := rows.Scan(&line); err != nil {
-			return nil, fmt.Errorf("读取 quick_check 结果失败: %w", err)
+			return nil, fmt.Errorf("读取 integrity_check 结果失败: %w", err)
 		}
-		if line == quickCheckOK {
+		if line == integrityCheckOK {
+			sawOK = true
 			continue
 		}
 		problems = append(problems, line)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("遍历 quick_check 结果失败: %w", err)
+		return nil, fmt.Errorf("遍历 integrity_check 结果失败: %w", err)
 	}
-	return problems, nil
+	if len(problems) > 0 {
+		return problems, nil
+	}
+	if !sawOK {
+		return nil, errors.New("integrity_check 未返回任何结果")
+	}
+	return nil, nil
 }
 
-// dropCorruptSnapshot 记 Warn（附 quick_check 异常行头部与根因）并删除
-// 损坏快照，把根因错误返回给调用方。删除失败不吞——坏快照删不掉就必须
-// 显性失败（否则轮转把它转正留存），两个错误 join 一起上抛。
-func dropCorruptSnapshot(destPath string, cause error, problems []string) error {
-	report := problems
-	if len(report) > quickCheckReportMaxLines {
-		report = report[:quickCheckReportMaxLines]
+// ComputeFileSHA256 流式计算文件的小写十六进制 SHA-256 摘要，返回前关闭句柄。
+func ComputeFileSHA256(path string) (digest string, err error) {
+	f, openErr := os.Open(path)
+	if openErr != nil {
+		return "", fmt.Errorf("store: 打开文件计算 SHA-256 %s: %w", path, openErr)
 	}
-	slog.Warn("备份快照完整性校验失败，已删除损坏快照", "path", destPath, "problems", report, "err", cause)
-	if rmErr := os.Remove(destPath); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
-		return errors.Join(cause, fmt.Errorf("删除损坏快照 %s 失败: %w", destPath, rmErr))
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("store: 关闭文件 %s: %w", path, closeErr)
+		}
+	}()
+	h := sha256.New()
+	if _, copyErr := io.Copy(h, f); copyErr != nil {
+		return "", fmt.Errorf("store: 读取文件计算 SHA-256 %s: %w", path, copyErr)
 	}
-	return cause
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// VerifySnapshotSHA256 核对快照同路径的 .sha256 sidecar 文件：
+//   - 若 .sha256 不存在，返回 (false, "", nil)（兼容升级前旧快照）；
+//   - 若 .sha256 存在，严格解析 64 位十六进制摘要并与快照实际 SHA-256 比对，
+//     格式非法或摘要不匹配均报错中止。
+func VerifySnapshotSHA256(snapshotPath string) (verified bool, digest string, err error) {
+	shaPath := snapshotPath + SnapshotSHA256Suffix
+	raw, readErr := os.ReadFile(shaPath)
+	if readErr != nil {
+		if errors.Is(readErr, fs.ErrNotExist) {
+			return false, "", nil
+		}
+		return false, "", fmt.Errorf("store: 读取快照校验文件 %s: %w", shaPath, readErr)
+	}
+	expected, parseErr := parseSHA256Sidecar(string(raw))
+	if parseErr != nil {
+		return false, "", fmt.Errorf("store: 解析快照校验文件 %s: %w", shaPath, parseErr)
+	}
+	actual, hashErr := ComputeFileSHA256(snapshotPath)
+	if hashErr != nil {
+		return false, "", hashErr
+	}
+	if actual != expected {
+		return false, "", fmt.Errorf("%w: 期望 %s，实际 %s", ErrSHA256Mismatch, expected, actual)
+	}
+	return true, actual, nil
+}
+
+// parseSHA256Sidecar 解析单行 sha256sum 文本（"<64hex>  <filename>" 或纯 "<64hex>"）。
+func parseSHA256Sidecar(content string) (string, error) {
+	var lines []string
+	for _, rawLine := range strings.Split(strings.TrimSpace(content), "\n") {
+		if trimmed := strings.TrimSpace(rawLine); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) != 1 {
+		return "", fmt.Errorf("校验文件须恰含 1 条有效记录，实际 %d 条", len(lines))
+	}
+	fields := strings.Fields(lines[0])
+	if len(fields) == 0 {
+		return "", errors.New("校验文件为空")
+	}
+	token := strings.ToLower(fields[0])
+	if len(token) != sha256HexLength {
+		return "", fmt.Errorf("摘要长度应为 %d 位十六进制，实际 %d 位", sha256HexLength, len(token))
+	}
+	if _, err := hex.DecodeString(token); err != nil {
+		return "", fmt.Errorf("摘要不是合法十六进制: %w", err)
+	}
+	return token, nil
+}
+
+// writeFileSynced 以独占创建模式写文件、Sync 落盘并显式检查 Close 错误。
+func writeFileSynced(path string, data []byte, perm fs.FileMode) (err error) {
+	f, openErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
+	if openErr != nil {
+		return fmt.Errorf("创建文件 %s 失败: %w", path, openErr)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("关闭文件 %s 失败: %w", path, closeErr)
+		}
+	}()
+	if _, writeErr := f.Write(data); writeErr != nil {
+		return fmt.Errorf("写入文件 %s 失败: %w", path, writeErr)
+	}
+	if syncErr := f.Sync(); syncErr != nil {
+		return fmt.Errorf("刷盘文件 %s 失败: %w", path, syncErr)
+	}
+	return nil
+}
+
+// ensurePathAbsent 断言目标路径不存在；已存在或 Stat 异常均返回错误。
+func ensurePathAbsent(path string, existsErr error) error {
+	_, err := os.Stat(path)
+	if err == nil {
+		return fmt.Errorf("%w: %s", existsErr, path)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("store: 检查路径 %s: %w", path, err)
+	}
+	return nil
+}
+
+// cleanupOnFailure 在落盘任一步失败后清理临时文件与残留 sidecar；删除失败不吞，
+// 与根因错误 join 一起上抛，防止坏状态静默残留。
+func cleanupOnFailure(cause error, paths ...string) error {
+	errs := []error{cause}
+	for _, p := range paths {
+		if rmErr := os.Remove(p); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("清理临时文件 %s 失败: %w", p, rmErr))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sqliteReadOnlyURI 构造 SQLite 只读 URI，并对路径中的 URI 保留字符（%、?、#）
+// 做百分号转义，确保 CLI 传入任意合法本机路径时不会被误拆为查询参数。
+func sqliteReadOnlyURI(path string) string {
+	escaped := filepath.ToSlash(path)
+	escaped = strings.ReplaceAll(escaped, "%", "%25")
+	escaped = strings.ReplaceAll(escaped, "?", "%3F")
+	escaped = strings.ReplaceAll(escaped, "#", "%23")
+	return fmt.Sprintf(snapshotReadOnlyDSN, escaped)
 }

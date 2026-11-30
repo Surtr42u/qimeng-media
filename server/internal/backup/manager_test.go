@@ -373,3 +373,127 @@ func TestApplyScheduleRetentionImmediate(t *testing.T) {
 		t.Fatalf("顺序异常: %q 应早于 %q", infos[0].Name, infos[1].Name)
 	}
 }
+
+// fakeSnapshotWithSidecar 模拟升级后的原子快照落盘：同时产出正式 .db 与 .sha256 sidecar。
+func fakeSnapshotWithSidecar(t *testing.T) SnapshotFunc {
+	t.Helper()
+	return func(_ context.Context, dest string) error {
+		if err := os.WriteFile(dest, []byte("SQLite format 3 fake snapshot"), 0o600); err != nil {
+			return err
+		}
+		return os.WriteFile(dest+sidecarSHA256Suffix, []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  "+filepath.Base(dest)+"\n"), 0o600)
+	}
+}
+
+// TestRotateCleansSidecarSHA256 轮转删除超龄快照时必须联动清理对应的 .sha256，
+// 保留份数的 .sha256 仍完好存在，不留孤儿 sidecar。
+func TestRotateCleansSidecarSHA256(t *testing.T) {
+	dir := t.TempDir()
+	cur := time.Date(2026, 9, 19, 10, 0, 0, 0, time.Local)
+	m, err := NewManager(Options{
+		Dir: dir, Snapshot: fakeSnapshotWithSidecar(t), Retention: 2,
+		Now: func() time.Time { cur = cur.Add(time.Second); return cur },
+	})
+	if err != nil {
+		t.Fatalf("组装管理器失败: %v", err)
+	}
+	created := make([]string, 0, 4)
+	for i := 0; i < 4; i++ {
+		info, err := m.Create(context.Background())
+		if err != nil {
+			t.Fatalf("第 %d 次 Create 失败: %v", i+1, err)
+		}
+		created = append(created, info.Name)
+	}
+	// 超龄两份的 .db 与 .sha256 均应已删除。
+	for _, gone := range created[:2] {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("超龄快照 %s 应已删除, stat err = %v", gone, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, gone+sidecarSHA256Suffix)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("超龄 sidecar %s%s 应已联动清理, stat err = %v", gone, sidecarSHA256Suffix, err)
+		}
+	}
+	// 保留两份的 .db 与 .sha256 均应保留。
+	for _, kept := range created[2:] {
+		if _, err := os.Stat(filepath.Join(dir, kept+sidecarSHA256Suffix)); err != nil {
+			t.Fatalf("保留快照的 sidecar %s%s 不应被删: %v", kept, sidecarSHA256Suffix, err)
+		}
+	}
+}
+
+// TestDeleteCleansSidecarAndIgnoresMissing 手动 Delete 联动清理 .sha256；
+// 若快照无对应 .sha256（兼容旧快照），Delete 仍正常成功不报错。
+func TestDeleteCleansSidecarAndIgnoresMissing(t *testing.T) {
+	dir := t.TempDir()
+	cur := time.Date(2026, 9, 19, 11, 0, 0, 0, time.Local)
+	mWith, err := NewManager(Options{
+		Dir: dir, Snapshot: fakeSnapshotWithSidecar(t), Retention: 7,
+		Now: func() time.Time { cur = cur.Add(time.Second); return cur },
+	})
+	if err != nil {
+		t.Fatalf("组装管理器失败: %v", err)
+	}
+	info1, err := mWith.Create(context.Background())
+	if err != nil {
+		t.Fatalf("Create(带 sidecar) 失败: %v", err)
+	}
+	if err := mWith.Delete(info1.Name); err != nil {
+		t.Fatalf("Delete(带 sidecar) 失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, info1.Name+sidecarSHA256Suffix)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Delete 后不应残留 sidecar, stat err = %v", err)
+	}
+
+	// 无 sidecar 的旧快照同样可正常删除。
+	mWithout, err := NewManager(Options{
+		Dir: dir, Snapshot: fakeSnapshot(t), Retention: 7,
+		Now: func() time.Time { cur = cur.Add(time.Second); return cur },
+	})
+	if err != nil {
+		t.Fatalf("组装管理器失败: %v", err)
+	}
+	info2, err := mWithout.Create(context.Background())
+	if err != nil {
+		t.Fatalf("Create(无 sidecar) 失败: %v", err)
+	}
+	if err := mWithout.Delete(info2.Name); err != nil {
+		t.Fatalf("无 sidecar 快照 Delete 不应报错: %v", err)
+	}
+}
+
+// TestListAndOpenExcludeTempAndSidecar List 与 OpenFile 只认已转正的正式快照，
+// 绝不暴露 .tmp 半成品或 .sha256 sidecar。
+func TestListAndOpenExcludeTempAndSidecar(t *testing.T) {
+	dir := t.TempDir()
+	m, _ := newTestManager(t, dir, 7, fakeSnapshotWithSidecar(t))
+	info, err := m.Create(context.Background())
+	if err != nil {
+		t.Fatalf("Create 失败: %v", err)
+	}
+	// 制造未转正临时文件。
+	for _, hidden := range []string{
+		"qimeng-20260919-100001.db.tmp",
+		"qimeng-20260919-100001.db.sha256.tmp",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, hidden), []byte("partial"), 0o600); err != nil {
+			t.Fatalf("写临时文件 %s 失败: %v", hidden, err)
+		}
+		if _, _, err := m.OpenFile(hidden); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("OpenFile(%q) err = %v, 期望 ErrInvalidName", hidden, err)
+		}
+		if err := m.Delete(hidden); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("Delete(%q) err = %v, 期望 ErrInvalidName", hidden, err)
+		}
+	}
+	if _, _, err := m.OpenFile(info.Name + sidecarSHA256Suffix); !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("OpenFile(sidecar) err = %v, 期望 ErrInvalidName", err)
+	}
+	list, err := m.List()
+	if err != nil {
+		t.Fatalf("List 失败: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != info.Name {
+		t.Fatalf("List 应仅含已转正快照 %q, 得到 %+v", info.Name, list)
+	}
+}

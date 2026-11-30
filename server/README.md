@@ -6,7 +6,7 @@
 
 | 工作 | 入口 |
 |---|---|
-| 组合根/装配 | cmd/qimeng/；配置 → 模块装配 → HTTP |
+| 组合根/装配 | cmd/qimeng/；配置 → 模块装配 → HTTP；含本地管理子命令 `ai-client` 与离线恢复子命令 `restore-snapshot` |
 | 协议/请求适配 | internal/httpapi/；先查 OpenAPI 与 API 专题 |
 | 领域纯函数 | recommend、stats、sourcematcher、authoring；先查领域专题 |
 | 持久化 | internal/store/、migrations/；ADR-0011 迁移纪律 |
@@ -177,3 +177,17 @@ Q04便携备份业务已下沉，Q08将Server的安全/鉴权请求管线移到m
 作者关联与TXT作品行保持可重建一致性。v2导入常规作者关联后，在同一作者事务中用实际匹配资产的当前文件名补入TXT并保护条目；不修改既有来源和关联成立时间。媒体改名在文件回滚保护下，事务提交路径属性及作者作品行，提交后刷新镜像。旧作品行可能仍供其他同名资产使用，保留并追加当前文件名。对应回归覆盖改名后的TXT与关联溯源、备份恢复后重新匹配不丢作者。
 
 内嵌服务启动时由Android系统时区注入QIMENG_TIMEZONE，Go在启动数据库及后台任务前将time.Local设为该IANA时区，避免Android运行时默认UTC导致每日统计错位。PC/NAS可用time_zone或同名环境变量显式设置，缺省沿宿主本地时区；非法时区阻止启动。切换时区后的日物化统计通过现有v2导入从原事件重建。
+
+## 离线快照恢复子命令（restore-snapshot）
+
+`qimeng-server restore-snapshot` 为服务端停服后的本机离线恢复入口（不启 HTTP 服务），配合热备快照的原子落盘与校验链使用（`store.VacuumInto` 先写 `.tmp` → 只读 `PRAGMA integrity_check` → 写 `.sha256` → 原子 `os.Rename` 转正；`backup.Manager` 的轮转与删除联动清理 `.sha256`，列表与打开仅暴露已转正 `.db`）：
+
+```bash
+qimeng-server restore-snapshot \
+  --snapshot <path/to/qimeng-*.db> \
+  --data-dir <dir> \
+  [--remap-root <old>=<new> ...] \
+  [--dry-run]
+```
+
+流程与安全边界：校验参数与目标目录无冲突（拒绝原地覆盖快照本身）→ 存在同路径 `.sha256` 时严格比对摘要 → 只读执行 `PRAGMA integrity_check` → 校验 `--remap-root`（可重复传入，支持精确匹配与目录边界前缀映射；非 `--dry-run` 校验新根路径存在且为目录）→ `--dry-run` 仅输出预览与摘要、零写入 → 正式执行时先在目标目录生成暂存副本，存在 `--remap-root` 时先在暂存副本上单事务两阶段更新 `libraries.root_path` 并做 WAL checkpoint（失败零触碰旧库），再将已有 `qimeng.db` 保护性备份为 `qimeng.db.pre-restore-<timestamp>` 并清理残留 `-wal`/`-shm` → 原子转正新 `qimeng.db` → 输出恢复后库列表与资产/作者/事件计数核验摘要。完整操作与原件灾备边界见 [RESTORE](../docs/RESTORE.md#离线快照恢复restore-snapshot) 与 [备份专题](../docs/api/backup.md#备份热备)。

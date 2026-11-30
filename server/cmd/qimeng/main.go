@@ -101,6 +101,15 @@ func main() {
 		return
 	}
 
+	// 本地灾备恢复子命令（Phase 1 D-03：离线停服从 SQLite 快照恢复，不启 HTTP 服务）。
+	if len(os.Args) > 1 && os.Args[1] == restoreSnapshotCommand {
+		if err := runRestoreSnapshotCommand(os.Args[2:], os.Stdout, bootLogger); err != nil {
+			bootLogger.Error("快照恢复失败", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	configPath := flag.String("config", "config.yaml", "配置文件路径（yaml，可不存在；环境变量始终优先于文件）")
 	showVersion := flag.Bool("version", false, "输出构建身份 JSON 后退出；不加载配置、不创建数据目录")
 	flag.Parse()

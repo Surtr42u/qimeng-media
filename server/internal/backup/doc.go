@@ -4,9 +4,11 @@
 // 职责（单职责边界，ADR-0010 / ARCHITECTURE §5.1）：
 //   - 调度：标准库 ticker 定时触发（间隔来自 config backup.interval）；
 //     定时与手动共用同一防重入闸（同一时刻至多一个快照在跑）；
-//   - 轮转：快照完成后按保留份数（backup.retention）删除超龄最旧快照；
-//   - 目录管理：备份目录（DataDir/backups）运行时惰性创建、快照列表、
-//     单份删除与打开（供 httpapi 下载端点流式读出）。
+//   - 轮转：快照完成后按保留份数（backup.retention）删除超龄最旧快照并联动
+//     清理对应的 .sha256 sidecar 文件（缺失忽略，避免孤儿 sidecar）；
+//   - 目录管理：备份目录（DataDir/backups）运行时惰性创建、快照列表（仅暴露
+//     已原子转正的正式快照，排除 .tmp 与 .sha256）、单份删除（联动清理
+//     .sha256）与打开（供 httpapi 下载端点流式读出）。
 //
 // 边界：
 //   - SQL 执行（VACUUM INTO）属 store 边界——本包不 import store、不持

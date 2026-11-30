@@ -36,6 +36,10 @@ const snapshotNamePattern = `^qimeng-\d{8}-\d{6}\.db$`
 // 用户在文件管理器里直接可读）。
 const timeLayout = "20060102-150405"
 
+// sidecarSHA256Suffix 是快照 SHA-256 校验 sidecar 文件后缀（与 store.SnapshotSHA256Suffix
+// 语义一致，两处注释互指；backup 包不依赖 store，保持分层解耦）。
+const sidecarSHA256Suffix = ".sha256"
+
 // nameRe 编译一次全局复用（List/Delete/Open/Create 轮转判定共用）。
 var nameRe = regexp.MustCompile(snapshotNamePattern)
 
@@ -206,18 +210,22 @@ func (m *Manager) rotate() error {
 		return fmt.Errorf("backup: 打开备份目录 %s: %w", m.dir, err)
 	}
 	defer func() { m.closeRoot(root) }()
-	// list 已按名字升序（最旧在前）；从队首删到只剩 retention 份。
+	// list 已按名字升序（最旧在前）；从队首删到只剩 retention 份，并联动清理 .sha256 sidecar。
 	for _, info := range infos[:len(infos)-retention] {
 		if err := root.Remove(info.Name); err != nil {
 			return fmt.Errorf("backup: 删除超龄快照 %s: %w", info.Name, err)
+		}
+		if err := removeSidecar(root, info.Name); err != nil {
+			return err
 		}
 		m.logger.Info("超龄快照已轮转删除", "name", info.Name, "retention", retention)
 	}
 	return nil
 }
 
-// list 读取备份目录全部合法快照（目录不存在 = 零快照，惰性创建语义），
-// 按名字升序（最旧在前）返回。
+// list 读取备份目录全部已转正的正式快照（目录不存在 = 零快照，惰性创建语义），
+// 按名字升序（最旧在前）返回。严格白名单天然过滤 .tmp 临时文件与 .sha256 sidecar，
+// 绝不暴露未转正半成品。
 func (m *Manager) list() ([]Info, error) {
 	entries, err := os.ReadDir(m.dir)
 	if err != nil {
@@ -230,7 +238,7 @@ func (m *Manager) list() ([]Info, error) {
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !nameRe.MatchString(name) {
-			continue // 目录内非快照文件（外来文件）不碰不管，避免误伤
+			continue // 忽略外来文件、.tmp 临时文件与 .sha256 sidecar，避免暴露半成品或误删
 		}
 		st, err := e.Info()
 		if err != nil {
@@ -284,7 +292,20 @@ func (m *Manager) Delete(name string) error {
 		}
 		return fmt.Errorf("backup: 删除快照 %s: %w", name, err)
 	}
+	if err := removeSidecar(root, name); err != nil {
+		return err
+	}
 	m.logger.Info("快照已删除", "name", name)
+	return nil
+}
+
+// removeSidecar 联动清理快照对应的 .sha256 校验文件；文件不存在时忽略
+// （兼容升级前未生成 sidecar 的旧快照），避免遗留孤儿 sidecar。
+func removeSidecar(root *os.Root, snapshotName string) error {
+	sidecar := snapshotName + sidecarSHA256Suffix
+	if err := root.Remove(sidecar); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("backup: 删除快照校验文件 %s: %w", sidecar, err)
+	}
 	return nil
 }
 

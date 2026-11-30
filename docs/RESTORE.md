@@ -7,17 +7,44 @@
 | 副本 | 包含 | 不包含/限制 |
 |---|---|---|
 | `/export/qimeng-backup` v2 JSON | 行为事件身份、收藏等便携元数据、TXT 片段 | 不含媒体字节；目标先入库，再按映射合并；不能代替整库恢复 |
-| `/backups` 在线 SQLite 快照 | 快照时刻的库登记、资产/关联/事件、设置和凭据哈希 | 不含媒体、回收站文件和独立密钥文件；默认仍在同一 DataDir，不是异机灾备 |
+| `/backups` 在线 SQLite 快照 | 快照时刻的库登记、资产/关联/事件、设置和凭据哈希；写 `.tmp` → 只读 `PRAGMA integrity_check` → 同路径 `.sha256` → 原子转正 | 不含媒体、回收站文件和独立密钥文件；默认仍在同一 DataDir，不是异机灾备 |
 | 停服后的完整 DataDir + 全部媒体根副本 | 数据库、回收站/meta、密钥、媒体与部署配置分别保存 | 必须同一停写窗口；缓存可重建，秘密与原件不可由 DB 推导 |
 
 原件副本保存目录层级、大小、mtime，并生成 SHA-256 清单核对字节。副本放在独立存储；复制完成、恢复核对前不要释放手机/原机文件。备份与清单按敏感数据保管，真实绝对路径、凭据和哈希明细不要提交仓库。
 
+## 离线快照恢复（restore-snapshot）
+
+服务端内置离线恢复子命令 `qimeng-server restore-snapshot`（不启动 HTTP 服务，**执行前必须正常停服**），用于把 `/backups` 在线快照恢复到目标 `DataDir/qimeng.db`，并支持在跨机/跨盘迁移（如 PC → 未来 NAS）时单事务批量重映射 `libraries.root_path`：
+
+```bash
+# 先预览校验与根路径映射（零写入，不要求新根路径已存在）
+qimeng-server restore-snapshot \
+  --snapshot /path/to/qimeng-YYYYMMDD-HHMMSS.db \
+  --data-dir /path/to/data \
+  --remap-root 'D:\Media\Main=/media/main' \
+  --remap-root 'D:\Media\Cos=/media/cos' \
+  --dry-run
+
+# 确认无误后正式执行（可传多条 --remap-root，支持精确匹配或父目录前缀映射）
+qimeng-server restore-snapshot \
+  --snapshot /path/to/qimeng-YYYYMMDD-HHMMSS.db \
+  --data-dir /path/to/data \
+  --remap-root 'D:\Media\Main=/media/main' \
+  --remap-root 'D:\Media\Cos=/media/cos'
+```
+
+安全与校验契约：
+
+- **写前核验**：拒绝快照与目标 `qimeng.db` 指向同一文件；若同路径存在 `<snapshot>.sha256` 则严格校验 SHA-256（不匹配或格式非法直接中止，不触碰目标目录）；随后只读打开快照（`mode=ro&_query_only=1`）执行全量 `PRAGMA integrity_check`；非 `--dry-run` 时校验重映射后的每个新根路径均存在且为目录，且全部 `--remap-root` 均有命中、无 `root_path` 冲突。
+- **暂存重映射与原子切换**：先将快照流式暂存到目标 `DataDir` 内临时文件；若存在 `--remap-root`，则在**触碰原有 `qimeng.db` 之前**先对暂存副本单事务两阶段更新 `libraries.root_path`（兼容多库根路径互换不撞唯一约束）并执行 `PRAGMA wal_checkpoint(TRUNCATE)`，重映射失败仅清理暂存文件、原库零触碰；随后再把已有 `qimeng.db` 改名备份为 `qimeng.db.pre-restore-<YYYYMMDD-HHMMSS>`（同秒冲突自动附加序号不覆盖），清理残留 `qimeng.db-wal` / `qimeng.db-shm`，最后同目录原子 `Rename` 转正新 `qimeng.db`，并输出恢复后的媒体库列表与资产数、作者数、浏览事件数核验摘要。
+- **边界**：该命令只恢复 SQLite 数据库，不包含媒体原件、回收站文件与 `media-secret` 等独立密钥，原件须独立恢复并按本页核对。
+
 ## 新环境恢复步骤
 
 1. 记录服务端版本、schema、库根到新挂载点的映射与副本时间；保存忽略的配置和 DataDir 中独立密钥（如媒体签名密钥）。暂停各客户端写入与同步。
-2. 正常停止源服务端，确认进程退出。冷拷贝整个 DataDir（包括仍存在的 SQLite `-wal`/`-shm`）及所有媒体根；不要在写入时单拷贝 `qimeng.db`。在线备份只从已完成的 `/backups` 快照取得。
-3. 目标用独立空目录、独立端口、相同或兼容的新版本，先恢复副本并核对清单；保持旧环境停写。若选在线 DB 快照，把它放进**全新空** DataDir 的配置 db_path（默认 `qimeng.db`），独立恢复原件与必要配置/密钥。不得把新快照与旧环境遗留 WAL 混用；不得直接覆盖仍运行的库。回滚保留整个旧目录，禁止通过删除真实 WAL“修复”。
-4. 整库恢复保留原库 ID/绝对库根；优先用挂载映射保持原根可达。路径无法维持时选便携 v2 迁移流程，在目标注册/扫描媒体后合并；禁止手改运行库路径。schema 升级用已有 migration，旧程序不能直接打开已升级库。
+2. 正常停止源服务端，确认进程退出。冷拷贝整个 DataDir（包括仍存在的 SQLite `-wal`/`-shm`）及所有媒体根；不要在写入时单拷贝 `qimeng.db`。在线备份只从已完成的 `/backups` 快照取得（连同同路径 `.sha256` 一并保存）。
+3. 目标用独立空目录、独立端口、相同或兼容的新版本，先恢复副本并核对清单；保持旧环境停写。若选在线 DB 快照，优先用 `qimeng-server restore-snapshot` 先 `--dry-run` 再正式恢复到目标 `DataDir`（自动完成 `.sha256` 与 `PRAGMA integrity_check` 核验、旧库保护性备份和残留 WAL/SHM 清理），独立恢复原件与必要配置/密钥。不得把新快照与旧环境遗留 WAL 混用；不得直接覆盖仍运行的库。回滚保留整个旧目录，禁止通过删除真实 WAL“修复”。
+4. 整库恢复保留原库 ID；优先用挂载映射保持原根可达，路径变化（如 PC → NAS）时通过 `restore-snapshot --remap-root <old>=<new>` 单事务重映射 `libraries.root_path`，禁止手改运行库路径。schema 升级用已有 migration，旧程序不能直接打开已升级库。
 5. 先验证健康与鉴权、库根权限/可达、样本播放与缩略图，再核对资产数、收藏/点赞、原事件身份/时间、作者/TXT 和原件 SHA-256。扫描前确认全部根在线，防把未恢复文件误当删除。快照和原件时间不同步可能出现缺失/孤立记录，不能只凭健康检查成功宣布恢复完成。
 6. 仅目标验收后恢复客户端写入；重新登录并清除旧签名 URL 缓存。旧环境保持只读或停机，保留可回滚副本。NAS 上另验收重启、卷权限、失联和实际备份介质恢复。
 
