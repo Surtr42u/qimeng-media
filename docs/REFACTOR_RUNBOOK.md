@@ -1,0 +1,330 @@
+# `qimeng-media` 原地重构总控流程书与进度台账（Runbook & Ledger）
+
+> **文档角色**：本轮 `qimeng-media` 原地重构（Phase 1–7）的唯一调度总控台、模块化任务卡集与实时进度台账。面向**主代理（调度/规划/验收）**与**跨会话/换模型无缝接手**设计。
+>
+> - **基线版本**：分支 `master`，起始代码基线 `8f20740a`，当前数据库 schema `0026`
+> - **目标形态**：单中心 Go 服务端（PC 原生 / 未来 NAS Docker）+ 纯客户端（Android / Web / Tauri 2 薄壳）+ 轻量外部 AI（MCP + Go 服务端硬约束）
+> - **权威边界**：协议以 [`api/openapi.yaml`](../api/openapi.yaml) 为准，红线与审查口径以 [`AGENTS.md`](../AGENTS.md) 为准，协作与文档同步以 [`AI_README_FIRST.md`](../AI_README_FIRST.md) 为准，当前运行包与真机/PC 现场记录以 [`HANDOVER.md`](HANDOVER.md) 为准。
+
+---
+
+## 1. 60 秒冷启动接手协议（换 AI / 新会话必读）
+
+任何新接手的主代理，**无需通读全仓**，按以下 5 步即可在 1 分钟内无缝接棒：
+
+1. **只读核查现场状态**（仅执行只读命令）：
+   - `git status -sb` 与 `git branch -vv`（确认当前分支与工作区洁净度）
+   - `gh pr list --state open` 与 `gh run list --limit 10`（确认在途 PR 与云端 CI 状态）
+2. **读取本文件 §2「实时进度总控看板」**：
+   - 定位「当前活跃 Phase」「下一个状态为 `TODO` 或 `IN_PROGRESS` 的模块 ID」与「最近一次 `master` 绿灯 SHA」。
+3. **读取本文件 §3「冻结架构裁决」中与当前模块相关的 `D-xx` 条目**：
+   - 这些裁决已基于 `8f20740a` 源码核实并拍板，**严禁推翻或绕过**；确有新发现冲突时必须升级回报用户。
+4. **按本文件 §4 对应「模块化子代理任务卡」派发子代理**：
+   - 主代理**只做理解、拆解、调度派发、代码复核、云端 CI 跟踪与回写总账**，不亲自大段编写业务源码。
+5. **严格遵守以下不可触碰的 6 条硬红线**：
+   - **真库禁写**：日常 `8420` 端口与 `qimeng-data/` 为生产真库，**严禁任何测试写入**。
+   - **设备禁越界**：Android 操作必须显式指定 `qimeng_api35` AVD 或用户授权真机，**严禁触碰 `emulator-5554`（雷电模拟器）**。
+   - **全云端构建测试**：自动编译、全量单测、SDK 生成、APK/PC 打包一律走 GitHub Actions；**本地仅允许源码编辑、轻量静态检查（`tools/check_docs.py`、`tools/check_privacy.py`、`tools/check_migrations.py`）与 git/gh 调度**。
+   - **OpenAPI 先行（ADR-0009）**：接口变更先改 `api/openapi.yaml`，再经云端 `codegen.yml` 生成并回收 `api/sdk.lock` 与 `server/internal/store/db/`；`httpapi/gen/`、`web/src/api/generated/`、`android/sdk/` 为忽略生成物，**禁止手改生成物**。
+   - **Migration 只增不改（ADR-0011）**：`0001`–`0026` 严禁修改或删除；所有变更从 `0027` 起连续编号只增。
+   - **隐私零泄露**：口令、令牌、密钥、设备序列号、真实内网地址、含本机用户名的绝对路径**禁止入库、禁止写入文档/测试/日志**。
+
+### 1.1 主/子代理分工与模型约定（已启用 `/swarm` 团队模式）
+
+| 角色 | 职责范围 | 工作区模式 | 模型策略 |
+|---|---|---|---|
+| **主代理（Coordinator）** | 项目理解、维护本流程书与 Swarm Overview、拆解派发任务卡、审阅回执、组织合入与汇报放行（**不亲自下场写业务代码**） | 主工作区 | Gemini 4 Neon（超高思考强度） |
+| **执行 Worker（写代码）** | 按单张任务卡（Work Package）精准修改指定模块、编写单测、同步受影响权威文档与执行本地静态检查 | 并行编辑一律使用 `workspace:"share"` 隔离工作副本，完成后提交分支供合入 | **`gemini-4-neon-high`**（Gemini 4 Neon 高思考强度；额度耗尽时经主代理按 `swarm` 切换并告知用户） |
+| **独立审查 / 验证 Worker（`verifier`）** | 按 `AGENTS.md` Review guidelines 做只读 diff 审查、检查裁决 `D-xx` 落实情况、盯云端 GitHub Actions 验收结果 | `workspace:"inherit"`（只读，不修改业务文件） | **`gemini-4-neon-high`**（Gemini 4 Neon 高思考强度） |
+| **防卡顿监控（`monitor`）** | 按内置 `swarm_monitor` 规则仅在全员停摆时唤醒对应成员 | `workspace:"inherit"` | 沿用系统默认 |
+
+### 1.2 云端工作流矩阵（GitHub Actions）
+
+所有交付的“已完成”判定**必须以当前 commit SHA 对应的云端实际通过 Run URL 为唯一凭证**，严禁以旧 SHA 或本地肉眼检查冒充已验证：
+
+| 工作流文件 | 触发方式 | 覆盖范围与门禁作用 |
+|---|---|---|
+| [`.github/workflows/codegen.yml`](../.github/workflows/codegen.yml) | 推送 `codex/codegen/**` 分支或 `gh workflow run codegen.yml --ref <branch>` | 运行 `sqlc@v1.31.1 generate` 与 `make sdk`，产出 `generated-sources` artifact（保留 7 天）。用 `gh run download <run-id> -n generated-sources` 回收后，**将 `api/sdk.lock` 与 `server/internal/store/db/*.sql.go`/`models.go` 提交入库** |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` / `pull_request` | 7 个核心作业：`openapi`、`server`（Go 测试 + race + lint/depguard + AST 纯函数门禁）、`server-windows-filing`（Windows 原生文件/路径回归）、`web`、`sdk-chain`、`android`、`desktop` |
+| [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) | `push(master)` / `pull_request` | 全量 `tools/test_*.py`、`tools/check_migrations.py`、`tools/check_docs.py`（链接/索引/PR 改动文档影响）、Windows 审计与隐私单测 |
+| [`.github/workflows/security.yml`](../.github/workflows/security.yml) | `push` / `pull_request` / 手动 | `privacy`（隐私与密钥扫描）、`go/npm/cargo-vulnerabilities`、`glib-regression`、`dependency-review` |
+| [`.github/workflows/ai-api-pilot.yml`](../.github/workflows/ai-api-pilot.yml) | `pull_request` / 手动 | Go + stdio MCP 真实闭环集成测试与命名/研究回归 |
+| [`.github/workflows/build-pc.yml`](../.github/workflows/build-pc.yml) | `push` / 手动 | 输出 PC Windows `qimeng-server.exe` + `web/dist` 与 `release-manifest.json` |
+| [`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml) | 手动 `workflow_dispatch` | 输出签名 Android APK（Phase 1 瘦身后为纯客户端轻量包） |
+
+---
+
+## 2. 实时进度总控看板（Live Ledger）
+
+> **更新铁律**：每当任意子模块状态跃迁（派发、提审、等待 CI、合并完成、遇到阻塞）或发生换班交接前，**主代理必须第一时间原位更新本节**。
+
+### 2.1 当前指针（断点快照）
+
+| 字段 | 当前值 |
+|---|---|
+| **当前阶段** | 规划就绪，待用户批准启动 **Phase 1** |
+| **当前活跃分支 / PR** | 无（基线 `master` @ `8f20740a`） |
+| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`） |
+| **下一个待派发模块** | `P1-1`（与 `P1-2` 共享前置调研，或按依赖顺序依次推进） |
+| **当前已占用的最新 Migration** | `0026_device_apply_verification`（下一可用编号：`0027`） |
+| **当前阻塞项 / 待拍板项** | `/swarm` 模型清单已确认支持 `gemini-4-neon-high`；等待用户确认流程书通过并下令启动 Phase 1 |
+
+### 2.2 全阶段模块化进度总表
+
+状态枚举：`TODO`（未开始）｜`IN_PROGRESS`（子代理实施中）｜`REVIEW`（主代理/独立审查中）｜`CI_PENDING`（云端验证中）｜`DONE`（已验收合并）｜`BLOCKED`（阻塞）｜`DEFERRED`（明确延后）
+
+| 模块 ID | 所属阶段 | 模块名称 | 前置依赖 | 可并行组 | 状态 | 分支 / PR | 已验证 SHA | 云端 CI 凭证 | 备注 / 剩余未验边界 |
+|---|---|---|---|---|---|---|---|---|---|
+| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `TODO` | — | — | — | 先立灾备与跨机迁移闭环，再拆旧备份（见 `D-03`） |
+| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | `P1-1` | `G1-B` | `TODO` | — | — | — | 含 `device.apply` 存量凭据防 fail-closed 兼容（见 `D-01`、`D-02`） |
+| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-C` | `TODO` | — | — | — | 保留 `image_cache_nas` 目录承接存量缓存（见 `D-04`） |
+| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-C` | `TODO` | — | — | — | 与 `P1-3` 可在独立工作区并行 |
+| `P1-5` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-4` | 串行收口 | `TODO` | — | — | — | 完成后向用户汇报并请示合并/放行 Phase 2 |
+| `P2-1` | Phase 2 | 服务端缩略图单档 `1024px`（策略 `v5`、异常视频容器头探测、后台低并发、兼容映射） | Phase 1 `DONE` | `G2-A` | `TODO` | — | — | — | 过渡期 `sm/md/lg` 统一映射 `1024px`，`thumbUrl == thumbUrlMd`（见 `D-05`） |
+| `P2-2` | Phase 2 | 缩略图全量孤儿缓存对账清理（仅扫 `dataDir/thumbs/`，租约避让，零触碰原件） | `P2-1` | `G2-B` | `TODO` | — | — | — | 支持只读估算与安全清理，含并发与不删有效缓存单测 |
+| `P2-3` | Phase 2 | Web / Android 缩略图消费核查（Coil 网格下采样/缓存上限、移除双层冗余）+ Phase 2 收口 | `P2-1`, `P2-2` | 串行收口 | `TODO` | — | — | — | 确认双端兼容稳定后再评估协议正式删 `size`/`thumbUrlMd` |
+| `P3-1` | Phase 3 | 服务端搜索分词增强（`天使15` 命中 `天使 15`）+ 删库主动 `cancel()` 在途扫描 | Phase 2 `DONE` | `G3-A` | `TODO` | — | — | — | 收敛在 `searchtoken.Match` 纯函数，含边界反例矩阵（见 `D-06`） |
+| `P3-2` | Phase 3 | 服务端 `/api/v1/instance`（稳定 `instanceId`）+ Android 搜索输入框光标置尾与 `×` 清空 | Phase 2 `DONE` | `G3-A` | `TODO` | — | — | — | Android 输入法组词不中断 |
+| `P3-3` | Phase 3 | Android LAN ↔ Tailscale 主/备地址无感自动切换 | `P3-2` | `G3-B` | `TODO` | — | — | — | 严格白名单切换、禁 UDP 发现切登录态、蜂窝跳过私网（见 `D-07`） |
+| `P3-4` | Phase 3 | Tauri 2 桌面壳轻量增强（保存前 `/api/v1/instance` 探活 + 完整 origin 守卫 + 切服关子窗） | `P3-2` | `G3-B` | `TODO` | — | — | — | 与 `P3-3` 可并行 |
+| `P3-5` | Phase 3 | Phase 3 云端全套 CI（含 Windows/Android/Desktop）与外挂字幕回归核查、收口汇报 | `P3-1..P3-4` | 串行收口 | `TODO` | — | — | — | 汇报并请示放行 Phase 4 |
+| `P4-1` | Phase 4 | Migration `0027`（`content_sha256`、`content_version`、`file_intents`、`asset_merges`）+ 后台 I/O 三级让路调度器 | Phase 3 `DONE` | `G4-A` | `TODO` | — | — | — | 含存量后台低速单并发补算 Worker 与 `ingest-local` 大小快路径（见 `D-08`、`D-09`） |
+| `P4-2` | Phase 4 | 显式文件意图恢复 + 双 `os.Root` 补齐 + Windows 仅大小写改名保护 | `P4-1` | `G4-B` | `TODO` | — | — | — | 不与 `upload_receipts` / `TrashMeta` 形成双状态源（见 `D-10`） |
+| `P4-3` | Phase 4 | 扫描按哈希保身份（`reconcile` 升级）+ 上传/入库防重 + 原件无损替换端点 | `P4-2` | `G4-C` | `TODO` | — | — | — | 强校验 `content_version`，旧原件入回收站，核对字幕/TXT |
+| `P4-4` | Phase 4 | 同指纹重复体检只读接口 + 事务合并端点（含 `view_events` ADR 例外、字幕提示与回收站）+ Web 体检页 | `P4-2`, `P4-3` | `G4-D` | `TODO` | — | — | — | 强制同 `library.kind` 合并，重算 `asset_daily_stats`（见 `D-11`） |
+| `P4-5` | Phase 4 | Phase 4 云端 Linux race + Windows 原生文件 CI + 独立只读审查 + 收口汇报 | `P4-1..P4-4` | 串行收口 | `TODO` | — | — | — | 汇报并请示放行 Phase 5 |
+| `P5-1` | Phase 5 | Migration `0028`：出处/角色真相化（`source_origin` + `asset_characters.source_name` 复合主键与 FTS 触发器） | Phase 4 `DONE` | `G5-A` | `TODO` | — | — | — | 非空 `source_name DEFAULT ''`，带 EXPLAIN 计划断言（见 `D-12`） |
+| `P5-2` | Phase 5 | 显式标注 API、重扫防覆盖、词表降级为“兜底+别名归一”、Web/Android 跨出处同名消歧胶囊 | `P5-1` | `G5-B` | `TODO` | — | — | — | 仅同名跨多出处时加后缀消歧 |
+| `P5-3` | Phase 5 | AI 工具层（`tools/ai_maintenance/`）收敛提纯 + `maintenance` 去留终审决策与执行 + Phase 5 收口 | `P5-2` | 串行收口 | `TODO` | — | — | — | 含 `ai-api-pilot.yml` 全绿验收（见 `D-02`） |
+| `P6-1` | Phase 6 | Migration `0029`：感知哈希（dHash/pHash）基于 `1024px` 缩略图纯 Go 后台补算与汉明聚类 API | Phase 5 `DONE` | `G6-A` | `TODO` | — | — | — | 零重解码原件、静图+视频统一覆盖，严禁自动删原件（见 `D-13`） |
+| `P6-2` | Phase 6 | Web 重复体检页新增「相似图候选」视图 + Phase 6 验收收口 | `P6-1` | 串行收口 | `TODO` | — | — | — | 仅人工审阅合并/替换建议 |
+| `P7-1` | Phase 7 | 服务端包结构务实收口 + `httpapi` 残余编排下沉 + 权威文档/能力地图终版同步 | Phase 6 `DONE` | 串行收口 | `TODO` | — | — | — | 守住 `purity_test.go` 与 `depguard`，无协议/Schema 变动（见 `D-14`） |
+
+---
+
+## 3. 冻结架构裁决与风险补丁（`D-01`–`D-14`）
+
+以下裁决均已在 `8f20740a` 源码核实基础上拍板。子代理实施相关模块时**必须逐条落实，不得私自更改**。
+
+| 编号 | 生效阶段 | 裁决主题 | 具体执行口径与源码依据 |
+|---|---|---|---|
+| `D-01` | Phase 1 | **`device.apply` 存量凭据防 fail-closed 炸弹** | [`aiauth/scope.go`](../server/internal/aiauth/scope.go) 对未知 scope 采取 fail-closed（直接拒绝整条凭据），而生产库可能已有含 `"device.apply"` 的 `ai_clients` 记录。移除 `deviceapply` 时，**严禁仅删除 `knownScopes` 常量了事**——必须在加载/解析旧凭据时对已退役 scope 列表做显式忽略（打 Warn、不授予对应权限、不阻断该客户端其余有效 scope 鉴权），或提供幂等清理路径。 |
+| `D-02` | Phase 1 / Phase 5 | **`maintenance` 包去留裁决（分期冻结，避免 Phase 1 爆炸）** | [`server/internal/maintenance`](../server/internal/maintenance/doc.go)（migration `0023`、11 个端点、Web 任务中心及大量 Python 测试）在 **Phase 1 冻结不扩、暂不强拆**，避免把 Phase 1 改动面和 AI 测试连锁报错拉大 30%+；统一留到 **Phase 5 (`P5-3`) AI 工具收敛时**按真实使用情况决定整件退役（保留旧迁移表）或极简保留。 |
+| `D-03` | Phase 1 | **退役 `portablebackup` 前先立本地恢复闭环与热备原子转正** | 既然 Phase 1 退役 `qimeng-backup`，必须同批补齐唯一恢复闭环：① 在 `qimeng-server` 新增子命令 `restore-snapshot --snapshot <db> --data-dir <dir> [--remap-root <old>=<new> ...] [--dry-run]`，支持 `.sha256` + `PRAGMA integrity_check` 校验、保护性备份旧库、清理 `-wal/-shm`、替换并批量重映射 `libraries.root_path`（直接打通 PC → 未来 NAS 迁移）；② 升级 [`store/vacuum.go`](../server/internal/store/vacuum.go) 与 [`backup/manager.go`](../server/internal/backup/manager.go)：从现有直接写最终名 + `quick_check` 升级为「写 `.tmp` → `PRAGMA integrity_check` → 写 `.sha256` → 原子 `Rename` 转正」，且轮转/删除联动清理 `.sha256`。 |
+| `D-04` | Phase 1 | **Android 缓存池收口保存量** | 移除 Android 内嵌后端时，同步清理 [`SplitDiskCache.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/coil/SplitDiskCache.kt) 的 `LOCAL` 池路由与 `MaintenanceLayoutMigration` 手机端备份迁移；**保留 `image_cache_nas` 物理目录作为唯一磁盘缓存目录**（避免升级后用户存量缓存全部失效），安全清理废弃的 `image_cache_local`。 |
+| `D-05` | Phase 2 | **缩略图单档 `1024px` 两步协议收口与流量/并发防线** | ① **两步收口**：Phase 2a 服务端将 `sm/md/lg` 全部映射到唯一 `1024px` 缓存，且响应中下发**完全相同**的 `thumbUrl` 与 `thumbUrlMd`——现有 Android [`VideoStage.kt`](../android/feature/detail/src/main/java/media/qimeng/app/feature/detail/VideoStage.kt) 已按 `thumbUrl != thumbUrlMd` 控制二次切换，老包无需改动即可零闪烁兼容；双端稳定后再在 Phase 2b 正式移除 `size`/`thumbUrlMd`。② **体积与内存防线**：策略升 `v5`，对比验证 `webpQuality` 85 vs 90 实测体积与观感；核实 Android Coil 网格按视图格子像素下采样解码并复核磁盘缓存上限；将后台预热并发从 [`thumbnail/pool.go`](../server/internal/thumbnail/pool.go) 默认 `runtime.NumCPU()` 解耦为机械盘友好的低并发默认值（如 1–2）。 |
+| `D-06` | Phase 3 | **搜索 `天使15` 分词精确边界** | 改动严格收敛在 [`searchtoken.go`](../server/internal/store/searchtoken/searchtoken.go) 的 `Match(text, token)` 纯函数（保证列表、总数与 6 路 facets 天然一致）。主支先跑原词 `strings.Contains(hay, hayToken)`（`2B`/`MP4`/`H264` 零回归）；原词未命中且 token 为 `prefix + trailingDigits`（`prefix` 不以开括号结尾）时，仅当满足：① `prefix` 含至少 1 个非 ASCII 字符（CJK/假名等，覆盖 `天使15`/`凛15`）；或 ② `prefix` 为纯 ASCII 且长度 `>= 2`、至少含 1 个字母且不在常见技术词黑名单（如 `mp4`/`h264`/`h265`/`x264`/`x265`/`av1`/`vp9`/`m4a`/`utf8`）时，走 `Match(text, prefix) && matchBareNumber(hay, trailingDigits)`。 |
+| `D-07` | Phase 3 | **LAN ↔ Tailscale 自动切换防凭据窃取红线** | ① 自动切换**严格限定在用户显式配置并保存的主/备地址之间**；[`landiscovery`](../server/internal/landiscovery/discovery.go) UDP 广播永远只填登录页候选地址，**绝不参与已登录会话自动切换**。② 移动蜂窝网络下直接跳过私网主地址，直连 Tailscale 备用地址。③ 切向另一已保存地址前，先发无 Token 的 `GET /api/v1/instance` 核对持久化 `instanceId`（存 `kv_settings`）与当前会话 `boundInstanceId` 严格一致，再复用 Bearer Token 探活 `/api/v1/auth/me`。 |
+| `D-08` | Phase 4 | **后台 I/O 三级让路调度器（防机械盘打满）** | 新增轻量进程内协调器（如 `internal/bgbudget`）：HTTP 媒体流/懒缩略图/查询无锁刷新 `lastForegroundAt`。三级优先级：`P0` 前台请求零阻塞；`P1` 缩略图预热在前台 5s 活跃窗内降为并发 1 + 步进退避；`P2` 存量 SHA-256 补算**严格单并发 + 流式读限速（默认 40–60 MB/s，可配 `QIMENG_HASH_BACKFILL_MBPS`）**，检测到扫描进行中、缩略图队列非空或前台 10s 内活跃即暂停让路。 |
+| `D-09` | Phase 4 | **`ingest-local` 同盘快路径按 `size_bytes` 预检防重** | [`ingest_local.go`](../server/internal/mediawrite/ingest_local.go) 同盘移动核心价值是毫秒级零拷贝 `rename`。为避免 3 GB 视频阻塞 HTTP 数十秒：同盘移动前先按 `size_bytes` 查询库内是否存在同大小资产——**无撞大小直接毫秒级 `rename` 入库，SHA-256 交后台 Worker 补算**；仅存在同大小资产时同步计算源 SHA-256 做精确防重拦截。 |
+| `D-10` | Phase 4 | **文件意图、上传回执与回收站三者零双状态源** | `file_intents` 只记录**进行中（in-flight）**的物理文件操作（`upload_publish`/`move`/`replace`/`ingest_local`），成功提交时**同事务 `DELETE`**（常态为空表，仅崩溃启动时恢复）；[`upload_receipts`](../server/internal/mediawrite/upload_receipts.go) 继续只做**已完成态**的 7 天重试回执；回收站恢复沿用现有 [`TrashMeta.RestorePath`](../server/internal/filing/restore_intent.go)。跨根操作（读根→库根、库根→回收站）使用双 `os.Root` 句柄；Windows 仅大小写改名走同卷可恢复两步改名。 |
+| `D-11` | Phase 4 | **重复文件合并红线（COS 隔离 + `view_events` 例外 ADR + 字幕联动）** | ① **跨库类型隔离**：合并端点强制要求被合并资产同属相同 `library.kind`（`normal` 只合 `normal`，`cos` 只合 `cos`），杜绝 COS 作者污染常规库分区（见 [`facets.sql`](../server/internal/store/queries/facets.sql)）；跨 kind 重复仅在体检页只读展示提示。② **事件与统计守恒**：新增 ADR 明确授权「显式人工触发的同指纹合并」为 `view_events` 受控改写归属的唯一例外；新增 `asset_merges` 表记录不可篡改审计痕与幂等键；合并事务内迁移 `view_events.asset_id` 后**按事件重算 `keep_id` 的 `asset_daily_stats`**（禁止直接相加聚合行破坏同会话当日去重）；同步并集 `asset_tags`/`asset_authors`（刷新作者 TXT 作品行）/`likes`（按日）/`favorites`（OR）/`timeline_tags`/`daily_shown`（求和）/`last_position_seconds`（取大值）。③ **外挂字幕联动**：体检接口返回每条资产的 `subtitleCount`/语言列表；合并、原件替换或改名涉及 [`5  字幕`](../server/internal/subtitle/subtitle.go) 时，明确校验并随动迁移不冲突的同语言字幕，避免静默失联。 |
+| `D-12` | Phase 5 | **出处/角色真相化 Schema 与消歧展示** | `assets` 增 `source_origin TEXT NOT NULL DEFAULT 'inferred'`（`explicit` 免疫扫描/改名覆盖）；在事务迁移中将 `asset_characters` 演进为携带非空 `source_name TEXT NOT NULL DEFAULT ''`（存量回填 `COALESCE(assets.source, '')`，**禁 `NULL`**），主键 `(asset_id, source_name, character_name)`，同步重建 FTS 触发器并补复合覆盖索引 `(source_name, character_name, asset_id)` 与 `(character_name, source_name, asset_id)`（附 EXPLAIN 计划断言）。前端胶囊**仅当同一角色名在当前结果中跨 ≥2 个出处时显示 `角色 (出处)` 消歧**。 |
+| `D-13` | Phase 6 | **视觉相似去重直接复算 `1024px` 缩略图** | Phase 6 计算 dHash/pHash **直接读取 Phase 2 生成的 `1024px` WebP 缩略图**并用纯 Go 解码计算，静图与视频一次全覆盖、不重读原件、不额外启动 ffmpeg 子进程；Web 体检页「相似图候选」仅提供人工审阅合并/替换，严禁自动删原件。 |
+| `D-14` | Phase 7 | **服务端包整理守住纯函数门禁、按收益务实收口** | 合并包时保持 `recommend`/`stats`/`authoring`/`sourcematcher` 纯算法零 IO 边界，同步维护 [`purity_test.go`](../server/internal/architecture/purity_test.go) 与 `depguard`；优先合并确实细碎的领域组（如 `author*`、`thumbnail*`），不为凑包数制造无意义的大范围搬移噪音。 |
+
+---
+
+## 4. 分阶段模块化子代理任务卡（Work Packages）
+
+> 每个 Phase 对应 **1 个特性分支 + 1 个主 PR**（如 `refactor/phase-1-slimdown`），由主代理在 Phase 完成后向用户汇报云端验收结果，经用户批准合并后再开启下一 Phase。
+
+### Phase 1：大瘦身 + 本地灾备恢复闭环（分支 `refactor/phase-1-slimdown`）
+
+- **阶段目标**：彻底切除 Android 内嵌后端、跨端同步与旧双端备份，同时在退役前补齐本地热备原子落盘与 `restore-snapshot` 恢复 CLI，保证纯客户端与单中心 C/S 无退化。
+- **不改旧迁移**：`0001`–`0026` 保持零改动；`device_apply_tasks` / `device_apply_segments` 等历史表本期仅删代码与 API。
+
+#### `P1-1`：本地恢复 CLI + 热备原子落盘与 `.sha256`
+- **依赖**：无
+- **改动范围**：`server/cmd/qimeng/`、`server/internal/store/vacuum.go`、`server/internal/backup/`、`docs/RESTORE.md`、`docs/api/backup.md`、`server/README.md`
+- **禁止触碰**：`server/migrations/`、`api/openapi.yaml`、`qimeng-data/`
+- **核心任务**：按 `D-03` 实现 `qimeng-server restore-snapshot` 子命令（含 `--dry-run`、`--remap-root`、校验与旧库保护备份）；将 `VacuumInto` + `backup.Manager` 升级为写 `.tmp` → `PRAGMA integrity_check` → 写 `.sha256` → 原子转正，轮转/删除同步清 `.sha256`；补齐损坏快照拦截与恢复重映射单测。
+- **云端验收**：`ci.yml`（`server`、`server-windows-filing`）、`docs.yml`、`security.yml`。
+
+#### `P1-2`：OpenAPI 协议裁减 + Go 服务端瘦身
+- **依赖**：`P1-1`
+- **改动范围**：`api/openapi.yaml`、`server/internal/deviceapply/`（删）、`server/internal/portablebackup/`（删）、`server/internal/localsync/`（删）、`server/internal/syncchannel/`（删）、`server/internal/httpapi/`（删对应路由/handler 与兼容测试）、`server/internal/aiauth/`（按 `D-01` 处理退役 `device.apply` scope）、`server/internal/store/queries/`（删仅服务上述四包的查询）、`server/cmd/qimeng/`（摘除装配）、`server/internal/config/`、`docs/api/`、`docs/domain/migration.md`、`docs/SECURITY.md`、`docs/ARCHITECTURE.md`
+- **禁止触碰**：`server/migrations/0001..0026`、`server/internal/maintenance/`（见 `D-02`）、`server/internal/backup/`、`server/internal/authorattach/`、`server/internal/subtitle/`、`ingest-local` 链路
+- **核心任务**：删除退役端点与 4 个服务端包；保留后端本地 SQLite 热备、《作者总表.txt》镜像/导入导出、全部历史表数据；触发云端 `codegen.yml` 回收最新 `api/sdk.lock` 与 `server/internal/store/db/`。
+- **云端验收**：`codegen.yml`、`ci.yml`（`openapi`、`server`、`server-windows-filing`、`sdk-chain`）。
+
+#### `P1-3`：Android 纯客户端瘦身 + 轻量 APK 工作流（可与 `P1-4` 并行，用 `share` 工作区）
+- **依赖**：`P1-2`（协议与 SDK 锁稳定）
+- **改动范围**：`android/`（移除 `embedded/`、`device/DeviceApply*`、`feature/manage/DeviceApply*`、本机模式 18430 回环与手机端 SAF 跨端导出，按 `D-04` 收口 `SplitDiskCache` 仅留 `image_cache_nas`）、`deploy/embedded/`（删）、`.github/workflows/build-apk.yml`（去掉 `libqimeng.so` 与 arm64 ffmpeg/ffprobe 打包）、`Makefile`（删 `app-embedded-*`）、`android/README.md`、`docs/GUIDE_UI.md`
+- **禁止触碰**：局域网发现、历史地址记忆、上传队列（直传/分片/分享/SAF/归档）、离线浏览事件补传、Media3 外挂字幕播放（含首帧字号修复）、标签弹层、作者档案与统计页
+- **云端验收**：`ci.yml`（`android`）、`build-apk.yml`（手动验证产出纯客户端 APK 体积显著缩小）。
+
+#### `P1-4`：Web 退役入口清理 + AI 工具层瘦身（可与 `P1-3` 并行，用 `share` 工作区）
+- **依赖**：`P1-2`
+- **改动范围**：`web/src/`（移除跨端 `qimeng-backup` 导入导出与 `local-sync` 管理入口，保留本地热备与作者总表入口）、`tools/ai_maintenance/` 与对应 `tools/test_ai_*.py`（移除 `device.apply.*`、`device.info/push/pull`、`backup.sync`/`device.sync`、`android-embedded` 目标分支；更新版本与工具清单）、`web/README.md`、`tools/ai_maintenance/README.md`、`tools/README.md`、`docs/AI_PLATFORM_TASKBOOK.md`
+- **禁止触碰**：`tools/ai_maintenance` 中的只读查询、研究、命名规划、`ingest-local`、作者维护工具与 `maintenance` 相关保留测试（见 `D-02`）
+- **云端验收**：`ci.yml`（`web`）、`docs.yml`（全量 `tools/test_*.py`）、`ai-api-pilot.yml`。
+
+#### `P1-5`：Phase 1 集成收口与验收
+- **主代理动作**：合并各隔离工作区 → 触发最终 `codegen.yml` 核对 `api/sdk.lock` → 本地跑 `check_docs.py` & `check_privacy.py` → 推 PR 盯 `ci.yml` + `docs.yml` + `security.yml` + `ai-api-pilot.yml` 全绿 → 派发独立只读审查子代理过审 → 同步 `docs/CHANGELOG.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md` 与本文件 §2 → **向用户汇报并请示合并**。
+
+---
+
+### Phase 2：缩略图单档 `1024px` + 容错 + 孤儿清理（分支 `refactor/phase-2-thumb-single`）
+
+#### `P2-1`：单档 `1024px` 生成/预热 + 异常视频容器容错 + 兼容映射
+- **改动范围**：`server/internal/thumbnail/`、`server/internal/thumbnailwarmup/`、`server/internal/httpapi/`（缩略图路由与详情 URL 映射）、`server/internal/config/`、`docs/domain/thumbnails.md`、`docs/api/browse.md`
+- **核心任务**：按 `D-05` 落地策略版本 `v4 → v5`、唯一 `1024px` WebP（缺 `libwebp` 降级 JPEG）、过渡期 `sm/md/lg` 全映射 `1024px` 且 `thumbUrl == thumbUrlMd`；独立后台预热低并发配置；探测视频/抽帧按文件头（魔数）与流探测而非硬绑扩展名，修复 `.mkv` 伪装 MP4 失败缺陷并补合成回归测试。
+
+#### `P2-2`：全量孤儿缓存对账清理
+- **改动范围**：`server/internal/thumbnail/`、`server/internal/thumbnailwarmup/`、`server/internal/httpapi/`（如需只读估算/触发端点则先改 `api/openapi.yaml`）、`docs/domain/thumbnails.md`、`docs/OBSERVABILITY.md`
+- **核心任务**：限定在 `dataDir/thumbs/` 内扫描，对照启用库有效资产键集合与在途生成租约集合，只删确认失效/孤儿文件；永不按数量上限驱逐有效缓存，绝不触碰媒体原件；支持只读估算与安全清理；补并发生成与删除竞态单测。
+
+#### `P2-3`：Web / Android 消费核查与 Phase 2 收口
+- **改动范围**：`web/src/`（核对网格与 `AssetEditPage`/视频海报无多余档位切换）、`android/`（核实 Coil 网格下采样尺寸参数与 `image_cache_nas` 容量上限），同步文档并跑全套云端 CI 与独立只读审查；待双端新包稳定后记录协议正式删 `size`/`thumbUrlMd` 的收口节点（可在 Phase 2 尾 commit 或 Phase 3 前完成）。
+
+---
+
+### Phase 3：快赢体验批（搜索 / 切网 / 桌面预检 / 删库取消扫描）（分支 `refactor/phase-3-ux-polish`）
+
+#### `P3-1`：服务端搜索分词增强 + 删库取消在途扫描
+- **改动范围**：`server/internal/store/searchtoken/`、`server/internal/httpapi/libraries.go`、`server/internal/scanner/`、`docs/domain/filtering.md`、`docs/api/browse.md`
+- **核心任务**：按 `D-06` 在 `searchtoken.Match` 实现 `天使15` → `天使 15` 兼容并补全边界矩阵单测（`天使15`/`天使 15`/`朱诺19`/`DVA34`/`2B`/`9S`/`MP4`/`H264`/`150`/`(15)`）；删库/禁用库时主动 `cancel()` 该库在途扫描 context。
+
+#### `P3-2`：`/api/v1/instance` 端点 + Android 搜索输入框光标置尾与清空按钮
+- **改动范围**：`api/openapi.yaml`（新增匿名只读 `GET /api/v1/instance` 返回持久化 `instanceId` 与版本）、`server/internal/httpapi/`、`server/internal/store/`（初始化并持久化 `instanceId` 至 `kv_settings`）、`android/feature/search/` 与 `android/core/ui/`（`SearchTopBar` / `QimengCapsuleTextField` 支持 `TextFieldValue`，手打保输入法组词，点选词丸光标置尾 + 右侧 `×` 清空并保焦点）、`docs/api/auth-system.md`、`docs/GUIDE_UI.md`
+
+#### `P3-3`：Android LAN ↔ Tailscale 主/备地址无感自动切换（可与 `P3-4` 并行）
+- **依赖**：`P3-2`
+- **改动范围**：`android/core/network/`、`android/core/data/`、`android/feature/auth/`、`android/feature/settings/`、`android/README.md`、`docs/SECURITY.md`
+- **核心任务**：严格落实 `D-07`（仅用户显式保存的主/备地址对、蜂窝跳过私网、先匿名验 `instanceId` 再复用 Token/Coil 缓存/上传队列、禁 UDP 发现自动切换已登录态），补切网状态机单测。
+
+#### `P3-4`：Tauri 2 桌面壳轻量增强（可与 `P3-3` 并行）
+- **依赖**：`P3-2`
+- **改动范围**：`desktop/src-tauri/src/`、`desktop/README.md`、`docs/SECURITY.md`
+- **核心任务**：保存服务器地址前匿名探活 `/api/v1/instance`（失败不覆盖旧可用配置并给出清晰中文错误）；收紧主窗与原件子窗的完整 origin 授权与导航守卫；切换服务器自动关闭旧子窗；补 Rust 纯函数单测。
+
+#### `P3-5`：Phase 3 验收与外挂字幕回归核查
+- 云端 `codegen.yml` + `ci.yml`（全 7 作业）+ `docs.yml` + `security.yml` 全绿 + 独立只读审查 → 汇报用户放行 Phase 4。
+
+---
+
+### Phase 4：SHA-256 指纹 + 文件安全加固 + 重复体检合并 + 无损替换（分支 `refactor/phase-4-hash-safety`）
+
+#### `P4-1`：Migration `0027` + 后台 I/O 调度器 + 三路 SHA-256 计算
+- **改动范围**：`server/migrations/0027_asset_content_hash.{up,down}.sql`、`server/internal/store/queries/`、`server/internal/bgbudget/`（新建，按 `D-08`）、`server/internal/mediawrite/`、`server/internal/scanner/`、`docs/ARCHITECTURE.md`、`docs/domain/files.md`
+- **核心任务**：新增 `assets.content_sha256`（含普通索引 `idx_assets_content_sha256`）与 `assets.content_version NOT NULL DEFAULT 1`，以及 `file_intents` 与 `asset_merges` 表；实现直传/分片流式算哈希、`ingest-local` 按 `size_bytes` 撞表快路径（见 `D-09`）、日常扫描 `size+mtime` 快路径不变、后台单并发限速低优补算 Worker（写回前条件更新 `(asset_id, size_bytes, mtime, updated_at)` 防写旧值）。
+
+#### `P4-2`：显式文件意图恢复 + 双 `os.Root` 补齐 + Windows 大小写改名保护
+- **依赖**：`P4-1`
+- **改动范围**：`server/internal/filing/`、`server/internal/mediawrite/`、`server/cmd/qimeng/`（启动恢复挂载）、`docs/SECURITY.md`、`docs/domain/files.md`
+- **核心任务**：严格落实 `D-10`，补齐服务重启意图恢复单测与 `server-windows-filing` 大小写改名（`abc.png` → `ABC.png`）原生回归测试。
+
+#### `P4-3`：扫描搬家按哈希保身份 + 上传/入库精确防重 + 原件无损替换
+- **依赖**：`P4-2`
+- **改动范围**：`api/openapi.yaml`、`server/internal/scanner/reconcile.go`、`server/internal/mediawrite/`、`server/internal/httpapi/`、`docs/api/files.md`、`docs/domain/files.md`
+- **核心任务**：`reconcile.go` 优先按 `size_bytes + content_sha256` 续接 `asset_id`（存量未算完回落 `size+mtime`）；上传/入库返回结构化重复结果（含已有资产摘要，支持跳过或显式保留）；新增管理员/AI 原件无损替换端点（强校验 `asset_id` + 预期 `content_version`，旧原件入回收站，递增 `content_version`，扩展名变化时联动检查 TXT 作品行与外挂字幕）。
+
+#### `P4-4`：同指纹重复体检与事务合并（后端 + Web 体检页）
+- **依赖**：`P4-2`, `P4-3`
+- **改动范围**：`api/openapi.yaml`、`docs/adr/0058-*.md`（及 `docs/adr/INDEX.md`，按 `D-11` 记录 `view_events` 受控归并例外）、`server/internal/mediawrite/`（或独立 `dedup` 编排包）、`server/internal/httpapi/`、`web/src/`（新增「重复文件体检页」）、`docs/api/files.md`、`docs/GUIDE_UI.md`
+- **核心任务**：严格落实 `D-11`（按 `content_sha256` 只读分组接口附带库类型/路径/关联与外挂字幕摘要；事务合并强制同 `library.kind`，幂等回执写 `asset_merges`，重算 `asset_daily_stats`，并集所有关联与刷新作者 TXT，副本物理文件移入回收站，永不静默销毁）。
+
+#### `P4-5`：Phase 4 验收与收口
+- 云端 `codegen.yml` + `ci.yml`（重点核对 Linux `-race` 与 `server-windows-filing`）+ `docs.yml` + `security.yml` + `ai-api-pilot.yml` 全绿 + 独立只读审查 → 汇报用户放行 Phase 5。
+
+---
+
+### Phase 5：出处/角色真相化 + 词表降级 + AI 工具层收敛（分支 `refactor/phase-5-metadata-ai`）
+
+#### `P5-1`：Migration `0028`（出处/角色显式真相与归属演进）
+- **改动范围**：`server/migrations/0028_source_character_truth.{up,down}.sql`、`server/internal/store/queries/`、`server/internal/store/`（索引 EXPLAIN 断言测试）、`docs/domain/matching.md`、`docs/ARCHITECTURE.md`
+- **核心任务**：按 `D-12` 落地 `assets.source_origin` 与 `asset_characters(asset_id, source_name, character_name)` 及覆盖索引、重建 FTS 触发器，验证 6 路 facets 与 browse 查询计划无退化。
+
+#### `P5-2`：显式标注 API、重扫防覆盖、词表降级与跨出处同名消歧胶囊
+- **依赖**：`P5-1`
+- **改动范围**：`api/openapi.yaml`、`server/internal/scanner/enrich.go`、`server/internal/sourcematcher/`、`server/internal/httpapi/`、`web/src/`、`android/`、`docs/domain/matching.md`、`docs/api/authors.md`、`docs/GUIDE_UI.md`
+- **核心任务**：`explicit` 出处/角色在重扫、改名与引擎自愈中永不被覆盖（支持显式清空回退 `inferred`）；词表降级为“别名自动归一 + 裸文件初始兜底”；双端胶囊按 `D-12` 仅在同角色名跨多出处时加后缀消歧。
+
+#### `P5-3`：AI 工具层收敛提纯 + `maintenance` 去留终审与 Phase 5 收口
+- **依赖**：`P5-2`
+- **改动范围**：`tools/ai_maintenance/`、`tools/test_ai_*.py`、视 `D-02` 终审结论决定是否同批退役 `server/internal/maintenance/` 与 Web 任务中心、`docs/AI_PLATFORM_TASKBOOK.md`、`tools/ai_maintenance/README.md`
+- **核心任务**：将新端点（显式标注出处/角色、原件无损替换、重复项只读核查）接入 MCP 工具与精简任务卡；核对 `ai-api-pilot.yml`、全套 `ci.yml`、`docs.yml`、`security.yml` 全绿 + 独立只读审查 → 汇报用户放行 Phase 6。
+
+---
+
+### Phase 6：二期视觉相似图去重（dHash/pHash）（分支 `refactor/phase-6-perceptual-hash`）
+
+#### `P6-1`：Migration `0029` + 基于 `1024px` 缩略图的感知哈希后台补算与聚类 API
+- **改动范围**：`server/migrations/0029_asset_perceptual_hash.{up,down}.sql`、`api/openapi.yaml`、`server/internal/store/queries/`、哈希计算与聚类服务、`docs/api/files.md`、`docs/domain/files.md`
+- **核心任务**：按 `D-13` 复用 `1024px` WebP 缩略图纯 Go 解码计算视觉指纹（接入 `bgbudget` 最低优限速），提供只读相似候选聚类接口（含分辨率/文件大小/库类型/外挂字幕对比），无任何自动删除路径。
+
+#### `P6-2`：Web 体检页「相似图候选」标签页 + Phase 6 收口
+- **依赖**：`P6-1`
+- **改动范围**：`web/src/`、`docs/GUIDE_UI.md`、`docs/CAPABILITY_MAP.md`
+- **核心任务**：复用 Phase 4 Web 体检页展示相似图候选与人工合并/无损替换引导；全套云端 CI 绿灯 + 独立只读审查 → 汇报用户放行 Phase 7。
+
+---
+
+### Phase 7：服务端包结构务实收口与终版文档同步（分支 `refactor/phase-7-package-cleanup`）
+
+#### `P7-1`：包结构整理、残余编排下沉与文档终版对齐
+- **前置条件**：Phase 1–6 全部合并且 `master` 云端 CI 连续全绿；**本阶段严禁夹带任何功能、协议或 Schema 变更**。
+- **改动范围**：`server/internal/`、`server/internal/architecture/`、`.golangci.yml`（如有包路径同步）、`server/README.md`、`docs/ARCHITECTURE.md`、`docs/CAPABILITY_MAP.md`、`docs/HANDOVER.md`
+- **核心任务**：按 `D-14` 合并确实细碎的领域包、保留纯算法零 IO 子包、下沉 `httpapi` 残余编排；全套 `ci.yml` / `docs.yml` / `security.yml` / `ai-api-pilot.yml` 零差异通过后向用户汇报终版交付。
+
+---
+
+## 5. 主代理调度 SOP 与子代理标准模板
+
+### 5.1 单个模块的标准执行闭环
+
+```text
+主代理读任务卡 → 更新 §2 状态为 IN_PROGRESS → 派发执行子代理（按需 share 隔离）
+   ↓
+接收子代理回执 → 主代理复核 diff/红线/裁决 → 合入特性分支
+   ↓
+[若改了 OpenAPI 或 SQL] 推分支触发云端 codegen.yml → 下载并提交 api/sdk.lock 与 store/db
+   ↓
+本地静态检查（check_docs.py / check_privacy.py / check_migrations.py）
+   ↓
+推送特性分支 / 开 PR → 盯云端 ci.yml + docs.yml + security.yml (+ ai-api-pilot.yml) 全绿
+   ↓
+派发独立只读审查子代理（按 AGENTS.md Review guidelines）→ 修复发现并重跑受影响云端 CI
+   ↓
+更新本文件 §2（记录已验证 SHA 与 CI Run URL）→ Phase 完结时向用户汇报并请示合并
+```
+
+### 5.2 子代理标准派发提示词模板（执行类）
+
+主代理派发写代码子代理时，固定注入以下 6 段上下文，避免子代理偏题或踩红线：
+
+```markdown
+【任务卡】<模块 ID：如 P1-1> —— <模块名称>
+【权威参考】先按需读取 docs/REFACTOR_RUNBOOK.md 的 §3 相关裁决（<D-xx>）与 §4 本卡规格，以及 AGENTS.md 路由命中的专题文档。
+【允许改动范围】<显式列出目录/文件>
+【严禁触碰】8420 真库、emulator-5554、历史迁移 0001-0026、手改生成物、本卡外的无关重构。
+【执行纪律】不在本地运行重型编译/全量单测/打包（构建与单测全部交由云端 GitHub Actions）；仅做源码修改、单测编写、文档同步与轻量静态核查（如 python -X utf8 tools/check_docs.py / check_privacy.py）。
+【回执要求】完成后按以下格式汇报：
+1. 修改/新增/删除文件清单；
+2. 涉及的 D-xx 裁决逐条自检结果；
+3. 是否修改了 api/openapi.yaml 或 SQL（是否需要主代理触发云端 codegen.yml）；
+4. 已同步的权威文档及原因（按 tools/check_docs.py IMPACT_RULES）；
+5. 遗留风险、未覆盖边界或需要主代理特别复核的位置。
+```
+
+### 5.3 换班 / 额度耗尽前的应急交接动作
+
+当主代理察觉上下文过长、额度接近上限或用户要求暂停换 AI 时，**必须在结束当前回合前完成以下 3 步**：
+1. 回收或明确记录所有在途子代理状态（无残留脏改动未落盘）；
+2. 将当前已验证或半成品进度以清晰 commit（半成品前缀 `wip:`）保存在当前特性分支（绝不直接污染 `master`）；
+3. 原位更新本文件 **§2.1「当前指针」与 §2.2「进度总表」**，写明精确 SHA、在途 PR/Run 链接与下一跳动作，确保新 AI 打开本文件即可零损耗接手。
+
+---
+
+## 6. 已明确的“不做清单”（防范围蔓延）
+
+以下事项在整轮重构期间**一律不做**，任何子代理不得擅自扩展范围：
+
+- ❌ 不迁纯 Rust 原生桌面 UI（维持 Tauri 2 + WebView2 加载同源 Web UI）
+- ❌ 不更换 SQLite 为 PostgreSQL / Redis / Elasticsearch
+- ❌ 不做复杂 Web AI 权限审批管理 UI（维持 Go 服务端硬约束 + 极简静态凭据 + `ai_audit` 审计表）
+- ❌ 不做搜索结果关键词高亮
+- ❌ 不做全自动静默删重（SHA-256 与 dHash/pHash 均须显式人工确认，物理删除必经回收站）
+- ❌ 本轮不纳入 Android 端“长按多选批量整理”
+- ❌ 不推翻现有 `0001`–`0026` 历史数据库迁移与已迁入的个人历史浏览/收藏数据
