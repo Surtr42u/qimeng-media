@@ -62,12 +62,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 1 云端全套 CI 验收中（`P1-1`–`P1-5` 全部完成过审并合入）** |
-| **当前活跃分支 / PR** | 分支 `refactor/phase-1-slimdown`（PR 创建并触发全套云端 CI） |
-| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`）；PR #70 处于 CLEAN（`802a14ba`/`fcad4c24`） |
-| **当前并行执行模块** | `P1-6`（云端全套 CI 验收：`ci.yml` + `docs.yml` + `security.yml` + `ai-api-pilot.yml` + `build-apk.yml`） |
+| **当前阶段** | **Phase 1 全部代码完成、PR #71 云端全绿复跑中** |
+| **当前活跃分支 / PR** | `refactor/phase-1-slimdown` → **PR #71**（已推 `04bfd02d` 修复单测，触发全套 CI 复跑） |
+| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`）；PR #70 为 CLEAN（`fcad4c24`） |
+| **当前并行执行模块** | 无活跃执行 Worker（已全量合入并清理隔离工作区；`verifier` 免费待命） |
 | **当前已占用的最新 Migration** | `0026_device_apply_verification`（下一可用编号：`0027`） |
-| **当前阻塞项 / 待拍板项** | 等待 Phase 1 PR 全套云端 CI 绿灯 |
+| **下一跳动作 / 换班接手点** | ① `gh pr checks 71` 确认 17/17 门禁全绿（首轮仅 `test_ai_platform_20261110.py` 1 处测试断言已由 `04bfd02d` 根修 + 既有未改动包 `scanner/relink_test.go` flake 重跑）；② 全绿后同步 `CHANGELOG.md`/`HANDOVER.md`/`CAPABILITY_MAP.md` 与合并 PR #71；③ 开启 Phase 2（`P2-1`） |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -75,12 +75,12 @@
 
 | 模块 ID | 所属阶段 | 模块名称 | 前置依赖 | 可并行组 | 状态 | 分支 / PR | 已验证 SHA | 云端 CI 凭证 | 备注 / 剩余未验边界 |
 |---|---|---|---|---|---|---|---|---|---|
-| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `CI_PENDING` | `refactor/phase-1-slimdown` | `681b5f20` | 待 PR CI | `verifier` 独立审查通过（`#17`），已零冲突合入（见 `D-03`、`D-15`） |
-| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（仅 `main.go` 入口整合） | `G1-A` | `CI_PENDING` | `refactor/phase-1-slimdown` | `da013bab` / `023fa341` | `codegen` `46441229034` ✓ | `verifier` 独立审查通过（`#21`），云端 `codegen.yml` 全绿已回收 `api/sdk.lock` 与 `store/db`（见 `D-01`、`D-02`） |
-| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-B` | `CI_PENDING` | `refactor/phase-1-slimdown` | `99234cf9` | 待 PR CI | `verifier` 独立审查通过（`#29`），净删 13,313 行（见 `D-04`） |
-| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-B` | `CI_PENDING` | `refactor/phase-1-slimdown` | `a35e31b2` | 待 PR CI | `verifier` 独立审查通过（`#24`），净删 3,473 行，规则与 OpenAPI 交叉校验 0 错（见 `D-02`） |
-| `P1-5` | Phase 1 | 研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 决策记录 | `P1-2`（避免 `config` 冲突） | `G1-C` | `CI_PENDING` | `refactor/phase-1-slimdown` | `f2cf2ef2` | 待 PR CI | `verifier` 独立审查通过（`#27`），零新增依赖，双保险 fail-closed，未碰 `sidecar.go`（见 `D-17`） |
-| `P1-6` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-5` | 串行收口 | `IN_PROGRESS` | `refactor/phase-1-slimdown` | — | 运行中 | 全套 GitHub Actions 验收中 |
+| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `CI_PENDING` | PR #71 | `681b5f20` | `cmd/qimeng`+`backup`+`store` `-race` ✓ / Win ✓ | `verifier` 通过（`#17`），PR #71 复跑终验中（见 `D-03`、`D-15`） |
+| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（仅 `main.go` 入口整合） | `G1-A` | `CI_PENDING` | PR #71 | `da013bab` / `023fa341` | `codegen` `46441229034` ✓ / `sdk-chain`+`httpapi`+`aiauth` `-race` ✓ | `verifier` 通过（`#21`），PR #71 复跑终验中（见 `D-01`、`D-02`） |
+| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-B` | `CI_PENDING` | PR #71 | `99234cf9` | `android` ✓ / `build-apk` `46446153534` ✓ | `verifier` 通过（`#29`），净删 13,313 行，纯客户端 APK 一次出包成功（见 `D-04`） |
+| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-B` | `CI_PENDING` | PR #71 | `a35e31b2` / `04bfd02d` | `web` ✓ / `docs`+`ai-api-pilot` 复跑中 | `verifier` 通过（`#24`），净删 3,473 行；`04bfd02d` 修复唯一 1 处 `platform.context` 别名测试（见 `D-02`） |
+| `P1-5` | Phase 1 | 研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 决策记录 | `P1-2`（避免 `config` 冲突） | `G1-C` | `CI_PENDING` | PR #71 | `f2cf2ef2` | `config`+`research` `-race` ✓ | `verifier` 通过（`#27`），零新增依赖，双保险 fail-closed，未碰 `sidecar.go`（见 `D-17`） |
+| `P1-6` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-5` | 串行收口 | `CI_PENDING` | PR #71 | `04bfd02d` | PR #71 全套 CI 复跑中 | 首轮 15/18 全绿（含安全 7 项+桌面+APK）；复跑全绿后同步 `CHANGELOG`/`HANDOVER` 并请示合并 |
 | `P2-1` | Phase 2 | 服务端缩略图单档 `1024px`（策略 `v5`、异常视频容器头探测、后台低并发、兼容映射） | Phase 1 `DONE` | `G2-A` | `TODO` | — | — | — | 过渡期 `sm/md/lg` 统一映射 `1024px`，`thumbUrl == thumbUrlMd`（见 `D-05`） |
 | `P2-2` | Phase 2 | 缩略图全量孤儿缓存对账清理（仅扫 `dataDir/thumbs/`，租约避让，零触碰原件） | `P2-1` | `G2-B` | `TODO` | — | — | — | 支持只读估算与安全清理，含并发与不删有效缓存单测 |
 | `P2-3` | Phase 2 | Web / Android 缩略图消费核查（Coil 网格下采样/缓存上限、移除双层冗余）+ Phase 2 收口 | `P2-1`, `P2-2` | 串行收口 | `TODO` | — | — | — | 确认双端兼容稳定后再评估协议正式删 `size`/`thumbUrlMd` |
