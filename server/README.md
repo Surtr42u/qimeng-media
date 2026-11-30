@@ -106,6 +106,22 @@ mediawrite 把完成凭据与资产行同事务提交（migration 0020），七�
 
 与 AI 平台 `QIMENG_AI_READ_ROOTS` 各自独立配置（服务端不读 AI 进程环境）。同分区 rename、跨分区复制+摘要复核后删源、目标不覆盖等边界见 [上传 API](../docs/api/files.md#入库通道选型与本机直接入库2026-11-28) 与 [SECURITY](../docs/SECURITY.md#本机直接入库ingest-local2026-11-28)。
 
+### 研究流水线配置（research）
+
+研究流水线默认关闭（`research.enabled=false`，见 [ADR-0053](../docs/adr/0053-研究流水线API集成.md)）。provider 网关与 Lens sidecar 独立配置，绝不继承系统代理环境变量（`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`）：
+
+| YAML research 字段 | 环境变量 | 默认/校验与边界 |
+|---|---|---|
+| enabled | QIMENG_RESEARCH_ENABLED | false；关闭时 context 仍可读，查询/Lens 返回 503 |
+| sidecar_endpoint | QIMENG_RESEARCH_SIDECAR_ENDPOINT | 空；仅 `http://127.0.0.1:<port>` 或 `http://[::1]:<port>`（不受代理配置影响） |
+| sidecar_token | QIMENG_RESEARCH_SIDECAR_TOKEN | 空；配置 endpoint 时必填，仅从 env 或忽略的 `*.local` 注入 |
+| provider_proxy | QIMENG_RESEARCH_PROVIDER_PROXY | 空（直连 + 公网 IP 校验）；非空仅允许 `http`/`https`/`socks5`/`socks5h` 且含主机与端口，禁 path/query/fragment；不可达时严格 fail-closed 绝不静默直连，日志与错误脱敏 `userinfo` |
+| evidence_dir | QIMENG_RESEARCH_EVIDENCE_DIR | 空（回落 `DataDir/research-evidence`） |
+| lens_per_hour / lens_per_day | QIMENG_RESEARCH_LENS_PER_HOUR / QIMENG_RESEARCH_LENS_PER_DAY | 20 / 100（正整数，进程内 UTC 窗口预算） |
+| provider_per_minute | QIMENG_RESEARCH_PROVIDER_PER_MINUTE | 20（单 provider 每分钟预算） |
+
+详细契约与安全边界见 [研究 API 专题](../docs/api/research.md) 与 [SECURITY](../docs/SECURITY.md#研究-provider-网关出站与显式代理边界adr-00532026-11-30)。
+
 HTTP入口的应用流量计数由单个Server持有，原子累计实际读取/写出的正文，经SystemStatus的appRxBytes/appTxBytes提供；保留全机net字段，计量与ReaderFrom/Flusher边界见[监控](../docs/OBSERVABILITY.md#影库服务流量范围)。
 
 ## 构建身份

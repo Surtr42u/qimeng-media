@@ -49,6 +49,11 @@ type ResearchConfig struct {
 	// QIMENG_RESEARCH_SIDECAR_TOKEN 或被忽略的 *.local 配置，不得入库。
 	// 配置 endpoint 时必须非空，否则启动报错（sidecar 恒定要求 Bearer）。
 	SidecarToken string `yaml:"sidecar_token"`
+	// ProviderProxy 是研究 provider 网关的可选显式代理地址（默认空 = 直连 + 公网 IP 校验）。
+	// 支持 http://、https://、socks5://、socks5h://，必须含主机与显式端口，禁止 path/query/fragment。
+	// 仅作用于 provider 出站网关（不影响 Lens sidecar），严禁读取系统 HTTP_PROXY/HTTPS_PROXY；
+	// 代理不可达时 fail-closed，绝不静默直连。含凭据时仅经环境变量或 *.local 注入，日志与错误脱敏。
+	ProviderProxy string `yaml:"provider_proxy"`
 	// EvidenceDir 研究证据落盘目录；空 = DataDir/research-evidence。
 	// 证据只记公开字段与哈希（剥会话参数、不存图片字节），不入库。
 	EvidenceDir string `yaml:"evidence_dir"`
@@ -83,6 +88,11 @@ func (c ResearchConfig) Validate() error {
 		}
 		if strings.TrimSpace(c.SidecarToken) == "" {
 			return errors.New("research.sidecar_endpoint 已配置时必须提供 sidecar_token（仅从 QIMENG_RESEARCH_SIDECAR_TOKEN 或被忽略的 *.local 配置读取）")
+		}
+	}
+	if strings.TrimSpace(c.ProviderProxy) != "" {
+		if _, err := ParseResearchProviderProxy(c.ProviderProxy); err != nil {
+			return fmt.Errorf("research.provider_proxy 不合法: %w", err)
 		}
 	}
 	if c.LensPerHour <= 0 || c.LensPerDay <= 0 || c.ProviderPerMinute <= 0 {
@@ -127,6 +137,71 @@ func ParseResearchSidecarEndpoint(raw string) (string, error) {
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(n)), nil
 }
 
+// ParseResearchProviderProxy 解析并规范化研究 provider 网关的显式代理地址。
+//
+// 仅接受 http/https/socks5/socks5h 且带非空 ASCII 主机与显式端口（1–65535）的
+// 纯权威地址，拒绝 path、query、fragment 与 opaque 形式。返回错误绝不回显原串或
+// url.Parse 错误，避免把可能携带的 userinfo 凭据带进日志或报错文本。
+func ParseResearchProviderProxy(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("地址为空")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, errors.New("不是合法 URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, errors.New("只允许 http://、https://、socks5:// 或 socks5h:// 代理")
+	}
+	if u.Opaque != "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#") {
+		return nil, errors.New("代理地址不得包含 path、query 或 fragment")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return nil, errors.New("代理主机不能为空")
+	}
+	if !isPrintableASCII(host) {
+		return nil, errors.New("代理主机须为可见 ASCII 字符")
+	}
+	port := u.Port()
+	if port == "" {
+		return nil, errors.New("必须显式给出代理端口")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return nil, errors.New("代理端口不合法（须为 1–65535）")
+	}
+	return &url.URL{
+		Scheme: scheme,
+		User:   u.User,
+		Host:   net.JoinHostPort(host, strconv.Itoa(n)),
+	}, nil
+}
+
+// RedactResearchProxyURL 返回脱敏后的代理展示地址（scheme://host:port），
+// 统一剥离 userinfo 凭据供启动日志、告警日志与诊断使用。
+func RedactResearchProxyURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+// isPrintableASCII 校验代理主机名仅含可见非空白 ASCII（0x21–0x7e），
+// 避免控制字符或 IDN 转换导致 dial 地址与配置 proxyAddr 不一致。
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // applyResearchEnv 覆盖研究段环境变量（QIMENG_RESEARCH_*）：空值 = 未设置、
 // 保留 yaml/默认；非法值返回错误而非静默忽略（否则"以为改了其实没生效"）。
 func applyResearchEnv(cfg *Config) error {
@@ -143,6 +218,10 @@ func applyResearchEnv(cfg *Config) error {
 	// 凭据只从环境变量与被忽略的本地配置读取（SECURITY：不入库、不写日志）。
 	if v := os.Getenv("QIMENG_RESEARCH_SIDECAR_TOKEN"); v != "" {
 		cfg.Research.SidecarToken = v
+	}
+	// 显式代理只读 QIMENG_RESEARCH_PROVIDER_PROXY，绝不读取 HTTP_PROXY/HTTPS_PROXY。
+	if v := os.Getenv("QIMENG_RESEARCH_PROVIDER_PROXY"); v != "" {
+		cfg.Research.ProviderProxy = strings.TrimSpace(v)
 	}
 	if v := os.Getenv("QIMENG_RESEARCH_EVIDENCE_DIR"); v != "" {
 		cfg.Research.EvidenceDir = strings.TrimSpace(v)

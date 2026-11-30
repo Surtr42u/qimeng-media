@@ -274,8 +274,9 @@ func main() {
 	creatorProfiles := creatorprofile.New(conn, queries, time.Now, logger)
 	// 媒体研究流水线（ADR-0053）：服务端 provider 网关 + 本机 Lens sidecar。
 	// 默认关闭（嵌入式/Android 同样默认关闭，不新增监听面）；启用时 provider
-	// 出口只走内建安全 HTTP 客户端，Lens 只转发给 loopback sidecar。端点/凭据
-	// 不合法在构造期报错——与配置校验同口径，拒绝带病启动。
+	// 出口只走内建安全 HTTP 客户端（默认直连校验公网 IP，显式配置 provider_proxy
+	// 时经该代理 fail-closed 转发），Lens 独立只转发给 loopback sidecar。
+	// 端点、凭据或代理地址不合法均在构造期报错——与配置校验同口径，拒绝带病启动。
 	researchService, err := research.New(research.Options{
 		Config: cfg.Research, DataDir: cfg.DataDir, Logger: logger, Now: time.Now,
 	})

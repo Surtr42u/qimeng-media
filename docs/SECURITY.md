@@ -239,6 +239,17 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 
 作者v2备份的可选离线头像仅接受标准Base64，编码长度与解码后2MiB预算、PNG/JPEG/GIF/WebP嗅探及同条档案的头像来源均在业务写入前校验。图片内嵌保存在作者附属档案，普通资料响应排除正文；认证头像接口可直接返回本地图片，缺图时沿用公开来源出站校验。既有资料仅在来源相同且缺图时补图，改换来源即清旧图；身份迁移、删除和版本冲突保护沿用同一档案事务。备份请求64MiB总预算继续适用，规则见[迁移专题](domain/migration.md#作者公开档案)。
 
+## 研究 provider 网关出站与显式代理边界（ADR-0053，2026-11-30）
+
+研究流水线默认关闭（`research.enabled=false`）；启用后 provider 网关与本机 Lens sidecar 两条链路严格分离：
+
+- **统一安全底线（直连与代理模式均强制执行）**：只允许固定 provider 矩阵内的 `https://` URL（禁止 `userinfo`、禁止非白名单主机、不提供任意 URL 抓取面）；`CheckRedirect` 恒拒重定向；20s 拨号/TLS/总超时；`io.LimitReader` 2MiB 响应体硬上限；禁用连接复用；**绝不读取系统环境代理变量**（`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`，禁止 `http.ProxyFromEnvironment`）。
+- **默认直连模式（`research.provider_proxy` 为空）**：每次请求在拨号前解析全部 IP 并校验为公网单播地址（拒绝私网、回环、链路本地及 `198.18.0.0/15` 等保留/基准网段，防 SSRF 与 DNS rebinding），随后直接拨已验证 IP。
+- **显式代理模式（`research.provider_proxy` / `QIMENG_RESEARCH_PROVIDER_PROXY` 非空）**：面向本机 TUN fake-IP（`198.18.0.0/15`）或容器经显式宿主机代理出网场景；仅接受 `http://`、`https://`（CONNECT）、`socks5://`、`socks5h://` 且含可见 ASCII 主机与显式端口（1–65535）的纯权威地址，拒绝 `path`/`query`/`fragment`/`opaque`，配置加载与客户端构造期校验失败即拒绝启动。目标域名由代理远端解析，不走本机 DNS 校验。
+- **fail-closed 防旁路直连**：代理模式下的自定义 `DialContext` 严格校验拨号目标 `addr` 等于已配置的 `proxyAddr`，非代理地址一律拒绝；代理关闭、拒绝连接、超时或 CONNECT 返回非 200 时直接失败（`status=provider_unavailable`、`code=PROXY_UNAVAILABLE`/`UPSTREAM_TIMEOUT`），**绝不静默降级直连上游**。
+- **凭据脱敏与 sidecar 隔离**：若代理 URL 携带 `user:pass@`，仅允许经环境变量或被忽略的 `*.local` 注入，不得入库；启动诊断日志、运行期告警日志与构造/传输错误统一脱敏为 `scheme://host:port`（绝不输出凭据明文）。显式代理**不影响 Lens sidecar**（`server/internal/research/sidecar.go` 独立维持 loopback `http://127.0.0.1:<port>`/`http://[::1]:<port>` + Bearer token 契约）。
+- **信托边界**：显式代理属于部署方显式配置的受信出网组件；代理自身转发到何处及目标网络的访问控制由部署方管理，服务端继续强制目标域名白名单、HTTPS 证书校验、禁重定向与响应上限。
+
 ## 依赖与供应链
 
 云端安全门禁先后确认 Go 1.27.2 命中 [GO-2026-6809](https://pkg.go.dev/vuln/GO-2026-6809)（证书验证）与 1.27.3 命中 [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859)（net/http）；工具链最低版本按官方修复版本依次提升，当前为 1.27.4。各云端构建继续读取 go.mod，不关闭或忽略扫描；仅补丁版本修复，不扩展为依赖批量升级。

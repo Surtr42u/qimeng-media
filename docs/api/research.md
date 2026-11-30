@@ -65,7 +65,7 @@
 | `not_found` | 平台明确不存在或空结果 | `NOT_FOUND` |
 | `blocked` | 平台拒绝（401/403/451，或需要登录/验证码） | `BLOCKED` |
 | `rate_limited` | 本地每分钟预算耗尽，或平台 429 | `RATE_LIMITED` |
-| `provider_unavailable` | 上游超时/5xx/响应不可解析/网络失败 | `UPSTREAM_TIMEOUT`、`INVALID_RESPONSE`、`ADDRESS_BLOCKED` 等 |
+| `provider_unavailable` | 上游超时/5xx/响应不可解析/网络失败/显式代理不可用 | `UPSTREAM_TIMEOUT`、`INVALID_RESPONSE`、`ADDRESS_BLOCKED`、`PROXY_UNAVAILABLE` 等 |
 
 `items[]` 字段 `title/url/domain/author/id/publishedAt/extra` 按 provider 能力尽力填充；`extra` 是字符串化附加字段（如 `followers`、`tags`、`score`、`statusCode`），只保留已核实字段。
 
@@ -135,15 +135,16 @@ research:
   enabled: false            # 默认关闭；嵌入式/Android 形态保持关闭
   sidecar_endpoint: ""      # 仅 http://127.0.0.1:<port> 或 http://[::1]:<port>
   sidecar_token: ""         # 只从 env 或被忽略的 *.local 配置读取，禁止入库
+  provider_proxy: ""        # 可选显式代理（http/https/socks5/socks5h://host:port）；空 = 直连 + 公网 IP 校验
   evidence_dir: ""          # 空 = DataDir/research-evidence
   lens_per_hour: 20
   lens_per_day: 100
   provider_per_minute: 20
 ```
 
-环境变量（`QIMENG_RESEARCH_` 前缀）：`ENABLED`、`SIDECAR_ENDPOINT`、`SIDECAR_TOKEN`、`EVIDENCE_DIR`、`LENS_PER_HOUR`、`LENS_PER_DAY`、`PROVIDER_PER_MINUTE`。
+环境变量（`QIMENG_RESEARCH_` 前缀）：`ENABLED`、`SIDECAR_ENDPOINT`、`SIDECAR_TOKEN`、`PROVIDER_PROXY`、`EVIDENCE_DIR`、`LENS_PER_HOUR`、`LENS_PER_DAY`、`PROVIDER_PER_MINUTE`。服务端绝不读取系统代理环境变量（`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`）。
 
-启动期校验（失败即拒绝启动）：sidecar 端点必须回环 http 字面量且带显式端口；配置端点时必须提供 token；预算必须为正整数（yaml 显式 0 回落默认值，env 0 报错）。
+启动期校验（失败即拒绝启动）：sidecar 端点必须回环 http 字面量且带显式端口；配置端点时必须提供 token；`provider_proxy` 非空时仅允许 `http://`/`https://`/`socks5://`/`socks5h://` 且带可见 ASCII 主机与显式端口（1–65535），拒绝 path/query/fragment/opaque；预算必须为正整数（yaml 显式 0 回落默认值，env 0 报错）。启用研究且配置显式代理时，启动期输出脱敏后的 Info 日志（`egressMode=explicit_proxy`、`proxy=scheme://host:port`，剥离 `userinfo`）。
 
 ## 限额
 
@@ -248,14 +249,14 @@ Lens 与 provider 互不替代：Lens 失败不影响 provider，provider 失败
 
 ## 安全与部署条件
 
-- **出口**：只走内建安全 HTTP 客户端——仅 https、provider 域名白名单、禁重定向与环境代理、DNS 解析后校验公网地址、超时 20s、响应上限 2MiB。不提供任意 URL 抓取面。
+- **出口**：只走内建安全 HTTP 客户端——仅 https、provider 域名白名单、禁重定向与环境代理、超时 20s、响应上限 2MiB。默认直连并在拨号前校验公网地址；显式配置 `provider_proxy`（如本机 FlClash 混合端口 `http://127.0.0.1:7890` 或宿主机代理）时仅经该代理远端解析目标域名并转发，代理不可达或 CONNECT 失败严格 fail-closed 返回 `PROXY_UNAVAILABLE`（绝不静默直连），日志与错误统一脱敏 `userinfo`；不提供任意 URL 抓取面，也不影响 Lens sidecar 链路。详见 [SECURITY](../SECURITY.md#研究-provider-网关出站与显式代理边界adr-00532026-11-30)。
 - **sidecar 凭据**：token 只经环境变量或被忽略的 `*.local` 配置注入；错误响应不回显 token、sidecar 响应正文不转发。
-- **部署方式**：PC 上另行运行 Lens sidecar（headless 浏览器 + 单实例串行），配置 `sidecar_endpoint` 与 `QIMENG_RESEARCH_SIDECAR_TOKEN`，再设 `research.enabled=true`；服务端不启动/托管 sidecar。
+- **部署方式**：PC 上另行运行 Lens sidecar（headless 浏览器 + 单实例串行），配置 `sidecar_endpoint` 与 `QIMENG_RESEARCH_SIDECAR_TOKEN`，再设 `research.enabled=true`；若本机启用 TUN fake-IP（`198.18.0.0/15`）需显式配置 `QIMENG_RESEARCH_PROVIDER_PROXY` 指向本机代理端口；服务端不启动/托管 sidecar。
 - **嵌入式/Android**：默认关闭；打开只会带来出网与 CPU 开销，不新增监听面，但移动网络下的平台访问与 sidecar 依赖不保证。
 
 ## 已知限制（实际验收状态）
 
-- 796d813f 已安装 PC/手机；2026-11-07 真实实例试验跑通 `context` 与 `/lens`（13s、frame SHA 一致、links 空）。provider 真实查询未通过：本机 DNS fake-IP（198.18.1.x）触发 SSRF 防护 ADDRESS_BLOCKED，需切真实 DNS/代理模式或另立显式逃生配置后再验收；真实 429/503/504 未触发。默认关闭，日常启动不自动启用研究。
+- 796d813f 已安装 PC/手机；2026-11-07 真实实例试验跑通 `context` 与 `/lens`（13s、frame SHA 一致、links 空）。2026-11-30 已在源码补齐 `provider_proxy` 显式代理出口与本地 stub HTTP CONNECT/SOCKS5 fail-closed 单测，以解决本机 TUN fake-IP（`198.18.x.x`）触发 `ADDRESS_BLOCKED` 的问题；真实平台查询与真实 429/503/504 仍待部署后验收。默认关闭，日常启动不自动启用研究。
 - Bing 依赖 HTML 结构（`b_algo`），平台改版会导致 `provider_unavailable`；yande.re/e621/wayback 同为第三方公开接口，可用性不受本项目控制。
 - Lens 单实例串行、单帧耗时 17–18s（实测 25–40s/帧），批量反查需按预算排队；`links` 为空是已确认缺陷，不能靠重试修复。
 - 研究证据落盘目录随 `dataDir`（Docker 部署注意卷内空间与备份策略）。
