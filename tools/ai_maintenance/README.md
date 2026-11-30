@@ -24,9 +24,7 @@
 | `tools_query.py` | 只读查询与研究工具实现。 |
 | `tools_author.py` | 作者档案 prepare/update、清理 prepare/apply、原子合并。 |
 | `tools_asset.py` | 资产作者关联 prepare/apply、asset.trash、asset.tags.replace（标签整体替换）。 |
-| `tools_backup.py` | backup.export：`GET /export/qimeng-backup` 流式落盘（临时文件 + 原子改名）、摘要与预算。 |
-| `tools_device.py` | device.apply.prepare/submit/status：本地段校验、manifest 计划、multipart 登记与回读。 |
-| `tools_maintenance.py` | maintenance.claim/heartbeat/step.record/artifact.record/complete：执行器控制面（leaseToken 是能力凭据）。 |
+| `tools_maintenance.py` | maintenance.claim/heartbeat/step.record/artifact.record/complete：执行器控制面（leaseToken 是能力凭据；Phase 1 按 D-02 冻结保留）。 |
 | `tools_research.py` | research_kit 适配：argv 组装、路径/超时边界、产物枚举（算法仍在 `../research_kit/`）；`research.media.probe` 接受 `fileRefs`，为帧/JSONL 发布 `frameRefs`/`artifactRefs`，返回的 argv 对 fileRef/artifactRef 输入脱敏。 |
 | `tools_research_work.py` | `research.work`：单图/视频只读作品研究；媒体探测/抽帧复用 `media_primitives`，Lens/provider 只作弱线索，输出 candidates/workSources/evidence/excluded/unresolved 且 `businessWrites=0`。 |
 | `tools_files.py` | `files.storages` / `files.search`：授权存储枚举与有界文件搜索，返回不透明 `fileRef` 与相对路径，不返回物理绝对路径。 |
@@ -40,8 +38,7 @@
 | `media_naming.py` | **组图命名纯规划/校验引擎**（作品索引、`(1)..(n)` 页码、计划指纹、`SerializedLocks`、回读报告）；ENGINE_VERSION=1.0.0。 |
 | `media_scan.py` | **媒体批次内容扫描（只读）**：md5/可选 dHash64/视频时长+分辨率+抽帧、最大文件去重候选、序号延顺建议、根目录对齐与 contact sheet 计划；SCAN_ENGINE_VERSION=1.0.0。 |
 | `media_primitives.py` | **媒体原语唯一实现**：ffprobe 元数据、dHash64、百分比抽帧、拼图生成与 `(path,size,mtime,参数)` 缓存；media_scan 与 recipe 共用。 |
-| `device_adb.py` | **ADB 原语**：显式 `QIMENG_ADB_SERIAL`、逐文件 push/pull、字节数回读、POSIX 远程路径；无默认设备。 |
-| `targets.py` | 运行目标能力档案：pc / android-embedded / nas；recipe 执行前核对 api/ffmpeg/node/adb/mediaRoots/research/lens。 |
+| `targets.py` | 运行目标能力档案：pc / nas；recipe 执行前核对 api/ffmpeg/node/mediaRoots/research/lens。 |
 | `recipes.py` + `recipes/` | **可执行编排配方**：JSON 步骤引用工具/原语，支持条件、人工门禁、断点续跑、产物落盘与任务卡。 |
 | `tools_media.py` | media.organize.prepare 适配层：scan 模式调用内容扫描；libraryId+groups 模式调用命名引擎；apply 加锁逐步 move 并回读。 |
 | `profile_import.py` | 作者公开档案受控填充的**唯一写入实现**；旧脚本 `../import_creator_profiles.py` 只转发。 |
@@ -55,14 +52,14 @@
 | [test_ai_toolkit.py](../test_ai_toolkit.py) | 分块解析、能力降级、注册表/禁用、计划指纹、作者/清理/合并/资产流程。 |
 | [test_ai_mcp.py](../test_ai_mcp.py) | 两个独立合成 MCP 客户端的协议、超时、取消与脱敏回归。 |
 | [test_media_naming.py](../test_media_naming.py) | 命名引擎纯函数回归（工作编号/页码/补图/缺页/锁/回读）。 |
-| [test_ai_platform_20261108.py](../test_ai_platform_20261108.py) | 外部 AI 工具平台回归（41 项）：备份 3MiB 流式落盘、设备 prepare/submit/status、执行器 200/204/409、研究 argv/边界/超时、回收站与标签。 |
+| [test_ai_platform_20261108.py](../test_ai_platform_20261108.py) | 外部 AI 工具平台回归：执行器 200/204/409、研究 argv/边界/超时、回收站与标签。 |
 | [test_ai_platform_20261110.py](../test_ai_platform_20261110.py) | 规则漂移（endpoint+method+必需字段、apiStatus/实现状态分离）、`platform.context` 输出/权限/CLI+MCP 一致性、media.organize scan 的对齐/去重/序号/越界与 apply planned。 |
 | [test_ai_platform_20261128.py](../test_ai_platform_20261128.py) | 本机直接入库（30 项）：注册/目录可见性、入参与数量/总字节上限、`..`/符号链接逃逸/库根内源拒绝、计划预期状态、确认/指纹/实例、already_present 幂等、回读不一致、服务端错误映射与部分失败上报。 |
 | [test_ai_recipes.py](../test_ai_recipes.py) | recipe/原语回归：任务卡边界、工具引用、门禁与续跑、条件跳过、能力缺失、author.create、name 查重、视频抽帧/dHash 缓存与拼图。 |
 | [test_ai_files_refs.py](../test_ai_files_refs.py) | 本地执行域回归（39 项）：读写根授权、未授权/穿越/链接/junction 拒绝、fileRef 生成/失效/替换、原语只读/权限/门禁、transfer 覆盖与恢复幂等、产物篡改/running 步骤/版本变化、研究结果脱敏。 |
 | [test_ai_contract_consistency.py](../test_ai_contract_consistency.py) | 契约一致性：领域发现与 MCP 元工具可见性、工具状态维度、规则点路径/截断、示例 Schema、playbook/recipe 引用、files 工具契约、版本同源。 |
 | [test_ai_integration_local_files.py](../test_ai_integration_local_files.py) | 主代理跨模块验收：files.search → fileRef → media.probe/file.hash → recipe 复用、失效、分页与 MCP 领域过滤。 |
-| [test_ai_pr53_fixes.py](../test_ai_pr53_fixes.py) | PR #53 安全回归：原语 partial/failed 停止与断点续跑、同文件/硬链接拒绝、安全覆盖与旧目标保留、probe 抽帧权限、Gate 范围、ADB 拉取覆盖保护（模拟 ADB）。 |
+| [test_ai_pr53_fixes.py](../test_ai_pr53_fixes.py) | PR #53 安全回归：原语 partial/failed 停止与断点续跑、同文件/硬链接拒绝、安全覆盖与旧目标保留、probe 抽帧权限、Gate 范围。 |
 | [test_ai_artifacts.py](../test_ai_artifacts.py) | artifactRef 回归：发布/分页读取、TTL、HMAC 篡改、同大小替换、跨凭据/实例/版本、根移除、链接/越界、容量上限、并发、probe→frame→lens 接续与 MCP 图片内容。 |
 | [test_ai_research_work.py](../test_ai_research_work.py) | `research.work` 回归：纯图/视频、无 nameHint 可开始、frame/evidence 引用接续、候选不合并、provider 受限/研究关闭降级、零业务写入与旧 author.discover 兼容。 |
 | [test_ai_mcp_research.py](../test_ai_mcp_research.py) | 真实 stdio MCP 研究回归（T01–T03）：合成图片/短视频经 MCP 抽帧、frameRefs/evidenceRef 接续、platform.artifact.read 文本/图片内容、research.lens 接受 artifactRef；云端 AI 闭环作业安装 ffmpeg 后执行，本地/缺依赖时跳过。 |
@@ -92,6 +89,8 @@ python -X utf8 tools/ai_maintenance/cli.py tools list
 `task`（精简任务卡，当前体积见下文）或 `task-context --task ...`，不要默认整包读取。
 
 ## 配置
+
+2026-11-30 Phase 1 瘦身（`P1-4`）：工具包 `2.0.0`、工具契约 `3.0.0`、规则 `2026-11-30.1`（当前注册工具 54 项、领域 5 个、内置 recipe 5 个、原语 7 个）。破坏性移除已退役的 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方与 `android-embedded` 目标，移除 `backup`/`device` 域及 `backup.export`/`device.apply`/`local.device` 权限；旧计划须重新 prepare。`maintenance.*` 工具与 `maintenance.execute` 权限按裁决 `D-02` 冻结保留。
 
 2026-11-28 本机直接入库新增 `asset.ingest.local.prepare`/`asset.ingest.local`（规则节
 `ingestLocal`），工具包 `1.8.1`、工具契约 `2.2.0`、规则 `2026-11-28.2`；同一
@@ -159,18 +158,17 @@ python -X utf8 tools/ai_maintenance/cli.py tools list
 | `QIMENG_AI_OPENAPI` / `QIMENG_AI_RULES` | 可选 | 排障/验证时覆盖 OpenAPI 与规则源路径。 |
 | `QIMENG_AI_MCP_TIMEOUT` | 可选 | 显式设置MCP单次调用上限（有限正数秒）。未设置时至少120秒，且覆盖工具声明/合法timeoutSeconds预算并留25秒收尾（进程退出/管道回收与结果收集）；设置值为可信端硬上限，长任务须相应配置宿主超时。 |
 | `QIMENG_AI_MCP_DOMAINS` | 可选 | 逗号分隔的领域白名单；只暴露这些域的业务工具与 `files.storages`，减少误调用面。全部 `platform.*` 安全发现元工具始终可见（只读、不扩大权限）。标准 MCP 客户端仍可能加载完整 `tools/list`，此过滤不是上下文节省保证。 |
-| `QIMENG_AI_TARGET` | 可选 | 运行目标：`pc` / `android-embedded` / `nas`（默认 pc）；recipe 据此核对能力。 |
+| `QIMENG_AI_TARGET` | 可选 | 运行目标：`pc` / `nas`（默认 pc）；recipe 据此核对能力。 |
 | `QIMENG_AI_RECIPE_DIR` | 可选 | recipe 目录覆盖（默认 `tools/ai_maintenance/recipes`）。 |
 | `QIMENG_AI_MEDIA_CACHE` | 可选 | 媒体原语缓存目录（默认 `build/ai-maintenance/cache/media`）；按 path/size/mtime/参数失效；目录不在写授权根时静默禁用缓存，不影响主流程。 |
 | `QIMENG_AI_FFMPEG` / `QIMENG_AI_FFPROBE` / `QIMENG_AI_FONT` | 可选 | ffmpeg/ffprobe/拼图字体覆盖；也兼容旧的 `QIMENG_FFMPEG`/`QIMENG_FFPROBE`。 |
-| `QIMENG_ADB` / `QIMENG_ADB_SERIAL` | 设备推送必填 | adb 路径与**显式真机序列号**；没有默认设备，拒绝 `emulator-5554`。 |
 | `QIMENG_AI_LOCK_DIR` | 可选 | media.organize.apply 的命名锁目录（默认系统临时目录）；受限沙箱下可指向可写目录。 |
 | `QIMENG_AI_RESEARCH_DIR` | 可选 | research.* 与写盘工具的忽略工作根（默认 `tools/ai_maintenance/.work/research`，已加入 `.gitignore`）；必须是绝对路径。 |
 | `QIMENG_AI_READ_ROOTS` | 本地读取必填 | 逗号/分号分隔的绝对路径：允许读取/扫描的目录。未配置的目录默认拒绝；`QIMENG_AI_MEDIA_ROOTS` 同样计入读根。 |
-| `QIMENG_AI_WRITE_ROOTS` | 本地写入必填 | 逗号/分号分隔的绝对路径：允许复制/整理/抽帧/拼图/备份落盘等写操作。与读根分开授权；未配置的目录默认拒绝。 |
+| `QIMENG_AI_WRITE_ROOTS` | 本地写入必填 | 逗号/分号分隔的绝对路径：允许复制/整理/抽帧/拼图等写操作。与读根分开授权；未配置的目录默认拒绝。 |
 | `QIMENG_AI_MEDIA_ROOTS` | media.organize scan 必填 | 逗号/分号分隔的绝对路径：允许 `media.organize.prepare` scan 模式只读扫描的媒体/维护根，并计入读根。未配置时拒绝本地扫描；仓库内只允许忽略工作根。 |
 | `QIMENG_AI_STORAGES` | 本地文件发现必填 | `storageId=绝对路径` 形式（分号/逗号分隔），声明逻辑存储；storageId 需匹配 `^[a-z][a-z0-9_-]{1,31}$`。storage 根**本身即读授权**；写入该存储还需把根加入 `QIMENG_AI_WRITE_ROOTS`。 |
-| `QIMENG_AI_GRANTED_PERMISSIONS` | 可选 | 逗号分隔的已授予权限（read/research/author.profile.write/author.cleanup/asset.authors.write/asset.write/asset.delete/trash.restore/media.organize/backup.export/device.apply/maintenance.execute/admin.maintenance/local.files.write/local.device 或 all）。未配置=仅授予 read；写入须显式配置最小权限。工具可见≠有权执行，execute_tool 与原语策略在调用前强制检查。 |
+| `QIMENG_AI_GRANTED_PERMISSIONS` | 可选 | 逗号分隔的已授予权限（read/research/author.profile.write/author.cleanup/asset.authors.write/asset.write/asset.upload/library.write/asset.delete/trash.restore/media.organize/maintenance.execute/admin.maintenance/local.files.write 或 all）。未配置=仅授予 read；写入须显式配置最小权限。工具可见≠有权执行，execute_tool 与原语策略在调用前强制检查。 |
 
 ```powershell
 $env:QIMENG_API_BASE = "http://127.0.0.1:8420"
@@ -211,10 +209,9 @@ $env:QIMENG_API_TOKEN = "<ai-client-token>"
 ```
 
 服务端先验管理员会话、未命中再验 AI 凭据，因此同一套工具无需改代码即可切换；管理员 Bearer 仍可全权使用，但不应长期下发给模型。AI 客户端按 scope 受限：
-- 只读工具需要 `read`（维护/备份/研究/设备等域使用 `maintenance.read`/`backup.export`/`research`/`device.apply`）；
-- 写工具按域授权：`author.write`、`asset.author.write`、`media.organize`、`maintenance.write`、`backup.export`；删除/合并需 `author.destructive`，恢复需 `backup.restore`；
+- 只读工具需要 `read`（维护/研究域使用 `maintenance.read`/`research`）；
+- 写工具按域授权：`author.write`、`asset.author.write`、`media.organize`、`maintenance.write`、`asset.upload`/`asset.write`/`asset.delete`/`trash.restore`/`library.write`；删除/合并需 `author.destructive`；
 - 未映射的写请求默认 403 `FORBIDDEN_SCOPE`；可用 `-scopes` 逗号列表显式收窄（未知 scope 创建时报错）；
-- Android 后台执行器使用 `device.apply` + `-device-ids phone-main`，只能访问自己绑定的设备结果包；
 - AI 写请求会写入 `ai_audit`（含被拒绝的），审计失败不阻断业务；管理员请求不写；
 - 撤销/轮换在服务端进程缓存 TTL（约 5 秒）内生效；本地管理命令先跑幂等 migration，不需要停服。
 
@@ -253,7 +250,7 @@ scope 与强制矩阵的权威说明见 [SECURITY「独立 AI 客户端凭据」
   输入在返回摘要中以 `<fileRef:N>` 占位，不回显解析后的物理路径。
 - 原语与工具共用同一策略：`QIMENG_AI_READONLY`、`QIMENG_AI_DISABLED_TOOLS`、
   `QIMENG_AI_GRANTED_PERMISSIONS` 在调用前强制检查。`media.contact_sheet` 是派生图
-  （`local.files.write`，无需确认）；`media.transfer`/`device.push`/`device.pull` 需要
+  （`local.files.write`，无需确认）；`media.transfer` 需要
   本次运行已通过人工 gate。默认不覆盖、不删除源；复制后回读大小与 SHA-256。
 - `media.probe` 仅在**含 `frames`** 时抽帧写盘，此时按 `local.files.write` 与写根
   强制检查；纯元数据/dHash 查询保持只读。只读模式下媒体缓存写入也关闭，避免
@@ -262,15 +259,13 @@ scope 与强制矩阵的权威说明见 [SECURITY「独立 AI 客户端凭据」
   `SOURCE_TARGET_SAME`（`overwrite=true` 也不能绕过）；覆盖时先写同目录临时文件、
   校验后原子替换，失败保留旧目标并清理临时文件；恢复时只对“目标存在且内容一致”
   幂等跳过。
-- `device.pull` 默认拒绝覆盖本地已有文件；先拉临时文件、核对大小后安全发布，
-  失败/链接目标/未授权根均不破坏旧文件。
 - Gate 只授权其后的具体步骤（显式 `authorizes`，否则到下一道 gate 之前）；恢复时
   核对记录范围，范围变化拒绝续跑；条件跳过的 gate 沿用此前已完成 gate 的授权，
   保持既有 recipe 流程。一次 `--yes` 仍只通过一个门禁。
 - recipe 恢复：`partial`/`failed` 统一停止后续写入并保留 artifact 中的成功/失败项；
   恢复时校验已完成/部分完成产物的 bytes/SHA-256；上次停在副作用步骤（`running`）
   时返回 `RECIPE_STEP_UNCERTAIN`，要求回读/人工核对后新建运行；工具或原语版本变化
-  返回 `RECIPE_STATE_VERSION`。`partial` 续跑会跳过已成功的 transfer 目标与已推送的 device.push 项，只重试
+  返回 `RECIPE_STATE_VERSION`。`partial` 续跑会跳过已成功的 transfer 目标，只重试
   失败项。
 
 隔离合成测量（`python -X utf8 tools/ai_maintenance/measure_locator.py --json`，60 个文件/
@@ -417,17 +412,18 @@ python -X utf8 tools/ai_maintenance/cli.py run author.discover --input-file inpu
 python -X utf8 tools/ai_maintenance/cli.py run author.discover --state-dir <runDir> --yes
 ```
 
-内置配方：
+内置配方（5 个）：
 - `author.discover`：未知作者——抽帧/Lens → 搜索/查重 → `author.create` → candidate 档案 → 关联 → 回读
 - `author.profile`：已有作者补档案
-- `media.batch`：内容扫描 → 拼图目检 → 命名/关联 → 设备推送 → 回读
-- `device.sync`：备份导出 → 设备结果包登记 → 提交 → 查询
+- `work.research`：单图/视频只读作品研究（零业务写入）
+- `media.ingest`：正式上传入库（源摘要计划 → 确认 → 流式入库与回读）
+- `media.batch`：内容扫描 → 拼图目检 → 命名/转移 → 回读
 
 工作流补充（2026-11-15 实际批次后固定）：
 - `media.scan` 的 `contactSheets` 覆盖所有图片/视频分组（含单文件），不再只覆盖重复组；按日期/名称前缀生成，供全批目检。
 - `asset.upload`/`media.transfer` 只写文件，**不会自动建立作者关联**；normal 库上传/转移后需对目标资产调用 `asset.authors.prepare → apply`（权限 `asset.authors.write`，维护作者 TXT 作品行）。COS 作者由目录扫描派生，不走该关联工具。
 - 上传的 `fileName` 必须是已确定的库命名 `{出处}  {角色} {作品编号}.ext`（组图页再加 ` ({页码})`），**不得直接沿用源文件原名**；`media.ingest` 的确认门禁会复核。未识别作者的作品必须关联库内既有常规作者 `其他搁置`，不得让新上传资产保持零作者。
-- `media.batch` 的启动权限检查按输入条件过滤确定不会执行的步骤（依赖 `$steps/$run` 输出的条件仍保守计入）；只做扫描/拼图时仍需要 `local.files.write`，不再要求设备推送权限。`device.push` 必须显式 `QIMENG_ADB_SERIAL`，拒绝默认模拟器。
+- `media.batch` 的启动权限检查按输入条件过滤确定不会执行的步骤（依赖 `$steps/$run` 输出的条件仍保守计入）；只做扫描/拼图时需要 `read` 与 `local.files.write`，不要求 `media.organize`。
 - MCP 交互会话默认预算 100 次/900 秒（`QIMENG_AI_MAX_CALLS`/`QIMENG_AI_MAX_SECONDS`）；长批次建议用 CLI/recipe（每进程独立会话）或显式提高预算。`TASK_BUDGET_EXHAUSTED` 的 details 现含 `seconds`/`maxSeconds`/`reason`。
 
 执行器把每步产物写到 `<runDir>/artifacts/*.json`（含 sha256），模型只拿到有界摘要；
@@ -575,9 +571,7 @@ qai tool call asset.ingest.local --input-json '{"planRef":"<prepare 返回的 pl
 | `author.merge` | supported（需确认） | confirm=false 出计划；confirm=true 校验指纹后 POST /authors/merge。 |
 | `asset.authors.prepare` / `asset.authors.apply` | supported（apply 需确认） | 资产作者关联替换；校验库 `capabilities.authorAttach`。 |
 | `media.organize.prepare` / `media.organize.apply` | supported（apply 需确认） | 两种 prepare 模式：`scan` 只读内容扫描（md5/可选 dHash64/视频时长+分辨率+抽帧 → 对齐/最大文件去重/序号延顺/contact sheet 计划，扫描根需 `QIMENG_AI_MEDIA_ROOTS`）；`libraryId+groups` 生成组图命名计划。apply 只执行已绑定库的命名计划（计划指纹+前置文件名指纹+并发锁+逐步 move+回读），本地 scan 计划的受控合并仍为 planned。 |
-| `backup.export` | supported | `GET /export/qimeng-backup` 流式落盘：256KiB 分块写临时文件 + 原子改名，返回 `{path,bytes,sha256}`；默认拒绝覆盖，预算 128MiB/硬上限 256MiB。 |
-| `device.apply.prepare/submit/status` | supported | PC 侧结果包：prepare 只读出 manifest/指纹（masterTxt ≤1MiB、v2Backup ≤64MiB），submit 重新复核源文件后 multipart 登记并回读段清单，status 列表/详情。Android Worker/配对仍未实现。 |
-| `maintenance.claim` / `heartbeat` / `step.record` / `artifact.record` / `complete` | supported | 外部 AI 执行器控制面（ADR-0058）：领取租约/fencing token、续租、幂等步骤、工件元数据、终态回传；409 统一映射 `LEASE_LOST`。 |
+| `maintenance.claim` / `heartbeat` / `step.record` / `artifact.record` / `complete` | supported | 外部 AI 执行器控制面（ADR-0058）：领取租约/fencing token、续租、幂等步骤、工件元数据、终态回传；409 统一映射 `LEASE_LOST`（Phase 1 按 D-02 冻结保留）。 |
 | `research.image.pipeline` / `research.image.search` | supported | research_kit 适配：Lens→Yandex→SauceNAO 阶梯与单工具调用，只返回退出码/产物/有界摘要。 |
 | `files.storages` / `files.search` | supported | 本地文件发现：授权 storage 枚举、有界搜索、分页与不透明 `fileRef`；只读、不返回物理绝对路径。 |
 | `asset.ingest.local.prepare` / `asset.ingest.local` | supported（apply 需确认） | 本机/同分区直接入库：源在 `QIMENG_AI_STORAGES` 根内、不在库根内，单次 ≤50 文件/64GiB；apply 逐文件 POST ingest-local 并按 assetId 回读；`already_present` 幂等、不同内容 409 不覆盖；外网/手机/跨设备仍用 upload。 |
@@ -734,33 +728,21 @@ capture）→status 与源文件漂移、执行器 200/204/409 LEASE_LOST 与 to
 确认/指纹/实例、already_present 幂等、回读不一致、服务端 403/404/405/409/507 映射与
 部分失败上报（合成文件 + 回环 stub，不移动真实媒体）。
 
-## 备份导出、设备结果包与执行器控制面
+## 外部执行器控制面
 
-- `backup.export`：`GET /api/v1/export/qimeng-backup` 按 256KiB 分块写同目录临时
-  文件并计算 SHA-256/字节数，成功后 `os.replace` 原子改名；超过预算、HTTP 错误或
-  进程失败都会删除半成品。`outPath` 必须是绝对路径：仓库外任意路径，或仓库内
-  被忽略工作根（`QIMENG_AI_RESEARCH_DIR`、`.test-temp/`、`build/`）。默认
-  `overwrite=false`，覆盖需显式 `overwrite=true`；预算默认 128MiB、硬上限 256MiB。
-  结果只含 `{path,bytes,sha256}` 等元数据，备份正文不进入工具结果。
-- `device.apply.prepare` 只读：读取 masterTxt/v2Backup，按 Go 上限（1MiB / 64MiB）
-  校验并计算摘要，生成 manifest（protocolVersion=1、rulesFingerprint 默认取规则包
-  摘要、ttlSeconds 300s–7d）与计划指纹；不发起写请求。`device.apply.submit` 需
-  `confirm=true`，重新读取并复核源文件 bytes/sha256（变化即 `PRECONDITION_FAILED`），
-  再以 multipart（`manifest` JSON 字符串 + 与 kind 同名的文件段）登记并回读段清单。
-  `device.apply.status` 只读列表/详情。targetDeviceId 只是不透明标签，设备配对与真机后台同步仍未验证
-  （Android Worker 源码已有但未安装/真机验收），工具不宣称已完成手机应用。
 - `maintenance.claim/heartbeat/step.record/artifact.record/complete` 是外部 AI 执行器
-  控制面（ADR-0058）的薄封装：claim 返回 `leaseToken`、`leaseUntil` 与
+  控制面（ADR-0058）的薄封装（Phase 1 按 `D-02` 冻结保留，Phase 5 `P5-3` 终审去留）：claim 返回 `leaseToken`、`leaseUntil` 与
   `completedSteps`（204 → `claimed=false`）；其余调用原样回传 `leaseToken`。
   **leaseToken 是 fencing token/能力凭据**：只在 claim 的工具结果出现一次，不得写入
   日志、任务记录、证据包或转发到其他模型上下文；工具错误只带 jobId/状态码，不回显
   token。服务端 409 `LEASE_LOST` 统一映射为稳定错误码 `LEASE_LOST`（退出码 1），
   不自动重领或重试旧 token；恢复时按 `completedSteps` 跳过已完成步骤。
+- 原便携备份导出（`backup.export`）与跨端设备结果包（`device.apply.*`、`device.info/push/pull`）已在 2026-11-30 Phase 1 瘦身中退役；服务端热备与恢复统一走本地 SQLite 快照与 `qimeng-server restore-snapshot` CLI。
 
 ## 已测宿主兼容性
 
 2026-11-14 原生 Codex App Server 0.167.0-alpha.4.1 实测：lazy 连接初始化为9项，
-describe 后宿主列表仍为9项，未观察到动态刷新；现已把默认改为`full`，无需为该宿主额外配置。显式lazy只用于已验证支持刷新的宿主。full 在该宿主实测54项且查询成功；该数字是当时版本，新增工具后以注册表/目录实时计数为准（当前56项），不把54写成永久常量。服务端通知和通用
+describe 后宿主列表仍为9项，未观察到动态刷新；现已把默认改为`full`，无需为该宿主额外配置。显式lazy只用于已验证支持刷新的宿主。full 在该宿主实测54项且查询成功；该数字是当时版本，增删工具后以注册表/目录实时计数为准（2026-11-30 Phase 1 瘦身后为54项），不把历史计数写成永久常量。服务端通知和通用
 MCP传输的按需发现不代表每个宿主都会刷新；此兼容模式不能声称节省初始Schema上下文。
 
 ## 单文件精确改名

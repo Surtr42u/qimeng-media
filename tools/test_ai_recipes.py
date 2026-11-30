@@ -13,7 +13,7 @@ from unittest import mock
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
-from ai_maintenance import (device_adb, errors, media_primitives, mcp_server,  # noqa: E402
+from ai_maintenance import (errors, media_primitives, mcp_server,  # noqa: E402
                             pathguard, recipes, registry, targets, tools_author,
                             tools_query)
 
@@ -181,23 +181,26 @@ class RecipeRunnerTests(unittest.TestCase):
     def test_primitive_error_is_wrapped(self):
         recipe = {
             "schemaVersion": 1,
-            "id": "test.adb",
+            "id": "test.fail",
             "version": "1.0.0",
-            "title": "adb 原语错误",
+            "title": "原语错误包装",
             "whenToUse": "测试",
             "requires": [],
             "inputs": {"type": "object", "properties": {}},
-            "steps": [{"id": "info", "primitive": "device.info", "input": {}}],
+            "steps": [{"id": "hash", "primitive": "file.hash", "input": {}}],
         }
-        (self.recipe_dir / "test.adb.json").write_text(
+        (self.recipe_dir / "test.fail.json").write_text(
             json.dumps(recipe, ensure_ascii=False), encoding="utf-8")
-        with self.assertRaises(recipes.RecipeError) as caught:
-            recipes.run_recipe("test.adb", {}, env=self.env,
-                               state_dir=str(Path(self.temp.name) / "adb"))
-        self.assertIn(caught.exception.code, ("ADB_SERIAL_REQUIRED", "ADB_NOT_FOUND"))
+        with mock.patch.dict(recipes.PRIMITIVES, {
+            "file.hash": mock.Mock(side_effect=RuntimeError("synthetic failure")),
+        }):
+            with self.assertRaises(recipes.RecipeError) as caught:
+                recipes.run_recipe("test.fail", {}, env=self.env,
+                                   state_dir=str(Path(self.temp.name) / "fail"))
+        self.assertEqual("RECIPE_STEP_FAILED", caught.exception.code)
 
     def test_missing_capability_fails_before_steps(self):
-        self.recipe["requires"] = ["adbDevice"]
+        self.recipe["requires"] = ["lens"]
         (self.recipe_dir / "test.flow.json").write_text(
             json.dumps(self.recipe, ensure_ascii=False), encoding="utf-8")
         with mock.patch.object(recipes.execution, "execute_tool", side_effect=self._fake_execute):
@@ -293,14 +296,13 @@ class AuthorToolTests(unittest.TestCase):
 
 
 class TargetTests(unittest.TestCase):
-    def test_explicit_device_serial_is_required(self):
-        detected = targets.check(["adbDevice"], {})
-        self.assertIn("adbDevice", detected["missing"])
-        with self.assertRaises(device_adb.AdbError) as caught:
-            device_adb.serial({})
-        self.assertEqual("ADB_SERIAL_REQUIRED", caught.exception.code)
-        with self.assertRaises(device_adb.AdbError):
-            device_adb.serial({"QIMENG_ADB_SERIAL": "emulator-5554"})
+    def test_targets_only_declare_pc_and_nas_without_adb(self):
+        self.assertEqual({"pc", "nas"}, set(targets.TARGETS))
+        self.assertNotIn("adb", targets.CAPABILITY_HINTS)
+        self.assertNotIn("adbDevice", targets.CAPABILITY_HINTS)
+        detected = targets.check(["lens"], {})
+        self.assertIn("lens", detected["missing"])
+        self.assertEqual("pc", targets.target_name({"QIMENG_AI_TARGET": "android-embedded"}))
 
 
 class MediaPrimitiveTests(unittest.TestCase):

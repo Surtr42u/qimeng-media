@@ -22,7 +22,7 @@ REQUEST_TIMEOUT_SECONDS = 20.0
 LENS_TIMEOUT_SECONDS = 150.0
 MAX_RESPONSE_BYTES = 2 << 20
 TOKEN_MAX_LENGTH = 8192
-# 流式落盘（backup.export）分块大小：不把大响应整块读进内存，也不使用
+# 流式落盘分块大小：不把大响应整块读进内存，也不使用
 # 上面的 JSON 2MiB 响应上限；上限由调用方给出的预算单独强制。
 STREAM_CHUNK_BYTES = 256 << 10
 

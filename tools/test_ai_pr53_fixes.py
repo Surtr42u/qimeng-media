@@ -1,6 +1,6 @@
-"""PR #53 合并前定向修复回归：部分失败、覆盖安全、只读副作用、Gate 范围、ADB 拉取。
+"""PR #53 合并前定向修复回归：部分失败、覆盖安全、只读副作用、Gate 范围。
 
-全部使用临时目录/合成文件与模拟 ADB；不联网、不操作真实设备、不写业务库。
+全部使用临时目录与合成文件；不联网、不操作真实设备、不写业务库。
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from ai_maintenance import (device_adb, errors, execution, fileref,  # noqa: E402
+from ai_maintenance import (errors, execution, fileref,  # noqa: E402
                             media_primitives, recipes, safefile)
 
 OPENAPI = ROOT / "api" / "openapi.yaml"
@@ -405,91 +405,6 @@ class GateScopeTest(RecipeSafetyBase):
             recipes.run_recipe("test.safety", self._inputs(), env=self.env,
                                state_dir=str(run_dir), resume=True)
         self.assertEqual("RECIPE_STATE_VERSION", caught.exception.code)
-
-
-class DevicePullSafetyTest(unittest.TestCase):
-    def setUp(self):
-        self._temp = tempfile.TemporaryDirectory(prefix="qimeng-adb-pull-")
-        self.addCleanup(self._temp.cleanup)
-        self.root = Path(self._temp.name)
-        self.target = self.root / "pulled.bin"
-        self.env = {
-            "QIMENG_ADB": "fake-adb",
-            "QIMENG_ADB_SERIAL": "synthetic-device",
-            "QIMENG_AI_READ_ROOTS": str(self.root),
-            "QIMENG_AI_WRITE_ROOTS": str(self.root),
-        }
-
-    def _fake_run(self, argv, *, timeout=120.0):
-        if "pull" in argv:
-            Path(argv[-1]).write_bytes(b"pulled-bytes")
-        return ""
-
-    def test_pull_success_writes_target_and_leaves_no_temp(self):
-        with mock.patch.object(device_adb, "_run", side_effect=self._fake_run), \
-                mock.patch.object(device_adb, "remote_size", return_value=12):
-            result = device_adb.pull_file("/sdcard/a.bin", str(self.target),
-                                          env=self.env)
-        self.assertEqual(12, result["bytes"])
-        self.assertEqual(b"pulled-bytes", self.target.read_bytes())
-        self.assertEqual([], [p for p in self.root.iterdir() if ".part" in p.name])
-
-    def test_pull_refuses_existing_target_by_default(self):
-        self.target.write_bytes(b"old")
-        with mock.patch.object(device_adb, "_run") as run:
-            with self.assertRaises(device_adb.AdbError) as caught:
-                device_adb.pull_file("/sdcard/a.bin", str(self.target), env=self.env)
-        self.assertEqual("LOCAL_TARGET_EXISTS", caught.exception.code)
-        run.assert_not_called()
-        self.assertEqual(b"old", self.target.read_bytes())
-
-    def test_pull_failure_keeps_existing_target_and_cleans_temp(self):
-        self.target.write_bytes(b"old")
-        with mock.patch.object(device_adb, "_run",
-                               side_effect=device_adb.AdbError("simulated")):
-            with self.assertRaises(device_adb.AdbError):
-                device_adb.pull_file("/sdcard/a.bin", str(self.target),
-                                     env=self.env, overwrite=True)
-        self.assertEqual(b"old", self.target.read_bytes())
-        self.assertEqual([], [p for p in self.root.iterdir() if ".part" in p.name])
-
-    def test_pull_rejects_unauthorized_target_root(self):
-        outside = self.root / "outside"
-        outside.mkdir()
-        env = {k: v for k, v in self.env.items()
-               if k != "QIMENG_AI_WRITE_ROOTS"}
-        ctx = recipes.RunContext(env, self.root / "run")
-        with self.assertRaises(errors.ToolError) as caught:
-            recipes._primitive_device_pull(
-                {"remotePath": "/sdcard/a.bin",
-                 "localPath": str(outside / "x.bin")}, ctx)
-        self.assertEqual("PATH_NOT_AUTHORIZED", caught.exception.code)
-
-    def test_push_reuse_skips_already_pushed_items(self):
-        local = self.root / "a.bin"
-        local.write_bytes(b"AAAA")
-        remote_dir = "/sdcard/qimeng"
-        reuse = [{"local": str(local), "remote": remote_dir + "/a.bin", "bytes": 4}]
-        with mock.patch.object(device_adb, "remote_size", return_value=4), \
-                mock.patch.object(device_adb, "_run") as run:
-            result = device_adb.push_many(
-                [(str(local), None)], remote_dir, env=self.env,
-                reuse_pushed=reuse)
-        self.assertEqual("ok", result["status"])
-        self.assertEqual(1, result["alreadyPresent"])
-        self.assertTrue(result["pushed"][0]["alreadyPresent"])
-        run.assert_not_called()
-
-    def test_pull_rejects_symlink_target(self):
-        link = self.root / "link.bin"
-        try:
-            os.symlink(self.root / "outside.bin", link)
-        except (OSError, NotImplementedError) as exc:
-            self.skipTest("symlink unsupported: " + type(exc).__name__)
-        with self.assertRaises((device_adb.AdbError, errors.ToolError)) as caught:
-            device_adb.pull_file("/sdcard/a.bin", str(link), env=self.env)
-        self.assertIn(caught.exception.code,
-                      ("ADB_TARGET_UNSAFE", "PATH_UNSAFE"))
 
 
 if __name__ == "__main__":

@@ -425,7 +425,7 @@ class RuleConsistencyTest(unittest.TestCase):
         bad_rules["playbooks"]["media.organize"]["baseTools"].append("no.such.tool")
         bad_rules["playbooks"]["media.organize"]["ruleSections"].append("noSuchSection")
         bad_rules["platform"]["platformVersion"] = "0.0.0"
-        bad_rules["permissions"]["toolPermissions"].pop("local.device", None)
+        bad_rules["permissions"]["toolPermissions"].pop("local.files.write", None)
         bad_rules["toolCatalog"]["tools"].append({"id": "no.such.tool"})
         extra_refs = {"no.such.tool": ("permissions",),
                       "author.query": ("noSuchSection",)}

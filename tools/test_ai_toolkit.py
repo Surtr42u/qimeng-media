@@ -268,10 +268,9 @@ class CapabilityTest(unittest.TestCase):
             self.assertEqual("supported", registry.tool_status(spec, document)["status"], tool_id)
 
     def test_external_tool_platform_tools_are_supported(self):
-        # 2026-11-08：备份导出/设备结果包/执行器/研究/回收站工具均已实现。
+        # 执行器/研究/回收站/标签工具均已实现（退役的 backup.export 与 device.apply.* 已在 Phase 1 移除）。
         document, _raw = openapi.parse_file(OPENAPI)
-        for tool_id in ("backup.export", "device.apply.prepare", "device.apply.submit",
-                        "device.apply.status", "maintenance.claim",
+        for tool_id in ("maintenance.claim",
                         "maintenance.heartbeat", "maintenance.step.record",
                         "maintenance.artifact.record", "maintenance.complete",
                         "research.image.pipeline", "research.image.search",
@@ -287,9 +286,9 @@ class RulepackTest(unittest.TestCase):
         with temp_dir() as directory:
             first = rulepack.build_rulepack()
             second = rulepack.build_rulepack()
-        self.assertEqual(first["platformVersion"], "1.8.1")
-        self.assertEqual(first["toolContractVersion"], "2.2.0")
-        self.assertEqual(first["rulepackVersion"], "2026-11-28.2")
+        self.assertEqual(first["platformVersion"], "2.0.0")
+        self.assertEqual(first["toolContractVersion"], "3.0.0")
+        self.assertEqual(first["rulepackVersion"], "2026-11-30.1")
         self.assertNotEqual(first["platformVersion"], first["rulepackVersion"])
         self.assertEqual(rulepack.dumps_pack(first), rulepack.dumps_pack(second))
         self.assertEqual(len(first["tools"]), len(registry.TOOLS))
@@ -354,7 +353,7 @@ class RulepackTest(unittest.TestCase):
 class RegistryTest(StubServerTest):
     def test_listing_exposes_contract_and_schema(self):
         listing = execution.tool_listing(self.config())
-        self.assertEqual("1.8.1", listing["platformVersion"])
+        self.assertEqual("2.0.0", listing["platformVersion"])
         by_id = {tool["id"]: tool for tool in listing["tools"]}
         self.assertEqual(set(by_id), set(registry.tool_ids()))
         sample = by_id["author.profile.update"]
@@ -413,7 +412,7 @@ class RegistryTest(StubServerTest):
             self.call("no.such.tool", {})
         self.assertEqual("UNKNOWN_TOOL", caught.exception.code)
         with self.assertRaises(errors.ToolError) as caught:
-            self.call("backup.export", {})
+            self.call("maintenance.claim", {})
         self.assertEqual("INVALID_INPUT", caught.exception.code)
         with self.assertRaises(errors.ToolError) as caught:
             self.call("author.profile.update", {"plan": {}, "confirm": False})
@@ -506,7 +505,7 @@ class AuthorProfileFlowTest(StubServerTest):
         self.routes_for([current])
         plan = self.prepare({"nickname": "Synthetic New"})
         self.assertEqual("author.profile.update", plan["tool"])
-        self.assertEqual("2.2.0", plan["versions"]["toolContractVersion"])
+        self.assertEqual("3.0.0", plan["versions"]["toolContractVersion"])
         self.assertEqual(plan["planFingerprint"], plans.compute_fingerprint(plan))
         self.assertEqual(["nickname"], [change["field"] for change in plan["changes"]])
         self.assertEqual(0, plan["preconditions"]["revision"])
@@ -773,8 +772,8 @@ class CliToolTest(StubServerTest):
         status, stdout, stderr = self.run_cli(["version"])
         self.assertEqual(0, status)
         payload = json.loads(stdout)
-        self.assertEqual("1.8.1", payload["platformVersion"])
-        self.assertEqual("2026-11-28.2", payload["rulepackVersion"])
+        self.assertEqual("2.0.0", payload["platformVersion"])
+        self.assertEqual("2026-11-30.1", payload["rulepackVersion"])
         self.assertIn("sha256", payload["openapi"])
         status, stdout, stderr = self.run_cli(["tools", "list", "--json"])
         self.assertEqual(0, status)
@@ -819,7 +818,7 @@ class CliToolTest(StubServerTest):
             self.assertEqual("usage_error", json.loads(stderr)["error"])
 
     def test_tool_call_reports_invalid_and_disabled(self):
-        status, stdout, stderr = self.run_cli(["tool", "call", "backup.export", "--input-json", "{}"])
+        status, stdout, stderr = self.run_cli(["tool", "call", "maintenance.claim", "--input-json", "{}"])
         self.assertEqual(2, status)
         self.assertEqual("INVALID_INPUT", json.loads(stderr)["error"])
         env = dict(self.env(), QIMENG_AI_DISABLED_TOOLS="health.check")

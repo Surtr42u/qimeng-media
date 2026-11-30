@@ -145,9 +145,7 @@ class RulepackTest(unittest.TestCase):
         for name in ("author.profile.update", "author.merge", "author.cleanup.apply",
                      "asset.authors.apply"):
             self.assertEqual("supported", write[name]["status"], name)
-        self.assertEqual("planned", write["backup.import"]["status"])
-        for name in ("device.apply.prepare", "device.apply.submit", "device.apply.status",
-                     "maintenance.claim", "maintenance.heartbeat", "maintenance.step.record",
+        for name in ("maintenance.claim", "maintenance.heartbeat", "maintenance.step.record",
                      "maintenance.artifact.record", "maintenance.complete",
                      "trash.restore", "asset.trash", "asset.tags.replace"):
             self.assertEqual("supported", write[name]["status"], name)
@@ -172,8 +170,8 @@ class RulepackTest(unittest.TestCase):
                 self.assertTrue(action.get("endpointPresent"), name)
         self.assertEqual("read-write (replace-only)", pack["tags"]["access"])
         self.assertTrue(pack["tags"]["write"].startswith("supported"))
-        self.assertTrue(pack["backup"]["exportBeforeImport"])
-        self.assertEqual(5, len(pack["workflows"]))
+        self.assertEqual("server-sqlite-snapshot", pack["backup"]["mode"])
+        self.assertEqual(4, len(pack["workflows"]))
         self.assertEqual("QIMENG_API_TOKEN", pack["permissions"]["api"]["tokenEnv"])
 
         profile = pack["fields"]["authorProfile"]
@@ -269,7 +267,7 @@ class RulepackTest(unittest.TestCase):
         self.assertIn(pack["rulepackVersion"], text)
         self.assertIn("工具状态", text)
         self.assertIn("tools list", text)
-        self.assertIn("backup.export", text)
+        self.assertIn("maintenance.claim", text)
         self.assertIn("context", text)
         self.assertIn("research provider", text)
         self.assertIn("research lens", text)

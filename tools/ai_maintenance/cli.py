@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     catalog = sub.add_parser(
         "catalog", help="精简能力目录：按领域分组的工具元数据（无 Schema，纯本地）", parents=[json_parent])
     catalog.add_argument("--domain", metavar="DOMAIN",
-                         help="只看某个领域：author/media/research/backup/device/maintenance/system")
+                         help="只看某个领域：author/media/research/maintenance/system")
     catalog.add_argument("--include-deprecated", action="store_true", help="包含已废弃工具")
     catalog.add_argument("--openapi", metavar="PATH", help="覆盖 OpenAPI 路径（排障/验证）")
     catalog.add_argument("--rules", metavar="PATH", help="覆盖 rules.json 路径（排障/验证）")
@@ -104,9 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[json_parent],
     )
     task_context.add_argument("--task", metavar="TASK",
-                              help="任务名/playbook/领域/工具 ID，如 media.organize、author.cleanup、backup.sync")
+                              help="任务名/playbook/领域/工具 ID，如 media.organize、author.cleanup、author.profile")
     task_context.add_argument("--domain", metavar="DOMAIN",
-                              help="领域过滤：author/media/research/backup/device/maintenance/system")
+                              help="领域过滤：author/media/research/maintenance/system")
     task_context.add_argument("--no-schemas", action="store_true", help="不返回工具 Schema 摘要")
     task_context.add_argument("--max-tools", type=int, metavar="N", help="最多返回工具数（默认 12，上限 24）")
     task_context.add_argument("--openapi", metavar="PATH", help="覆盖 OpenAPI 路径（排障/验证）")
@@ -132,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[json_parent])
     task.add_argument("recipe_id", metavar="RECIPE_ID")
     task.add_argument("--target", metavar="TARGET",
-                      help="运行目标：pc / android-embedded / nas（默认 QIMENG_AI_TARGET 或 pc）")
+                      help="运行目标：pc / nas（默认 QIMENG_AI_TARGET 或 pc）")
 
     run = sub.add_parser(
         "run", help="执行 recipe：逐步执行、门禁、断点续跑与产物落盘",
@@ -145,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="只校验与计划，不调用工具/原语")
     run.add_argument("--resume", action="store_true", help="从 state-dir 续跑已完成步骤")
     run.add_argument("--target", metavar="TARGET",
-                     help="运行目标：pc / android-embedded / nas（默认 QIMENG_AI_TARGET 或 pc）")
+                     help="运行目标：pc / nas（默认 QIMENG_AI_TARGET 或 pc）")
     run.add_argument("--openapi", metavar="PATH", help="覆盖 OpenAPI 路径（排障/验证）")
     run.add_argument("--rules", metavar="PATH", help="覆盖 rules.json 路径（排障/验证）")
 

@@ -207,7 +207,7 @@ class McpServer:
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": (
                 "绮梦影库 AI 工具平台。已有任务先用 platform.context(task)，如 author.profile/"
-                "author.discover/media.ingest/media.batch/device.sync；简单查询可按领域取 context。"
+                "author.discover/media.ingest/media.batch/work.research；简单查询可按领域取 context。"
                 "该操作自动公布相关工具；取单工具 platform.tool.describe(toolId) 也会公布它，"
                 "仅显式lazy模式动态发布并通知tools/list_changed。"
                 "工具较多时也可先调用 platform.catalog 取精简领域目录，再用 platform.tool.describe "

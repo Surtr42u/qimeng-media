@@ -2478,35 +2478,6 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 }
 .batch-fail-reason { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--qm-text-muted); }
 
-/* ============ §8-7 上传页高级服务器目录导入（ServerImportPanel） ============ */
-.ls-badges { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: 2px; }
-.ls-badge { padding: 2px 8px; border-radius: var(--qm-radius-full); font-size: 11px; }
-.ls-badge--on { background: color-mix(in oklab, var(--qm-ok) 14%, transparent); color: var(--qm-ok); }
-.ls-badge--off { background: var(--qm-chip-bg); color: var(--qm-text-muted); }
-.ls-badge--paused { background: var(--qm-warn-bg); color: var(--qm-warn-text); }
-.ls-warn {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border-radius: var(--qm-radius);
-  background: var(--qm-warn-bg);
-  color: var(--qm-warn-text);
-  font-size: 13px;
-}
-.ls-info { margin-top: 10px; display: grid; gap: 4px; font-size: 13px; color: var(--qm-text-muted); }
-.ls-info b { color: var(--qm-text); font-weight: 500; word-break: break-all; }
-.ls-summary { margin-top: 10px; font-size: 13px; color: var(--qm-text-soft); }
-.ls-sec { margin-top: 12px; }
-.ls-sec-title { margin: 0 0 2px; font-size: 13px; font-weight: 600; color: var(--qm-text); }
-.ls-rows { display: grid; }
-.ls-row { display: grid; gap: 2px; padding: 7px 0; border-bottom: 1px solid var(--qm-border); font-size: 13px; }
-.ls-row-path { color: var(--qm-text); word-break: break-all; }
-.ls-row-path--muted { color: var(--qm-text-muted); }
-.ls-row-sub { font-size: 12px; color: var(--qm-text-muted); }
-.ls-row-err { font-size: 12px; color: var(--qm-danger); }
-.ls-row-muted { font-size: 12px; color: var(--qm-text-muted); }
-.ls-more { margin-top: 4px; font-size: 12px; color: var(--qm-text-muted); }
-.ls-hint { font-size: 12px; color: var(--qm-text-muted); }
-
 /* 数据管理工作区：同一玻璃材质，入口按任务分组，危险动作退到明确的管理流程。 */
 .manage-workspace { container-type: inline-size; gap: 24px; }
 .manage-page-head { display: grid; gap: 18px; }
@@ -2642,16 +2613,6 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 .upload-task-progress::-moz-progress-bar { background: var(--qm-primary); }
 @media (max-width: 900px) { .upload-layout { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 480px) { .upload-setup-card, .upload-intake, .upload-queue { padding: 16px; } .upload-directory-choice { flex-wrap: wrap; } .upload-task-head > strong { flex-basis: 100%; } }
-.server-import-panel { padding: 16px 20px; }
-.server-import-panel > summary { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; cursor: pointer; list-style: none; }
-.server-import-panel > summary strong { font-weight: 600; font-size: 13px; }
-.server-import-panel > summary small { display: block; color: var(--qm-text-muted); font-size: 12px; margin-top: 3px; }
-.server-import-panel > summary::after { content: '+'; margin-left: auto; color: var(--qm-text-muted); }
-.server-import-panel[open] > summary::after { content: '−'; }
-.server-import-panel summary:focus-visible { outline: 2px solid var(--qm-primary); outline-offset: 4px; border-radius: var(--qm-radius-sm); }
-.server-import-body { border-top: 1px solid var(--qm-border); margin-top: 16px; padding-top: 14px; }
-.server-import-body .grid-empty { padding: 16px 0; }
-.server-import-body .settings-actions { margin-top: 14px; }
 .manage-workspace .dir-row:focus-within .dir-actions { opacity: 1; pointer-events: auto; }
 .manage-workspace .dir-file-row { flex-wrap: wrap; }
 .manage-workspace .dir-file-name { min-width: 0; }
@@ -3160,7 +3121,7 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 .maintenance-tabs [aria-pressed="true"] { background: var(--qm-primary-soft); color: var(--qm-primary); border-color: var(--qm-primary); }
 .maintenance-folder-card .rank-head h3 { display: flex; align-items: center; gap: 10px; }
 .maintenance-folder-card .rank-head svg { width: 20px; height: 20px; }
-.maintenance-folder-layout { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.maintenance-folder-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
 .maintenance-folder-layout > span { padding: 14px; border: 1px solid var(--qm-border); border-radius: var(--qm-radius); background: var(--qm-surface-soft); }
 .maintenance-folder-layout small { display: block; color: var(--qm-text-muted); margin-top: 6px; }
 @media (max-width: 640px) { .maintenance-folder-layout { grid-template-columns: 1fr; } }

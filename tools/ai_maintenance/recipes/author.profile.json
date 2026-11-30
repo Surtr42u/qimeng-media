@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "title": "已有作者补档案：读取现状 → 计划 → 人工确认 → 写入 → 回读",
   "whenToUse": "作者已存在，需要补全/校正简介、头像、主页、证据或双语资料时；先读 revision 再计划。",
-  "targets": ["pc", "nas", "android-embedded"],
+  "targets": ["pc", "nas"],
   "requires": ["api"],
   "permissions": ["read", "author.profile.write"],
   "inputs": {

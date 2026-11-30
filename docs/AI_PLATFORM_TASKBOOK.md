@@ -86,12 +86,12 @@ AI 不需要先读源码/完整文档才知道做什么：任务入口是**任�
 - `qai task <recipe>` 返回精简任务卡：目标、输入、步骤、工具/原语、人工门禁、产物与执行命令；不加载完整规则包。原 2–4KB 是体积目标，当前并非硬保证，2026-11-13 实际静态体积见 §1.5。
 - `qai run <recipe>` 逐步执行；只读步骤先跑，遇到 gate 停下；人工核对后同一运行目录 `--yes` 通过下一个门禁（多门禁需重复确认）；每步产物落盘（JSON + sha256），模型只拿有界摘要。
 - recipe 是数据（`tools/ai_maintenance/recipes/*.json`），只引用注册表工具/原语；新增编排不改 CLI/MCP。
-- 原语唯一实现：`media_primitives`（抽帧/dHash/拼图/缓存）、`device_adb`（显式真机）、`client`（统一 HTTP）；禁止为单个任务再写临时脚本。
-- 运行目标能力先核对（`pc` / `android-embedded` / `nas`）：缺 ffmpeg/adb/research 时给出环境变量提示，不跑到一半才失败。
+- 原语唯一实现：`media_primitives`（抽帧/dHash/拼图/缓存）、`client`（统一 HTTP）；禁止为单个任务再写临时脚本。
+- 运行目标能力先核对（`pc` / `nas`）：缺 ffmpeg/research 时给出环境变量提示，不跑到一半才失败。
 - 未知作者链路：`author.discover` = 抽帧/Google Lens 识图 → Bing/平台搜索 → `author.query` 查重 → 未命中才 `author.create` → `author.profile.prepare/update`（candidate，人工确认）→ `asset.authors.apply` → 回读。档案字段/证据/头像规则仍以 `tools/AUTHOR_RESEARCH.md` 与 `rules.json fields` 为准。
 - 本地文件定位（2026-11-10 定向优化）：未入库文件用 `files.storages` → `files.search` 取得 `fileRef` + 相对路径 + `nextCursor`，后续 `media.probe`/`file.hash`/recipe 原语复用；**不把物理绝对路径反复放进模型上下文**。已入库资产/作者/标签/业务关联仍只走 Go `/api/v1`；本地工具不得修改已入库资产的业务状态或建立第二份事实。
 - `fileRef` 失效/替换返回 `FILE_REF_STALE`（重新搜索），伪造/越界返回 `FILE_REF_INVALID`；读以 `QIMENG_AI_STORAGES` 为授权，写还需 `QIMENG_AI_WRITE_ROOTS`。原 `path` 参数保持兼容。
-- 本地写入安全（PR #53 修复）：`media.transfer` 拒绝源/目标同路径与硬链接，覆盖先写同目录临时文件并校验后原子替换、失败保留旧目标；`device.pull` 默认拒绝覆盖、拉取临时文件校验后发布。原语 `partial`/`failed` 统一停止后续步骤并保留成功/失败项，恢复只重试失败项；Gate 只授权其后的具体步骤（显式 `authorizes` 或到下一道 gate 之前）。
+- 本地写入安全（PR #53 修复）：`media.transfer` 拒绝源/目标同路径与硬链接，覆盖先写同目录临时文件并校验后原子替换、失败保留旧目标。原语 `partial`/`failed` 统一停止后续步骤并保留成功/失败项，恢复只重试失败项；Gate 只授权其后的具体步骤（显式 `authorizes` 或到下一道 gate 之前）。
 - 这是“按需加载”而不是“全量读取”：默认禁止把 `context` 全量规则包（约 490KB）或全部工具 Schema 一次性塞进模型上下文；需要细节时再 `platform.tool.describe` / `platform.rules` / `platform.playbook`。`platform.rules` 支持有界点路径（如 `playbooks.media.organize`），截断结果必须显式标记。
 
 ### 1.5 当前 AI API 的效果、上下文与待补验收（2026-11-13）
@@ -153,6 +153,8 @@ AI 不需要先读源码/完整文档才知道做什么：任务入口是**任�
 跨设备继续上传。规则节 `ingestLocal` 给出选型与边界。审查修复（1.8.1）：单请求超时
 60s+60s/GiB（封顶 600s）、失败统一附已完成清单、确定未写入不进未决、move 后源未删
 报 `SOURCE_NOT_REMOVED`、already_present 本地复算 sha256 不符报 `CONTENT_MISMATCH`。
+
+2026-11-30 Phase 1 瘦身（`P1-4`，详见 [重构总控流程书](REFACTOR_RUNBOOK.md) `D-02`/`D-16`）：工具包 `2.0.0`/契约 `3.0.0`/规则 `2026-11-30.1`。随单中心服务端架构退役 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方、`android-embedded` 目标、`backup`/`device` 域及 `backup.export`/`device.apply`/`local.device` 权限（当前注册工具 54 项、领域 5 个、内置 recipe 5 个、原语 7 个）；旧计划须重新 prepare。数据库热备与恢复交服务端快照与 `qimeng-server restore-snapshot` CLI 维护；`maintenance.*` 外部执行器控制面与 `maintenance.execute` 权限按 `D-02` 冻结保留至 Phase 5（`P5-3`）终审。
 
 2026-11-14 后续实现：按[后续优化与合并任务书](AI_PLATFORM_OPTIMIZATION_MERGE_TASKBOOK.md)新增纯素材只读研究 `research.work`、研究产物 `artifactRef`/`platform.artifact.read`、可信端 `admin task status/reconcile/renew` 与最小可移植分发 `package.py`；研究与业务写入分开，候选恒 unconfirmed，未决写入只接受可验证 GET 回读核销，预算按实例/凭据隔离且续期只增不清零。写入仍复用既有 `author.discover` 与正式 API；远程 Streamable HTTP、动作级确认 token、真实 NAS/多执行器与独立模型验收仍未因此完成。实际云端门禁、真实图/视频与独立模型结果以 HANDOVER 为准。
 

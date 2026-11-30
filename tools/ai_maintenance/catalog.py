@@ -32,11 +32,9 @@ CONTEXT_AVAILABLE_TASKS = 40
 # platform.rules 点路径：最多 4 段对象键（如 playbooks.media.organize）。
 MAX_RULE_PATH_SEGMENTS = 4
 
-# 任务别名：让外部 AI 用业务语言（backup.sync 等）找到同一组工具/模板。
+# 任务别名：让外部 AI 用业务语言（media.batch 等）找到同一组工具/模板。
 TASK_ALIASES: dict = {
     "asset.rename": {"extraTools": ("asset.query", "asset.rename.prepare", "asset.rename.apply")},
-    "backup.sync": {"playbook": "device.apply", "extraTools": ("backup.export",)},
-    "device.sync": {"playbook": "device.apply"},
     "maintenance.jobs": {"playbook": "maintenance.jobs"},
     "media.batch": {"playbook": "media.organize"},
     "media.organize": {"playbook": "media.organize"},
@@ -498,7 +496,7 @@ def _resolve_context_task(task, domain, playbooks: dict, recipe_map=None):
             tool_ids = [spec.id for spec in registry.TOOLS if spec.domain == domain]
     if not tool_ids and not playbook_name and not target_domain:
         raise errors.invalid_input(
-            "需要提供 task 或 domain（如 media.organize、author.cleanup、backup.sync）",
+            "需要提供 task 或 domain（如 media.organize、author.cleanup、author.profile）",
             details={
                 "availableDomains": list(AVAILABLE_DOMAINS),
                 "availablePlaybooks": sorted(playbooks.keys()),

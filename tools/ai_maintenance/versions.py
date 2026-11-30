@@ -13,6 +13,9 @@
 from __future__ import annotations
 
 # 工具包发行版本（语义化版本）。
+# 2.0.0（2026-11-30）：Phase 1 瘦身破坏性移除已退役跨端/ADB/便携备份工具与目标
+# （backup.export、device.apply.*、device.info/push/pull、device.sync 配方、
+# android-embedded 目标与 backup/device 域及对应权限）。
 # 1.8.1（2026-11-28）：本机直接入库审查修复（超时预算、失败附已完成清单、确定未写入
 # 不进未决、move 源未删/幂等内容不一致报错）。
 # 1.8.0（2026-11-28）：本机直接入库 asset.ingest.local.prepare / asset.ingest.local
@@ -25,7 +28,7 @@ from __future__ import annotations
 # 1.5.0（2026-11-12）：上传/扫描接线，命名按图片/视频分序与计划版本校验。
 # 1.4.1（2026-11-10）：PR #53 合并前安全修复（原语 partial/failed、覆盖/同文件
 # 保护、ADB 拉取、probe 条件副作用、Gate 范围）；工具契约版本保持 1.4.0。
-PLATFORM_VERSION = "1.8.1"
+PLATFORM_VERSION = "2.0.0"
 
 # 工具契约版本（工具 ID/Schema/错误语义）。
 # 1.1.0（2026-11-08）：新增外部执行器控制面、设备结果包、备份导出、研究工具族
@@ -47,7 +50,10 @@ PLATFORM_VERSION = "1.8.1"
 # 直接入库错误码（NOT_IN_STORAGE_ROOT/SOURCE_IN_LIBRARY_ROOT/TARGET_EXISTS/
 # API_UNAVAILABLE/STORAGE_UNAVAILABLE）；复用 asset.upload 权限，不新增权限门。
 # 工具 ID 扩展属于契约变化，但已有工具 Schema/语义未变，旧计划仍按原工具校验。
-TOOL_CONTRACT_VERSION = "2.2.0"
+# 3.0.0（2026-11-30）：破坏性移除已退役的 backup.export 与 device.apply.{prepare,
+# submit,status} 4 个工具、backup/device 2 个领域及 backup.export/device.apply/
+# local.device 3 个权限；旧计划必须用当前工具包重新 prepare。
+TOOL_CONTRACT_VERSION = "3.0.0"
 
 # 规则包（rules.json 与生成物）的 Schema 版本。
 RULEPACK_SCHEMA_VERSION = 2

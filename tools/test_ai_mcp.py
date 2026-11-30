@@ -198,7 +198,7 @@ class McpProtocolTest(unittest.TestCase):
         self.assertEqual("NOT_CONFIRMED",
                          response["result"]["structuredContent"]["error"])
         invalid = client.request({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                  "params": {"name": "backup.export", "arguments": {}}})
+                                  "params": {"name": "maintenance.claim", "arguments": {}}})
         self.assertTrue(invalid["result"]["isError"])
         self.assertEqual("INVALID_INPUT",
                          invalid["result"]["structuredContent"]["error"])

@@ -2,7 +2,6 @@ import { expect, test, type Page } from '@playwright/test'
 
 /** 所有请求都在浏览器拦截；合成路径/日志不含真实媒体或环境。 */
 async function openMaintenance(page: Page, options: { unavailable?: boolean; narrow?: boolean; logsUnavailable?: boolean } = {}) {
-  let triggers = 0
   let frames = 0
   await page.addInitScript(() => {
     localStorage.setItem('qimeng_token', 'synthetic-browser-session')
@@ -20,15 +19,6 @@ async function openMaintenance(page: Page, options: { unavailable?: boolean; nar
         disks: [{ mount: '/synthetic/data', usedBytes: 64, totalBytes: 100 }, { mount: '/synthetic/media', usedBytes: 80, totalBytes: 100 }],
       } })
     }
-    if (path === '/api/v1/local-sync/status') return route.fulfill({ json: {
-      enabled: true, paused: false, root: '/synthetic/sync', intervalSeconds: 10,
-      syncedTotal: 5, counts: { waitingStable: 0, failed: 1, ignored: 0 },
-      items: [{ path: '/synthetic/sync/example.png', state: 'failed', error: 'synthetic retryable', attempts: 1 }], recentSynced: [],
-    } })
-    if (path === '/api/v1/local-sync/trigger') {
-      triggers++
-      return route.fulfill({ status: 202, json: {} })
-    }
     if (path === '/api/v1/client-logs') {
       if (options.logsUnavailable) return route.fulfill({ status: 503, json: { message: 'synthetic unavailable' } })
       return route.fulfill({ json: { items: Array.from({ length: 7 }, (_, i) => ({ ts: 1_700_000_000_000 + i, level: 'error', message: `synthetic log ${i}`, page: '/app/maintenance' })) } })
@@ -36,7 +26,6 @@ async function openMaintenance(page: Page, options: { unavailable?: boolean; nar
     await route.fulfill({ json: [] })
   })
   await page.goto('/app/maintenance')
-  return { triggers: () => triggers }
 }
 
 test('概览进入独立存储明细与完整异常页，不展开撑高资源卡', async ({ page }, testInfo) => {
@@ -78,17 +67,12 @@ test('窄屏及监控失败不阻断维护入口，不把缺失数据显示为�
   expect(overflow).toBe(false)
 })
 
-test('服务器目录自动导入迁入上传页高级入口，保留触发及失败记录', async ({ page }) => {
-  const fixture = await openMaintenance(page)
+test('上传页保持纯上传工作台，不再挂载已退役的服务器目录自动导入入口', async ({ page }) => {
+  await openMaintenance(page)
   await page.getByRole('link', { name: /上传文件/ }).click()
   await expect(page.getByRole('heading', { name: '上传文件', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: '目录浏览', exact: true })).toHaveCount(0)
-  await page.locator('.server-import-panel > summary').click()
-  await expect(page.getByText(/成功后移走同步源文件/)).toBeVisible()
-  await expect(page.getByRole('button', { name: '立即同步', exact: true })).toBeEnabled()
-  await page.getByRole('button', { name: '立即同步', exact: true }).click()
-  await expect.poll(fixture.triggers).toBe(1)
-  await expect(page.getByText('synthetic retryable', { exact: true })).toBeVisible()
+  await expect(page.locator('.server-import-panel')).toHaveCount(0)
 })
 
 test('刷新日志失败仍可查上次记录，重试恢复原列表', async ({ page }) => {

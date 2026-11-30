@@ -4,6 +4,8 @@
 
 ## AI 工具平台任务卡与可执行 recipe
 
+2026-11-30 工具包 2.0.0/契约 3.0.0/规则 2026-11-30.1（Phase 1 瘦身 `P1-4`）：破坏性移除已退役的 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方与 `android-embedded` 运行目标，精简为 54 个工具、5 个领域（author/media/research/maintenance/system）、5 个内置配方与 7 个原语；旧计划须重新 prepare。`maintenance.*` 外部执行器工具与 `maintenance.execute` 权限按 `D-02` 冻结保留。
+
 2026-11-28 工具包1.8.1/契约2.2.0/规则2026-11-28.2：新增本机直接入库
 `asset.ingest.local.prepare` → `asset.ingest.local`（媒体库与源文件同机/同分区时
 直接移动入库并建索引，替代本地大文件的 HTTP 流式上传；源须在 `QIMENG_AI_STORAGES`
@@ -28,9 +30,9 @@
 
 外部 AI 的默认入口不是完整规则包，而是精简任务卡：`qai task author.discover` / `qai task media.batch`。任务卡给出输入、步骤、工具/原语、人工门禁、产物与执行命令；执行 `qai run <recipe>` 时只读步骤先跑，遇到 gate 停下，人工核对产物后同一 `--state-dir` 带 `--yes` 通过下一个门禁（多门禁需逐级确认）。每步产物写入运行目录（JSON + sha256），模型只拿有界摘要。
 
-内置配方：未知作者 `author.discover`（抽帧/Google Lens → 搜索/查重 → author.create → candidate 档案 → 关联 → 回读）、纯素材只读研究 `work.research`（`research.work`，只给图/视频即可开始，输出候选/证据/未解决条件，零业务写入；确认后再走 `author.discover` 写入）、已有作者 `author.profile`、媒体批次 `media.batch`、设备结果包 `device.sync`。原语唯一实现：抽帧/dHash/拼图/缓存在 `ai_maintenance/media_primitives.py`，ADB 显式真机在 `device_adb.py`，HTTP 在 `client.py`；禁止为单次任务另写临时脚本。未入库文件用 `files.storages`/`files.search` 取得 `fileRef` 与相对路径，再交给 `media.probe`/`file.hash`/recipe 复用；读写根与逻辑存储用 `QIMENG_AI_READ_ROOTS`/`QIMENG_AI_WRITE_ROOTS`/`QIMENG_AI_STORAGES` 显式配置。详见 [AI 工具平台 README](ai_maintenance/README.md) 与 [统一任务书](../docs/AI_PLATFORM_TASKBOOK.md)。
+内置配方（5 个）：未知作者 `author.discover`（抽帧/Google Lens → 搜索/查重 → author.create → candidate 档案 → 关联 → 回读）、纯素材只读研究 `work.research`（`research.work`，只给图/视频即可开始，输出候选/证据/未解决条件，零业务写入；确认后再走 `author.discover` 写入）、已有作者 `author.profile`、正式上传 `media.ingest`、媒体批次 `media.batch`。原语唯一实现：抽帧/dHash/拼图/缓存在 `ai_maintenance/media_primitives.py`，HTTP 在 `client.py`；禁止为单次任务另写临时脚本。未入库文件用 `files.storages`/`files.search` 取得 `fileRef` 与相对路径，再交给 `media.probe`/`file.hash`/recipe 复用；读写根与逻辑存储用 `QIMENG_AI_READ_ROOTS`/`QIMENG_AI_WRITE_ROOTS`/`QIMENG_AI_STORAGES` 显式配置。详见 [AI 工具平台 README](ai_maintenance/README.md) 与 [统一任务书](../docs/AI_PLATFORM_TASKBOOK.md)。
 
-2026-11-15 工作流修正：组图页码固定半角圆括号 `(1)`–`(n)`；作品编号优先补最小空号（prepare/validate 同步），无空号才取最大 +1。`media.scan` 对本地批次根生成全量 `contactSheets`，库根仍只给重复组。recipe 权限按输入条件过滤；`TASK_BUDGET_EXHAUSTED` details 含 `seconds/maxSeconds/reason`。上传/转移不自动关联作者，normal 库需 `asset.authors.prepare → apply`；设备结果包 `claimed` 恢复见 [设备 API](../docs/api/device.md)。
+2026-11-15 工作流修正：组图页码固定半角圆括号 `(1)`–`(n)`；作品编号优先补最小空号（prepare/validate 同步），无空号才取最大 +1。`media.scan` 对本地批次根生成全量 `contactSheets`，库根仍只给重复组。recipe 权限按输入条件过滤；`TASK_BUDGET_EXHAUSTED` details 含 `seconds/maxSeconds/reason`。上传/转移不自动关联作者，normal 库需 `asset.authors.prepare → apply`。
 
 2026-11-16 工作流补充：`media.ingest` 的 `fileName` 必须是已确定的库命名 `{出处}  {角色} {作品编号}.ext`（组图页再加 ` ({页码})`），不得沿用源文件原名；未识别作者的作品必须关联库内既有常规作者 `其他搁置`，不得留空。详见 [工具 README](ai_maintenance/README.md) 与[作者规则](../docs/domain/authors.md)。
 
@@ -148,10 +150,12 @@ Web 云端浏览器检查将合成作者管理场景的窄屏/桌面截图与失
 
 外部AI接入平台与维护系统的现行执行清单、工具契约、本地维护权限、作者清理与无前台跨端维护见[统一任务书 V2](../docs/AI_PLATFORM_TASKBOOK.md)与[ADR-0056](../docs/adr/0056-独立AI接入平台架构.md)；旧[外部 AI 维护任务书](../docs/AI_MAINTENANCE_TASKBOOK.md)只作历史需求与设计来源。
 
-AI 工具平台（显式工具注册表、规则包、统一 CLI、计划与受控写入、流式备份导出、设备结果包、外部执行器受控领取、research_kit 适配、stdio MCP 适配器）见 [ai_maintenance/README.md](ai_maintenance/README.md)。旧脚本 [import_creator_profiles.py](import_creator_profiles.py) 已转发到统一实现，仅保留兼容入口。研究/备份产物默认写 `ai_maintenance/.work/`（已忽略），不进入源码树。
+AI 工具平台（显式工具注册表、规则包、统一 CLI、计划与受控写入、本机直接入库、外部执行器受控领取、research_kit 适配、stdio MCP 适配器）见 [ai_maintenance/README.md](ai_maintenance/README.md)。旧脚本 [import_creator_profiles.py](import_creator_profiles.py) 已转发到统一实现，仅保留兼容入口。研究产物默认写 `ai_maintenance/.work/`（已忽略），不进入源码树。
 
 组图命名（作品编号按作品递增、组内页码独立）的唯一实现是 [ai_maintenance/media_naming.py](ai_maintenance/media_naming.py) 纯规划/校验引擎（计划指纹、并发锁、回读报告；测试 [test_media_naming.py](test_media_naming.py)）；工具层 media.organize.prepare/apply 只做适配、加锁执行与回读，不复制第二套命名算法。
 
 研究用途的 Google Lens/Google 文本搜索 sidecar（loopback + token，仅 PC/NAS，默认不启用，嵌入式/移动端禁用）见 [research_sidecar/README.md](research_sidecar/README.md)。
 
 低 token 识图/作者核实批处理工具包（Lens/Yandex/SauceNAO/FxTwitter/Kemono/ffprobe/dHash/头像/编排）见 [research_kit/README.md](research_kit/README.md)；结果、帧与缓存只放忽略目录，不写媒体库或数据库。
+
+Twitter/X 博主媒体暂存归档、审核入库与反向同步技能包见 [twitter_skill/README.md](twitter_skill/README.md)（入口 [twitter_skill/SKILL.md](twitter_skill/SKILL.md)）；默认先暂存待审、不直改正式库，分发包白名单不包含凭据或私人注册表。

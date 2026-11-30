@@ -72,20 +72,13 @@ class RulepackCapabilityTest(unittest.TestCase):
         self.assertEqual("available", maintenance["apiStatus"])
         self.assertTrue(maintenance["methodsPresent"])
         self.assertEqual(6, len(maintenance["checks"]))
-        for name in ("device.apply.claim", "device.apply.segments",
-                     "device.apply.result", "device.apply.cancel"):
-            entry = pack["capabilities"]["write"][name]
-            self.assertEqual("api-only", entry["implementationStatus"], name)
-            self.assertEqual("available", entry["apiStatus"], name)
-            self.assertTrue(entry["endpointPresent"], name)
-            self.assertTrue(entry["methodsPresent"], name)
         author_delete = pack["capabilities"]["write"]["author.delete"]
         self.assertEqual("planned", author_delete["implementationStatus"])
         self.assertEqual("available", author_delete["apiStatus"])
         profile = pack["capabilities"]["write"]["author.profile.update"]
         self.assertEqual("implemented", profile["implementationStatus"])
         self.assertEqual("available", profile["apiStatus"])
-        self.assertEqual("2026-11-28.2", pack["rulepackVersion"])
+        self.assertEqual("2026-11-30.1", pack["rulepackVersion"])
         self.assertIn("mediaOrganize", pack)
         self.assertEqual(["media.organize.prepare", "media.organize.apply"],
                          pack["mediaOrganize"]["tools"])
@@ -159,15 +152,15 @@ class PlatformContextTest(unittest.TestCase):
         by_id = {item["id"]: item for item in result["tools"]}
         self.assertEqual("mediaOrganize", by_id["media.organize.prepare"]["rulesRefs"][0])
 
-    def test_backup_sync_alias_and_max_tools(self):
-        result = self._context({"task": "backup.sync", "includeSchemas": False,
+    def test_media_batch_alias_and_max_tools(self):
+        result = self._context({"task": "media.batch", "includeSchemas": False,
                                 "maxTools": 2})
         ids = [item["id"] for item in result["tools"]]
-        self.assertEqual(["backup.export", "device.apply.prepare"], ids)
+        self.assertEqual(["media.organize.prepare", "media.organize.apply"], ids)
         self.assertTrue(result["task"]["truncatedTools"])
-        self.assertEqual("device.apply", result["playbook"]["name"])
-        self.assertIn("backup", result["rules"])
-        self.assertIn("deviceApply", result["rules"])
+        self.assertEqual("media.organize", result["playbook"]["name"])
+        self.assertIn("mediaOrganize", result["rules"])
+        self.assertIn("mediaNaming", result["rules"])
         for item in result["tools"]:
             self.assertNotIn("schemaSummary", item)
 

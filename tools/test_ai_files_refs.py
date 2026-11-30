@@ -19,7 +19,7 @@ from unittest import mock
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
-from ai_maintenance import (device_adb, errors, execution, fileref,  # noqa: E402
+from ai_maintenance import (errors, execution, fileref,  # noqa: E402
                             media_scan, pathguard, recipes, registry, tools_research)
 from ai_maintenance.runtime import ToolContext  # noqa: E402
 
@@ -419,14 +419,13 @@ class RecipeGuardTests(unittest.TestCase):
             recipe["permissions"] = permissions
         return _write_recipe(self.recipe_dir, recipe)
 
-    def test_scan_only_batch_does_not_require_device_permissions(self):
+    def test_scan_only_batch_does_not_require_organize_permission(self):
         env = dict(self.env)
         env["QIMENG_AI_RECIPE_DIR"] = str(ROOT / "tools" / "ai_maintenance" / "recipes")
         recipe = recipes.get_recipe("media.batch", env)
         required = recipes._required_step_permissions(
             recipe, {"scan": {"root": "/tmp/scan"}})
-        self.assertNotIn("local.device", required)
-        self.assertNotIn("device.apply", required)
+        self.assertNotIn("media.organize", required)
         self.assertIn("local.files.write", required)
         self.assertIn("read", required)
         full = recipes._required_step_permissions(recipe, {
@@ -434,11 +433,9 @@ class RecipeGuardTests(unittest.TestCase):
             "libraryId": "lib-1",
             "groups": [{"family": "测试  角色", "files": [{"name": "a.png"}]}],
             "transferItems": [{"source": "/a", "target": "/b"}],
-            "deviceRemoteDir": "/sdcard/测试",
-            "deviceLocalPaths": ["/a"],
         })
         self.assertIn("media.organize", full)
-        self.assertIn("local.device", full)
+        self.assertIn("local.files.write", full)
 
     def test_recipe_permissions_must_cover_primitive_steps(self):
         recipe_id = self._transfer_recipe(permissions=["read"])
@@ -675,12 +672,11 @@ class ExistingContractTests(unittest.TestCase):
 
     def test_primitives_and_specs_are_aligned(self):
         self.assertEqual(set(recipes.PRIMITIVES), set(recipes.PRIMITIVE_SPECS))
-        self.assertEqual(10, len(recipes.PRIMITIVES))
+        self.assertEqual(7, len(recipes.PRIMITIVES))
         self.assertEqual("local.files.write",
                          recipes.PRIMITIVE_SPECS["media.contact_sheet"].permission)
         self.assertFalse(recipes.PRIMITIVE_SPECS["media.contact_sheet"].requires_confirmation)
-        for name in ("media.transfer", "device.push", "device.pull"):
-            self.assertTrue(recipes.PRIMITIVE_SPECS[name].requires_confirmation, name)
+        self.assertTrue(recipes.PRIMITIVE_SPECS["media.transfer"].requires_confirmation)
 
     def test_existing_path_arguments_still_work(self):
         source = self.work.storage / "legacy.bin"
@@ -700,18 +696,6 @@ class ExistingContractTests(unittest.TestCase):
         (root / "b.png").write_bytes(b"b" * 10)
         result = media_scan.scan_directory(str(root), env=self.env, perceptual_limit=0)
         self.assertEqual(2, result["summary"]["fileCount"])
-
-    def test_device_adb_local_paths_follow_read_write_modes(self):
-        env = {"QIMENG_AI_READ_ROOTS": str(self.work.storage)}
-        outside = self.work.root / "outside-device.bin"
-        outside.write_bytes(b"x")
-        with self.assertRaises(errors.ToolError) as caught:
-            device_adb.push_file(str(outside), "/sdcard/qimeng", env=env)
-        self.assertEqual("PATH_NOT_AUTHORIZED", caught.exception.code)
-        with self.assertRaises(errors.ToolError) as caught:
-            device_adb.pull_file("/sdcard/qimeng/x.bin", str(outside),
-                                 env={"QIMENG_AI_WRITE_ROOTS": str(self.work.storage)})
-        self.assertEqual("PATH_NOT_AUTHORIZED", caught.exception.code)
 
     def test_research_media_probe_schema_keeps_files_and_adds_file_refs(self):
         spec = registry.get("research.media.probe")

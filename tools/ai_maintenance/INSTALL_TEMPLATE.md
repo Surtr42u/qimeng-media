@@ -62,7 +62,6 @@ scope 再次约束。缺失基础依赖时命令以退出码 2 结束，错误�
 | ffmpeg | 抽帧、dHash64、拼图、头像转 JPEG | 抽帧/感知哈希/拼图不可用；纯下载与 Python 查询不受影响 |
 | ffprobe | 媒体宽高、时长等元数据 | `media_probe` 元数据不可用；ffmpeg 存在时抽帧仍可能可用 |
 | Edge/Chrome/Chromium | Lens 批处理浏览器 | Lens 批处理不可用；不要假定 ARM/NAS 一定有浏览器 |
-| ADB | 设备推送/拉取（仅设备场景） | 设备操作不可用；查询、整理、研究不受影响；必须显式 `QIMENG_ADB_SERIAL` |
 | Lens sidecar | 服务端 `/research/lens` 代理 | 工具端无法确认；未部署时服务端返回 503，不能判定作者/作品不存在 |
 
 recipe 的 `lens` 能力核对还读取 `QIMENG_AI_LENS_ENABLED=1`；它只表示执行端声明可用，
@@ -71,7 +70,7 @@ recipe 的 `lens` 能力核对还读取 `QIMENG_AI_LENS_ENABLED=1`；它只表�
 可选覆盖变量（只写名称，不填真实路径）：`QIMENG_RESEARCH_KIT_NODE`、`QIMENG_AI_NODE`、
 `QIMENG_AI_FFMPEG`、`QIMENG_AI_FFPROBE`、`QIMENG_FFMPEG`、`QIMENG_FFPROBE`、
 `QIMENG_RESEARCH_KIT_FFMPEG`、`QIMENG_RESEARCH_KIT_FFPROBE`、
-`QIMENG_RESEARCH_KIT_EDGE`、`QIMENG_RESEARCH_SIDECAR_EDGE`、`QIMENG_ADB`。
+`QIMENG_RESEARCH_KIT_EDGE`、`QIMENG_RESEARCH_SIDECAR_EDGE`。
 工具包不自动下载或安装未知二进制；外部依赖的来源与版本由部署方自行核对。
 research_kit 的帧/缓存/证据请通过 `QIMENG_RESEARCH_KIT_CACHE` 或
 `QIMENG_AI_RESEARCH_DIR` 指向可写目录，不要写入工具包目录。
