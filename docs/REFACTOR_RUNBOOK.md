@@ -34,7 +34,7 @@
 | 角色 | 职责范围 | 工作区模式 | 模型策略 |
 |---|---|---|---|
 | **主代理（Coordinator）** | 项目理解、维护本流程书与 Swarm Overview、拆解派发任务卡、审阅回执、组织合入与汇报放行（**不亲自下场写业务代码**） | 主工作区 | Gemini 4 Neon（超高思考强度） |
-| **执行 Worker（写代码）** | 按单张任务卡（Work Package）精准修改指定模块、编写单测、同步受影响权威文档与执行本地静态检查 | 并行编辑一律使用 `workspace:"share"` 隔离工作副本，完成后提交分支供合入 | **`gemini-4-neon-high`**（Gemini 4 Neon 高思考强度；额度耗尽时经主代理按 `swarm` 切换并告知用户） |
+| **执行 Worker（写代码）** | 按单张任务卡（Work Package）精准修改指定模块、编写单测、同步受影响权威文档与执行本地静态检查（**严格控制同时活跃执行/审查 Worker 总数 ≤ 2 个，分批执行，防止撞限额与代理连接过载**） | 并行编辑一律使用 `workspace:"share"` 隔离工作副本，完成后提交分支供合入 | **`gemini-4-neon-high`**（Gemini 4 Neon 高思考强度；额度耗尽时等待恢复或按用户要求处理） |
 | **独立审查 / 验证 Worker（`verifier`）** | 按 `AGENTS.md` Review guidelines 做只读 diff 审查、检查裁决 `D-xx` 落实情况、盯云端 GitHub Actions 验收结果 | `workspace:"inherit"`（只读，不修改业务文件） | **`gemini-4-neon-high`**（Gemini 4 Neon 高思考强度） |
 | **防卡顿监控（`monitor`）** | 按内置 `swarm_monitor` 规则仅在全员停摆时唤醒对应成员 | `workspace:"inherit"` | 沿用系统默认 |
 
@@ -65,7 +65,7 @@
 | **当前阶段** | **Phase 1 进行中**（大瘦身 + 本地灾备恢复闭环） |
 | **当前活跃分支 / PR** | 本地分支 `refactor/phase-1-slimdown`（基于 PR #70 `802a14ba`） |
 | **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`）；PR #70 队列中（`802a14ba`） |
-| **当前并行执行模块** | `P1-1`（`backup-cli`）、`P1-2`（`server-slim`），`verifier` 同步跟进 PR #70 与 `P1-3`/`P1-4` 前置只读盘点 |
+| **当前并行执行模块** | **严格 ≤ 2 活跃批次**：当前仅复活 `verifier`（审 `P1-1` `da2745b6`）与 `server-slim`（续做 `P1-2`）；`web-ai-slim`/`android-slim` 保留隔离进度暂静默待下一批 |
 | **当前已占用的最新 Migration** | `0026_device_apply_verification`（下一可用编号：`0027`） |
 | **当前阻塞项 / 待拍板项** | 无（用户已全权授权持续推进，执行/审查 Worker 统一固定 `gemini-4-neon-high`） |
 
@@ -75,11 +75,12 @@
 
 | 模块 ID | 所属阶段 | 模块名称 | 前置依赖 | 可并行组 | 状态 | 分支 / PR | 已验证 SHA | 云端 CI 凭证 | 备注 / 剩余未验边界 |
 |---|---|---|---|---|---|---|---|---|---|
-| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `IN_PROGRESS` | `refactor/phase-1-slimdown` | — | — | Worker `backup-cli` 实施中（见 `D-03`、`D-15`） |
-| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（与 `P1-1` 并行，仅 `main.go` 入口整合） | `G1-A` | `IN_PROGRESS` | `refactor/phase-1-slimdown` | — | — | Worker `server-slim` 实施中，含 `D-01`、`D-02`、`D-15` |
-| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-C` | `TODO` | — | — | — | 保留 `image_cache_nas` 目录承接存量缓存（见 `D-04`） |
-| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-C` | `TODO` | — | — | — | 与 `P1-3` 可在独立工作区并行 |
-| `P1-5` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-4` | 串行收口 | `TODO` | — | — | — | 完成后向用户汇报并请示合并/放行 Phase 2 |
+| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `REVIEW` | `swarm-backup-cli-3358849e` | `da2745b6` | 待云端 CI | `backup-cli` 已提交（`#9`），`verifier` 审查中（见 `D-03`、`D-15`） |
+| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（仅 `main.go` 入口整合） | `G1-A` | `IN_PROGRESS` | `swarm-server-slim-e1a19105` | — | — | `server-slim` 续做收尾中（含 `D-01`、`D-02`、`D-15`） |
+| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-B` | `IN_PROGRESS` | `swarm-android-slim-7cc5781e` | — | — | 工作区已有大半进度，按 ≤2 并发节流暂静默待下一批唤醒（见 `D-04`） |
+| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-B` | `IN_PROGRESS` | `swarm-web-ai-slim-49f23fb9` | — | — | 工作区已有大半进度，按 ≤2 并发节流暂静默待下一批唤醒 |
+| `P1-5` | Phase 1 | 研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 决策记录 | `P1-2`（避免 `config` 冲突） | `G1-C` | `TODO` | — | — | — | 支持 FlClash TUN fake-IP 环境，fail-closed 禁静默直连，不动 Lens sidecar（见 `D-17`） |
+| `P1-6` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-5` | 串行收口 | `TODO` | — | — | — | 完成后向用户汇报并请示合并/放行 Phase 2 |
 | `P2-1` | Phase 2 | 服务端缩略图单档 `1024px`（策略 `v5`、异常视频容器头探测、后台低并发、兼容映射） | Phase 1 `DONE` | `G2-A` | `TODO` | — | — | — | 过渡期 `sm/md/lg` 统一映射 `1024px`，`thumbUrl == thumbUrlMd`（见 `D-05`） |
 | `P2-2` | Phase 2 | 缩略图全量孤儿缓存对账清理（仅扫 `dataDir/thumbs/`，租约避让，零触碰原件） | `P2-1` | `G2-B` | `TODO` | — | — | — | 支持只读估算与安全清理，含并发与不删有效缓存单测 |
 | `P2-3` | Phase 2 | Web / Android 缩略图消费核查（Coil 网格下采样/缓存上限、移除双层冗余）+ Phase 2 收口 | `P2-1`, `P2-2` | 串行收口 | `TODO` | — | — | — | 确认双端兼容稳定后再评估协议正式删 `size`/`thumbUrlMd` |
@@ -103,7 +104,7 @@
 
 ---
 
-## 3. 冻结架构裁决与风险补丁（`D-01`–`D-14`）
+## 3. 冻结架构裁决与风险补丁（`D-01`–`D-17`）
 
 以下裁决均已在 `8f20740a` 源码核实基础上拍板。子代理实施相关模块时**必须逐条落实，不得私自更改**。
 
@@ -125,6 +126,7 @@
 | `D-14` | Phase 7 | **服务端包整理守住纯函数门禁、按收益务实收口** | 合并包时保持 `recommend`/`stats`/`authoring`/`sourcematcher` 纯算法零 IO 边界，同步维护 [`purity_test.go`](../server/internal/architecture/purity_test.go) 与 `depguard`；优先合并确实细碎的领域组（如 `author*`、`thumbnail*`），不为凑包数制造无意义的大范围搬移噪音。 |
 | `D-15` | 全阶段 | **代码规范、简洁性与架构清晰度强制门禁** | 所有执行 Worker 必须严守 [`AI_README_FIRST.md`](../AI_README_FIRST.md) 代码规范与卫生约束：① 单职责与规模警戒线（Go 函数 ≤100 行 / 文件 ≤600 行、React 渲染 ≤300 行 / 文件 ≤500 行、无无谓过度抽象）；② 零死代码、零注释掉的废弃块、零裸魔法数（常量/config 具名并注单位）；③ 错误处理清晰显式、早返回减少深嵌套、中文注释解释“为什么/契约”而非复述代码；④ 禁止在 `httpapi` 堆业务编排或在 UI 复制服务端规则。`verifier` 必须把代码洁净度、可读性与架构边界作为阻断级审查项，不达标直接打回重构。 |
 | `D-16` | Phase 1 / Phase 5 | **MCP 与 AI API 专项优化路线** | 分两步推进：① **Phase 1 (`P1-4`) 先止血做减法**：砍除已退役的跨端/ADB/内嵌设备工具与分支，显著压低工具数与误调用面；② **Phase 5 (`P5-3` + `P5-4`) 专项重构提质**：服务端侧统一精简 AI 专用端点与结构化错误/回读契约、收紧最小 scope 与 `ai_audit` 审计、补齐显式出处/角色标注 + 无损替换 + 同指纹核查，并按 `D-02` 终审 `maintenance` 去留；MCP 侧按“高内聚、低 Token 消耗、少工具多复用”合并碎片原语、精简 Tool Schema 描述文本、升级任务卡（recipes）让新 AI 一次命中正确链路，并清理冗余/重复的 Python 辅助层与测试夹具。 |
+| `D-17` | Phase 1 | **研究 provider 网关显式代理出口（FlClash TUN fake-IP 兼容 + fail-closed）** | 针对 [`server/internal/research/client.go`](../server/internal/research/client.go) 在 FlClash TUN（`198.18.0.0/15` fake-IP）下被公网 IP 校验阻断（`ADDRESS_BLOCKED`）的问题：① 在 `research` 配置新增显式代理地址（如 `QIMENG_RESEARCH_PROVIDER_PROXY` / `research.provider_proxy`，默认空）；② **不配置时 100% 保持现状**（禁用环境代理 + 公网 IP 拨号前校验），不改 Clash/DNS/hosts/系统代理环境变量，**绝对不动 `sidecar.go`（Lens sidecar 链路）**；③ 配置显式代理后（支持 `http`/`https` CONNECT，按 `go.mod` 依赖条件评估兼容 `socks5`/`socks5h`），请求经代理远端解析目标域名，**严禁放松 HTTPS-only、域名白名单、禁重定向、超时与响应体大小上限，不改现有 API 响应结构**；④ **代理 fail-closed**：构造期强校验代理 URL 合法性（禁止空 host/非法 scheme/path/query/fragment），运行期代理拨号器仅允许连接配置的代理地址，代理不可用/握手失败/超时必须返回失败错误，**绝不静默降级直连**；⑤ 拓展优化：日志与错误对代理 URL 中潜在 `userinfo` 凭据强制脱敏、启动日志明确出口模式与脱敏代理地址，并在 [`ADR-0053`](adr/0053-研究流水线API集成.md)、`docs/SECURITY.md`、`docs/api/research.md`、`server/README.md` 同步记录决策与边界。 |
 
 ---
 
@@ -163,8 +165,15 @@
 - **禁止触碰**：`tools/ai_maintenance` 中的只读查询、研究、命名规划、`ingest-local`、作者维护工具与 `maintenance` 相关保留测试（见 `D-02`）
 - **云端验收**：`ci.yml`（`web`）、`docs.yml`（全量 `tools/test_*.py`）、`ai-api-pilot.yml`。
 
-#### `P1-5`：Phase 1 集成收口与验收
-- **主代理动作**：合并各隔离工作区 → 触发最终 `codegen.yml` 核对 `api/sdk.lock` → 本地跑 `check_docs.py` & `check_privacy.py` → 推 PR 盯 `ci.yml` + `docs.yml` + `security.yml` + `ai-api-pilot.yml` 全绿 → 派发独立只读审查子代理过审 → 同步 `docs/CHANGELOG.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md` 与本文件 §2 → **向用户汇报并请示合并**。
+#### `P1-5`：研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 记录
+- **依赖**：`P1-2`（合入后基于同一 `server/internal/config` 实施，避免配置冲突）
+- **改动范围**：`server/internal/research/client.go`、`server/internal/research/client_test.go`、`server/internal/research/service*.go`、`server/internal/config/`、`server/cmd/qimeng/main.go`（仅透传配置）、`docs/adr/0053-研究流水线API集成.md`、`docs/SECURITY.md`、`docs/api/research.md`、`server/README.md`
+- **禁止触碰**：`server/internal/research/sidecar.go`（Lens sidecar 独立链路，完全不动）、`api/openapi.yaml`（不改现有 API 响应结构）、系统代理环境变量读取
+- **核心任务**：严格落实 `D-17` 与 `D-15`——新增显式 `research.provider_proxy` / `QIMENG_RESEARCH_PROVIDER_PROXY` 配置（默认空行为 100% 不变）；配置代理时经显式代理出口完成 HTTPS 请求（规避 TUN fake-IP `198.18.0.0/15` 本地直连拦截），同时继续强制执行 HTTPS-only、域名白名单、禁重定向、超时、响应体大小上限、URL 凭据脱敏与代理不可达 fail-closed（绝不静默直连）；补全正反单测矩阵（代理可用、代理关闭/不可达 fail-closed 不直连、非法代理 URL 拒绝、白名单/重定向/大小上限仍拦截、未配置时原公网校验不变、凭据脱敏）。
+- **云端验收**：`ci.yml`（`server`、`server-windows-filing`）、`docs.yml`、`security.yml`、`ai-api-pilot.yml`。
+
+#### `P1-6`：Phase 1 集成收口与验收
+- **主代理动作**：合并各隔离工作区（`P1-1`–`P1-5`）→ 触发最终 `codegen.yml` 核对 `api/sdk.lock` → 本地跑 `check_docs.py` & `check_privacy.py` → 推 PR 盯 `ci.yml` + `docs.yml` + `security.yml` + `ai-api-pilot.yml` 全绿 → 派发独立只读审查过审 → 同步 `docs/CHANGELOG.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md` 与本文件 §2 → **向用户汇报并请示合并**。
 
 ---
 
