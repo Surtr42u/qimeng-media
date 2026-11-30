@@ -1,0 +1,6 @@
+# 本机私有运行数据（绝对路径/凭据），不入库也不进分发包
+targets_registry.json
+cookies.txt
+__pycache__/
+*.pyc
+*.skill

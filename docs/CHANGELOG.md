@@ -1,3 +1,11 @@
+## feat(tools): 固化 Twitter/X 媒体归档技能副本（2026-11-30 第七百四十三笔）
+
+执行 AI：ZCode 主代理（opencode-go-chat/deepseek-v4.1-flash，负责技能固化、路径清洗与推送）
+
+- 新增 `tools/twitter_skill/`：Twitter/X 媒体归档技能（暂存→人工筛选→入库、断点续跑、角色命名辅助、可选 ADB 同步），含脚本、参考文档、回归测试与示例注册表。
+- 隐私清洗：6 个脚本的本机绝对路径改为 `os.path.expanduser("~...")`；`VENDORED.md` 来源路径改为 `%USERPROFILE%`；`targets_registry.json` 是本机权威注册表且含绝对路径，按技能自身打包白名单排除，并加入技能目录 `.gitignore` 不入库。
+- 验证：`tools/twitter_skill` 下 `python -m unittest discover -s tests` 52 项通过；改动脚本 `py_compile` 通过；`check_privacy.py --mode worktree` 与 `--mode history --gitleaks` 均 passed；`check_docs.py` 0 错误。
+
 ## docs(refactor): 新增原地重构总控流程书与进度台账（2026-11-30 第七百四十二笔）
 
 执行 AI：ZCode 主代理（opencode-go-chat/deepseek-v4.1-flash，负责文档整理与提交推送）
@@ -279,15 +287,6 @@
 - Android 设备领取复核（task-19）后修复：新增 DeviceApplyPreconditions，claim 前校验登录会话→维护根→所有文件访问，缺项只记录本机提示并结束、任务保持 pending（不再消耗成 failed 终态），授权后可「立即应用」重试；Remote 增 listByStatus，Runner 同查 pending+claimed（claimed 未过期按 claim 幂等继续/对账，终态跳过），Policy 按过期时间筛选；设置页令牌只显示已配置/替换清除，不回填明文 state；docs/api/device、android/README、docs/android-background-execution 修正未登录不领取、claimed 恢复、本机单机模式无令牌创建通道等口径；补 Preconditions/Policy JVM 测试。
 - 修复 CI run 42389606438 服务端 lint 失败：worker_test.go:671 `||` 两侧相同表达式 SA4000，改为先赋值再判断，语义不变（ad5cf3da）。
 - 验证：go test 定向 lint 用例通过；Android 复核/编译由子代理与 CI 复验；未跑全量、未真机/安装。
-
-## docs(ai): 本轮收尾：9 项修复、AI 凭据 P1、Android 后台 Worker 与验证边界（2026-11-08 第七百一十三笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理）
-
-- 汇总并同步本轮交付：9 个 PR #44 Codex inline finding/用户报告问题的修复（工具层 5 项、Web 两代备份、Android 历史备份、Worker 租约、MCP 取消）、工具层按需工作流 `platform.playbook` 与 MCP 异步化、Go 侧 ADR-0057 P1 首批（AI 客户端凭据/scope/审计/设备级隔离/本地 CLI）、Android 后台设备结果包 Worker 源码。
-- 文档：taskbook 增 §4.5（按需模板/独立部署）与 §9.6（Android 后台执行与 AI 权限适配）、§13 状态与 §14 矩阵；CAPABILITY_MAP 增 AI 凭据/设备级隔离与 Android Worker 行；ADR-0057 状态与实现补充、ADR INDEX；HANDOVER §9.1/§9.3 交付与边界；新增 [独立 AI 平台部署升级边界](AI_PLATFORM_OPERATIONS.md) 与 [Android 后台执行分析](android-background-execution.md)；tools/ai_maintenance/README、docs/SECURITY、docs/AI_PLATFORM_API_GAPS、docs/api/device、android/README 随各提交同步。
-- 验证边界：本机定向通过（AI 工具 regression 12/catalog 22/MCP 11；Web vitest 24、tsc；Android JVM 34 + compileDebugKotlin、备份 28；Go build/vet + maintenance 定向；check_docs 147 文件 0 错误、check_privacy passed）；**未跑全量测试/云端 CI/真实库/真机/安装**，未合并 PR、未部署。待集中验收清单见 HANDOVER §9.2/§9.3。
-
 # CHANGELOG - 变更历史
 
 本文件只保留最近 30 笔；更早条目按 [历史索引](history/INDEX.md) 查询。历史条目正文及署名不改写，当前状态看 HANDOVER/能力地图与现行规范。

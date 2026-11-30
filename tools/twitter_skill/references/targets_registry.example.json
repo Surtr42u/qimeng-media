@@ -1,0 +1,14 @@
+{
+  "version": "2.0",
+  "default_phone_base": "/sdcard/Albums",
+  "targets": [
+    {
+      "name": "作者示例",
+      "author_handle": "example",
+      "twitter_url": "https://x.com/example",
+      "local_dir": "D:\\图库\\作者示例",
+      "media_subfolder": "相册",
+      "phone_rel_path": "作者示例"
+    }
+  ]
+}

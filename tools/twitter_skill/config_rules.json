@@ -1,0 +1,386 @@
+{
+  "character_rules": [
+    {
+      "pattern": "扇喜葵|扇喜アオイ|Oki Aoi",
+      "target": "蔚蓝档案_扇喜葵"
+    },
+    {
+      "pattern": "黎维塔|リヴェータ|Riveta|棕色尘埃2|BrownDust ?2",
+      "target": "棕色尘埃2_黎维塔"
+    },
+    {
+      "pattern": "哈利波特|Harry ?Potter|ホグワーツ",
+      "target": "哈利波特"
+    },
+    {
+      "pattern": "箭吹棕榈|箭吹シュロ|シュロ|Shuro",
+      "target": "蔚蓝档案_箭吹棕榈"
+    },
+    {
+      "pattern": "穗穗|スイスイ|Suisui|穂穂",
+      "target": "鸣潮_穗穗"
+    },
+    {
+      "pattern": "锁暝|鎖暝|サメイ|Suoming",
+      "target": "鸣潮_锁暝"
+    },
+    {
+      "pattern": "南梦芽|南夢芽|ダイナゼノン|DYNAZENON",
+      "target": "SSSS电光机王_南梦芽"
+    },
+    {
+      "pattern": "SSSS",
+      "target": "SSSS电光机王"
+    },
+    {
+      "pattern": "星野露比|星野ルビー|ルビー",
+      "target": "我推的孩子_星野露比"
+    },
+    {
+      "pattern": "我推的孩子|推しの子",
+      "target": "我推的孩子"
+    },
+    {
+      "pattern": "露西|ルーシー|Luciana",
+      "target": "绝区零_露西"
+    },
+    {
+      "pattern": "malfoid|马尔福|Malfoy",
+      "target": "哈利波特_Malfoid"
+    },
+    {
+      "pattern": "るりちゃん|るり|ルリ",
+      "target": "原创_るりちゃん"
+    },
+    {
+      "pattern": "キサキ|kisaki|妾身|門主樣|妃姬",
+      "target": "蔚蓝档案_龙华妃姬"
+    },
+    {
+      "pattern": "kikyou|桔梗|那只肥猫",
+      "target": "蔚蓝档案_桐生桔梗"
+    },
+    {
+      "pattern": "砂狼シロコ|恶狼|白子|shiroko|🐺|🍎🐺",
+      "target": "蔚蓝档案_砂狼白子"
+    },
+    {
+      "pattern": "100kg|优香|yuuka",
+      "target": "蔚蓝档案_早濑优香"
+    },
+    {
+      "pattern": "下流",
+      "target": "蔚蓝档案_下江小春"
+    },
+    {
+      "pattern": "临战爱丽丝|战损爱丽丝|爱丽丝|aris|alice",
+      "target": "蔚蓝档案_天童爱丽丝"
+    },
+    {
+      "pattern": "千夏",
+      "target": "蔚蓝档案_火宫千夏"
+    },
+    {
+      "pattern": "玉兔",
+      "target": "蔚蓝档案_月雪宫子"
+    },
+    {
+      "pattern": "ibuki|伊吹",
+      "target": "蔚蓝档案_丹花伊吹"
+    },
+    {
+      "pattern": "\\bsora\\b|小空",
+      "target": "蔚蓝档案_空"
+    },
+    {
+      "pattern": "mari|玛丽",
+      "target": "蔚蓝档案_玛丽"
+    },
+    {
+      "pattern": "miyu|霞泽美游|美游",
+      "target": "蔚蓝档案_霞泽美游"
+    },
+    {
+      "pattern": "toki|飞鸟马时|时",
+      "target": "蔚蓝档案_飞鸟马时"
+    },
+    {
+      "pattern": "古关忧",
+      "target": "蔚蓝档案_古关忧"
+    },
+    {
+      "pattern": "诺亚|noa",
+      "target": "蔚蓝档案_生盐诺亚"
+    },
+    {
+      "pattern": "日奈|hina",
+      "target": "蔚蓝档案_空崎日奈"
+    },
+    {
+      "pattern": "未花|mika",
+      "target": "蔚蓝档案_圣园未花"
+    },
+    {
+      "pattern": "明日奈|asuna",
+      "target": "蔚蓝档案_一之濑明日奈"
+    },
+    {
+      "pattern": "花凛|karin",
+      "target": "蔚蓝档案_角楯花凛"
+    },
+    {
+      "pattern": "阿洛娜|arona",
+      "target": "蔚蓝档案_阿洛娜"
+    },
+    {
+      "pattern": "伊吕波|iroha",
+      "target": "蔚蓝档案_枣伊吕波"
+    },
+    {
+      "pattern": "shenhe|申鹤",
+      "target": "原神_申鹤"
+    },
+    {
+      "pattern": "コロンビーナ|columbina|少女",
+      "target": "原神_哥伦比娅"
+    },
+    {
+      "pattern": "ムアラニ|mualani|玛拉妮",
+      "target": "原神_玛拉妮"
+    },
+    {
+      "pattern": "kirara|绮良良",
+      "target": "原神_绮良良"
+    },
+    {
+      "pattern": "chiori|千织",
+      "target": "原神_千织"
+    },
+    {
+      "pattern": "navia|娜维娅",
+      "target": "原神_娜维娅"
+    },
+    {
+      "pattern": "furina|芙宁娜",
+      "target": "原神_芙宁娜"
+    },
+    {
+      "pattern": "hutao|胡桃",
+      "target": "原神_胡桃"
+    },
+    {
+      "pattern": "silverwolf|银狼",
+      "target": "星穹铁道_银狼"
+    },
+    {
+      "pattern": "マダムヘルタ|herta|黑塔",
+      "target": "星穹铁道_黑塔"
+    },
+    {
+      "pattern": "acheron|黄泉",
+      "target": "星穹铁道_黄泉"
+    },
+    {
+      "pattern": "firefly|流萤",
+      "target": "星穹铁道_流萤"
+    },
+    {
+      "pattern": "sparkle|花火",
+      "target": "星穹铁道_花火"
+    },
+    {
+      "pattern": "robin|知更鸟",
+      "target": "星穹铁道_知更鸟"
+    },
+    {
+      "pattern": "洛茜",
+      "target": "明日方舟终末地_洛茜"
+    },
+    {
+      "pattern": "小狼|佩丽卡|perlica",
+      "target": "明日方舟终末地_佩丽卡"
+    },
+    {
+      "pattern": "endfield|エンドフィールド",
+      "target": "明日方舟终末地"
+    },
+    {
+      "pattern": "🐰.*arknights|arknights.*🐰",
+      "target": "明日方舟_阿米娅"
+    },
+    {
+      "pattern": "suzuran|スズラン|铃兰|丽萨|我们的光",
+      "target": "明日方舟_铃兰"
+    },
+    {
+      "pattern": "arknights",
+      "target": "明日方舟"
+    },
+    {
+      "pattern": "mast|玛斯特|海盗还是女仆",
+      "target": "妮姬_玛斯特"
+    },
+    {
+      "pattern": "nikke",
+      "target": "妮姬"
+    },
+    {
+      "pattern": "虎啸风生|猛虎出没|白虎娘|rik0ring",
+      "target": "原创_白虎娘"
+    },
+    {
+      "pattern": "宝鐘マリン|宝钟玛琳|マリン",
+      "target": "Hololive_宝钟玛琳"
+    },
+    {
+      "pattern": "忍野忍",
+      "target": "物语系列_忍野忍"
+    },
+    {
+      "pattern": "物語シリーズ",
+      "target": "物语系列"
+    },
+    {
+      "pattern": "葬送のフリーレン|frieren|芙莉莲",
+      "target": "葬送的芙莉莲_芙莉莲"
+    },
+    {
+      "pattern": "yanineko|ヤニねこ|🚬🐱",
+      "target": "烟草猫"
+    },
+    {
+      "pattern": "ドーナドーナ|ド一ナド一ナ",
+      "target": "多娜多娜"
+    },
+    {
+      "pattern": "メイド教育|女仆教育",
+      "target": "女仆教育"
+    },
+    {
+      "pattern": "precure|光之美少女",
+      "target": "光之美少女"
+    },
+    {
+      "pattern": "fgo|fate",
+      "target": "Fate"
+    },
+    {
+      "pattern": "mushokutensei|無職転生|无职转生",
+      "target": "无职转生"
+    },
+    {
+      "pattern": "エイメス|ames|爱梅斯",
+      "target": "鸣潮_爱梅斯"
+    },
+    {
+      "pattern": "ユーノ|yuno|尤诺",
+      "target": "鸣潮_尤诺"
+    },
+    {
+      "pattern": "wutheringwaves|鳴潮|鸣潮",
+      "target": "鸣潮"
+    },
+    {
+      "pattern": "anby|安比",
+      "target": "绝区零_安比"
+    },
+    {
+      "pattern": "ellen|艾莲",
+      "target": "绝区零_艾莲乔"
+    },
+    {
+      "pattern": "jane|简杜",
+      "target": "绝区零_简杜"
+    },
+    {
+      "pattern": "zenlesszonezero|zzzero|ゼンレスゾーンゼロ|zzz|绝区零",
+      "target": "绝区零"
+    },
+    {
+      "pattern": "アズールレーン|azurlane|碧蓝航线",
+      "target": "碧蓝航线"
+    },
+    {
+      "pattern": "長瀞さん|nagatoro|长瀞",
+      "target": "长瀞同学_长瀞早濑"
+    },
+    {
+      "pattern": "bluearchive|bluearhcive|ブルアカ|蔚蓝档案|碧蓝档案",
+      "target": "蔚蓝档案"
+    },
+    {
+      "pattern": "genshin|原神",
+      "target": "原神"
+    },
+    {
+      "pattern": "honkaistarrail|starrail|星穹铁道|崩铁",
+      "target": "星穹铁道"
+    },
+    {
+      "pattern": "散华礼弥|さんかれあ",
+      "target": "散华礼弥"
+    },
+    {
+      "pattern": "steins;?gate|命运石之门",
+      "target": "命运石之门"
+    },
+    {
+      "pattern": "girlsbandcry|ガールズバンドクライ",
+      "target": "少女乐队哭"
+    },
+    {
+      "pattern": "avemujica|バンドリ",
+      "target": "邦邦_AveMujica"
+    },
+    {
+      "pattern": "学マス|学園アイドルマスター|紫雲清夏",
+      "target": "学园偶像大师"
+    },
+    {
+      "pattern": "mydressupdarling|着せ恋|喜多川",
+      "target": "更衣人偶_喜多川海梦"
+    },
+    {
+      "pattern": "malymoon",
+      "target": "Malymoon"
+    }
+  ],
+  "special_themes": [
+    {
+      "pattern": "halloween|万圣节|👻",
+      "theme": "万圣节"
+    },
+    {
+      "pattern": "christmas|圣诞|预制菜",
+      "theme": "圣诞节"
+    },
+    {
+      "pattern": "bunny|兔女郎",
+      "theme": "兔女郎"
+    },
+    {
+      "pattern": "swimsuit|泳装|bikini|beach",
+      "theme": "泳装"
+    },
+    {
+      "pattern": "maid|女仆",
+      "theme": "女仆"
+    },
+    {
+      "pattern": "qipao|cheongsam|旗袍",
+      "theme": "旗袍"
+    },
+    {
+      "pattern": "生誕祭|生日",
+      "theme": "生日"
+    },
+    {
+      "pattern": "cheerleader|チアリーダー|啦啦队",
+      "theme": "啦啦队"
+    },
+    {
+      "pattern": "c104",
+      "theme": "C104"
+    }
+  ]
+}
