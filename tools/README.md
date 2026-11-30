@@ -34,6 +34,10 @@
 
 2026-11-16 工作流补充：`media.ingest` 的 `fileName` 必须是已确定的库命名 `{出处}  {角色} {作品编号}.ext`（组图页再加 ` ({页码})`），不得沿用源文件原名；未识别作者的作品必须关联库内既有常规作者 `其他搁置`，不得留空。详见 [工具 README](ai_maintenance/README.md) 与[作者规则](../docs/domain/authors.md)。
 
+## Twitter/X 媒体归档技能
+
+`tools/twitter_skill/` 是从桌面技能固化的 Twitter/X 媒体归档实现，入口见 [SKILL.md](twitter_skill/SKILL.md)：下载到待审区 → 人工筛选 → 入库，媒体级断点与失败重试、角色命名辅助，可选 ADB 手机同步。本机关注注册表 `targets_registry.json`、Cookie 与历史任务文件属私人运行数据，已被技能目录 `.gitignore` 排除，不入库也不进分发包；新环境从 `references/targets_registry.example.json` 复制填写，Cookie 只从 `--cookies` 或 `QIMENG_TWITTER_COOKIES_FILE` 读取。分发包由 `scripts/package_skill.py` 按白名单生成。
+
 ## 虚拟UI预览
 
 UI虚拟数据与独立预览服务器固定维护在[ui-preview](ui-preview/README.md)，与真实库完全隔离；夹具可供人工预览和Web浏览器回归共同复用。云端产物、当前候选清单和截图固定放忽略的`build/ui-preview.local/`，不再为每次视觉调整复制一套测试数据。

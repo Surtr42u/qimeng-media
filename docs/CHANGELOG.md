@@ -4,6 +4,7 @@
 
 - 新增 `tools/twitter_skill/`：Twitter/X 媒体归档技能（暂存→人工筛选→入库、断点续跑、角色命名辅助、可选 ADB 同步），含脚本、参考文档、回归测试与示例注册表。
 - 隐私清洗：6 个脚本的本机绝对路径改为 `os.path.expanduser("~...")`；`VENDORED.md` 来源路径改为 `%USERPROFILE%`；`targets_registry.json` 是本机权威注册表且含绝对路径，按技能自身打包白名单排除，并加入技能目录 `.gitignore` 不入库。
+- 文档：`tools/README.md` 新增技能入口、暂存/筛选/入库流程与私人注册表/Cookie 边界说明。
 - 验证：`tools/twitter_skill` 下 `python -m unittest discover -s tests` 52 项通过；改动脚本 `py_compile` 通过；`check_privacy.py --mode worktree` 与 `--mode history --gitleaks` 均 passed；`check_docs.py` 0 错误。
 
 ## docs(refactor): 新增原地重构总控流程书与进度台账（2026-11-30 第七百四十二笔）
