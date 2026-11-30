@@ -69,12 +69,13 @@ import media.qimeng.app.feature.detail.DetailScreen
 import media.qimeng.app.feature.favorite.FavoriteScreen
 import media.qimeng.app.feature.history.HistoryScreen
 import media.qimeng.app.feature.login.LoginScreen
-import media.qimeng.app.feature.manage.MaintenanceScreen
+import media.qimeng.app.feature.manage.AuthorTxtImportScreen
 import media.qimeng.app.feature.manage.DataManageScreen
 import media.qimeng.app.feature.manage.LibraryManageScreen
 import media.qimeng.app.feature.manage.ThumbnailCacheScreen
 import media.qimeng.app.feature.manage.VocabularyEditScreen
 import media.qimeng.app.feature.search.SearchScreen
+import media.qimeng.app.feature.settings.InboxSettingsScreen
 import media.qimeng.app.feature.settings.ServerSettingsScreen
 import media.qimeng.app.feature.stats.StatsDetailRoutes
 import media.qimeng.app.feature.stats.StatsDetailScreen
@@ -471,29 +472,21 @@ fun QimengNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            // 下载收件箱设置子页（2026-09-25 暂存区重做）：设置页「下载收件箱」入口行进本页；
-            // pushed 覆盖页——底栏隐藏与幕帘由既有 currentRoute 机制自动生效
+            // 上传归档文件夹设置子页（StagingRepository.archivePath；pushed 覆盖页）
             composable(Routes.INBOX) {
-                MaintenanceScreen(
+                InboxSettingsScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenUpload = { navController.navigate(Routes.UPLOAD) },
-                    initialTab = 2,
                 )
             }
-            // 数据管理 hub（U10-6）：我的页「数据管理」合并入口二级页；上传行复用既有
-            // Routes.UPLOAD 页（不搬路由），库管理/作者 TXT 导入/备份导入导出（U10-6b）
-            // /缩略图缓存（2026-09-16 用户反馈）走各自新增子页；
-            // 上传收件箱与归档（2026-09-28 归档文件夹批）：自我页入口行迁入本 hub，
-            // 路由复用 Routes.INBOX 不搬家
+            // 数据管理 hub（U10-6）：上传/库管理/归档目录/作者 TXT 导入/词表维护/缩略图缓存 + 离线事件同步
             composable(Routes.DATA_MANAGE) {
                 DataManageScreen(
                     onBack = { navController.popBackStack() },
                     onOpenUpload = { navController.navigate(Routes.UPLOAD) },
                     onOpenLibraryManage = { navController.navigate(Routes.LIBRARY_MANAGE) },
-                    onOpenBackup = { navController.navigate(Routes.BACKUP) },
+                    onOpenArchiveSettings = { navController.navigate(Routes.INBOX) },
+                    onOpenAuthorTxtImport = { navController.navigate(Routes.AUTHOR_TXT_IMPORT) },
                     onOpenThumbCache = { navController.navigate(Routes.THUMBNAIL_CACHE) },
-                    // 词表维护（ADR-0035）：数据管理 hub「词表维护」入口行；词表合并同步
-                    // 入口在备份页 VocabularyMergeSyncCard（同 ADR，无独立路由）
                     onOpenVocabularyEdit = { navController.navigate(Routes.VOCABULARY_EDIT) },
                 )
             }
@@ -506,18 +499,8 @@ fun QimengNavHost(
             // 作者 TXT 导入子页（U10-6b）：片段列表 + 选 TXT 导入 + 移除/重放
             // （Web TxtAuthorImportCard 对齐物）
             composable(Routes.AUTHOR_TXT_IMPORT) {
-                MaintenanceScreen(
+                AuthorTxtImportScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenUpload = { navController.navigate(Routes.UPLOAD) },
-                    initialTab = 1,
-                )
-            }
-            // 备份导入导出子页（U10-6b）：全量备份导出 + qimeng_backup.json 幂等导入恢复
-            // （Web BackupCard 对齐物，DOMAIN_RULES §10）
-            composable(Routes.BACKUP) {
-                MaintenanceScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenUpload = { navController.navigate(Routes.UPLOAD) },
                 )
             }
             // 缩略图缓存子页（2026-09-16 用户反馈）：缩略图生成进度 + 缓存上限档位合并页
@@ -528,8 +511,7 @@ fun QimengNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            // 词表维护子页（ADR-0035）：本机内嵌库词表直接编辑（内存编辑 + 整体保存；
-            // pushed 覆盖页，底栏隐藏与幕帘由既有 currentRoute 机制自动生效）
+            // 词表维护子页（ADR-0035）：直连当前已连接服务端检索词表编辑（内存编辑 + 整体保存）
             composable(Routes.VOCABULARY_EDIT) {
                 VocabularyEditScreen(
                     onBack = { navController.popBackStack() },

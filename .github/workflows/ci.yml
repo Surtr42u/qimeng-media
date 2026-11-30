@@ -1,6 +1,6 @@
 # CI：每个 PR / push 到 master 必须全绿才允许合并（ARCHITECTURE §10）
 # 七个 job：协议校验（宪法不容破坏）→ Linux 服务端 → Windows 文件操作 → Web（含 knip 孤儿依赖门禁）→
-# SDK 生成链 → Android 客户端（含内嵌产物完整性门禁）→ 桌面壳（Tauri cargo test/build，
+# SDK 生成链 → Android 纯客户端（assembleDebug + test + lint）→ 桌面壳（Tauri cargo test/build，
 # ADR-0020 第四端）；同一 PR 仅保留最新 head 的 CI 运行，避免过期检查堆积
 name: ci
 
@@ -208,8 +208,7 @@ jobs:
     name: Android 客户端（assembleDebug + test + lint）
     needs: sdk-chain
     runs-on: ubuntu-latest
-    # 全链最重：Go 交叉编译 + ffmpeg 下载装配 + gradle assemble/test/lint 三连，60 分钟
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
@@ -217,35 +216,9 @@ jobs:
       # 生成链已在该 job 校验过 sdk.lock，本 job 不再二次生成（R14 去双跑）。
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: android-sdk, path: android/sdk }
-      # JDK 21 与本机 Android Studio jbr 对齐（AGP 9.3.1 最低 17）；ubuntu runner 预装 Android SDK，
-      # platforms/build-tools 覆盖 compileSdk 37 所需，无需 sdkmanager（runner 镜像 Readme 为准）
-      # （2026-09-20 全库审查：注释自 2026-09-13 后未随任务P 批升级刷新，按 libs.versions.toml
-      #  agp=9.3.1 与 build-logic ANDROID_COMPILE_SDK=37 勘正；升级若致 runner 缺 platform 再补 sdkmanager）
+      # JDK 21 与本机 Android Studio jbr 对齐（AGP 9.3.1 最低 17）；ubuntu runner 预装 Android SDK
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with: { distribution: temurin, java-version: 21 }
-      # 内嵌形态装配链（make app-embedded-arm64 的 CI 等价链，与 Makefile 目标
-      # 双向注释互指；Windows 本机走 fetch-ffmpeg-arm64.ps1，此处走同 commit/
-      # 同哈希锁的 bash 移植版 fetch-ffmpeg-arm64.sh，供应链值三处同步：.sh/.ps1/
-      # deploy/embedded/README.md）。jniLibs 目录不入 git（~57MB）——缺此步
-      # assembleDebug 出的是"非内嵌"包，下方产物完整性断言会拦。
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
-      # gen/ 生成物不入库（.gitignore），Go 构建前必须从 openapi.yaml 重建——
-      # oapi-codegen 版本与 server job / Makefile 保持一致（v2.8.0）。
-      - name: 生成 Go 接口层（oapi-codegen）
-        run: |
-          go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0
-          cd server
-          "$(go env GOPATH)/bin/oapi-codegen" -config internal/httpapi/gen/oapi-codegen.yaml ../api/openapi.yaml
-      - name: 交叉编译内嵌服务端 arm64（= make server-android-arm64）
-        run: |
-          cd server
-          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../build/android/arm64-v8a/qimeng-server ./cmd/qimeng
-      - name: 装配 jniLibs arm64 三件套（= make app-embedded-arm64 装配步；ffmpeg 锁 commit + SHA-256）
-        run: |
-          mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          cp build/android/arm64-v8a/qimeng-server android/app/src/main/jniLibs/arm64-v8a/libqimeng.so
-          bash deploy/embedded/fetch-ffmpeg-arm64.sh
       # wrapper 校验 + gradle-user-home 缓存；只调 ./gradlew，不碰 runner 预装 gradle
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
       - name: 构建 + 单测 + Lint
@@ -254,18 +227,11 @@ jobs:
           # :core:model 是纯 JVM 模块（kotlin("jvm")）只有 test 任务，testDebugUnitTest 覆盖不到——
           # 与本机 Makefile app-test 的补账对齐（0ff017a）
           ./gradlew assembleDebug testDebugUnitTest :core:model:test lintDebug lintRelease
-      # 产物完整性门禁（2026-10-02 手搓治理批）：内嵌三件套（libqimeng.so/
-      # libffmpeg_cli.so/libffprobe_cli.so）必须随包——装配链断一环（忘了跑
-      # app-embedded 等价链 / ffmpeg 下载校验失败 / AGP 过滤掉 ABI）在此拦截，
-      # 而不是真机装机点开"本机模式"才以「未随包打包」通知暴露。
-      - name: 断言内嵌三件套随包（产物完整性门禁）
-        run: bash deploy/embedded/assert-apk-embedded.sh android/app/build/outputs/apk/debug/app-debug.apk
-      # 可装机内嵌调试包下发（命名与普通 debug 包区分，仅内嵌链通过断言后上传；
-      # 短保留期——验装机用途，不作长期存档）
-      - name: 上传内嵌调试包（artifact：app-debug-apk-embedded）
+      # 可装机纯客户端调试包下发（短保留期——验装机用途，不作长期存档）
+      - name: 上传纯客户端调试包（artifact：app-debug-apk）
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-debug-apk-embedded
+          name: app-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
 

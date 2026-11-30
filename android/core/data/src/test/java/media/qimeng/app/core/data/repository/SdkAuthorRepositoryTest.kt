@@ -4,7 +4,6 @@ import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
-import media.qimeng.app.core.network.DefaultEndpoint
 import media.qimeng.app.core.network.ServerConfigDataSource
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -161,18 +160,11 @@ class SdkAuthorRepositoryTest {
         private val url = MutableStateFlow(FAKE_BASE_URL)
         private val tokenState = MutableStateFlow<String?>(null)
         private val rememberedNas = MutableStateFlow("")
-        private val rememberedLocal = MutableStateFlow("")
-        private val defaultEndpointState = MutableStateFlow<DefaultEndpoint?>(null)
         override val serverUrl: Flow<String> = url
         override val rememberedNasUrl: Flow<String> = rememberedNas
-        override val rememberedLocalUrl: Flow<String> = rememberedLocal
         override val token: Flow<String?> = tokenState
-        override val defaultEndpoint: Flow<DefaultEndpoint?> = defaultEndpointState
-        override suspend fun setDefaultEndpoint(endpoint: DefaultEndpoint?) { defaultEndpointState.value = endpoint }
         override fun currentToken(): String? = tokenState.value
         override fun currentServerUrl(): String? = url.value.ifEmpty { null }
-        override fun currentEmbeddedDevSecret(): String? = null
-        override fun updateEmbeddedDevSecret(value: String?) = Unit
         override suspend fun updateServerUrl(url: String) { this.url.value = url }
         override suspend fun rememberLoginAddress(url: String) = Unit
         override suspend fun updateToken(token: String) { tokenState.value = token }

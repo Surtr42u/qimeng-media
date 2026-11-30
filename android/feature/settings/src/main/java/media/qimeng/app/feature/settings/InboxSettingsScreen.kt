@@ -1,5 +1,9 @@
 package media.qimeng.app.feature.settings
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import media.qimeng.app.core.ui.component.DirectoryBrowserCard
 import media.qimeng.app.core.ui.component.DirectoryBrowserEntry
@@ -70,6 +76,7 @@ fun InboxSettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
 
     Column(modifier = modifier.fillMaxSize().softDaylightBackground()) {
         QimengTopBar(title = PAGE_TITLE, onBack = onBack)
@@ -138,6 +145,16 @@ fun InboxSettingsScreen(
             }
         }
     }
+}
+
+/** 打开系统的「所有文件访问」授权页（部分 ROM 无 per-app 页时退回全量列表页）。 */
+private fun openAllFilesAccessSettings(context: Context) {
+    val perApp = Intent(
+        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+    )
+    runCatching { context.startActivity(perApp) }
+        .recoverCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
 }
 
 /** 授权状态卡（未授权 = 引导按钮去系统设置；已授权 = 纯说明行） */

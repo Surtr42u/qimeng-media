@@ -6,11 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
-import media.qimeng.app.core.data.embedded.EmbeddedServerController
-import media.qimeng.app.core.data.embedded.LocalServerWarmup
-import media.qimeng.app.core.network.DefaultEndpoint
 import media.qimeng.app.core.network.SdkAuthApiFactory
-import media.qimeng.app.core.network.ServerAddress
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.app.core.network.SessionEventBus
 import okhttp3.Interceptor
@@ -53,23 +49,12 @@ class AuthRepositoryImplTest {
      *  与下述登出用例的 flaky 真因相互独立）。 */
     private val hitCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
-    /** 批S8 事件序记录（跨线程安全）：fake 预热件与 fake 传输拦截器共同追加，
-     *  锁定「先拉起→等就绪→才发探活」的修复核心次序。 */
-    private val eventLog = java.util.concurrent.CopyOnWriteArrayList<String>()
-
     private val serverConfig = InMemoryServerConfig()
-
-    private val fakeEmbeddedServerController = FakeEmbeddedServerController(eventLog)
-
-    private val fakeLocalServerWarmup = FakeLocalServerWarmup(eventLog)
 
     private val repository = AuthRepositoryImpl(
         serverConfig = serverConfig,
-        // 批A：工厂第二参=密钥供给源（内存槽），测试内传同一 InMemoryServerConfig（默认 null = 不带头）
-        authApiFactory = SdkAuthApiFactory(fakeTransportClient(), serverConfig),
+        authApiFactory = SdkAuthApiFactory(fakeTransportClient()),
         sessionEventBus = SessionEventBus(),
-        embeddedServerController = fakeEmbeddedServerController,
-        localServerWarmup = fakeLocalServerWarmup,
     )
 
     @Before
@@ -77,10 +62,6 @@ class AuthRepositoryImplTest {
         healthzStatus = 200
         devLoginEnabled = true
         hitCounts.clear()
-        eventLog.clear()
-        fakeEmbeddedServerController.ensureCalls.clear()
-        fakeLocalServerWarmup.nextResult = true
-        fakeLocalServerWarmup.awaitCount = 0
     }
 
     @After
@@ -98,7 +79,6 @@ class AuthRepositoryImplTest {
                 val request = chain.request()
                 val path = request.url.encodedPath
                 hitCounts[path] = (hitCounts[path] ?: 0) + 1
-                eventLog += "transport:$path"
                 when (path) {
                     "/api/v1/healthz" -> testResponse(chain, healthzStatus, body = "alive")
                     "/api/v1/auth/login" -> {
@@ -142,29 +122,13 @@ class AuthRepositoryImplTest {
     }
 
     @Test
-    fun `登录成功_默认登录端同步为NAS`() = runTest {
-        assertTrue(repository.login(FAKE_BASE_URL, correctPassword) is LoginResult.Success)
-        // 第三百六十三笔：登录成功=实际选择了该端，默认登录选项跟随——设置页单选只预置
-        // 下一次登录，登录后被实际选择覆盖（登录页预选与真实用法一致）
-        assertEquals(DefaultEndpoint.NAS, serverConfig.defaultEndpoint.first())
-    }
-
-    @Test
-    fun `本机登录成功_默认登录端同步为本机`() = runTest {
-        assertTrue(repository.login(ServerAddress.LOCAL_MODE_PRESET, "") is LoginResult.Success)
-        assertEquals(DefaultEndpoint.LOCAL, serverConfig.defaultEndpoint.first())
-    }
-
-    @Test
     fun `密码错误_返回WrongPassword且不落盘`() = runTest {
         val result = repository.login(FAKE_BASE_URL, "wrong-password")
 
         assertEquals(LoginResult.Failure(LoginError.WrongPassword), result)
         assertFalse(repository.isLoggedIn.first())
         assertEquals(null, serverConfig.token.first())
-        // 批S3：登录失败不写地址记忆槽（记忆只跟成功登录走）
         assertEquals("", serverConfig.rememberedNasUrl.first())
-        assertEquals("", serverConfig.rememberedLocalUrl.first())
     }
 
     @Test
@@ -195,10 +159,8 @@ class AuthRepositoryImplTest {
         val deadPort = ServerSocket(0).let { server -> val p = server.localPort; server.close(); p }
         val unreachableRepository = AuthRepositoryImpl(
             serverConfig = serverConfig,
-            authApiFactory = SdkAuthApiFactory(OkHttpClient(), serverConfig),
+            authApiFactory = SdkAuthApiFactory(OkHttpClient()),
             sessionEventBus = SessionEventBus(),
-            embeddedServerController = fakeEmbeddedServerController,
-            localServerWarmup = fakeLocalServerWarmup,
         )
 
         val result = unreachableRepository.login("http://127.0.0.1:$deadPort", correctPassword)
@@ -280,32 +242,12 @@ class AuthRepositoryImplTest {
     fun `登出并预置地址_token清空且serverUrl为预置值`() = runBlocking {
         repository.login(FAKE_BASE_URL, correctPassword)
 
-        repository.logoutWithStagedUrl(ServerAddress.LOCAL_MODE_PRESET)
+        repository.logoutWithStagedUrl("http://192.0.2.88:8420")
 
-        // 对外契约（任务T T3 本机模式快捷入口）：token 清空（壳层切登录页）+
-        // serverUrl 精确等于预置地址（登录页「记忆上次」回填读到的就是它）
         assertEquals(null, serverConfig.token.first())
         assertFalse(repository.isLoggedIn.first())
-        assertEquals(ServerAddress.LOCAL_MODE_PRESET, serverConfig.serverUrl.first())
-        // P1a：吊销发生在切地址之前（用的是旧地址上的旧会话 token）
+        assertEquals("http://192.0.2.88:8420", serverConfig.serverUrl.first())
         assertEquals(1, hitCounts["/api/v1/auth/logout"] ?: 0)
-    }
-
-    // ---------- 登录记忆分流（任务S 批S3 服务器地址固化） ----------
-
-    @Test
-    fun `登录成功按端型分流记忆_本机登录不覆盖NAS记忆`() = runBlocking {
-        // 先成功登录「NAS」地址（FAKE_BASE_URL 端口非 18430 → 归 NAS 槽）
-        assertEquals(LoginResult.Success, repository.login(FAKE_BASE_URL, correctPassword))
-        assertEquals(FAKE_BASE_URL, serverConfig.rememberedNasUrl.first())
-
-        // 再成功登录本机模式地址（dev-login 免密链路同为「成功登录」）
-        assertEquals(LoginResult.Success, repository.login(ServerAddress.LOCAL_MODE_PRESET, ""))
-
-        // 主地址键跟随当前端（切到本机=主键变 18430，既有语义不动）；NAS 记忆槽不被覆盖
-        assertEquals(ServerAddress.LOCAL_MODE_PRESET, serverConfig.serverUrl.first())
-        assertEquals(ServerAddress.LOCAL_MODE_PRESET, serverConfig.rememberedLocalUrl.first())
-        assertEquals(FAKE_BASE_URL, serverConfig.rememberedNasUrl.first())
     }
 
     @Test
@@ -313,55 +255,10 @@ class AuthRepositoryImplTest {
         assertEquals(LoginResult.Success, repository.login(FAKE_BASE_URL, correctPassword))
         assertEquals(FAKE_BASE_URL, serverConfig.rememberedNasUrl.first())
 
-        // logoutWithStagedUrl 是「预置下次登录带出值」，未经登录确认——不算成功登录，不动记忆槽
         repository.logoutWithStagedUrl("http://192.0.2.77")
 
         assertEquals("http://192.0.2.77", serverConfig.serverUrl.first())
         assertEquals(FAKE_BASE_URL, serverConfig.rememberedNasUrl.first())
-        assertEquals("", serverConfig.rememberedLocalUrl.first())
-    }
-
-    // ---------- 登录前本机服务端预热（批S8 用户实测死锁修复） ----------
-
-    @Test
-    fun `本机模式登录_先拉起内嵌服务并等端口就绪再发探活`() = runTest {
-        val result = repository.login(ServerAddress.LOCAL_MODE_PRESET, "")
-
-        assertEquals(LoginResult.Success, result)
-        assertEquals(listOf(ServerAddress.LOCAL_MODE_PRESET), fakeEmbeddedServerController.ensureCalls)
-        assertEquals(1, fakeLocalServerWarmup.awaitCount)
-        // 事件序铁证（死锁修复核心次序）：拉起 → 等就绪 → 才有探活/登录出网
-        assertEquals(
-            listOf("ensure", "warmup:await", "transport:/api/v1/healthz", "transport:/api/v1/auth/dev-login"),
-            eventLog,
-        )
-    }
-
-    @Test
-    fun `远程NAS地址登录_不触发内嵌服务拉起与等待`() = runTest {
-        val result = repository.login(FAKE_BASE_URL, correctPassword)
-
-        assertEquals(LoginResult.Success, result)
-        assertTrue(fakeEmbeddedServerController.ensureCalls.isEmpty())
-        assertEquals(0, fakeLocalServerWarmup.awaitCount)
-        // 预热零参与：事件序里只有探活+密码登录两笔传输
-        assertEquals(
-            listOf("transport:/api/v1/healthz", "transport:/api/v1/auth/login"),
-            eventLog,
-        )
-    }
-
-    @Test
-    fun `本机模式登录_端口等待超时仍继续走既有登录链不造新错误`() = runTest {
-        fakeLocalServerWarmup.nextResult = false // 模拟 5s 等待超时仍未就绪
-
-        val result = repository.login(ServerAddress.LOCAL_MODE_PRESET, "")
-
-        // 超时不是失败：继续发探活+登录（fake 服务端就绪故成功）；错误文案仍由既有链给出，
-        // 本层绝不新增「等待超时」类错误（冻结口径）
-        assertEquals(LoginResult.Success, result)
-        assertEquals(1, fakeLocalServerWarmup.awaitCount)
-        assertTrue(fakeEmbeddedServerController.ensureCalls.isNotEmpty())
     }
 
     private companion object {
@@ -383,64 +280,18 @@ class AuthRepositoryImplTest {
         private val url = MutableStateFlow("")
         private val tokenState = MutableStateFlow<String?>(null)
         private val rememberedNas = MutableStateFlow("")
-        private val rememberedLocal = MutableStateFlow("")
-        private val defaultEndpointState = MutableStateFlow<DefaultEndpoint?>(null)
         override val serverUrl: Flow<String> = url
         override val rememberedNasUrl: Flow<String> = rememberedNas
-        override val rememberedLocalUrl: Flow<String> = rememberedLocal
         override val token: Flow<String?> = tokenState
-        override val defaultEndpoint: Flow<DefaultEndpoint?> = defaultEndpointState
-        override suspend fun setDefaultEndpoint(endpoint: DefaultEndpoint?) { defaultEndpointState.value = endpoint }
         override fun currentToken(): String? = tokenState.value
         override fun currentServerUrl(): String? = url.value.ifEmpty { null }
         override suspend fun updateServerUrl(url: String) { this.url.value = url }
         override suspend fun updateToken(token: String) { tokenState.value = token }
         override suspend fun clearToken() { tokenState.value = null }
 
-        // 批A：内嵌 dev 共享密钥纯内存槽（默认 null = 未拉起，devLogin 不带头等价旧行为）
-        private var embeddedDevSecret: String? = null
-        override fun currentEmbeddedDevSecret(): String? = embeddedDevSecret
-        override fun updateEmbeddedDevSecret(value: String?) { embeddedDevSecret = value }
-
-        // 分流判定与 DataStore 实现同口径（经 ServerAddress.isLocalModePreset；仓库级用例
-        // 锁「登录成功触发记忆 + 本机登录不动 NAS 槽」，槽内部分流细则由 :core:network 锁定）
         override suspend fun rememberLoginAddress(url: String) {
             if (url.isEmpty()) return
-            if (ServerAddress.isLocalModePreset(url)) {
-                rememberedLocal.value = url
-            } else {
-                rememberedNas.value = url
-            }
-        }
-    }
-
-    /** [EmbeddedServerController] 测试替身：忠实回放「预设地址才触发拉起」语义并记录调用。 */
-    private class FakeEmbeddedServerController(
-        private val eventLog: MutableList<String> = mutableListOf(),
-    ) : EmbeddedServerController {
-        val ensureCalls = mutableListOf<String>()
-
-        override fun ensureStartedIfLocalMode(serverUrl: String): Boolean {
-            ensureCalls += serverUrl
-            eventLog += "ensure"
-            return ServerAddress.isLocalModePreset(serverUrl)
-        }
-
-        override fun ensureHealthyIfLocalMode(serverUrl: String): Boolean =
-            ServerAddress.isLocalModePreset(serverUrl)
-
-        override fun stop() = Unit
-    }
-
-    /** [LocalServerWarmup] 测试替身：记录调用、可编程返回（nextResult=false = 模拟等待超时）。 */
-    private class FakeLocalServerWarmup(private val eventLog: MutableList<String>) : LocalServerWarmup {
-        var awaitCount = 0
-        var nextResult = true
-
-        override suspend fun awaitReady(timeoutMs: Long, pollIntervalMs: Long): Boolean {
-            awaitCount++
-            eventLog += "warmup:await"
-            return nextResult
+            rememberedNas.value = url
         }
     }
 }

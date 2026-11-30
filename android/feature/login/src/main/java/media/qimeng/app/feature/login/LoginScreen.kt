@@ -52,14 +52,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import media.qimeng.app.core.data.repository.LoginError
-import media.qimeng.app.core.network.DefaultEndpoint
 import media.qimeng.app.core.network.shouldRequestLocalNetworkPermission
 import media.qimeng.app.core.ui.component.QimengCapsuleTextField
 import media.qimeng.app.core.ui.theme.QimengDimens
 import media.qimeng.app.core.ui.theme.qimengFilledButtonColors
 import media.qimeng.app.core.ui.theme.softDaylightShadow
 
-/** 本机/NAS 双模式入口；网络动作经 ViewModel，发现与登录共用局域网权限门。 */
+/** 纯客户端登录入口：局域网发现 + 历史地址 + 手填地址；发现与登录共用局域网权限门。 */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LoginScreen(modifier: Modifier = Modifier, viewModel: LoginViewModel = hiltViewModel()) {
@@ -91,10 +90,9 @@ fun LoginScreen(modifier: Modifier = Modifier, viewModel: LoginViewModel = hiltV
         if (needsPermission()) launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         else viewModel.submit()
     }
-    // 冷启动权限由MainActivity请求；自动发现等恢复到前台且已授权后再开始，
-    // 避免与壳层同时弹两份权限请求。主动点NAS/重新寻找仍走页面权限门。
-    LifecycleResumeEffect(state.selected) {
-        if (state.selected == DefaultEndpoint.NAS && !needsPermission()) {
+    // 冷启动权限由 MainActivity 请求；自动发现等恢复到前台且已授权后再开始，避免权限弹窗并发。
+    LifecycleResumeEffect(Unit) {
+        if (!needsPermission()) {
             guidance = false
             viewModel.discoverServers()
         }
@@ -116,67 +114,45 @@ fun LoginScreen(modifier: Modifier = Modifier, viewModel: LoginViewModel = hiltV
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.login_intro), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(28.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModeButton(stringResource(R.string.login_option_local), stringResource(R.string.login_local_caption),
-                        state.selected == DefaultEndpoint.LOCAL, !state.isSubmitting, Modifier.weight(1f)) {
-                        viewModel.onEndpointSelected(DefaultEndpoint.LOCAL)
-                    }
-                    ModeButton(stringResource(R.string.login_option_server), stringResource(R.string.login_nas_caption),
-                        state.selected == DefaultEndpoint.NAS, !state.isSubmitting, Modifier.weight(1f)) {
-                        viewModel.onEndpointSelected(DefaultEndpoint.NAS)
-                        discover()
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(24.dp))
                 val shape = RoundedCornerShape(24.dp)
                 Surface(modifier = Modifier.fillMaxWidth().softDaylightShadow(shape), shape = shape,
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        when (state.selected) {
-                            DefaultEndpoint.LOCAL -> {
-                                Text(stringResource(R.string.login_local_title), style = MaterialTheme.typography.titleMedium)
-                                Text(stringResource(R.string.login_local_description), style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(if (state.isDiscovering) R.string.login_searching else R.string.login_nas_title),
+                                modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            if (state.isDiscovering) LoadingIndicator(Modifier.size(QimengDimens.ButtonLoadingIndicatorSize))
+                            else TextButton(onClick = discover, enabled = !state.isSubmitting) {
+                                Text(stringResource(R.string.login_refresh))
                             }
-                            DefaultEndpoint.NAS -> {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(stringResource(if (state.isDiscovering) R.string.login_searching else R.string.login_nas_title),
-                                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                    if (state.isDiscovering) LoadingIndicator(Modifier.size(QimengDimens.ButtonLoadingIndicatorSize))
-                                    else TextButton(onClick = discover, enabled = !state.isSubmitting) {
-                                        Text(stringResource(R.string.login_refresh))
-                                    }
-                                }
-                                Text(stringResource(R.string.login_search_hint), style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val addresses = (state.discoveredServers + state.rememberedServers).distinct()
-                                addresses.forEach { address ->
-                                    AddressRow(address, address == state.serverUrl,
-                                        address in state.discoveredServers, !state.isSubmitting) {
-                                        viewModel.selectDiscoveredServer(address)
-                                    }
-                                }
-                                if (state.discoveryFinished && state.discoveredServers.isEmpty()) {
-                                    Text(stringResource(if (state.discoveryFailed) R.string.login_search_failed else R.string.login_search_empty),
-                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                TextButton(onClick = { showManual = !showManual }, enabled = !state.isSubmitting) {
-                                    Text(stringResource(if (showManual) R.string.login_manual_hide else R.string.login_manual))
-                                }
-                                if (showManual) QimengCapsuleTextField(
-                                    value = state.serverUrl, onValueChange = viewModel::onServerUrlChange,
-                                    placeholder = stringResource(R.string.login_server_url_placeholder), singleLine = true,
-                                    enabled = !state.isSubmitting, modifier = Modifier.fillMaxWidth(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                                )
-                                // 兼容旧单地址记忆、预置与手填地址，不让选中目标藏在折叠区。
-                                if (state.serverUrl.isNotEmpty() && state.serverUrl !in addresses && !showManual) {
-                                    Text(state.serverUrl, style = MaterialTheme.typography.bodySmall)
-                                }
+                        }
+                        Text(stringResource(R.string.login_search_hint), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val addresses = (state.discoveredServers + state.rememberedServers).distinct()
+                        addresses.forEach { address ->
+                            AddressRow(address, address == state.serverUrl,
+                                address in state.discoveredServers, !state.isSubmitting) {
+                                viewModel.selectDiscoveredServer(address)
                             }
-                            null -> Text(stringResource(R.string.login_choose_mode), style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (state.discoveryFinished && state.discoveredServers.isEmpty()) {
+                            Text(stringResource(if (state.discoveryFailed) R.string.login_search_failed else R.string.login_search_empty),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { showManual = !showManual }, enabled = !state.isSubmitting) {
+                            Text(stringResource(if (showManual) R.string.login_manual_hide else R.string.login_manual))
+                        }
+                        if (showManual) QimengCapsuleTextField(
+                            value = state.serverUrl, onValueChange = viewModel::onServerUrlChange,
+                            placeholder = stringResource(R.string.login_server_url_placeholder), singleLine = true,
+                            enabled = !state.isSubmitting, modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                        )
+                        // 兼容旧单地址记忆、预置与手填地址，不让选中目标藏在折叠区。
+                        if (state.serverUrl.isNotEmpty() && state.serverUrl !in addresses && !showManual) {
+                            Text(state.serverUrl, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -198,7 +174,7 @@ fun LoginScreen(modifier: Modifier = Modifier, viewModel: LoginViewModel = hiltV
                     Text(stringResource(R.string.login_error_local_network_denied), color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(20.dp))
-                Button(onClick = submit, enabled = !state.isSubmitting && state.selected != null && !state.isDiscovering,
+                Button(onClick = submit, enabled = !state.isSubmitting && !state.isDiscovering,
                     colors = qimengFilledButtonColors(), modifier = Modifier.fillMaxWidth()) {
                     if (state.isSubmitting) LoadingIndicator(Modifier.size(QimengDimens.ButtonLoadingIndicatorSize))
                     Text(stringResource(if (state.isSubmitting) R.string.login_connecting else R.string.login_submit))
@@ -207,23 +183,6 @@ fun LoginScreen(modifier: Modifier = Modifier, viewModel: LoginViewModel = hiltV
                 Text(stringResource(R.string.login_footer), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        }
-    }
-}
-
-@Composable
-private fun ModeButton(title: String, caption: String, selected: Boolean, enabled: Boolean,
-    modifier: Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(20.dp)
-    Surface(modifier = modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
-        shape = shape,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
-            Text(caption, style = MaterialTheme.typography.bodySmall,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

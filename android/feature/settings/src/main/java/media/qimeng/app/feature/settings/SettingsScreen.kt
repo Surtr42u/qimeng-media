@@ -106,8 +106,8 @@ fun SettingsScreen(
             }
             item(key = "manage") {
                 QimengSettingsGroup("影库与连接") {
-                    QimengSettingsRow(CloudUploadIcon, "数据管理", "上传、媒体库、词表与备份", onOpenDataManage)
-                    QimengSettingsRow(ServerDnsIcon, "服务器", "连接地址、本机模式与登录", onOpenServerDetail)
+                    QimengSettingsRow(CloudUploadIcon, "数据管理", "上传、媒体库、词表、缓存与同步", onOpenDataManage)
+                    QimengSettingsRow(ServerDnsIcon, "服务器", "连接地址与重新寻找影库", onOpenServerDetail)
                 }
             }
             item(key = "preferences") {

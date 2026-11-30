@@ -5,17 +5,13 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /**
  * 服务端地址规范化（唯一入口：登录页输入 → 本函数 → ServerConfigDataSource 持久化）。
  *
- * 为什么允许缺省协议：用户无编程基础，手输 `192.0.2.10:8420` 这类裸地址是高频输入，
+ * 为什么允许缺省协议：用户手输 `192.0.2.10:8420` 这类裸地址是高频输入，
  * 统一按局域网场景补 `http://` 前缀（显式带 `https://` 的原样保留）。
- *
- * 为什么必须支持 localhost / 127.0.0.1 写法：ADR-0015 单机形态（M6）服务端内嵌手机本机，
- * 届时地址指向 localhost 即为单机模式，UI 层零改动。
  */
 object ServerAddress {
 
     /**
-     * URL 协议前缀单源（U11 小债清偿批公开）：地址规范化、SDK 映射 absolutize、
-     * 缩略图缓存键协议判定三方共用——协议前缀第 2 处手抄即漂移风险，收拢于此。
+     * URL 协议前缀单源：地址规范化与 SDK 映射 absolutize 共用，避免多处手抄漂移。
      */
     const val SCHEME_HTTP = "http://"
     const val SCHEME_HTTPS = "https://"
@@ -26,42 +22,8 @@ object ServerAddress {
     /** Android 模拟器访问宿主机回环地址的别名——10.0.2.2 即开发机的 127.0.0.1（官方模拟器网络约定）。 */
     const val EMULATOR_LOOPBACK = "http://10.0.2.2:8420"
 
-    /** 服务端默认端口（与仓库根「启动服务端.bat」及部署文档一致）。 */
+    /** 服务端默认端口（与部署文档和 PC 启动脚本一致）。 */
     const val DEFAULT_PORT = 8420
-
-    /**
-     * 本机模式端口（18430）。为什么独立成常量：内嵌形态 Service 的监听地址
-     * （QIMENG_LISTEN）与 [LOCAL_MODE_PRESET] 必须同源——端口漂移=App 连不上自家
-     * 服务端，单值单源是唯一防线。
-     */
-    const val LOCAL_MODE_PORT = 18430
-
-    /**
-     * 本机模式预设地址（任务T T3 兑现 ADR-0015 单点预留；端口 18430 = T2 批 deploy/termux 定稿口径）。
-     * 服务端内嵌手机本机（Termux 形态 A / 内嵌形态 B）监听 127.0.0.1 回环、不暴露局域网（ADR-0015），
-     * 登录页/设置页快捷填入入口共用本常量，UI 零结构改动。
-     *
-     * 单值互指（部署侧改动须同步此处，反之亦然）：deploy/termux/qimeng-start.sh、
-     * qimeng-watchdog.sh、qimeng-stop.sh 三脚本的 PORT 常量与 deploy/termux/README.md
-     * 「端口 18430 定稿」行 + 内嵌形态 EmbeddedServerConfig 的 QIMENG_LISTEN（:core:data
-     * embedded 包，U11 批次D）——多方内嵌同一份常量注释互指，本常量是 App 端唯一对应点。
-     */
-    const val LOCAL_MODE_PRESET = "http://127.0.0.1:$LOCAL_MODE_PORT"
-
-    /**
-     * 是否为内嵌形态预设地址（规范化后的 URL 判定：回环主机名 + 预设端口）。
-     * 为什么接受 localhost 与 127.0.0.1 两种写法（reviewer P3-3）：两者解析到同一
-     * 本机回环、指向同一台内嵌服务——localhost 写法若判非，壳层 collector 会把用户
-     * 正要用的内嵌服务误停。端口仍须精确等于 [LOCAL_MODE_PORT]（内嵌 Service 只监听
-     * 固定端口，端口单值互指红线）——自定义端口=「自带 Termux 服务端」场景（T2 形态
-     * A），不触发内嵌拉起。消费方：设置页本机模式切换与 MainActivity 冷启动自拉起
-     * （U11 批次D）。
-     */
-    fun isLocalModePreset(normalizedUrl: String): Boolean {
-        val url = normalizedUrl.toHttpUrlOrNull() ?: return false
-        val loopback = url.host == "127.0.0.1" || url.host == "localhost"
-        return loopback && url.port == LOCAL_MODE_PORT
-    }
 
     /**
      * 规范化服务端地址：去首尾空白 → 补缺省协议 → HttpUrl 校验 → 去尾部 `/`。

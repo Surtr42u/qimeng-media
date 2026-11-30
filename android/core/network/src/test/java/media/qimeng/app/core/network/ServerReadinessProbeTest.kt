@@ -110,6 +110,6 @@ class ServerReadinessProbeTest {
     }
 
     private companion object {
-        const val TEST_URL = "http://127.0.0.1:18430"
+        const val TEST_URL = "http://192.0.2.10:8420"
     }
 }

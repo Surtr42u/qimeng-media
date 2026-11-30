@@ -11,9 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import media.qimeng.app.core.data.repository.VocabularyEditError
+import media.qimeng.app.core.data.repository.VocabularyEditException
 import media.qimeng.app.core.data.repository.VocabularyEditRepository
-import media.qimeng.app.core.data.repository.VocabularySyncError
-import media.qimeng.app.core.data.repository.VocabularySyncException
 import media.qimeng.app.core.model.EditableVocabulary
 import media.qimeng.app.core.model.VocabularyCharacter
 import media.qimeng.app.core.model.VocabularyGroup
@@ -372,22 +372,21 @@ class VocabularyEditViewModel @Inject constructor(
         return readGeneration
     }
 
-    /** 领域分类 → 中文文案（复用 VocabularySyncError 本地两支，映射只此一处） */
+    /** 领域分类 → 中文文案（映射只此一处） */
     private fun errorText(e: Throwable?): String = when {
-        e is VocabularySyncException -> when (e.error) {
-            VocabularySyncError.LocalServerUnavailable -> ERROR_LOAD
-            VocabularySyncError.LocalApplyFailed -> ERROR_SAVE
-            else -> ERROR_GENERIC
+        e is VocabularyEditException -> when (e.error) {
+            VocabularyEditError.LoadFailed -> ERROR_LOAD
+            VocabularyEditError.SaveFailed -> ERROR_SAVE
         }
         else -> ERROR_GENERIC
     }
 
     private companion object {
-        const val ERROR_LOAD = "本机词表加载失败，请稍后重试"
+        const val ERROR_LOAD = "词表加载失败，请检查网络连接后重试"
         const val ERROR_SAVE = "保存失败，请重试"
         const val ERROR_GENERIC = "操作失败，请重试"
 
         /** 结果提示（%d=组数、停用词数；「后台重算」与协议 PUT 语义同源） */
-        const val NOTICE_SAVED = "已保存：%d 组出处、%d 个停用词，本机将后台重算"
+        const val NOTICE_SAVED = "已保存：%d 组出处、%d 个停用词，服务端将后台重算"
     }
 }

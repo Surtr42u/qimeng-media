@@ -20,18 +20,16 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import media.qimeng.app.core.data.coil.CachePool
 import media.qimeng.app.core.data.coil.CancellableCoilNetworkClient
+import media.qimeng.app.core.data.coil.DEPRECATED_LOCAL_DISK_CACHE_DIR
 import media.qimeng.app.core.data.coil.LEGACY_DISK_CACHE_DIR
-import media.qimeng.app.core.data.coil.LOCAL_DISK_CACHE_DIR
 import media.qimeng.app.core.data.coil.LOG_TAG
 import media.qimeng.app.core.data.coil.NAS_DISK_CACHE_DIR
-import media.qimeng.app.core.data.coil.SplitDiskCache
 import media.qimeng.app.core.data.coil.SignedMediaDiskKeyInterceptor
 import media.qimeng.app.core.data.coil.SignedMediaUriKeyer
+import media.qimeng.app.core.data.coil.cleanupDeprecatedLocalImageCacheDir
 import media.qimeng.app.core.data.coil.migrateLegacyImageCacheDir
 import media.qimeng.app.core.data.diagnostics.ClientLogRecorder
 import media.qimeng.app.core.data.diagnostics.CoilErrorLogListener
@@ -77,7 +75,7 @@ object CoilModule {
     @OptIn(ExperimentalCoilApi::class)
     fun provideImageLoader(
         @ApplicationContext context: Context,
-        splitDiskCache: Lazy<SplitDiskCache>,
+        diskCache: Lazy<DiskCache>,
         clientLogRecorder: ClientLogRecorder,
     ): ImageLoader = ImageLoader.Builder(context)
         .components {
@@ -151,11 +149,9 @@ object CoilModule {
                 .build()
         }
         .diskCache {
-            // 批S5 分池磁盘缓存：dagger.Lazy 保持「首次真正用到磁盘缓存才构建」的既有
-            // 惰性时机（DataStore 档位读 + 存量迁移都在 [provideSplitDiskCache] 里，
-            // ImageLoader 构建本身不触发）。 dagger.Lazy.get() 幂等返回同一单例，
-            // 与 RealCoilCacheManager 注入的是同一实例。
-            splitDiskCache.get()
+            // D-04 单池磁盘缓存：dagger.Lazy 保持「首次真正用到磁盘缓存才构建」的惰性时机，
+            // 与 RealCoilCacheManager 共享同一 DiskCache 单例。
+            diskCache.get()
         }
         // 动图逐帧解码禁硬件位图（AnimatedImageDecoder 与硬件位图组合会导致动图退化为静态首帧，
         // Coil 官方 FAQ 口径）；静态图无需 crossfade（列表滚动场景，旧版同款）
@@ -168,57 +164,35 @@ object CoilModule {
         .build()
 
     /**
-     * 分池磁盘缓存单例（批S5）：存量迁移 + 双池装配。注入 [Lazy] 给 ImageLoader，
-     * 保持「首次用到磁盘缓存才读 DataStore/开目录」的启动关键路径零负担。
+     * 缩略图磁盘缓存单例（D-04 收口）：保留 [NAS_DISK_CACHE_DIR] 作为唯一磁盘缓存目录
+     * 承接升级用户存量缓存，并安全静默清理已退役的 [DEPRECATED_LOCAL_DISK_CACHE_DIR]。
      */
     @Provides
     @Singleton
-    fun provideSplitDiskCache(
+    fun provideDiskCache(
         @ApplicationContext context: Context,
         diskCachePrefs: DiskCachePrefsRepository,
-    ): SplitDiskCache {
-        // 档位读（runBlocking 自原 diskCache lambda 迁移至此；lazy 构建时才执行，毫秒级首读，
-        // 不在 App 启动关键路径上）。读取失败回落默认档。
+    ): DiskCache {
         val quotaBytes = runBlocking {
             runCatching { diskCachePrefs.quota.first().bytes }
                 .onFailure { Log.w(LOG_TAG, "读缓存档位失败，回落默认档", it) }
                 .getOrDefault(DiskCacheQuota.DEFAULT.bytes)
         }
-        // 存量迁移（幂等）：旧 image_cache 混合目录整体重命名为 NAS 池目录（历史缓存
-        // 几乎全来自 NAS 连接，整体归 NAS 口径；本地池从空开始惰性创建）。
-        // 必须在两个池打开目录之前执行——两实例共管同一目录才是官方损坏场景，迁移完成后
-        // 各池目录只归各自实例独管。
-        val migrated = migrateLegacyImageCacheDir(context.cacheDir)
-        if (migrated) {
+        if (migrateLegacyImageCacheDir(context.cacheDir)) {
             Log.i(LOG_TAG, "存量缓存目录迁移完成：$LEGACY_DISK_CACHE_DIR → $NAS_DISK_CACHE_DIR")
         }
-        Log.i(
-            LOG_TAG,
-            "SplitDiskCache 装配 quotaBytes=$quotaBytes " +
-                "(nas=${NAS_DISK_CACHE_DIR} maxSize=$quotaBytes, " +
-                "local=${LOCAL_DISK_CACHE_DIR} maxSize=${quotaBytes / LOCAL_POOL_QUOTA_DIVISOR})",
-        )
-        return SplitDiskCache(
-            nasPool = DiskCache.Builder()
-                // coil3.disk 的 File 重载扩展（官方 JVM 桥）：内部走 okio.Path
-                .directory(context.cacheDir.resolve(NAS_DISK_CACHE_DIR))
-                .maxSizeBytes(quotaBytes)
-                .build(),
-            localPool = DiskCache.Builder()
-                .directory(context.cacheDir.resolve(LOCAL_DISK_CACHE_DIR))
-                .maxSizeBytes(quotaBytes / LOCAL_POOL_QUOTA_DIVISOR)
-                .build(),
-        )
+        if (cleanupDeprecatedLocalImageCacheDir(context.cacheDir)) {
+            Log.i(LOG_TAG, "已清理退役本地缓存目录：$DEPRECATED_LOCAL_DISK_CACHE_DIR")
+        }
+        Log.i(LOG_TAG, "DiskCache 装配 dir=$NAS_DISK_CACHE_DIR maxSize=$quotaBytes")
+        return DiskCache.Builder()
+            .directory(context.cacheDir.resolve(NAS_DISK_CACHE_DIR))
+            .maxSizeBytes(quotaBytes)
+            .build()
     }
 
     /** 内存缓存占最大堆比例（Coil 默认 25% 惯例档，M4-2 起沿用） */
     private const val MEMORY_CACHE_PERCENT = 0.25
-
-    /**
-     * 本地池容量 = 档位字节的除数（批S5 口径：NAS 池保持现值不回退，本地池给现值一半——
-     * 本地端为手机内嵌服务端，库内容远小于 NAS 全库；且两池上限独立、各池 LRU 自治）。
-     */
-    private const val LOCAL_POOL_QUOTA_DIVISOR = 2L
 
     /** 网络层连接超时（秒）：局域网/NAS 握手 10s（:core:network 同款）足够，略放余量。 */
     private const val NETWORK_CONNECT_TIMEOUT_SECONDS = 15L
@@ -234,29 +208,23 @@ object CoilModule {
     private const val NETWORK_CALL_TIMEOUT_DISABLED = 0L
 }
 
-/** [media.qimeng.app.core.data.repository.CoilCacheManager] 实现：分池统计/清空委托 [SplitDiskCache] 单例 */
+/** [media.qimeng.app.core.data.repository.CoilCacheManager] 实现：委托唯一 [DiskCache] 单例 */
 @Singleton
 class RealCoilCacheManager @javax.inject.Inject constructor(
-    private val splitDiskCache: SplitDiskCache,
+    private val diskCache: DiskCache,
 ) : media.qimeng.app.core.data.repository.CoilCacheManager {
 
-    override fun clearPool(pool: CachePool) {
-        val target = splitDiskCache.pool(pool)
-        // 清空调用点已在 IO 线程（ViewModel 调度）；这里只留证据日志
-        Log.i(LOG_TAG, "DiskCache.clearPool($pool) 之前 size=${target.size}")
-        target.clear()
-        Log.i(LOG_TAG, "DiskCache.clearPool($pool) 之后 size=${target.size}")
+    override fun clear() {
+        Log.i(LOG_TAG, "DiskCache.clear() 之前 size=${diskCache.size}")
+        diskCache.clear()
+        Log.i(LOG_TAG, "DiskCache.clear() 之后 size=${diskCache.size}")
     }
 
-    override fun poolSizeBytes(pool: CachePool): Long = splitDiskCache.pool(pool).size
+    override fun sizeBytes(): Long = diskCache.size
 
-    override fun poolFileCount(pool: CachePool): Int {
-        val target = splitDiskCache.pool(pool)
-        // 纯谓词 [isDiskCacheDataFileName] 已有单测锁定；磁盘遍历属 IO 性质，
-        // 调用点（ViewModel 读用量链路）统一挂 IO 调度器
-        return target.fileSystem.listRecursively(target.directory)
+    override fun fileCount(): Int =
+        diskCache.fileSystem.listRecursively(diskCache.directory)
             .count { isDiskCacheDataFileName(it.name) }
-    }
 }
 
 /**

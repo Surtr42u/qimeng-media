@@ -42,16 +42,6 @@ class DataStoreServerConfigDataSource @Inject constructor(
     @Volatile
     private var cachedServerUrl: String? = null
 
-    /**
-     * 内嵌 dev 共享密钥纯内存槽（2026-09-30 批A）。@Volatile 写线程=Service 拉起协程
-     * （Dispatchers.Default）、读线程=devLogin 的 OkHttp IO 线程，必须保证可见。
-     * 为什么不进 DataStore：密钥生命周期=本次拉起的子进程（Service 每次拉起重新生成
-     * 覆写、App 重启必然重拉），持久化只会留过期值；且「密钥不落盘」是本卡红线——
-     * 内存槽让该约束成为结构保证（DataStore 路径上根本不存在这个键）。
-     */
-    @Volatile
-    private var cachedEmbeddedDevSecret: String? = null
-
     init {
         // 进程冷启动预热：把持久化的 token/地址灌进内存缓存（只取一次，后续靠写穿维持一致）
         appScope.launch {
@@ -61,9 +51,8 @@ class DataStoreServerConfigDataSource @Inject constructor(
         }
     }
 
-    // distinctUntilChanged：DataStore 的 data Flow 在任一键变更时都会重发射整个 preferences 快照
-    // （同值也算新发射）——不去重的话，token 每次写入都会让订阅方空转（MainViewModel 的内嵌
-    // 服务启停判定跟着重跑一遍无意义的判定）。
+    // distinctUntilChanged：DataStore 的 data Flow 在任一键变更时都会重发射整个 preferences 快照，
+    // 去重避免 token 变更触发只关心地址的订阅方空转。
     override val serverUrl: Flow<String> =
         dataStore.data.map { it[KEY_SERVER_URL].orEmpty() }.distinctUntilChanged()
 
@@ -76,50 +65,25 @@ class DataStoreServerConfigDataSource @Inject constructor(
             .filter(String::isNotEmpty).distinct().take(NAS_HISTORY_LIMIT)
     }.distinctUntilChanged()
 
-    override val rememberedLocalUrl: Flow<String> =
-        dataStore.data.map { it[KEY_REMEMBERED_LOCAL_URL].orEmpty() }.distinctUntilChanged()
-
     override val token: Flow<String?> = dataStore.data.map { it[KEY_TOKEN] }.distinctUntilChanged()
-
-    override val defaultEndpoint: Flow<DefaultEndpoint?> =
-        dataStore.data.map { it[KEY_DEFAULT_ENDPOINT]?.let(DefaultEndpoint::fromStorage) }.distinctUntilChanged()
-
-    override suspend fun setDefaultEndpoint(endpoint: DefaultEndpoint?) {
-        dataStore.edit {
-            if (endpoint == null) it.remove(KEY_DEFAULT_ENDPOINT) else it[KEY_DEFAULT_ENDPOINT] = endpoint.storageValue
-        }
-    }
 
     override fun currentToken(): String? = cachedToken
 
     override fun currentServerUrl(): String? = cachedServerUrl
-
-    override fun currentEmbeddedDevSecret(): String? = cachedEmbeddedDevSecret
-
-    override fun updateEmbeddedDevSecret(value: String?) {
-        cachedEmbeddedDevSecret = value
-    }
 
     override suspend fun updateServerUrl(url: String) {
         dataStore.edit { it[KEY_SERVER_URL] = url }
         cachedServerUrl = url
     }
 
-    // 批S3 服务器地址固化：按端型分流记忆（本机模式=回环+18430 进本地槽，其余进 NAS 槽）。
-    // 这是「切到本机模式后 NAS 地址不丢」的唯一保证点——主地址键（KEY_SERVER_URL）会被
-    // 本机模式切换/登录照常覆盖（那是「当前连着谁」的真相），NAS 记忆只在独立的槽里。
     override suspend fun rememberLoginAddress(url: String) {
         if (url.isEmpty()) return
-        if (ServerAddress.isLocalModePreset(url)) {
-            dataStore.edit { it[KEY_REMEMBERED_LOCAL_URL] = url }
-        } else {
-            dataStore.edit { prefs ->
-                val history = (listOf(url) + listOfNotNull(prefs[KEY_REMEMBERED_NAS_URL]) +
-                    prefs[KEY_NAS_HISTORY].orEmpty().split('\n'))
-                    .filter(String::isNotEmpty).distinct().take(NAS_HISTORY_LIMIT)
-                prefs[KEY_REMEMBERED_NAS_URL] = url
-                prefs[KEY_NAS_HISTORY] = history.joinToString("\n")
-            }
+        dataStore.edit { prefs ->
+            val history = (listOf(url) + listOfNotNull(prefs[KEY_REMEMBERED_NAS_URL]) +
+                prefs[KEY_NAS_HISTORY].orEmpty().split('\n'))
+                .filter(String::isNotEmpty).distinct().take(NAS_HISTORY_LIMIT)
+            prefs[KEY_REMEMBERED_NAS_URL] = url
+            prefs[KEY_NAS_HISTORY] = history.joinToString("\n")
         }
     }
 
@@ -140,19 +104,10 @@ class DataStoreServerConfigDataSource @Inject constructor(
         /** 服务端地址键（ServerAddress.normalize 的产物，规范化 base URL）。 */
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
 
-        /** 登录 token 键（POST /auth/login 返回；ADR-0021 多设备并发会话——本设备持有一条独立会话 token，登录新设备不再重铸旧 token，吊销走 POST /auth/logout）。 */
+        /** 登录 token 键（POST /auth/login 返回；ADR-0021 多设备并发会话）。 */
         val KEY_TOKEN = stringPreferencesKey("token")
 
-        /**
-         * 最近一次成功登录的 NAS 地址记忆槽（批S3）：本机模式切换/登录不覆盖，
-         * 从本机切回 NAS 时设置页地址卡/登录页据此免重输回填。
-         */
+        /** 最近一次成功登录的服务器地址记忆槽（兼容升级前的旧单槽键）。 */
         val KEY_REMEMBERED_NAS_URL = stringPreferencesKey("remembered_nas_url")
-
-        /** 最近一次成功登录的本机模式地址记忆槽（M6 单机形态口；与 NAS 槽各归各、切换互换回填）。 */
-        val KEY_REMEMBERED_LOCAL_URL = stringPreferencesKey("remembered_local_url")
-
-        /** 默认登录端选项键（存 [DefaultEndpoint.storageValue] 字面量；缺键 = 未设置）。 */
-        val KEY_DEFAULT_ENDPOINT = stringPreferencesKey("default_endpoint")
     }
 }

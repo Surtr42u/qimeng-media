@@ -3,20 +3,13 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 前台服务类型声明（M4-5，随使用方模块走）：API 34+ 长任务 Worker 必须 dataSync 类型，
-         覆盖 WorkManager 内部 SystemForegroundService 的类型声明（官方 foreground-service /
-         WorkManager 长任务文档姿势；lint SpecifyForegroundServiceType 在本模块检查此声明） -->
+         覆盖 WorkManager 内部 SystemForegroundService 的类型声明 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <!-- 内嵌服务端 FGS（任务U11 批次D，ADR-0015 形态 B）：本地媒体服务端不属于任何
-         标准 FGS 类型（dataSync 已被上传链路占用且语义不符），走 specialUse +
-         子类型属性声明（API 34+ 必填）。 -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-
-    <!-- 网络状态读取（314 笔 ThumbnailPrefetcher 计费网拦截/网络回调）：模块内直连
+    <!-- 网络状态读取（ThumbnailPrefetcher 计费网拦截/网络回调）：模块内直连
          ConnectivityManager.isActiveNetworkMetered / registerDefaultNetworkCallback，
-         库模块须自带声明（:app 已声明同名权限，合并结果零变化）；lint MissingPermission
-         库级门禁要求（任务P P1 首次以全模块 lintDebug 拦截——d66173f 落地时 CI 未跑）。 -->
+         库模块须自带声明以满足 lint MissingPermission 门禁 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application>
@@ -24,18 +17,6 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
-
-        <!-- 内嵌服务端生命周期 Service（U11 批次D）：只 exec nativeLibraryDir 成品、
-             监听回环，红线与重启语义见 EmbeddedServerService KDoc。exported=false——
-             外部 App 不允许触发/停止本机服务端。 -->
-        <service
-            android:name=".embedded.EmbeddedServerService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Local media server for on-device single-machine form (ADR-0015); serves only 127.0.0.1 loopback" />
-        </service>
     </application>
 
 </manifest>

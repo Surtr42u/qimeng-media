@@ -4,10 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
-import media.qimeng.app.core.data.embedded.EmbeddedServerController
-import media.qimeng.app.core.data.embedded.LocalServerWarmup
 import media.qimeng.app.core.network.AuthApiFactory
-import media.qimeng.app.core.network.DefaultEndpoint
 import media.qimeng.app.core.network.ServerAddress
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.app.core.network.SessionEventBus
@@ -33,8 +30,6 @@ class AuthRepositoryImpl @Inject constructor(
     private val serverConfig: ServerConfigDataSource,
     private val authApiFactory: AuthApiFactory,
     sessionEventBus: SessionEventBus,
-    private val embeddedServerController: EmbeddedServerController,
-    private val localServerWarmup: LocalServerWarmup,
 ) : AuthRepository {
 
     override val serverUrl: Flow<String> = serverConfig.serverUrl
@@ -42,12 +37,6 @@ class AuthRepositoryImpl @Inject constructor(
     override val rememberedNasUrl: Flow<String> = serverConfig.rememberedNasUrl
 
     override val rememberedNasUrls: Flow<List<String>> = serverConfig.rememberedNasUrls
-
-    override val rememberedLocalUrl: Flow<String> = serverConfig.rememberedLocalUrl
-
-    override val defaultEndpoint: Flow<DefaultEndpoint?> = serverConfig.defaultEndpoint
-
-    override suspend fun setDefaultEndpoint(endpoint: DefaultEndpoint?) = serverConfig.setDefaultEndpoint(endpoint)
 
     override val isLoggedIn: Flow<Boolean> = serverConfig.token
         .map { it != null }
@@ -58,9 +47,6 @@ class AuthRepositoryImpl @Inject constructor(
     override suspend fun login(rawAddress: String, password: String): LoginResult {
         val baseUrl = ServerAddress.normalize(rawAddress)
             ?: return LoginResult.Failure(LoginError.InvalidAddress)
-        // 批S8 用户实测死锁修复：本机模式地址须在发请求前先把内嵌服务端拉起来（详见
-        // [warmUpLocalServerIfNeeded]）——旧链路登录成功才 updateServerUrl(18430)，服务没起登录必败，死锁
-        warmUpLocalServerIfNeeded(baseUrl)
         val api = authApiFactory.create(baseUrl)
 
         // 第一步：探活（协议面路径 /api/v1/healthz）。不通即「地址不通」，不把网络问题误报成密码错
@@ -72,27 +58,15 @@ class AuthRepositoryImpl @Inject constructor(
             // 探针端点免鉴权且恒 200，收到 4xx 说明对端不是绮梦服务端——对用户而言等同地址不通
             return LoginResult.Failure(LoginError.ServerUnreachable)
         } catch (e: ServerException) {
-            // 5xx：地址可达但服务端自身故障（探针恒 200 的协议语义下 5xx 即不可用）——
-            // 对登录阶段的用户仍是「这台服务现在用不了」，归入地址不通而非细节错误
             return LoginResult.Failure(LoginError.ServerUnreachable)
         }
 
         // 第二步：登录（密码非空走密码登录；空密码走 dev-login 免密通道——仅 dev 模式服务端可用）；
-        // 成功后先写地址再写 token（壳层由 token 流驱动跳壳，两键都落盘才算完成）
+        // 成功后先写地址与历史记忆再写 token（壳层由 token 流驱动跳壳，地址落盘后才翻登录态）
         return try {
             val token = if (password.isEmpty()) api.devLogin() else api.login(password)
             serverConfig.updateServerUrl(baseUrl)
-            // 批S3 服务器地址固化：登录成功（dev-login 免密链路同为「成功登录」）按端型分流记忆——
-            // 本机模式登录只写本地记忆槽，NAS 记忆不被覆盖。写记忆放在写 token 前：壳层由 token
-            // 流驱动跳壳，地址相关的持久化（主键+记忆槽）都完成后再翻登录态。
             serverConfig.rememberLoginAddress(baseUrl)
-            // 默认登录端跟随实际登录端（2026-09-20 第三百六十三笔，用户拍板迭代）：登录成功=
-            // 用户实际选了这一端，「默认登录」选项同步改写——设置页单选只预置下一次登录，
-            // 登录后被实际选择覆盖，保证登录页预选与用户真实用法一致（修复「切回 NAS 却总被
-            // 预填成本机」的预置覆盖类困惑）。
-            serverConfig.setDefaultEndpoint(
-                if (ServerAddress.isLocalModePreset(baseUrl)) DefaultEndpoint.LOCAL else DefaultEndpoint.NAS,
-            )
             serverConfig.updateToken(token)
             LoginResult.Success
         } catch (e: IOException) {
@@ -108,22 +82,6 @@ class AuthRepositoryImpl @Inject constructor(
         } catch (e: ServerException) {
             LoginResult.Failure(LoginError.Other("login server error ${e.statusCode}"))
         }
-    }
-
-    /**
-     * 批S8 用户实测死锁修复（M6 形态 B 主入口）：未登录态经登录页「本机模式」进入时，
-     * serverUrl 主键仍是 NAS——壳层自检链（MainViewModel 的 serverUrl collect）在登录
-     * 成功前永远 collect 到 NAS，ensureStartedIfLocalMode 不会触发 18430 拉起；而旧链路
-     * 是「登录成功才 updateServerUrl(18430)」→ 死锁：服务没起 → 探活必败 → 登录必败 →
-     * 主键永不切换。故在本方法构造出 baseUrl 后、发登录请求前就地拉起（幂等，Service
-     * 收到重复 START intent 无副作用）并等端口就绪（见 [LocalServerWarmup]）。
-     * 与壳层自检链互补不冲突：登录成功后主键切换，collector 再触发 ensure 为幂等 no-op。
-     * 等待超时不造新错误——继续走既有探活/登录链，由其报 ServerUnreachable「地址不通」。
-     */
-    private suspend fun warmUpLocalServerIfNeeded(baseUrl: String) {
-        if (!ServerAddress.isLocalModePreset(baseUrl)) return
-        embeddedServerController.ensureStartedIfLocalMode(baseUrl)
-        localServerWarmup.awaitReady()
     }
 
     // 清 token 前尽力吊销当前会话（ADR-0021 多设备并发会话：登录不再挤掉其他设备，本设备的

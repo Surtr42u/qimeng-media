@@ -54,7 +54,7 @@
 - [作者研究指南](../tools/AUTHOR_RESEARCH.md)负责查询、证据、身份及候选认定。
 - [媒体复核流程](../tools/MEDIA_RESEARCH_IMPORT.md)负责工作单、命名、正式写入、双端核对与证据留档。
 - [作者](domain/authors.md)、[文件](domain/files.md)、[匹配](domain/matching.md)、[标签](domain/engagement.md)、[迁移](domain/migration.md)负责具体领域规则。
-- [安全](SECURITY.md)、[架构](ARCHITECTURE.md)、[UI](GUIDE_UI.md)及[内嵌部署](../deploy/embedded/README.md)负责信任边界、分层和后台约束。
+- [安全](SECURITY.md)、[架构](ARCHITECTURE.md)及[UI](GUIDE_UI.md)负责信任边界、分层和后台约束。
 
 重构必须继承以下行为。
 

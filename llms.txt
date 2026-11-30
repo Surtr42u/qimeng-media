@@ -59,7 +59,6 @@
 - [恢复与跨卷演练](docs/RESTORE.md)
 - [维护工具](tools/README.md)
 - [NAS 部署](deploy/README.md)
-- [内嵌打包](deploy/embedded/README.md)
 - [Termux](deploy/termux/README.md)
 - [模拟器验收](deploy/emulator-verify/README.md)
 
