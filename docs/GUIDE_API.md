@@ -20,11 +20,11 @@
 | 行为、标签、推荐与统计 | [engagement](api/engagement.md) |
 | 作者编辑与词表 | [authors](api/authors.md) |
 | 上传、整理与回收站 | [files](api/files.md) |
-| 便携迁移与库文件快照 | [backup](api/backup.md) |
+| 库文件热备快照 | [backup](api/backup.md) |
 
 ## 关键机制定位
 
-入库通道选型（本机/局域网 ingest-local 移动 vs 外网/手机 upload 流式）见 files；筛选/COS 隔离/缩略图缓存见 browse；会话去重/事件幂等/播放进度见 engagement；TXT 真相/来源词表见 authors；文件恢复/续传重试见 files；v2备份与退役版本拒绝/快照见 backup。领域语义另查 [DOMAIN_RULES](DOMAIN_RULES.md)，安全限制另查 [SECURITY](SECURITY.md)。
+入库通道选型（本机/局域网 ingest-local 移动 vs 外网/手机 upload 流式）见 files；筛选/COS 隔离/缩略图缓存见 browse；会话去重/事件幂等/播放进度见 engagement；TXT 真相/来源词表见 authors；文件恢复/续传重试见 files；库文件在线热备快照与停服恢复见 backup 与 [RESTORE](RESTORE.md)（原便携 JSON 导入导出、本机同步与设备结果包端点已于 Phase 1 退役）。领域语义另查 [DOMAIN_RULES](DOMAIN_RULES.md)，安全限制另查 [SECURITY](SECURITY.md)。
 
 ## 维护
 
@@ -32,4 +32,4 @@
 
 ## X简介原文
 
-作者档案可选xProfile包含HTTPS账号url、biography原文及可选biographyZh中文译文，独立于整理简介。旧客户端省略此对象时，保存保留原值；显式空对象字段可清空。v2同步仅为已核实且同账号的既有档案补缺省X原文，已有原文和人工资料保留，译文只补同账号同原文的缺省字段，人工空字符串保留。旧客户端省略译文时仅在账号与原文一致时保留已有译文。协议与生成SDK同批更新。
+作者档案可选xProfile包含HTTPS账号url、biography原文及可选biographyZh中文译文，独立于整理简介。旧客户端省略此对象时，保存保留原值；显式空对象字段可清空。旧客户端省略译文时仅在账号与原文一致时保留已有译文。协议与生成SDK同批更新。

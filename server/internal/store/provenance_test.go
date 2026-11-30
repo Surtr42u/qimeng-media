@@ -1,14 +1,12 @@
 package store
 
 // provenance_test.go：关联/作者类记录溯源体系行为测试（ADR-0032，
-// migration 0016）。锁定四组语义：
+// migration 0016）。锁定三组语义：
 //  1. 词表校验（NormalizeOrigin 兜底规则）；
 //  2. 业务写路径盖章（origin 恒为写入通道、created_at 恒为操作时刻；
 //     DO NOTHING 重复挂载首写优先）；
 //  3. 0016 之前形状的存量行哨兵（origin='legacy'、时间 NULL/epoch——
-//     如实记录不可考，禁止伪造时间）；
-//  4. 导入行级裁决（DOMAIN_RULES §10：补证 heal 只翻不可考行、
-//     首写优先 keep 绝不覆盖可考行）。
+//     如实记录不可考，禁止伪造时间）。
 
 import (
 	"context"
@@ -205,149 +203,5 @@ func TestProvenanceLegacySentinels(t *testing.T) {
 	var tagCreatedAt string
 	if err := conn.QueryRow(`SELECT origin, created_at FROM asset_tags WHERE asset_id='asset-old'`).Scan(&origin, &tagCreatedAt); err != nil || origin != OriginLegacy || tagCreatedAt != TimestampEpoch {
 		t.Errorf("存量标签关联 = (%q, %q), err=%v, want (legacy, epoch 哨兵)", origin, tagCreatedAt, err)
-	}
-}
-
-// TestProvenanceImportAdjudication：导入行级裁决（DOMAIN_RULES §10）——
-// 补证 heal 只翻不可考行；首写优先 keep 绝不覆盖可考行。
-func TestProvenanceImportAdjudication(t *testing.T) {
-	conn, q := openTestDB(t)
-	ctx := context.Background()
-	_ = newLibrary(t, q) // assets 的 library_id FK 锚点
-
-	now := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
-	stamp := FormatTimestamp(now)
-	backupStamp := FormatTimestamp(now.Add(-72 * time.Hour)) // 备份声称的原始关联时刻
-	knownStamp := FormatTimestamp(now.Add(-time.Hour))       // 库内可考行的既有关联时刻
-
-	// 资产锚点（asset_authors/asset_tags 的 assets FK）。
-	for _, id := range []string{"asset-n", "asset-l", "asset-k", "asset-k2"} {
-		if _, err := conn.ExecContext(ctx,
-			`INSERT INTO assets (asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, created_at, updated_at)
-			 SELECT ?, id, ?, ?, 'image', 1, ?, ?, ? FROM libraries LIMIT 1`, id, id+".jpg", id+".jpg", stamp, stamp, stamp); err != nil {
-			t.Fatalf("造资产 %s: %v", id, err)
-		}
-	}
-
-	// 作者行三分支：新行透传章 / legacy 行补证 / 可考行保留。
-	if err := q.ImportUpsertAuthor(ctx, db.ImportUpsertAuthorParams{
-		ID: "author_new", DisplayName: "新作者", Type: "regular", CreatedAt: stamp, Origin: OriginClient,
-	}); err != nil {
-		t.Fatalf("ImportUpsertAuthor 新行: %v", err)
-	}
-	var authorOrigin string
-	if err := conn.QueryRow(`SELECT origin FROM authors WHERE id='author_new'`).Scan(&authorOrigin); err != nil || authorOrigin != OriginClient {
-		t.Errorf("新导入作者 origin = %q, err=%v, want client（透传）", authorOrigin, err)
-	}
-
-	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO authors (id, display_name, type, created_at) VALUES ('author_legacy', '旧作者', 'regular', ?)`, stamp); err != nil {
-		t.Fatalf("造 legacy 作者: %v", err)
-	}
-	if err := q.ImportUpsertAuthor(ctx, db.ImportUpsertAuthorParams{
-		ID: "author_legacy", DisplayName: "旧作者", Type: "regular", CreatedAt: stamp, Origin: OriginTXT,
-	}); err != nil {
-		t.Fatalf("ImportUpsertAuthor 补证: %v", err)
-	}
-	if err := conn.QueryRow(`SELECT origin FROM authors WHERE id='author_legacy'`).Scan(&authorOrigin); err != nil || authorOrigin != OriginTXT {
-		t.Errorf("legacy 作者未被补证 = %q, err=%v, want txt", authorOrigin, err)
-	}
-
-	if err := q.ImportUpsertAuthor(ctx, db.ImportUpsertAuthorParams{
-		ID: "author_new", DisplayName: "新作者", Type: "regular", CreatedAt: stamp, Origin: OriginLocalSync,
-	}); err != nil {
-		t.Fatalf("ImportUpsertAuthor 重导: %v", err)
-	}
-	if err := conn.QueryRow(`SELECT origin FROM authors WHERE id='author_new'`).Scan(&authorOrigin); err != nil || authorOrigin != OriginClient {
-		t.Errorf("可考作者 origin 被重导覆盖 = %q, want client", authorOrigin)
-	}
-
-	// 作者关联三分支：新增透传 / legacy+NULL 补证 / 可考行保留。
-	if err := q.ImportAddAssetAuthor(ctx, db.ImportAddAssetAuthorParams{
-		AssetID: "asset-n", AuthorID: "author_new",
-		CreatedAt: NullTimestamp(backupStamp), Origin: OriginClient,
-	}); err != nil {
-		t.Fatalf("ImportAddAssetAuthor 新增: %v", err)
-	}
-	var linkCreatedAt, linkOrigin string
-	if err := conn.QueryRow(
-		`SELECT created_at, origin FROM asset_authors WHERE asset_id='asset-n' AND author_id='author_new'`,
-	).Scan(&linkCreatedAt, &linkOrigin); err != nil || linkOrigin != OriginClient || linkCreatedAt != backupStamp {
-		t.Errorf("新增关联章 = (%q, %q), err=%v, want (%q, client)", linkCreatedAt, linkOrigin, err, backupStamp)
-	}
-
-	// legacy 存量行（origin=legacy、created_at NULL）被备份补证。
-	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO asset_authors (asset_id, author_id) VALUES ('asset-l', 'author_new')`); err != nil {
-		t.Fatalf("造 legacy 关联: %v", err)
-	}
-	if err := q.ImportAddAssetAuthor(ctx, db.ImportAddAssetAuthorParams{
-		AssetID: "asset-l", AuthorID: "author_new",
-		CreatedAt: NullTimestamp(backupStamp), Origin: OriginClient,
-	}); err != nil {
-		t.Fatalf("ImportAddAssetAuthor 补证: %v", err)
-	}
-	if err := conn.QueryRow(
-		`SELECT created_at, origin FROM asset_authors WHERE asset_id='asset-l' AND author_id='author_new'`,
-	).Scan(&linkCreatedAt, &linkOrigin); err != nil || linkOrigin != OriginClient || linkCreatedAt != backupStamp {
-		t.Errorf("不可考关联补证 = (%q, %q), err=%v, want (%q, client)", linkCreatedAt, linkOrigin, err, backupStamp)
-	}
-
-	// 可考行（首写 client + knownStamp）被备份（scanner + backupStamp）撞上 → 保留。
-	if err := q.ImportAddAssetAuthor(ctx, db.ImportAddAssetAuthorParams{
-		AssetID: "asset-k", AuthorID: "author_new",
-		CreatedAt: NullTimestamp(knownStamp), Origin: OriginClient,
-	}); err != nil {
-		t.Fatalf("造可考关联: %v", err)
-	}
-	if err := q.ImportAddAssetAuthor(ctx, db.ImportAddAssetAuthorParams{
-		AssetID: "asset-k", AuthorID: "author_new",
-		CreatedAt: NullTimestamp(backupStamp), Origin: OriginScanner,
-	}); err != nil {
-		t.Fatalf("ImportAddAssetAuthor keep: %v", err)
-	}
-	if err := conn.QueryRow(
-		`SELECT created_at, origin FROM asset_authors WHERE asset_id='asset-k' AND author_id='author_new'`,
-	).Scan(&linkCreatedAt, &linkOrigin); err != nil || linkOrigin != OriginClient || linkCreatedAt != knownStamp {
-		t.Errorf("可考关联被覆盖 = (%q, %q), err=%v, want (%q, client)", linkCreatedAt, linkOrigin, err, knownStamp)
-	}
-
-	// 标签关联：epoch 哨兵行补证 + 可考行保留。
-	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO tags (id, name, created_at) VALUES ('tag-i', '导入标签', ?)`, stamp); err != nil {
-		t.Fatalf("造标签: %v", err)
-	}
-	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO asset_tags (asset_id, tag_id) VALUES ('asset-l', 'tag-i')`); err != nil {
-		t.Fatalf("造 epoch 标签关联: %v", err)
-	}
-	if err := q.ImportAddAssetTag(ctx, db.ImportAddAssetTagParams{
-		AssetID: "asset-l", TagID: "tag-i",
-		CreatedAt: backupStamp, Origin: OriginClient,
-	}); err != nil {
-		t.Fatalf("ImportAddAssetTag 补证: %v", err)
-	}
-	if err := conn.QueryRow(
-		`SELECT created_at, origin FROM asset_tags WHERE asset_id='asset-l' AND tag_id='tag-i'`,
-	).Scan(&linkCreatedAt, &linkOrigin); err != nil || linkOrigin != OriginClient || linkCreatedAt != backupStamp {
-		t.Errorf("epoch 标签关联补证 = (%q, %q), err=%v, want (%q, client)", linkCreatedAt, linkOrigin, err, backupStamp)
-	}
-
-	if err := q.ImportAddAssetTag(ctx, db.ImportAddAssetTagParams{
-		AssetID: "asset-k2", TagID: "tag-i",
-		CreatedAt: knownStamp, Origin: OriginTXT,
-	}); err != nil {
-		t.Fatalf("造可考标签关联: %v", err)
-	}
-	if err := q.ImportAddAssetTag(ctx, db.ImportAddAssetTagParams{
-		AssetID: "asset-k2", TagID: "tag-i",
-		CreatedAt: backupStamp, Origin: OriginImport,
-	}); err != nil {
-		t.Fatalf("ImportAddAssetTag keep: %v", err)
-	}
-	if err := conn.QueryRow(
-		`SELECT created_at, origin FROM asset_tags WHERE asset_id='asset-k2' AND tag_id='tag-i'`,
-	).Scan(&linkCreatedAt, &linkOrigin); err != nil || linkOrigin != OriginTXT || linkCreatedAt != knownStamp {
-		t.Errorf("可考标签关联被覆盖 = (%q, %q), err=%v, want (%q, txt)", linkCreatedAt, linkOrigin, err, knownStamp)
 	}
 }

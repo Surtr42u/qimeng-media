@@ -65,6 +65,9 @@ ORDER BY asset_daily_stats.day;
 -- name: DeleteAllAssetDailyStats :exec
 DELETE FROM asset_daily_stats;
 
+-- name: DeleteAssetDailyStats :exec
+DELETE FROM asset_daily_stats WHERE asset_id = ?;
+
 -- ListAllAssetIDs: current asset identities, used by the rebuild to
 -- drop events whose asset was deleted (view_events has no FK, adr/0005;
 -- asset_daily_stats does -- the rebuild must not insert orphan rows).

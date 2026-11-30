@@ -42,7 +42,6 @@ import (
 	"qimeng-media/server/internal/scanner"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
-	"qimeng-media/server/internal/syncchannel"
 	"qimeng-media/server/internal/sysmon"
 	"qimeng-media/server/internal/thumbnail"
 )
@@ -265,15 +264,13 @@ func main() {
 	txtService := authorimport.New(conn, queries, time.Now, logger)
 	// 作者编辑三服务显式装配（ADR-0019：DI 在 main）：attach/mirror 是无外部
 	// 依赖的低层原语宿主，authorEdit 在单事务内组合它们承接作者编辑类用例
-	//（Q1 事务下沉），三者与 HTTP/syncchannel 共享同一实例，不建第二套状态。
+	//（Q1 事务下沉），三者与 HTTP 共享同一实例，不建第二套状态。
 	attachService := &authorattach.Service{Logger: logger}
 	mirrorWriter := &authorattach.MirrorWriter{Logger: logger}
 	authorEditService := authoredit.New(authoredit.Options{
 		Conn: conn, Queries: queries, Attach: attachService, Mirror: mirrorWriter,
 		Now: time.Now, Logger: logger,
 	})
-	syncService := syncchannel.New(syncchannel.Options{Config: cfg, Queries: queries, Writes: writeService,
-		TXT: txtService, Mirror: mirrorWriter, Logger: logger, Now: time.Now})
 	creatorProfiles := creatorprofile.New(conn, queries, time.Now, logger)
 	// 媒体研究流水线（ADR-0053）：服务端 provider 网关 + 本机 Lens sidecar。
 	// 默认关闭（嵌入式/Android 同样默认关闭，不新增监听面）；启用时 provider
@@ -311,7 +308,7 @@ func main() {
 	})
 	apiSrv, err := httpapi.New(httpapi.Deps{
 		CreatorProfiles: creatorProfiles,
-		Revision:        revisionService, Writes: writeService, TXT: txtService, Sync: syncService,
+		Revision:        revisionService, Writes: writeService, TXT: txtService,
 		Conn:        conn,
 		Queries:     queries,
 		Bus:         bus,
@@ -421,13 +418,6 @@ func main() {
 	// 断点续传上传会话过期清扫（ADR-0028）：无活动超 24h 的会话连同临时
 	// 分片文件一起回收（退出随 ctx 取消；清扫不 bump 修订号——未产生资产）。
 	apiSrv.StartUploadSweeper(ctx)
-
-	// 本机文件夹自动同步通道（ADR-0030）：local_sync.root 配置为空时通道
-	// 关闭（不启动 goroutine），非空按 local_sync.interval 周期轮询同步根
-	//（退出随 ctx 取消；立即触发可走 POST /api/v1/local-sync/trigger）。
-	if cfg.LocalSync.Root != "" {
-		apiSrv.StartLocalSyncRunner(ctx)
-	}
 
 	// errCh 把 goroutine 里的监听错误传回主流程——不允许 err 悄悄丢失。
 	errCh := make(chan error, 1)

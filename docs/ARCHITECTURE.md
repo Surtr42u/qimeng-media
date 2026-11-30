@@ -46,10 +46,10 @@
                       │  ├─ store      sqlc 数据访问 + migrations │
                       │  ├─ events     进程内事件总线 + SSE 推送   │
                       │  └─ sysmon     系统监控(gopsutil)        │
-                      │  （其他包未画入图：auth 鉴权/备份快照 backup/
+                      │  （其他包未画入图：auth/aiauth 鉴权/备份快照 backup/
                       │   配置 config/库修订号 libraryrevision/
-                      │   断点续传会话 uploadsess/本机同步 localsync/
-                      │   作者挂靠 authorattach/事件统计 eventstats——职责见 §5 边界表）│
+                      │   断点续传会话 uploadsess/作者挂靠 authorattach/
+                      │   事件统计 eventstats/维护队列 maintenance——职责见 §5 边界表）│
                       │  SQLite(单文件) + 数据目录(缩略图/回收站)   │
                       │  /media 媒体库目录(可写,受控操作)          │
                       └──────────────────────────────────────┘
@@ -94,10 +94,8 @@
 | 包 | 职责 | 禁止 |
 |---|---|---|
 | `httpapi` | 请求校验、鉴权、调编排服务、序列化 | 业务规则 |
-| `mediawrite` | 上传、移动/改名与回收站/恢复/到期清扫、共用入库、实时上传策略、完成凭据同事务提交、存储诊断、库变更事件及单 worker 的脏位合并指标刷新（main 启停/关库前收齐）；生产在 main 显式装配并与 HTTP 共用修订号服务 | HTTP/SDK 类型、领域公式、第二份业务数据 |
-| `syncchannel` | 本机同步轮询/触发、稳定观测/状态快照、媒体落位与 TXT 归档；复用 mediawrite/authorimport，main 显式装配 | HTTP/SDK 类型、复制入库或 TXT 规则 |
-| `portablebackup` | 当前v2便携文件DTO、写前校验/身份匹配/分段导入/事件回放/结果汇总与提交后通知；同一事务快照导出，复用 authorimport/eventstats | HTTP/SDK依赖、媒体原件写入、改变备份身份与部分提交语义 |
-| `authorimport` | 作者 TXT 导入/重导保护/移除/统一重建事务；手动、备份和同步共用，片段存取复用 authorattach | HTTP/SDK 类型、修改解析与匹配算法 |
+| `mediawrite` | 上传、本机直入库（`ingest-local`）、移动/改名与回收站/恢复/到期清扫、共用入库、实时上传策略、完成凭据同事务提交、存储诊断、库变更事件及单 worker 的脏位合并指标刷新（main 启停/关库前收齐）；生产在 main 显式装配并与 HTTP 共用修订号服务 | HTTP/SDK 类型、领域公式、第二份业务数据 |
+| `authorimport` | 作者 TXT 导入/重导保护/移除/统一重建事务；片段存取复用 authorattach | HTTP/SDK 类型、修改解析与匹配算法 |
 | `scanner` | 全量/增量扫描、变更检测、移动合并、动态监听生命周期及后台全扫跨库限并发；配置/成本边界见 server README | 直接写库（经 store） |
 | `thumbnail` | 缩略图生成队列（队列/集合/尺寸统一256表示预算、服务级关闭收齐续生、有界工作池、前台优先准入/同任务提升、懒生成、缓存键、静图输出格式自适应：libwebp 缺失时 mjpeg 降级——内嵌形态，U11 批次D） | 无界接纳；后台Submit阻塞业务请求（前台图片请求可限时等待自身生成） |
 | `thumbnailwarmup` | 开机/库变更/周期回填、缺失图片尺寸的有界测量与版本条件写入、合并刷新及停机收齐，游标批读与版本缓存覆盖进度；HTTP 仅通知及协议映射 | 媒体出口授权、原件变化发现、无界候选/缺图清单 |
@@ -110,7 +108,7 @@
 | `statsread` | 统计总览/日维度/浏览回顾只读装载与共用窗口；精确全量数，客户端不反推 | HTTP/SDK 类型、写入、重复领域公式 |
 | `sourcematcher` | 出处/角色匹配引擎（130 组内置检索表 + 前缀匹配） | **任何 IO**（纯函数；内置表数据文件除外） |
 | `authoring` | 作者 TXT 三格式解析、作者-文件匹配规则、authorId 生成 | **任何 IO**（纯函数） |
-| `authorattach` | 作者挂靠编辑与本地镜像编排（上传挂靠参数已随 ADR-0024 退役；ADR-0023/0024，ADR-0019 首个新流程落地）：TXT 片段存取单一来源 + 挂靠写入与资产作者/来源编辑编排（编辑走 edit.go，在调用方事务内）+ 重导入保护元数据 + 本地总表镜像及合成主表（尽力而为原子写）；依赖 store/authoring/creatorprofile的已保存链接读取，被 httpapi、portablebackup、mediawrite、authoredit 调用 | 绕过调用方事务自行提交；片段本体之外的第二真相存储 |
+| `authorattach` | 作者挂靠编辑与本地镜像编排（上传挂靠参数已随 ADR-0024 退役；ADR-0023/0024，ADR-0019 首个新流程落地）：TXT 片段存取单一来源 + 挂靠写入与资产作者/来源编辑编排（编辑走 edit.go，在调用方事务内）+ 重导入保护元数据 + 本地总表镜像及合成主表（尽力而为原子写）；依赖 store/authoring/creatorprofile的已保存链接读取，被 httpapi、mediawrite、authoredit 调用 | 绕过调用方事务自行提交；片段本体之外的第二真相存储 |
 | `creatorprofile` | 独立公开档案、revision保护、待审候选、安全公开来源读取与有界维护；main装配并取消收齐，作者改名事务迁移，0021删除资料、0022推进独立版本墓碑，v2恢复关闭维护 | TXT/作者核心身份、HTTP/SDK依赖、按同名合并或自动覆盖人工资料 |
 | `authoredit` | 作者编辑类用例的事务宿主（2026-10-24 Q1 事务下沉）：词表预填、作者来源区替换/并入、作者建/改名/删除、资产作者整体替换六个用例，单事务内组合 authorattach 原语并在 Commit 成功后刷新镜像；哨兵仅新增资产不存在/不支持库类型两个，其余原样透传 authorattach 身份 | HTTP/SDK 依赖、协议校验（留 httpapi）、重复刷新镜像或新增库事件/修订号变化 |
 | `filing` | 上传、移动、重命名、回收站 | 绕过路径安全校验 |
@@ -122,7 +120,6 @@
 | `backup` | 库文件热备快照调度：VACUUM INTO 在线快照 + 定时调度 + 轮转保留 + 快照目录管理 | 碰媒体库文件与业务表（只管 DataDir/backups 快照） |
 | `libraryrevision` | 库内容修订号单调计数（kv_settings 持久化唯一真相源，ADR-0026） | 语义扩展到资产集合之外的变更面 |
 | `uploadsess` | 断点续传上传会话：内存注册表、会话数/字节预算（含孤儿）+ DataDir/uploads-tmp 分片暂存与过期清扫（ADR-0028/0049） | HTTP/协议语义与入库编排（在 mediawrite） |
-| `localsync` | 本机同步通道：库名匹配/目录扫描分类/根重叠检查；PlanScan 只读扫描编排与存活集合（ADR-0030/0042） | 导入编排与数据库访问（无自有 IO 状态） |
 | `landiscovery` | 独立IPv4 UDP地址发现，main装配/关闭，不缓存网卡地址、不接触业务数据或认证；契约见server入口 | HTTP/SDK、store、凭据、业务数据 |
 | `config` | 配置加载（env + yaml） | 任何硬编码路径 |
 
@@ -131,7 +128,7 @@
 ### 5.1 模块边界强制与防漂移（ADR-0010 / ADR-0009 / ADR-0011 / ADR-0019）
 
 **编排下沉（ADR-0019）**：多步业务编排（上传落盘入库、移动先文件后库行、统计事件重建等）必须放在专职编排包（`server/internal/orchestration/` 或等价 app 层），`httpapi` 禁止业务编排，只保留鉴权、参数校验、序列化与对编排入口的一次调用。既有厚 handler 增量迁移；新增多步流一律不得在 httpapi 落地。不引入编排框架，`cmd/qimeng` 仍为唯一组合根。
-**当前迁移状态（2026-10-25）**：以等价业务包落实编排层，不要求固定 orchestration 目录。authorattach/eventstats 已承载相应业务；authoredit 已承接作者编辑类六用例的事务宿主（词表预填/来源区/作者建改删/资产作者替换，2026-10-24 Q1 批，author_edit.go/authors_manage.go 不再持事务，AST 门禁防回流）；mediawrite 已迁入上传、回收站删除/恢复/物理清理及到期清扫，httpapi/upload(s)/trash(_sweeper).go 只保留协议与生命周期适配。恢复分为文件落点/意图复核、原身份/日统计同事务提交、提交后通知；修订号与 HTTP 共享唯一服务。syncchannel 已承接本机同步调度/运行态/搬移与归档，authorimport 承接跨入口 TXT 导入/保护/移除/重建事务，HTTP 只触发和映射值快照。移动/改名已迁入 mediawrite，HTTP filing.go 只作存在性/JSON 校验及错误映射；业务在库锁内复核身份/路径/根，文件先行、库行失败无覆盖回滚，提交后才富化与通知。缩略图回填和覆盖统计已迁入 thumbnailwarmup，HTTP 只映射生命周期、通知和进度响应；业务复用扫描元数据及有界资产/库/全量范围待办和游标查询，内部事件范围不进入 SSE 载荷；全量兜底独立计时，局部结果不发布全库覆盖，thumbnail 负责实际生成时的原件校验。便携 import/export 已迁入 portablebackup，HTTP 只保留有界解码/错误映射/序列化；领域文件DTO与协议通过边界契约测试同步，服务本身不依赖 gen。导入仍分段提交，失败后的已提交段同样通知读侧失效；导出仍只读同一事务快照。其他存量 handler（engagement/tags 单对读写）按触碰继续收敛，不据此宣称全部 HTTP 编排已清空。ADR-0042 的 localsync.PlanScan 仍负责安全扫描计划，不据局部完成宣称全层迁移完毕。
+**当前迁移状态（2026-11-30，Phase 1 瘦身更新）**：以等价业务包落实编排层，不要求固定 orchestration 目录。authorattach/eventstats 已承载相应业务；authoredit 已承接作者编辑类六用例的事务宿主（词表预填/来源区/作者建改删/资产作者替换，2026-10-24 Q1 批，author_edit.go/authors_manage.go 不再持事务，AST 门禁防回流）；mediawrite 已迁入上传、本机直入库、回收站删除/恢复/物理清理及到期清扫，httpapi/upload(s)/trash(_sweeper).go 只保留协议与生命周期适配。恢复分为文件落点/意图复核、原身份/日统计同事务提交、提交后通知；修订号与 HTTP 共享唯一服务。authorimport 承接 TXT 导入/保护/移除/重建事务。移动/改名已迁入 mediawrite，HTTP filing.go 只作存在性/JSON 校验及错误映射；业务在库锁内复核身份/路径/根，文件先行、库行失败无覆盖回滚，提交后才富化与通知。缩略图回填和覆盖统计已迁入 thumbnailwarmup，HTTP 只映射生命周期、通知和进度响应；业务复用扫描元数据及有界资产/库/全量范围待办和游标查询，内部事件范围不进入 SSE 载荷；全量兜底独立计时，局部结果不发布全库覆盖，thumbnail 负责实际生成时的原件校验。原 `deviceapply`/`portablebackup`/`localsync`/`syncchannel` 四包已随 Phase 1 `P1-2` 退役删除，`maintenance` 按 `D-02` 在 Phase 1 冻结保留。其他存量 handler（engagement/tags 单对读写）按触碰继续收敛，不据此宣称全部 HTTP 编排已清空。
 
 边界不是口头约定，是**三层机器强制**（决策见 ADR-0010）：
 
@@ -148,7 +145,7 @@
 - **SDK 生成物不入库**（ADR-0009）：`server/internal/httpapi/gen/*.gen.go`、`web/src/api/generated/`、`android/sdk/**` 全部 .gitignore；CI `sdk-chain` job 从 `api/openapi.yaml` 重建验证可生成。**AI 禁止手改任何生成物**——协议改动只改 openapi.yaml 后 `make sdk`。
 - **迁移纪律**（ADR-0011）：schema 演进只经 golang-migrate **新增**文件（只加不改不删）；改/删既有结构走 expand-migrate-contract 两步迁移，禁止手改历史迁移文件与运行中的库。`tools/check_migrations.py` 对 PR base/push before 检查既有 SQL 文件不被修改、删除或改名，本机默认对 HEAD 检查暂存/工作区。
 
-**文件一致性实现（2026-10-19，ADR-0039）**：`scanner/reconcile.go` 单独承载差集实时复核与事务合并；`filing/restore_intent.go` 负责从既有回收站meta读取未完成恢复路径索引及显式失效，供scanner在库锁内避让。filing路径层含文件系统链接检查，不再是纯词法函数；库内实际文件操作优先os.Root。上传会话记录已发布路径并封存源，跨根搬移的边界见SECURITY。上传/回收站现由 mediawrite 编排，本机同步由 syncchannel 编排，未引入新框架。
+**文件一致性实现（2026-10-19，ADR-0039）**：`scanner/reconcile.go` 单独承载差集实时复核与事务合并；`filing/restore_intent.go` 负责从既有回收站meta读取未完成恢复路径索引及显式失效，供scanner在库锁内避让。filing路径层含文件系统链接检查，不再是纯词法函数；库内实际文件操作优先os.Root。上传会话记录已发布路径并封存源，跨根搬移的边界见SECURITY。上传/回收站现由 mediawrite 编排，未引入新框架。
 
 ## 6. 数据身份机制（adr/0004，本项目最重要的设计）
 
@@ -215,9 +212,9 @@
 
 SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取提交持久性；连接池新连接和重连均由 DSN 保持。原件/回收站 meta 与 DB 不因此成为跨系统原子事务，真实掉电/设备验证单列。
 
-便携 JSON 迁移不含媒体原件，只合并目标库既有资产。当前导出 v2，以原始事件身份合并；旧v1导入已按ADR-0050退役，删除聚合回放/批次锚，v2映射/去重边界定义在 [迁移专题](domain/migration.md)。TXT 片段随备份 keep 合并，先行传输原件。禁止声称旧聚合身份可逆或所有迁移均零损失；必须同步升级客户端与服务端。
+原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0026` 与已迁入事件身份原样保留，历史跨端规则留档见 [迁移专题](domain/migration.md)。
 
-eventstats 编排在写事务内读取真相并重建派生统计；stats/materialize 保持纯函数。回收站恢复在原资产事务内调用单资产重建；portable_backup.go 适配既有导入/导出，migration 0019 只加无键身份旁表与触发器（ADR-0040）。缩略图表示版本贯通 URL/磁盘/客户端预取，规则见 [缩略图专题](domain/thumbnails.md)。
+eventstats 编排在写事务内读取真相并重建派生统计；stats/materialize 保持纯函数。回收站恢复在原资产事务内调用单资产重建；缩略图表示版本贯通 URL/磁盘/客户端预取，规则见 [缩略图专题](domain/thumbnails.md)。
 ## 外部 AI 接入平台与维护执行面
 
 用户按 ADR-[0051](adr/0051-外部AI维护与标签隐私.md)、[0052](adr/0052-外部AI维护需求修订.md) 确认外部工具、规则包、持久后台执行与本地维护权限方向；2026-11-07 统一下发[外部 AI 接入平台统一任务书 V2](AI_PLATFORM_TASKBOOK.md)，并以 ADR-[0056](adr/0056-独立AI接入平台架构.md) 冻结分层。原[外部 AI 维护任务书](AI_MAINTENANCE_TASKBOOK.md)与 [P0 底稿](AI_MAINTENANCE_P0.md)转为历史需求来源，不再作为并行执行清单。
@@ -244,7 +241,7 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 - **规则与版本分离**：规则源 `rules.json` + 生成器 `rulepack.py` + CLI/MCP 共用同一 dispatch；平台版本、工具契约版本、规则包版本、OpenAPI 来源指纹各自独立；工具按声明的端点+方法+字段独立核对，缺失即 unavailable/incompatible，路径存在不等于可用。
 - **受控写入**：查询现状 → 生成计划（影响数量/旧新值/证据/前置版本/指纹/幂等键/预期回读）→ 确认 → 正式 API 执行 → 回读 → 结构化报告；作者链复用既有原子合并端点与档案 revision 语义，人工字段优先保护；高风险操作先预览影响。工具层声明权限不等于服务端已实现最小权限，正式开放 AI 写入前仍需评审受限凭据或不可绕过的执行端隔离。
 - **后台任务唯一账本**：复用 `server/internal/maintenance` + migration 0023 + `/api/v1/maintenance/jobs`；Go 内部 worker 仅领取已注册 handler 的 kind（`backup_export`），有界并发、租约/心跳、逐步记录、暂停/取消恢复、重启续跑不重复副作用；无 handler 的 kind 保持 queued 供未来外部 AI 执行器，不向普通客户端开放领取端点，不建第二套任务库。同幂等键不同载荷指纹返回 409。
-- **跨设备结果包**：复用 `server/internal/deviceapply` + migration 0024 + `/api/v1/device/apply-tasks`；手机充电+Wi-Fi 主动拉取、导入前先导出完整备份、校验设备/协议/规则指纹/段摘要、应用后回读回传；`targetDeviceId` 目前仅为标签，设备绑定/配对/Android 后台 Worker 未实现前不宣称真机自动应用。
+- **跨设备结果包（Phase 1 已退役）**：原 `server/internal/deviceapply` 与 `/api/v1/device/apply-tasks` 已随 Phase 1 `P1-2` 移除；历史表迁移 0024/0026 按 ADR-0011 保持不变，详情留档见 [device API](api/device.md)。
 - **两代备份布局**：维护目录统一为 `当前/` 与 `上次/`（各含作者资料与完整备份及独立摘要）；服务端作者镜像按已配置 path 的祖先目录命名（`当前`/`current`）推导上一代 `上次`/`previous` 同根兄弟路径，推导失败保持旧 flat3 三代语义并保留回退；Web/Android 使用同一约定；旧布局迁移只读核对+复制，不自动删除历史文件。
 - **组图命名与作品编号**：作品编号按作品递增、组内页码独立（`作品名 11 (1).ext` … `11 (n).ext`，一组只占一个作品编号）；命名解析是共享 Go 纯函数（文件族/主编号/页号），AI 工具层负责计划、预览与执行校验；写入后回读实际文件名，服务端自动改名不得当作成功。组图内部页码不进入作品编号序列。
 - **搜索语义**：共享 Go 搜索层对「名称 + 合同编号」按独立数字段匹配，`(n)` 定位组图页码；非数字关键词保持既有文件名/文件夹/标签/作者/角色/出处多字段子串搜索；Web/Android 使用同一 API 语义，客户端不重复实现匹配规则。
@@ -252,6 +249,6 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 
 实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：AI 工具层核心、工具注册与版本/兼容核对、统一 CLI、作者链受控写入、`backup.export` 与组图命名引擎、MCP stdio 适配器、维护 worker、两代布局（服务端/Web/Android）、搜索语义与双端文件名显示为 2026-11-07 源码交付并随云端 CI 验证；未安装到现装 PC/手机，MCP 仅在协议层用合成客户端验证，Android 真机、设备配对、NAS 与真实媒体整理仍未验收。
 
-### 维护任务账本与设备结果包（2026-11-07 已落地）
+### 维护任务账本（2026-11-07 落地，Phase 1 按 `D-02` 冻结保留）
 
-migration 0023 新增 `maintenance_jobs`/`maintenance_steps`/`maintenance_artifacts`，migration 0024 新增 `device_apply_tasks`/`device_apply_segments`（均为只增表，不改既有表）。维护队列账本记录状态机、幂等键、租约与步骤/工件索引，对外提供 `/api/v1/maintenance/jobs` 族端点；设备结果包账本只存清单、摘要与状态，段字节落 `<dataDir>/device-apply-packages/<taskId>/`，由 `/api/v1/device/apply-tasks` 族端点登记、领取与回传。两个领域包（`server/internal/maintenance`、`server/internal/deviceapply`）只依赖 store/领域包、不依赖 httpapi；Go worker 已在 maintenance 包内实现并随组合根启动（仅处理已注册 kind），业务写入仍走正式 API。设备配对、Android 后台 Worker 与 Web 任务中心按 HANDOVER 记录分别推进。
+migration 0023 新增 `maintenance_jobs`/`maintenance_steps`/`maintenance_artifacts`，维护队列账本记录状态机、幂等键、租约与步骤/工件索引，对外提供 `/api/v1/maintenance/jobs` 与 `/api/v1/maintenance/executor/*` 族端点。`server/internal/maintenance` 只依赖 store/领域包、不依赖 httpapi；Go worker 随组合根启动（仅处理已注册 kind），Phase 1 冻结不扩、留待 Phase 5 终审去留（`D-02`）。原 migration 0024/0026 对应的 `device_apply_tasks`/`device_apply_segments` 历史表按 ADR-0011 保留不改，服务端 `deviceapply` 包与 `/api/v1/device/apply-tasks*` 端点已于 Phase 1 `P1-2` 退役移除。

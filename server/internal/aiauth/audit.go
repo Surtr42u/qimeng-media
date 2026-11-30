@@ -27,7 +27,7 @@ const (
 )
 
 // ErrInvalidCursor 表示审计分页游标不合法（HTTP 层映射 400 INVALID_CURSOR）。
-// 与 maintenance/deviceapply 的游标口径一致：游标是不透明串，客户端不得
+// 与 maintenance 的游标口径一致：游标是不透明串，客户端不得
 // 自行拼接；解码失败一律拒绝而不是回退到第一页（避免悄然重复结果）。
 var ErrInvalidCursor = errors.New("aiauth: 审计游标不合法")
 
@@ -71,7 +71,20 @@ func (s *Service) GetClient(ctx context.Context, id string) (Client, error) {
 	if err != nil {
 		return Client{}, fmt.Errorf("aiauth: 查询 AI 客户端: %w", err)
 	}
-	return clientFromRow(row)
+	client, retired, err := clientFromRow(row)
+	if err != nil {
+		if errors.Is(err, ErrNoScopes) && len(retired) > 0 {
+			s.logger.Warn("AI 客户端仅包含已退役 scope，已剥离展示（鉴权拒绝）",
+				"clientId", row.ID, "retiredScopes", retired)
+			return client, nil
+		}
+		return Client{}, err
+	}
+	if len(retired) > 0 {
+		s.logger.Warn("AI 客户端包含已退役 scope，已平滑忽略",
+			"clientId", row.ID, "retiredScopes", retired)
+	}
+	return client, nil
 }
 
 // ListAudit 返回 AI 写操作审计的一页（createdAt 倒序、id 倒序 tie-break）。

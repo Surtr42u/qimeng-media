@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"qimeng-media/server/internal/creatorprofile"
-	"qimeng-media/server/internal/portablebackup"
 )
 
 func TestXProfilePreservesRawTextAcrossLegacySaves(t *testing.T) {
@@ -111,73 +110,5 @@ func TestXProfilePreservesRawTextAcrossLegacySaves(t *testing.T) {
 	closeBody(response)
 	if response.StatusCode != http.StatusOK || readCreatorProfile(t, env, path).XProfile.BiographyZh != nil {
 		t.Fatal("changed original retained stale omitted translation")
-	}
-
-}
-
-func TestBackupFillsMissingXProfileWithoutOverwritingManualFields(t *testing.T) {
-	env := newTestEnv(t)
-	code, author := env.createAuthor(t, "x_backup")
-	if code != http.StatusOK || author.Id == nil {
-		t.Fatal("create author failed")
-	}
-	id := *author.Id
-	p := creatorprofile.Empty(id)
-	p.Status = "verified"
-	p.HomepageURL = "https://example.org/creator"
-	p.Biography = "keep local summary"
-	p.EvidenceURLs = []string{"https://twitter.com/synthetic_one"}
-	saved, err := env.s.creatorProfiles.Save(t.Context(), id, p.Write)
-	if err != nil {
-		t.Fatal(err)
-	}
-	incoming := saved
-	incoming.Biography = "incoming summary"
-	incoming.XProfile = &creatorprofile.XProfile{URL: "https://x.com/synthetic_one", Biography: "X source text"}
-	profileBytes, err := json.Marshal(incoming)
-	if err != nil {
-		t.Fatal(err)
-	}
-	profileJSON := string(profileBytes)
-	request := portablebackup.BackupImport{Format: "qimeng_backup", SchemaVersion: 2, AppIdentifier: "synthetic", Data: portablebackup.BackupData{
-		Authors: &[]portablebackup.Author{{AuthorId: id, DisplayName: "x_backup", ProfileJson: &profileJSON}}, ViewEvents: &[]portablebackup.ViewEvent{},
-	}}
-	raw, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		response := env.do(t, http.MethodPost, "/api/v1/import/qimeng-backup", string(raw))
-		closeBody(response)
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("import: %d", response.StatusCode)
-		}
-	}
-	got := readCreatorProfile(t, env, "/api/v1/authors/"+id+"/profile")
-	if got.Revision != saved.Revision+1 || got.Biography != saved.Biography || !reflect.DeepEqual(got.XProfile, incoming.XProfile) {
-		t.Fatal("X fill lost manual data or is not idempotent")
-	}
-	translation := "X来源文本"
-	incoming.XProfile.BiographyZh = &translation
-	profileBytes, err = json.Marshal(incoming)
-	if err != nil {
-		t.Fatal(err)
-	}
-	profileJSON = string(profileBytes)
-	raw, err = json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		response := env.do(t, http.MethodPost, "/api/v1/import/qimeng-backup", string(raw))
-		closeBody(response)
-		if response.StatusCode != http.StatusOK {
-			t.Fatal("translation import failed")
-		}
-	}
-	translated := readCreatorProfile(t, env, "/api/v1/authors/"+id+"/profile")
-	if translated.Revision != got.Revision+1 || translated.Biography != saved.Biography ||
-		translated.XProfile.BiographyZh == nil || *translated.XProfile.BiographyZh != translation {
-		t.Fatal("translation fill lost manual fields or was not idempotent")
 	}
 }

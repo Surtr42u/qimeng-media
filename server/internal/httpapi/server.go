@@ -19,18 +19,15 @@ import (
 	"qimeng-media/server/internal/backup"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
-	"qimeng-media/server/internal/deviceapply"
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/libraryrevision"
 	"qimeng-media/server/internal/maintenance"
 	"qimeng-media/server/internal/mediawrite"
-	"qimeng-media/server/internal/portablebackup"
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/sourcematcher"
 	"qimeng-media/server/internal/store/db"
-	"qimeng-media/server/internal/syncchannel"
 	"qimeng-media/server/internal/sysmon"
 	"qimeng-media/server/internal/thumbnail"
 	"qimeng-media/server/internal/thumbnailwarmup"
@@ -130,8 +127,7 @@ const dirPerm = 0o755
 // Deps 是组装 httpapi.Server 的全部外部依赖（依赖注入只在 main 发生，
 // 业务包之间禁止互相 new——ARCHITECTURE §5）。
 type Deps struct {
-	TXT  *authorimport.Service
-	Sync *syncchannel.Service
+	TXT *authorimport.Service
 	// Writes 是媒体写入编排服务；生产组合根显式提供，缺省仅兼容隔离测试装配。
 	Writes *mediawrite.Service
 	// Conn 原始数据库连接（readyz 的 PingContext、事务兜底用）。
@@ -196,9 +192,6 @@ type Deps struct {
 	// New 用同源 Conn/Queries/Now/Logger 构造并加载缺省实例——缺省即生产
 	// 形态（表由 migration 0025 建立），不创建第二套凭据状态。
 	AIAuth *aiauth.Service
-	// DeviceApply 设备结果包账本与段文件存储（internal/deviceapply，
-	// ADR-0055）；nil 时 New 用同源 Conn/Queries 与 Cfg.DataDir 构造缺省实例。
-	DeviceApply *deviceapply.Service
 }
 
 // Server 实现 gen.ServerInterface，并持有跨 handler 共享的状态。
@@ -253,16 +246,11 @@ type Server struct {
 	// aiAuth 独立 AI 客户端凭据与审计（Deps.AIAuth 的落位；Bearer 分的
 	// 第二类身份，scope 强制与写审计见 aiclient.go）。
 	aiAuth *aiauth.Service
-	// deviceApply 设备结果包账本与段文件存储（Deps.DeviceApply 的落位；
-	// 无独立开关，配对/设备身份校验/Android Worker 本轮未实现）。
-	deviceApply *deviceapply.Service
 	// uploads 断点续传上传会话管理器（uploadsess 包，ADR-0028；New 内按
 	// Cfg.DataDir 构造，时钟/日志与 Server 同源注入）。
 	uploads *uploadsess.Manager
-	// sync 持有本机同步业务，HTTP 只读快照和触发；txt 为跨入口共用作者导入服务。
-	sync        *syncchannel.Service
+	// txt 为跨入口共用作者导入服务。
 	txt         *authorimport.Service
-	portable    *portablebackup.Service
 	thumbWarmup *thumbnailwarmup.Service
 }
 
@@ -386,16 +374,6 @@ func New(deps Deps) (*Server, error) {
 			Conn: deps.Conn, Queries: deps.Queries, Now: now, Logger: logger,
 		})
 	}
-	// 设备结果包账本缺省兜底：段文件根固定为 <dataDir>/device-apply-packages，
-	// 与其余 store 型服务同源，不创建第二套权威状态。
-	s.deviceApply = deps.DeviceApply
-	if s.deviceApply == nil {
-		s.deviceApply = deviceapply.New(deviceapply.Options{
-			Conn: deps.Conn, Queries: deps.Queries,
-			RootDir: filepath.Join(deps.Cfg.DataDir, "device-apply-packages"),
-			Now:     now, Logger: logger,
-		})
-	}
 	// 独立 AI 客户端凭据缺省兜底：与其余 store 型服务同源，构造时完成
 	// 一次内存加载（加载失败拒绝启动，避免所有 AI token 静默变 401）。
 	s.aiAuth = deps.AIAuth
@@ -414,17 +392,11 @@ func New(deps Deps) (*Server, error) {
 	if s.txt == nil {
 		s.txt = authorimport.New(deps.Conn, deps.Queries, now, logger)
 	}
-	s.portable = portablebackup.New(portablebackup.Options{Conn: s.conn, Queries: s.q, TXT: s.txt, Mirror: s.mirror, Now: s.now, Logger: s.logger, Changed: s.notifyPortableImport})
 	if s.creatorProfiles.AfterSave == nil {
 		s.creatorProfiles.AfterSave = func(ctx context.Context) {
 			s.mirror.Refresh(ctx, s.q)
 			s.publishLibraryChanged()
 		}
-	}
-
-	s.sync = deps.Sync
-	if s.sync == nil {
-		s.sync = syncchannel.New(syncchannel.Options{Config: deps.Cfg, Queries: deps.Queries, Writes: s.writes, TXT: s.txt, Mirror: mirror, Logger: logger, Now: now})
 	}
 
 	s.uploads = s.writes.UploadSessions()

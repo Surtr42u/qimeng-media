@@ -1,13 +1,6 @@
 package httpapi
 
-import (
-	"net/http"
-	"testing"
-	"time"
-
-	"qimeng-media/server/internal/events"
-	"qimeng-media/server/internal/httpapi/gen"
-)
+import "testing"
 
 func TestRecommendationSnapshotRechecksPage(t *testing.T) {
 	for _, scenario := range []string{"delete", "disable", "media", "cos", "metadata"} {
@@ -66,35 +59,5 @@ func TestRecommendationSnapshotRechecksPage(t *testing.T) {
 				t.Fatal("expected ineligible candidate removed")
 			}
 		})
-	}
-}
-
-func TestImportPublishesContentChangeOnlyOnSuccess(t *testing.T) {
-	env := newTestEnv(t)
-	sub, err := env.s.bus.Subscribe(events.TopicLibraryChanged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Close()
-	status, _ := importBackup(t, env, gen.LegacyBackupImport{Format: "wrong", Data: gen.LegacyBackupData{ViewEvents: &[]gen.PortableViewEvent{}}})
-	if status != http.StatusBadRequest {
-		t.Fatal("invalid import accepted")
-	}
-	select {
-	case <-sub.C:
-		t.Fatal("invalid import published content change")
-	default:
-	}
-	status, _ = importBackup(t, env, gen.LegacyBackupImport{Format: "qimeng_backup", SchemaVersion: portableSchemaVersion, Data: gen.LegacyBackupData{ViewEvents: &[]gen.PortableViewEvent{}}})
-	if status != http.StatusOK {
-		t.Fatal("valid import failed")
-	}
-	select {
-	case event := <-sub.C:
-		if event.Topic != events.TopicLibraryChanged {
-			t.Fatal("wrong topic")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("successful import did not notify clients")
 	}
 }

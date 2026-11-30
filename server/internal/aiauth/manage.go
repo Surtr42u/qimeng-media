@@ -103,9 +103,19 @@ func (s *Service) ListClients(ctx context.Context) ([]Client, error) {
 	}
 	clients := make([]Client, 0, len(rows))
 	for i := range rows {
-		client, clientErr := clientFromRow(rows[i])
+		client, retired, clientErr := clientFromRow(rows[i])
 		if clientErr != nil {
+			if errors.Is(clientErr, ErrNoScopes) && len(retired) > 0 {
+				s.logger.Warn("AI 客户端仅包含已退役 scope，已剥离展示（鉴权拒绝）",
+					"clientId", rows[i].ID, "retiredScopes", retired)
+				clients = append(clients, client)
+				continue
+			}
 			return nil, clientErr
+		}
+		if len(retired) > 0 {
+			s.logger.Warn("AI 客户端包含已退役 scope，已平滑忽略",
+				"clientId", rows[i].ID, "retiredScopes", retired)
 		}
 		clients = append(clients, client)
 	}
@@ -160,6 +170,14 @@ func (s *Service) RotateClient(ctx context.Context, id string) (Client, string, 
 	if row.RevokedAt.Valid {
 		return Client{}, "", ErrClientRevoked
 	}
+	client, retired, err := clientFromRow(row)
+	if err != nil {
+		return Client{}, "", err
+	}
+	if len(retired) > 0 {
+		s.logger.Warn("轮换 AI 客户端时平滑忽略已退役 scope",
+			"clientId", row.ID, "retiredScopes", retired)
+	}
 	token, err := auth.GenerateToken()
 	if err != nil {
 		return Client{}, "", err
@@ -174,10 +192,6 @@ func (s *Service) RotateClient(ctx context.Context, id string) (Client, string, 
 	}
 	if affected == 0 {
 		return Client{}, "", ErrClientRevoked
-	}
-	client, err := clientFromRow(row)
-	if err != nil {
-		return Client{}, "", err
 	}
 	// 缓存同时撤旧哈希、挂新哈希：旧 token 在本进程立即失效。
 	s.uncacheClient(row.TokenHash)

@@ -246,3 +246,33 @@ WHERE author_id = sqlc.arg(source_author_id);
 -- MergeAssetAuthors (and any source row should the target row disappear
 -- concurrently). Author delete itself uses DeleteAssetAuthorsByAuthorIds.
 DELETE FROM asset_authors WHERE author_id = ?;
+
+-- ExportListAssets: full asset dump used by authorattach.MasterTXT to project
+-- author-work lines in deterministic (file_name, rel_path, asset_id) order.
+-- name: ExportListAssets :many
+SELECT a.asset_id         AS asset_id,
+       l.name             AS library_name,
+       a.file_name        AS file_name,
+       a.rel_path         AS rel_path,
+       a.media_type       AS media_type,
+       a.size_bytes       AS size_bytes,
+       a.mtime            AS mtime,
+       a.duration_ms      AS duration_ms,
+       a.width            AS width,
+       a.height           AS height,
+       a.created_at       AS created_at,
+       a.tag_set_updated_at AS tag_set_updated_at,
+       l.kind             AS library_kind
+FROM assets AS a
+JOIN libraries AS l ON l.id = a.library_id
+ORDER BY a.file_name, a.rel_path, a.asset_id;
+
+-- ExportAssetAuthors: full author-asset link projection used by
+-- authorattach.MasterTXT to materialize regular author work lines.
+-- name: ExportAssetAuthors :many
+SELECT aa.author_id AS author_id,
+       aa.asset_id  AS asset_id,
+       aa.created_at AS created_at,
+       aa.origin     AS origin
+FROM asset_authors AS aa
+ORDER BY aa.author_id, aa.asset_id;

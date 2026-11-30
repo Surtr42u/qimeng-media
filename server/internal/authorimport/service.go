@@ -47,8 +47,7 @@ func (s *Service) rollback(tx *sql.Tx) {
 
 // Import 是导入主流程：块格式走统一重建事务；格式 C 只建作者。
 // origin（ADR-0032 溯源章）：本次导入触发的作者行/关联写入通道——手动
-// HTTP 通道传 store.OriginTXT、备份 TXT 片段段传 OriginImport、本机同步
-// 传 OriginLocalSync（调用方各自盖章，词表单源 store/provenance.go）。
+// HTTP 通道传 store.OriginTXT（调用方各自盖章，词表单源 store/provenance.go）。
 // 计数口径：authorsImported = 本次 TXT 解析出的作者块数（格式 C 为行数）；
 // filesMatched = 本次 TXT 的（作者, 去重作品）对匹配到的库内文件总数；
 // mergedUploadEntries = keep 路径自动并回的上传条目行数（其余 0）。
