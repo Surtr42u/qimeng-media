@@ -152,15 +152,16 @@ class PlatformContextTest(unittest.TestCase):
         by_id = {item["id"]: item for item in result["tools"]}
         self.assertEqual("mediaOrganize", by_id["media.organize.prepare"]["rulesRefs"][0])
 
-    def test_media_batch_alias_and_max_tools(self):
-        result = self._context({"task": "media.batch", "includeSchemas": False,
+    def test_asset_rename_alias_and_max_tools(self):
+        result = self._context({"task": "asset.rename", "includeSchemas": False,
                                 "maxTools": 2})
         ids = [item["id"] for item in result["tools"]]
-        self.assertEqual(["media.organize.prepare", "media.organize.apply"], ids)
-        self.assertTrue(result["task"]["truncatedTools"])
-        self.assertEqual("media.organize", result["playbook"]["name"])
-        self.assertIn("mediaOrganize", result["rules"])
-        self.assertIn("mediaNaming", result["rules"])
+        self.assertEqual(["asset.query", "asset.rename.prepare"], ids)
+        self.assertEqual("alias", result["task"]["matchedBy"])
+        self.assertEqual(["asset.rename.apply"], result["task"]["truncatedTools"])
+        self.assertTrue(result["truncated"])
+        self.assertIsNone(result["playbook"])
+        self.assertIn("permissions", result["rules"])
         for item in result["tools"]:
             self.assertNotIn("schemaSummary", item)
 
