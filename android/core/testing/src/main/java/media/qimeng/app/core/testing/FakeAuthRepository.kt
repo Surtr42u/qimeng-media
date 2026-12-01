@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import media.qimeng.app.core.data.repository.AuthRepository
+import media.qimeng.app.core.data.repository.FallbackAddressSaveResult
 import media.qimeng.app.core.data.repository.LoginResult
 
 /**
@@ -18,12 +19,17 @@ class FakeAuthRepository(
     initialServerUrl: String = "",
     initialLoggedIn: Boolean = false,
     initialRememberedNasUrl: String = "",
+    initialPrimaryServerUrl: String = initialServerUrl,
+    initialFallbackServerUrl: String = "",
+    initialBoundInstanceId: String? = null,
 ) : AuthRepository {
 
     /** 一次登录调用的参数记录（断言「ViewModel 原样透传用户输入」用）。 */
     data class LoginCall(val rawAddress: String, val password: String)
 
     val loginCalls = mutableListOf<LoginCall>()
+
+    val saveFallbackCalls = mutableListOf<String>()
 
     /** logout 调用次数（断言退出登录入口确实触达仓库层）。 */
     var logoutCount = 0
@@ -32,15 +38,27 @@ class FakeAuthRepository(
     /** 可编程：下一次 login() 的返回结果（默认成功）。 */
     var nextLoginResult: LoginResult = LoginResult.Success
 
+    /** 可编程：下一次 saveFallbackServerUrl() 的返回结果（默认成功并落内存态）。 */
+    var nextFallbackSaveResult: FallbackAddressSaveResult = FallbackAddressSaveResult.Saved
+
     /** 可编程：非空时 login() 挂起直到测试放行（测「提交中防重复提交」）。 */
     var loginGate: CompletableDeferred<Unit>? = null
 
     private val serverUrlState = MutableStateFlow(initialServerUrl)
+    private val primaryServerUrlState = MutableStateFlow(initialPrimaryServerUrl)
+    private val fallbackServerUrlState = MutableStateFlow(initialFallbackServerUrl)
+    private val boundInstanceIdState = MutableStateFlow(initialBoundInstanceId)
     private val loggedInState = MutableStateFlow(initialLoggedIn)
     private val rememberedNasState = MutableStateFlow(initialRememberedNasUrl)
     private val unauthorizedFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     override val serverUrl: Flow<String> = serverUrlState
+
+    override val primaryServerUrl: Flow<String> = primaryServerUrlState
+
+    override val fallbackServerUrl: Flow<String> = fallbackServerUrlState
+
+    override val boundInstanceId: Flow<String?> = boundInstanceIdState
 
     override val rememberedNasUrl: Flow<String> = rememberedNasState
 
@@ -54,15 +72,27 @@ class FakeAuthRepository(
         return nextLoginResult
     }
 
+    override suspend fun saveFallbackServerUrl(rawAddress: String): FallbackAddressSaveResult {
+        saveFallbackCalls += rawAddress
+        val result = nextFallbackSaveResult
+        if (result == FallbackAddressSaveResult.Saved) {
+            fallbackServerUrlState.value = rawAddress.trim()
+        }
+        return result
+    }
+
     override suspend fun logout() {
         logoutCount++
         loggedInState.value = false
+        boundInstanceIdState.value = null
     }
 
     override suspend fun logoutWithStagedUrl(url: String) {
         logoutCount++
         serverUrlState.value = url
+        primaryServerUrlState.value = url
         loggedInState.value = false
+        boundInstanceIdState.value = null
     }
 
     /** 测试驱动：模拟登录成功（token 已持久化）。 */
@@ -73,6 +103,11 @@ class FakeAuthRepository(
     /** 测试驱动：预置服务器地址记忆。 */
     fun setRememberedNasUrl(value: String) {
         rememberedNasState.value = value
+    }
+
+    /** 测试驱动：模拟主/备无感切网更新当前活跃地址。 */
+    fun setActiveServerUrl(value: String) {
+        serverUrlState.value = value
     }
 
     /** 测试驱动：模拟 AuthInterceptor 收到 401 后广播的鉴权失效事件。 */

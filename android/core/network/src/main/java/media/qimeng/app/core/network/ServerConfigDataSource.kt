@@ -1,18 +1,37 @@
 package media.qimeng.app.core.network
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 /**
- * 服务端定位单点：全 App 唯一知晓「服务端在哪 + 用什么 token」的地方。
+ * 服务端定位单点：全 App 唯一知晓「服务端主/备地址、当前活跃地址、绑定实例与 token」的地方。
  *
  * 接口化而非直接暴露 DataStore 实现：① AuthInterceptor/AuthRepository 单测需要内存替身；
  * ② 持久化载体（当前 DataStore Preferences）是实现细节，不该泄漏到依赖方。
+ *
+ * Phase 3（D-07）主/备地址语义：
+ * - [serverUrl]：当前活跃 base URL（业务请求、SSE、上传均读取此单点）；
+ * - [primaryServerUrl]：主服务器地址（通常为局域网地址；旧版本单地址数据自动回退为 [serverUrl]）；
+ * - [fallbackServerUrl]：用户显式保存的备用服务器地址（如 Tailscale / 远程隧道，空串 = 未配置）；
+ * - [boundInstanceId]：当前登录会话绑定的服务端持久 UUID（匿名 GET /api/v1/instance 核对用）。
  */
 interface ServerConfigDataSource {
 
-    /** 当前服务端 base URL；空串 = 从未配置（首次安装）。地址在退出登录后保留（「记忆上次」）。 */
+    /** 当前活跃服务端 base URL；空串 = 从未配置（首次安装）。地址在退出登录后保留（「记忆上次」）。 */
     val serverUrl: Flow<String>
+
+    /** 主服务器地址（兼容旧单地址升级：缺省时等同 [serverUrl]）。 */
+    val primaryServerUrl: Flow<String>
+        get() = serverUrl
+
+    /** 用户显式配置并经实例身份校验保存的备用服务器地址（如 Tailscale）；空串 = 未配置。 */
+    val fallbackServerUrl: Flow<String>
+        get() = flowOf("")
+
+    /** 当前登录会话绑定的服务端实例 UUID；null = 未登录或旧服务端/旧会话尚未绑定。 */
+    val boundInstanceId: Flow<String?>
+        get() = flowOf(null)
 
     /** 最近一次成功登录的服务器地址记忆；空串 = 从未有过。 */
     val rememberedNasUrl: Flow<String>
@@ -32,13 +51,37 @@ interface ServerConfigDataSource {
     fun currentToken(): String?
 
     /**
-     * 同步读当前服务端 base URL（业务 Repository 构造 SDK API 用）；null = 从未配置。
+     * 同步读当前活跃服务端 base URL（业务 Repository 构造 SDK API 用）；null = 从未配置。
      * 与 [currentToken] 同一缓存机制：登录成功写穿 + 启动预热，业务请求零阻塞等待。
      */
     fun currentServerUrl(): String?
 
-    /** 记住服务端地址（登录成功或换址预置时调用；退出登录不清除——下次登录自动带出）。 */
+    /** 同步读主服务器地址；null = 从未配置。旧存储未写主地址键时回退 [currentServerUrl]。 */
+    fun currentPrimaryServerUrl(): String? = currentServerUrl()
+
+    /** 同步读备用服务器地址；null = 未配置。 */
+    fun currentFallbackServerUrl(): String? = null
+
+    /** 同步读当前会话绑定的服务端实例 UUID；null = 未绑定。 */
+    fun currentBoundInstanceId(): String? = null
+
+    /**
+     * 更新主服务器地址并同步置为当前活跃地址（首次登录新服或手动换服预置时调用；
+     * 退出登录不清除——下次登录自动带出）。
+     */
     suspend fun updateServerUrl(url: String)
+
+    /**
+     * 仅切换当前活跃地址（保留既有主/备地址配置），严格用于经 D-07 实例校验通过后的
+     * 主/备地址无感切网，或重登已有主/备地址对中的任一成员。
+     */
+    suspend fun switchActiveServerUrl(url: String) = updateServerUrl(url)
+
+    /** 保存或清除用户显式配置的备用服务器地址（null 或空串 = 清除）。 */
+    suspend fun updateFallbackServerUrl(url: String?) = Unit
+
+    /** 保存或清除当前会话绑定的服务端实例 UUID（null 或空串 = 清除）。 */
+    suspend fun updateBoundInstanceId(instanceId: String?) = Unit
 
     /**
      * 成功登录时记入历史服务器地址列表（去重、新到旧，最多保留 5 条）。
@@ -49,6 +92,6 @@ interface ServerConfigDataSource {
     /** 保存登录 token（登录成功时调用）。 */
     suspend fun updateToken(token: String)
 
-    /** 清除 token（退出登录 / 401 失效时调用）；地址保留。 */
+    /** 清除 token 与会话绑定的 instanceId（退出登录 / 401 失效时调用）；地址保留。 */
     suspend fun clearToken()
 }

@@ -21,6 +21,8 @@ dependencies {
     // okhttp-sse（ADR-0029，2026-10-01）：@SseClient 长流客户端派生 + EventSource.Factory
     // 生产绑定（消费逻辑在 core:data，本模块只管通道装配）；同 family 同版本收口
     implementation(libs.okhttp.sse)
+    // 匿名 /api/v1/instance 响应体解析（与生成 SDK 及 core:data 共用锁定版本，零新依赖）
+    implementation(libs.moshi.kotlin)
     // 服务端地址/token 持久化（ADR-0014 白名单；版本核查记录见 libs.versions.toml）
     implementation(libs.androidx.datastore.preferences)
     // 协程（ADR-0014 技术栈：Coroutine/Flow）——拦截器 401 清 token / AuthApi IO 调度

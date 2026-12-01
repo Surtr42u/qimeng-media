@@ -14,11 +14,17 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import media.qimeng.app.core.network.AndroidNetworkTransportProbe
 import media.qimeng.app.core.network.AuthApiFactory
 import media.qimeng.app.core.network.AuthInterceptor
 import media.qimeng.app.core.network.DataStoreServerConfigDataSource
-import media.qimeng.app.core.network.ServerConfigDataSource
+import media.qimeng.app.core.network.NetworkTransportProbe
+import media.qimeng.app.core.network.OkHttpServerIdentityProbe
+import media.qimeng.app.core.network.ReachabilityFailureListener
 import media.qimeng.app.core.network.SdkAuthApiFactory
+import media.qimeng.app.core.network.ServerConfigDataSource
+import media.qimeng.app.core.network.ServerFailoverCoordinator
+import media.qimeng.app.core.network.ServerIdentityProbe
 import okhttp3.OkHttpClient
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSources
@@ -46,6 +52,15 @@ annotation class BackupClient
 @Retention(AnnotationRetention.RUNTIME)
 annotation class SseClient
 
+/**
+ * 匿名/安全探针专用 OkHttpClient 标记（Phase 3 D-07）：
+ * 不挂载 AuthInterceptor、禁用重定向、短超时，专供 `/api/v1/instance` 匿名实例校验与
+ * 实例匹配后的独立 `/api/v1/auth/verify` 探活使用，彻底隔离全局凭据注入链。
+ */
+@Qualifier
+@Retention(AnnotationRetention.RUNTIME)
+annotation class AnonymousProbeClient
+
 /** 接口绑定（@Binds 必须在 abstract/interface 模块）。 */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -56,6 +71,15 @@ interface NetworkBindingModule {
 
     @Binds
     fun bindAuthApiFactory(impl: SdkAuthApiFactory): AuthApiFactory
+
+    @Binds
+    fun bindServerIdentityProbe(impl: OkHttpServerIdentityProbe): ServerIdentityProbe
+
+    @Binds
+    fun bindNetworkTransportProbe(impl: AndroidNetworkTransportProbe): NetworkTransportProbe
+
+    @Binds
+    fun bindReachabilityFailureListener(impl: ServerFailoverCoordinator): ReachabilityFailureListener
 }
 
 /**
@@ -79,6 +103,25 @@ object NetworkModule {
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+
+    /**
+     * 匿名实例探测与切网验证专用客户端（Phase 3 D-07）：
+     * - 绝不挂载 AuthInterceptor，保证匿名 `GET /api/v1/instance` 物理层零 Authorization 头；
+     * - 禁用 HTTP / HTTPS 重定向，防止伪造服务端将请求或凭据引导至第三方目标；
+     * - 短连接/读/总超时（3s / 3s / 4s），避免切网探测拖慢主链路。
+     */
+    @Provides
+    @Singleton
+    @AnonymousProbeClient
+    fun provideAnonymousProbeOkHttpClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(PROBE_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(PROBE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(PROBE_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(PROBE_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
 
     /**
@@ -177,4 +220,10 @@ object NetworkModule {
 
     /** 总时限禁用值（毫秒）：OkHttp 语义 callTimeout=0 =「不设总时限」，时长只由读/写超时管。上传/备份两条长通道共用（卫生约束 5：0 在此并非自明值，CoilModule NETWORK_CALL_TIMEOUT_DISABLED 同款口径）。 */
     private const val CALL_TIMEOUT_DISABLED = 0L
+
+    /** 匿名实例探针连接/读/写/总超时（秒）：短超时保证主/备无感切网不拖慢业务首屏与切网切换。 */
+    private const val PROBE_CONNECT_TIMEOUT_SECONDS = 3L
+    private const val PROBE_READ_TIMEOUT_SECONDS = 3L
+    private const val PROBE_WRITE_TIMEOUT_SECONDS = 3L
+    private const val PROBE_CALL_TIMEOUT_SECONDS = 4L
 }

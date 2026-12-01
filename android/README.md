@@ -151,3 +151,13 @@ MainActivity 显式使用 `adjustResize`，按[Android边到边适配说明](htt
 相册解除拖动及惯性滚动中的新缩略图暂停，减少占位等待；后台预取和分页仍复用现有实现。
 
 搜索结果缩略图下显示一行短文件名（去扩展名、单行省略，保留作品编号与组图页码，2026-11-07 需求），详情「详细信息」弹窗展示完整文件名并提供复制；搜索框通过 `TextFieldValue` 透传手打输入法组词态与中间光标，外部词丸/深链写词时将光标置尾并清空组词，文本非空时右侧展示 `×` 清空按钮并在清空后保持输入框焦点；搜索语义由共享 Go 层提供，App 不另写匹配规则；换词提交即清空旧结果并用查询代际丢弃在途旧响应，保留双指缩放 2～5 列、分页、滚动与返回行为。
+
+### 主/备地址无感切网（Phase 3）
+
+遵循 `D-07` 防凭据窃取红线，Android 端支持在用户显式配置并核验的**主/备地址对**（如家庭局域网主地址 ↔ Tailscale / 远程隧道备用地址）之间无感自动切网，无需重登：
+
+- **持久化与兼容**：`ServerConfigDataSource` / `DataStoreServerConfigDataSource` 扩展持久化主地址（`primary_server_url`，旧单地址存量数据自动回退 `server_url`）、备用地址（`fallback_server_url`）与当前会话绑定的服务端实例 UUID（`bound_instance_id`，登出/401/手动换服同步清除）。
+- **严格白名单与零发现污染**：自动切网仅在已保存的主/备地址之间切换，绝不切向未保存地址；局域网 UDP 发现（`LanServerDiscovery`）严格限定用于登录页候选填充，永不参与已登录会话切网。
+- **蜂窝直跳私网主地址**：`ServerEndpointSelector` + `NetworkTransportProbe` 在仅移动蜂窝网络（含蜂窝叠加 Tailscale VPN，无 Wi-Fi/以太网）下识别 RFC1918/本机/mDNS 私网地址（排除 Tailscale CGNAT `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 与公网/`*.ts.net`），直接跳过私网主地址切向备用地址；回到 Wi-Fi/以太网时自动尝试切回主地址。
+- **两步零泄露校验**：切换前与设置页保存备用地址前，第一步经独立 `@AnonymousProbeClient`（零 `AuthInterceptor`、禁用重定向、短超时、8 KiB 响应体上限）发绝对匿名 `GET /api/v1/instance` 核对 `instanceId == boundInstanceId`（老会话未绑定时先且仅先向当前已登录活跃端匿名锁定，失败中止绝不盲切；不匹配/失败立即中止且零发送 Bearer Token）；第二步实例匹配后再经 `POST /api/v1/auth/verify` 验证当前会话有效，方原子更新活跃 `serverUrl`（并发单飞 + 失败冷却 + 401/403 永不触发切服）。
+- **业务无感续接**：活跃地址切换后，后续 API 请求、Coil 磁盘缓存（`SignedMediaCacheKeys` 已剥离 origin）、SSE 实时流（`ServerEventConsumer` 随活跃地址变更立即重连）、离线浏览事件补传队列与携带同 `targetInstanceId` 的持久上传队列（`UploadWorkSpec.resolveTargetServerUrl` / `UploadSessionRegistry`）均自动无缝续接；手动切换到全新不同实例仍清除旧会话与旧 `boundInstanceId`。

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 主/备地址切网感知当前网络传输类型（Wi-Fi/以太网 vs 移动蜂窝）：
+         AndroidNetworkTransportProbe 读取 ConnectivityManager.activeNetwork /
+         registerDefaultNetworkCallback，库模块自带声明以满足 lint MissingPermission 门禁。 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+</manifest>

@@ -71,12 +71,7 @@ class UploadWorker @AssistedInject constructor(
             return UploadWorkSpec.outcomeToResult(UploadOutcome.Cancelled, runAttemptCount)
         }
 
-        val target = spec.targetServerUrl
-        if (target == null || !ServerRequestBinding(target).matches(
-                runCatching { apiFactory.currentBaseUrl() }.getOrNull(),
-            )) {
-            return rejectedTarget()
-        }
+        val target = resolveEffectiveTarget(spec) ?: return rejectedTarget()
 
         Log.i(
             LOG_TAG,
@@ -118,6 +113,7 @@ class UploadWorker @AssistedInject constructor(
                     libraryId = spec.libraryId,
                     dir = spec.dir,
                     targetServerUrl = target,
+                    targetInstanceId = spec.targetInstanceId,
                     isCancelled = { cancelRegistry.isCancelled(spec.localId) },
                     onProgress = onProgress,
                 )
@@ -139,10 +135,11 @@ class UploadWorker @AssistedInject constructor(
                 )
             },
             spec = spec,
+            effectiveTarget = target,
         )
 
         if (outcome !is UploadOutcome.Success && outcome !is UploadOutcome.AttachFailed &&
-            !ServerRequestBinding(target).matches(runCatching { apiFactory.currentBaseUrl() }.getOrNull())
+            resolveEffectiveTarget(spec) == null
         ) return rejectedTarget()
         val completionNote = when (outcome) {
             is UploadOutcome.Success -> archiveNote(spec, !outcome.assetId.isNullOrBlank())
@@ -218,17 +215,25 @@ class UploadWorker @AssistedInject constructor(
     private suspend fun resolveOutcome(
         uploadOutcome: UploadOutcome,
         spec: UploadWorkSpec.UploadRequestSpec,
+        effectiveTarget: String,
     ): UploadOutcome {
         val needsAttach = spec.attachAuthorId != null || !spec.attachSources.isNullOrEmpty()
         if (uploadOutcome !is UploadOutcome.Success || !needsAttach) return uploadOutcome
         val assetId = uploadOutcome.assetId
             ?: return UploadOutcome.AttachFailed(uploadOutcome.finalFileName, ATTACH_NO_ASSET_ID)
         return when (val attach = attacher.attach(assetId, spec.attachAuthorId, spec.attachSources,
-            SdkAuthorRepository(apiFactory.forServer(requireNotNull(spec.targetServerUrl))))) {
+            SdkAuthorRepository(apiFactory.forServer(effectiveTarget)))) {
             is AttachOutcome.Done -> uploadOutcome
             is AttachOutcome.Failed -> UploadOutcome.AttachFailed(uploadOutcome.finalFileName, attach.message)
         }
     }
+
+    private fun resolveEffectiveTarget(spec: UploadWorkSpec.UploadRequestSpec): String? =
+        UploadWorkSpec.resolveTargetServerUrl(
+            spec = spec,
+            currentServerUrl = runCatching { apiFactory.currentBaseUrl() }.getOrNull(),
+            currentBoundInstanceId = apiFactory.currentBoundInstanceId(),
+        )
 
     /** 拒绝任务不级联取消串行队列中的其他目标任务；UI 显示 FAILED 并解释重新入队。 */
     private fun rejectedTarget(): Result =
