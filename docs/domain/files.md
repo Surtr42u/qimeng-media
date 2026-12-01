@@ -22,14 +22,15 @@
 ### 显式文件意图恢复、双 `os.Root` 跨根与仅大小写改名保护（Phase 4 D-10）
 
 - **零双状态源边界**：`file_intents` 仅追踪进行中（in-flight）的物理文件写入（`upload_publish`、`move`、`replace`、`ingest_local`），成功提交时在资产写事务内同事务 `DELETE`（常态为空表）；已完成态 7 天去重仍归 `upload_receipts`，回收站恢复仍以 `TrashMeta.RestorePath` 为唯一真相源，三者互不重叠。
-- **启动崩溃恢复（`mediawrite.RecoverFileIntents`）**：在扫描调度与 HTTP 监听启动前同步枚举残留 `file_intents`，按库锁与 `os.Root` 幂等收敛：① 目标已落盘且 DB 已有记录 → 清理残留暂存并删意图；② `upload_publish`/`replace` 暂存残留且目标未落盘 → 清理隔离暂存并删意图，若目标已落盘未入库则保留原件不删；③ `move` 半途崩溃（目标已落盘、DB 仍在源路径）→ `RenameInRoot` 安全回滚回原位；④ `ingest_local` 半途崩溃（目标已落盘、DB 无行）→ 校验合法普通文件后补齐索引并同事务删意图；⑤ 路径越界、库不可用或符号链接 → 记录告警并跳过，绝不误删原件。
+- **启动崩溃恢复（`mediawrite.RecoverFileIntents`）**：在扫描调度与 HTTP 监听启动前同步枚举残留 `file_intents`，按库锁与 `os.Root` 幂等收敛：① 目标已落盘且 DB 已有记录 → 清理残留暂存并删意图；② `upload_publish` 暂存残留且目标未落盘 → 清理隔离暂存并删意图，若目标已落盘未入库则保留原件不删；③ `replace` 半途崩溃 → 核对 DB 版本/哈希是否已提交，已提交清暂存并删意图，未提交则先确认旧原件位于回收站再移除未提交新文件、从回收站还原旧原件并删 meta/意图；④ `dedup_merge` 半途崩溃 → 若副本 DB 行已删则删意图，若未提交则从回收站还原副本原件；⑤ `move` 半途崩溃（目标已落盘、DB 仍在源路径）→ `RenameInRoot` 安全回滚回原位；⑥ `ingest_local` 半途崩溃（目标已落盘、DB 无行）→ 校验合法普通文件后补齐索引并同事务删意图；⑦ 路径越界、库不可用或符号链接 → 记录告警并跳过，绝不误删原件。
 - **双 `os.Root` 跨根与 Windows 仅大小写改名**：`ingest-local`（读根→库根）与回收站移入/恢复（库根↔回收站根）均经双 `os.Root` 句柄执行端点校验、防符号链接与防覆写保护（保留同卷 `os.Rename` 原子性）；同目录仅文件名大小写变更（如 `abc.png` → `ABC.png`）在 `os.SameFile` 确认同一物理文件时走可恢复两步改名（`.qimeng-case-rename-*.tmp` 中转，第二步失败自动回滚回原名），跨目录或不同物理文件仍严格拒绝覆盖。
 
 ### 扫描搬家按哈希保身份、结构化防重与原件无损替换（Phase 4 P4-3）
 
 - **扫描搬家按哈希续接身份（`scanner/reconcile.go`）**：日常未移动文件仍 100% 走 `size+mtime` 零读盘快路径；差集对账发现「失踪旧资产 + 同大小新增文件」且旧资产已有 `content_sha256` 时，在库锁外经 `os.OpenRoot` 对同大小候选计算 SHA-256 精确比对——哈希一致优先续接原 `asset_id`（跨目录改名或 `mtime` 改变亦不丢失标签/作者/收藏/浏览记录，并同事务同步新 `mtime` 使后续扫描继续命中快路径）；同大小但哈希不同绝不误续接身份；存量旧资产 `content_sha256` 为 `NULL` 时优雅回落既有 `size+mtime` 匹配逻辑。
 - **上传与本机入库结构化防重**：直传、分片与 `ingest-local` 统一支持 `duplicatePolicy`（`allow`/`skip`/`reject`，缺省 `allow`），按启用库 `(size_bytes, content_sha256)` 返回结构化重复摘要；`skip`/`reject` 绝不落盘、不新建资产、不删源且清理暂存；`ingest-local` 继续遵循 D-09，未撞 `size_bytes` 不读全文件。
-- **原件无损替换（`mediawrite/replace.go`）**：通过 `expectedContentVersion` 乐观锁防止并发覆盖，接入 `file_intents`（`kind=replace`）与双 `os.Root` 先将旧原件移入回收站再原子转正新原件，同事务递增 `content_version` 并同步作者 TXT 作品行，提交后清理旧缩略图缓存、发布库变更并安全迁移不冲突同茎外挂字幕（冲突写入 `warnings` 不覆盖）。后续永久清理或清空回收站中的替换旧版本条目时，识别对应 `asset_id` 仍存活则跳过活资产 TXT 作品行与缩略图清理，严防误伤现役资产。
+- **原件无损替换（`mediawrite/replace.go`）**：通过 `expectedContentVersion` 乐观锁防止并发覆盖，接入 `file_intents`（`kind=replace`）与双 `os.Root` 先将旧原件移入回收站再原子转正新原件，同事务递增 `content_version` 并同步作者 TXT 作品行，提交后清理旧缩略图缓存、发布库变更并安全迁移不冲突同茎外挂字幕（冲突写入 `warnings` 不覆盖）。后续永久清理或清空回收站中的替换旧版本条目时，识别对应 `asset_id` 仍存活则跳过活资产 TXT 作品行与缩略图清理；若用户从回收站恢复该旧版本条目，因原 `asset_id` 仍存活则分配全新独立 `asset_id` 恢复为独立副本且不覆盖活资产统计。
+- **同指纹重复体检与人工合并（Phase 4 D-11 / [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md)）**：`GET /api/v1/duplicates` 仅对启用库非空 `content_sha256` 分组（每组 ≥ 2 条），跨 `normal`/`cos` 组标 `crossKind=true` 供只读展示；`POST /api/v1/duplicates/merge` 强制同 `library.kind` 与同非空哈希，单写事务全量并集标签/作者/角色/点赞/收藏/时间轴标签/每日展示/播放进度，受控归并 `view_events`（同会话同日 `open`/`play` 碰撞先删 `portable_event_identity` 再折叠冗余行，保留其余全部事件）并调用 `eventstats.RebuildInTx` 重算 `asset_daily_stats`，同步作者 TXT 与不可篡改 `asset_merges` 审计；副本物理原件必经双 `os.Root` 移入回收站并随动迁移不冲突外挂字幕（冲突写 `warnings`）。
 
 监听注册后先对账一次；库列表变化由后台主管同步，监听失败重试，轮询始终独立兜底。网络挂载可能静默漏事件，不能按“监听注册成功”自动延长周期。默认周期、配置和资源边界见 [服务端扫描说明](../../server/README.md#媒体库后台扫描)。未变化媒体不会重跑视频探测，也不会因为空扫重建缩略图；无变更不广播 library.changed。
 

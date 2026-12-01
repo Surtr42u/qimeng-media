@@ -129,3 +129,9 @@ TXT 恒 keep（无人值守绝不 remove）、仅 UTF-8（剥 BOM）、10MB 护�
 - 执行语义：强校验 `assets.content_version == expectedContentVersion`（不符返回 `409 CONTENT_VERSION_CONFLICT`）；经 `file_intents`（`kind=replace`）与双 `os.Root` 先将旧原件移入回收站（绝不静默销毁），再原子转正新原件并同事务更新资产元数据、递增 `content_version`、清理 `file_intents`；提交后失效旧缩略图缓存并发布 `library.changed`。
 - 路径/扩展名变化联动：文件名变化时同事务同步作者 TXT 作品行，提交后安全迁移同茎不冲突的外挂字幕；冲突或异常字幕在响应 `warnings` 中明确提示，绝不覆盖或静默丢失。
 - 响应 `200 ReplaceAssetResult` 返回 `assetId`、`path`、`fileName`、`mediaType`、`sizeBytes`、`contentSha256`、`contentVersion`、`previousTrashId`、`warnings`。
+- 回收站恢复替换旧版本（`previousTrashId`）：因原 `assetId` 仍存活，恢复时自动为旧版本分配独立新 `assetId` 并按同名冲突改名规则落回库内，不触碰活资产的统计与作者 TXT。
+
+## 同指纹重复体检与事务合并（Phase 4 D-11 / ADR-0059）
+
+- **`GET /api/v1/duplicates`**（`listDuplicateGroups`，支持 `limit` 1–200、`offset`、`libraryId`、`kind`）：按启用库非空 `content_sha256`（组内 ≥ 2 条）返回重复分组及总组数/可释放字节数；每条成员附库名/库类型/路径/大小/版本/标签数/作者名/点赞收藏/浏览统计与外挂字幕数量及语言列表；跨 `normal`/`cos` 组标记 `crossKind=true`，仅组内存在 ≥ 2 条同 `library.kind` 资产时 `mergeable=true`。AI 客户端持 `read` scope 可只读核查。
+- **`POST /api/v1/duplicates/merge`**（`mergeDuplicateAssets`，仅管理员会话）：请求体 `{keepAssetId, mergeAssetIds, idempotencyKey?}`（亦支持 `Idempotency-Key` 请求头兜底）。强制所有资产属启用库、哈希非空且一致、且同属相同 `library.kind`（跨 kind 返回 `409 CROSS_LIBRARY_KIND_MERGE_FORBIDDEN`，哈希缺失或不一致返回 `409 CONTENT_HASH_MISMATCH`，幂等键参数不一致返回 `409 IDEMPOTENCY_CONFLICT`）；同键重放返回 `200` 且 `replayed=true`。单写事务内并集全部关联、按 [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md) 归并 `view_events` 并重算 `asset_daily_stats`、同步作者 TXT、写不可篡改 `asset_merges` 审计；副本原件必经双 `os.Root` 移入回收站，同茎不冲突外挂字幕随动迁移（冲突写入 `warnings`）。

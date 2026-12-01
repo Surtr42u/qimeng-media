@@ -341,6 +341,13 @@ func (s *Scanner) applyMoveMerge(ctx context.Context, lib db.Library, gone, cand
 			s.logger.Warn("scanner: 移动合并后重算 COS 作者失败（重扫自愈）",
 				"assetId", gone.AssetID, "err", err)
 		}
+	} else if cand.FileName != gone.FileName {
+		// 按哈希续接跨目录改名时（P4-3a），normal 库文件名变化可能改变出处/角色，
+		// 显式重算富化避免后续 size+mtime 快路径永久保留旧出处/角色（P4-3 审查 P2 修复）。
+		if err := s.EnrichAsset(ctx, lib.ID, gone.AssetID); err != nil {
+			s.logger.Warn("scanner: 移动合并改名后重算 normal 富化失败（重扫自愈）",
+				"assetId", gone.AssetID, "err", err)
+		}
 	}
 	// 审计日志（adr/0004「合并操作记录审计日志（可追溯）」）。
 	s.logger.Info("scanner: 移动合并（身份保留，路径属性更新）",

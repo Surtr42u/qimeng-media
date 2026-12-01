@@ -15,6 +15,7 @@ const (
 	FileIntentMove          = "move"
 	FileIntentReplace       = "replace"
 	FileIntentIngestLocal   = "ingest_local"
+	FileIntentDedupMerge    = "dedup_merge"
 )
 
 // FileIntent 描述一条尚未提交完成的物理文件操作意图，供进程崩溃重启后幂等恢复。

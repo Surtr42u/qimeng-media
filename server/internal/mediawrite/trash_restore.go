@@ -42,7 +42,12 @@ func (s *Service) RestoreTrash(ctx context.Context, trashID string) error {
 	// 协议承诺冲突自动重命名（"基名 (2).ext" 递增——恢复永远成功，不因
 	// 冲突 409）：探测与改名必须对同库串行，否则并发上传/恢复会解析出
 	// 同一冲突名、rename 静默覆盖。targetRel 在锁内确定后用于库行。
-	gerr := filing.WithLibraryGate(lib.ID, func() error { return s.restoreTrashFile(ctx, trashID, &e, lib, origRel) })
+	var restoredAssetID string
+	gerr := filing.WithLibraryGate(lib.ID, func() error {
+		var rerr error
+		restoredAssetID, rerr = s.restoreTrashFile(ctx, trashID, &e, lib, origRel)
+		return rerr
+	})
 	switch {
 	case gerr == nil:
 	case errors.Is(gerr, ErrRestoreEscaped):
@@ -50,15 +55,18 @@ func (s *Service) RestoreTrash(ctx context.Context, trashID string) error {
 	default:
 		return fail(InternalFailure, "恢复文件", gerr)
 	}
+	if restoredAssetID == "" {
+		restoredAssetID = e.Meta.AssetID
+	}
 	// 重建库行只写基础列；富化列（normal=出处/角色，cos=作者关联+cos_work）
 	// 由扫描写入、meta 不存快照，恢复后必须显式重算——文件 mtime 未变，
 	// 之后的扫描只会跳过，不会自然补上。尽力而为：失败/扫描器未装配都不
 	// 恢复失败（记录已重建，下次该文件 size/mtime 变化重 ingest 时自愈）。
-	if err := s.enrichAsset(ctx, lib.ID, e.Meta.AssetID); err != nil {
+	if err := s.enrichAsset(ctx, lib.ID, restoredAssetID); err != nil {
 		s.logger.Warn("回收站恢复后富化重算失败（待重扫自愈）",
-			"assetId", e.Meta.AssetID, "err", err)
+			"assetId", restoredAssetID, "err", err)
 	}
-	s.PublishLibraryChanged(events.LibraryChangeScope{LibraryID: lib.ID, AssetID: e.Meta.AssetID})
+	s.PublishLibraryChanged(events.LibraryChangeScope{LibraryID: lib.ID, AssetID: restoredAssetID})
 	// 恢复改变了库内文件数与回收站占用：两个指标在此刷新（变更点推送）。
 	s.RefreshLibraryFileMetrics()
 	s.RefreshTrashMetrics()
@@ -66,51 +74,60 @@ func (s *Service) RestoreTrash(ctx context.Context, trashID string) error {
 }
 
 // commitTrashRestore 在库锁内原身份/日统计同事务提交，成功才移除 meta。
-func (s *Service) commitTrashRestore(ctx context.Context, e TrashEntry, lib db.Library, targetRel string, fi os.FileInfo) error {
+// 若原 asset_id 仍存活（原件无损替换产生的旧版本回收站条目），为恢复出的历史原件分配
+// 新的独立 asset_id 且不触碰活资产的日统计（P4-3 审查 P1 修复）。
+func (s *Service) commitTrashRestore(ctx context.Context, e TrashEntry, lib db.Library, targetRel string, fi os.FileInfo) (string, error) {
+	restoreAsNewCopy := s.isAssetAlive(ctx, e.Meta.AssetID)
+	restoreAssetID := e.Meta.AssetID
+	if restoreAsNewCopy {
+		restoreAssetID = newUploadAssetID()
+	}
 	occupied, err := s.q.GetAssetByPath(ctx, db.GetAssetByPathParams{LibraryID: lib.ID, RelPath: targetRel})
-	if err == nil && occupied.AssetID != e.Meta.AssetID {
-		return errors.New("恢复落点被其他身份占用，保留意图")
+	if err == nil && occupied.AssetID != restoreAssetID {
+		return "", errors.New("恢复落点被其他身份占用，保留意图")
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return "", err
 	}
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer s.rollback(tx, "恢复")
 	qx := s.q.WithTx(tx)
 	now := store.FormatTimestamp(s.now())
 	asset, err := qx.UpsertAsset(ctx, db.UpsertAssetParams{
-		AssetID: e.Meta.AssetID, LibraryID: lib.ID, RelPath: targetRel, FileName: path.Base(targetRel),
+		AssetID: restoreAssetID, LibraryID: lib.ID, RelPath: targetRel, FileName: path.Base(targetRel),
 		MediaType: e.Meta.MediaType, SizeBytes: fi.Size(), Mtime: store.FormatTimestamp(fi.ModTime()), CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {
-		return fmt.Errorf("重建资产记录（恢复意图保留，可重试）: %w", err)
+		return "", fmt.Errorf("重建资产记录（恢复意图保留，可重试）: %w", err)
 	}
-	if asset.AssetID != e.Meta.AssetID {
-		return errors.New("恢复路径被其他资产身份占用，保留意图")
+	if asset.AssetID != restoreAssetID {
+		return "", errors.New("恢复路径被其他资产身份占用，保留意图")
 	}
-	if err := eventstats.RebuildInTx(ctx, qx, e.Meta.AssetID); err != nil {
-		return err
+	if !restoreAsNewCopy {
+		if err := eventstats.RebuildInTx(ctx, qx, restoreAssetID); err != nil {
+			return "", err
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return "", err
 	}
 	filing.InvalidateRestoreIntents(s.cfg.DataDir, lib.ID)
 	if err := os.Remove(e.MetaFile); err != nil {
-		return fmt.Errorf("清除已提交恢复意图: %w", err)
+		return "", fmt.Errorf("清除已提交恢复意图: %w", err)
 	}
 
-	return nil
+	return restoreAssetID, nil
 }
 
 // restoreTrashFile 在库锁内复核意图/发布文件，再调用事务提交；不删除唯一原件。
-func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *TrashEntry, lib db.Library, origRel string) error {
+func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *TrashEntry, lib db.Library, origRel string) (string, error) {
 	// 前一个请求可能已经完成或写入了恢复意图，锁内重读。
 	current, exists := s.findTrashEntry(trashID)
 	if !exists {
-		return os.ErrNotExist
+		return "", os.ErrNotExist
 	}
 	*e = current
 	targetRel := origRel
@@ -118,7 +135,7 @@ func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *Trash
 	if pending {
 		rel, err := filing.NormalizeRelPath(e.Meta.RestorePath)
 		if err != nil {
-			return ErrRestoreEscaped
+			return "", ErrRestoreEscaped
 		}
 		targetRel = rel
 	}
@@ -137,25 +154,25 @@ func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *Trash
 	// 坏 meta/根路径配置漂移）都不该把文件写出库根。与删除侧同一闸门。
 	if !filing.PathWithinRoot(lib.RootPath, target) {
 		s.logger.Error("恢复目标越出库根，已拦截", "assetId", e.Meta.AssetID)
-		return ErrRestoreEscaped
+		return "", ErrRestoreEscaped
 	}
 	root, err := os.OpenRoot(lib.RootPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer filing.CloseRoot(root)
 	if err := root.MkdirAll(filepath.FromSlash(path.Dir(targetRel)), dirPerm); err != nil {
-		return fmt.Errorf("创建恢复目录: %w", err)
+		return "", fmt.Errorf("创建恢复目录: %w", err)
 	}
 	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
 	trashRoot, err := os.OpenRoot(trashRootPath)
 	if err != nil {
-		return fmt.Errorf("打开回收站根: %w", err)
+		return "", fmt.Errorf("打开回收站根: %w", err)
 	}
 	defer filing.CloseRoot(trashRoot)
 	trashRel, err := filepath.Rel(trashRootPath, e.File)
 	if err != nil {
-		return ErrRestoreEscaped
+		return "", ErrRestoreEscaped
 	}
 	targetRelOS := filepath.FromSlash(targetRel)
 	// 意图必须先落盘（沿用 TrashMeta.RestorePath 单一状态源，不写 file_intents）。
@@ -166,23 +183,23 @@ func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *Trash
 		e.Meta.RestoreMtime = fi.ModTime()
 		filing.InvalidateRestoreIntents(s.cfg.DataDir, lib.ID)
 		if err := writeTrashMeta(e.MetaFile, e.Meta); err != nil {
-			return err
+			return "", err
 		}
 		if err := s.moveBetweenRoots(trashRoot, trashRel, root, targetRelOS); err != nil {
 			if !errors.Is(err, filing.ErrMoveTargetExists) && !errors.Is(err, filing.ErrMoveDidNotCreateTarget) {
 				s.cleanupMoveResidueBetweenRoots(trashRoot, trashRel, root, targetRelOS)
 			}
-			return err
+			return "", err
 		}
 	} else if !pending || !errors.Is(err, os.ErrNotExist) {
-		return err
+		return "", err
 	}
 	fi, err := root.Stat(targetRelOS)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if fi.Size() != e.Meta.RestoreSize || !fi.ModTime().Equal(e.Meta.RestoreMtime) {
-		return errors.New("恢复落点与意图不一致，保留元数据等待处理")
+		return "", errors.New("恢复落点与意图不一致，保留元数据等待处理")
 	}
 	return s.commitTrashRestore(ctx, *e, lib, targetRel, fi)
 }

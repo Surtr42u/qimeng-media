@@ -133,8 +133,12 @@ func (s *Service) recoverOneIntent(ctx context.Context, intent store.FileIntent,
 	defer filing.CloseRoot(root)
 
 	switch intent.Kind {
-	case store.FileIntentUploadPublish, store.FileIntentReplace:
+	case store.FileIntentUploadPublish:
 		s.recoverPublishIntent(ctx, root, lib, intent, targetRel, stagingRel, report)
+	case store.FileIntentReplace:
+		s.recoverReplaceIntent(ctx, root, lib, intent, targetRel, stagingRel, report)
+	case store.FileIntentDedupMerge:
+		s.recoverDedupMergeIntent(ctx, root, lib, intent, report)
 	case store.FileIntentMove:
 		s.recoverMoveIntent(ctx, root, lib, intent, targetRel, report)
 	case store.FileIntentIngestLocal:

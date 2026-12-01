@@ -71,6 +71,7 @@ type StagedReplace struct {
 type replaceIntentPayload struct {
 	PreviousTrashID string `json:"previousTrashId"`
 	NewSHA256       string `json:"newSha256"`
+	ExpectedVersion int64  `json:"expectedVersion"`
 }
 
 // Cleanup 删除尚未转正的隐藏暂存文件（幂等；已转正则 no-op）。
@@ -304,6 +305,7 @@ func (s *Service) commitReplaceLocked(
 	payloadBytes, _ := json.Marshal(replaceIntentPayload{
 		PreviousTrashID: previousTrashID,
 		NewSHA256:       staged.contentSHA256,
+		ExpectedVersion: expectedVersion,
 	})
 	intent := s.newIntent(store.FileIntentReplace, current.LibraryID, current.AssetID, current.RelPath, targetRel, staged.stagingRel, string(payloadBytes))
 	if err := store.CreateFileIntent(ctx, s.conn, intent); err != nil {
