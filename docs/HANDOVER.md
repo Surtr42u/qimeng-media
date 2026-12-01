@@ -2,9 +2,9 @@
 
 > 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-02。
 
-## 0.0a 2026-12-02 跨会话交接（Phases 1–4 全绿收口，待新会话启动 Phase 5）
+## 0.0a 2026-12-02 跨会话交接（Phases 1–4 全绿收口 + 双端静默装机 + Phase 5 蓝图定稿）
 
-Phases 1–4 与子代理治理规范已全部完成云端门禁收口并依次推进至 `master`（本周额度告罄，**下次新会话待周额度恢复后直接基于最新 `master` 冷启动 Phase 5 `P5-1`**）：
+Phases 1–4 与子代理治理规范已全部完成云端门禁收口并依次推进至 `master@3954fa33`（**下次新会话直接基于最新 `master` 冷启动 Phase 5 `P5-1`**）：
 
 - **已合入 `master` 里程碑**：
   - **PR #71（Phase 1，`4ed24a08`）**：单中心瘦身、本地恢复 CLI `restore-snapshot`、热备原子转正与 `.sha256`、研究网关显式代理出口（`D-01`–`D-04`/`D-17`）。
@@ -12,20 +12,27 @@ Phases 1–4 与子代理治理规范已全部完成云端门禁收口并依次�
   - **PR #74（Phase 2，`b8f2479b`）**：缩略图单档 `1024px`（策略 `v5`）、4 KiB 容器魔数探测、低并发预热与全量孤儿缓存对账清理（`D-05`）。
   - **PR #75（Phase 3，`0a6e0e9c`）**：搜索尾数分词（`D-06`）、删库取消在途扫描、匿名 `/api/v1/instance`、Android 搜索框优化与 LAN ↔ Tailscale 主/备无感切网（`D-07`）、Tauri 2 桌面壳探活与 origin 守卫。
   - **PR #76（子代理规范与文档清查，`8f5b6020`）**：落地 `AI_README_FIRST.md`「多代理协同与子代理规范」及 29 份现行文档一致性对齐。
-  - **PR #77（Phase 4，`refactor/phase-4-hash-safety`）**：Migration `0027`（`content_sha256`/`content_version`/`file_intents`/`asset_merges`）、`bgbudget` 三级让路调度器与低优限速 SHA-256 补算、`ingest-local` 大小快路径（`D-08`/`D-09`）、崩溃恢复意图与双 `os.Root`/Windows 大小写改名保护（`D-10`）、扫描按哈希保身份、三通道 `duplicatePolicy`、乐观锁无损替换、`GET /api/v1/duplicates` + `POST /api/v1/duplicates/merge`（[ADR-0059](adr/0059-同指纹重复合并与浏览事件归并例外.md)、`D-11`）与 Web `/app/maintenance/duplicates` 体检页；已合并 `origin/master@8f5b6020`。
+  - **PR #77（Phase 4，`refactor/phase-4-hash-safety` → `master@3954fa33`）**：Migration `0027`（`content_sha256`/`content_version`/`file_intents`/`asset_merges`）、`bgbudget` 三级让路调度器与低优限速 SHA-256 补算、`ingest-local` 大小快路径（`D-08`/`D-09`）、崩溃恢复意图与双 `os.Root`/Windows 大小写改名保护（`D-10`）、扫描按哈希保身份、三通道 `duplicatePolicy`、乐观锁无损替换、`GET /api/v1/duplicates` + `POST /api/v1/duplicates/merge`（[ADR-0059](adr/0059-同指纹重复合并与浏览事件归并例外.md)、`D-11`）与 Web `/app/maintenance/duplicates` 体检页；已合并 `origin/master`（`8f5b6020` 后合入终稿 `0c7b1753` 至 `3954fa33`）。
 
 - **Phase 4 云端 CI 实证**（代码基线 `8758299c` 与终稿 `0c7b1753` 均 **17/17** 全绿）：
   - [codegen.yml `46702457330`](https://github.com/Surtr42u/qimeng-media/actions/runs/46702457330)（产物已回收更新 `api/sdk.lock` 与 `store/db/`）
   - [ci.yml `46706514709`](https://github.com/Surtr42u/qimeng-media/actions/runs/46706514709)（7/7 ✓）、[docs.yml `46706514763`](https://github.com/Surtr42u/qimeng-media/actions/runs/46706514763)（2/2 ✓）、[security.yml `46706514732`](https://github.com/Surtr42u/qimeng-media/actions/runs/46706514732)（7/7 ✓）、[ai-api-pilot.yml `46706514997`](https://github.com/Surtr42u/qimeng-media/actions/runs/46706514997)（1/1 ✓）
 
+- **2026-12-02 双端静默装机凭证（基于 `master@3954fa33`）**：
+  - **PC 服务端 + Web**：来源云端 [build-pc.yml `46719604211`](https://github.com/Surtr42u/qimeng-media/actions/runs/46719604211)（132/132 文件 SHA-256 与 `release-manifest.json` 全匹配，`qimeng-server.exe -version` 核验 `0.2.3 / 3954fa33 / modified=false / schemaVersion=27`）；按用户要求**静默替换并全程保持关闭**（零启动、零缩略图与 SHA-256 补算，待次日用户自行启动）；升级前真库冷备已校验落盘至 `qimeng-data/backups/qimeng-pre-upgrade-phase4-20261202.db`。
+  - **Android 纯客户端轻量 Release APK**：来源云端 [build-apk.yml `46719619541`](https://github.com/Surtr42u/qimeng-media/actions/runs/46719619541)（`app-release.apk`，`11,485,512` 字节 / 11.48 MB，SHA-256 前缀 `BF7D1366`），同签名（`89d1475d`）静默覆盖安装至真机 `NX721J`（保留全部本地数据、未拉起 App、未触碰 `emulator-5554`）。
+
+- **Phase 5 冷启动指引同步**：
+  - [`docs/REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md) 已完成 Phase 5–7 深化架构蓝图定稿：更新 `D-02`（Phase 5 `P5-3` 正式拆除重型 `maintenance` 外部执行器队列，保留历史迁移 `0023`）与 `D-16`，并新增 **`D-18`**（MCP「轻导游 + 一步直通」与 Go「硬兜底 + 批量/缺号原语」协同规范：56→~18 工具 / `tools/list` ≤4–4.5k tokens、唯一 `guide(scene)` + `read_ref`、`research.work` + `research.tool`、普通写取消强制两段式、库级 `allowed_media_types` 魔数拦截与 `suggestedLibraries`、`sequence-gaps`、`batch-organize`、整批 `ingest-local` 一步带初始元数据、手机收件箱筛选、松耦合环境变量挂载推特归档直呼与外部机器人待整理/混合中转流并在真实入库返回 `assetId` 后安全清理已消费记录）与 **`D-19`**（文件导出备份与外挂字幕严格沿用既有 `<库根父目录>` 同级编号目录结构，严禁另建分散或隐藏根路径），新会话按 **`P5-1`–`P5-5`** 顺序推进。
+
 - **新会话冷启动 3 步清单**：
   1. 读取 [`AGENTS.md`](../AGENTS.md) 与 [`AI_README_FIRST.md`「多代理协同与子代理规范」](../AI_README_FIRST.md#多代理协同与子代理规范)。
-  2. 读取 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md) `§2`（实时进度看板）、`§3`（`D-12`/`D-16`）与 `§4`（`P5-1`–`P5-4`）。
+  2. 读取 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md) `§2`（实时进度看板）、`§3`（`D-02`/`D-12`/`D-16`/`D-18`/`D-19`）与 `§4`（`P5-1`–`P5-5`）。
   3. 全新启用 Phase 5 子代理：核心重构与独立审查（`verifier`）用 **`Neon 高`**，轻量前端/文档用 **`HY 高`**；严格 **≤2 并发**，严守**本地零重型构建**与**先核验落盘再 `kill`**。
 
 - **安全与现场提醒**：
-  1. **真库/设备/部署边界**：`8420` 生产真库严禁测试写入；Android 严禁触碰 `emulator-5554`（仅可指定 `qimeng_api35` 或用户授权真机）；Phase 1–4 仅完成源码与云端 CI 验证，**尚未在 8420 PC、Android 真机或 Windows 桌面壳部署装机**。
-  2. **保护主工作区本地未提交改动**：本地主工作区存在用户自有的未提交 `tools/ai_maintenance/` 改动（含 `registry.py`、`rules.json`、`tools_ingest.py`、`tools_ingest_local.py`、`versions.py` 与新增 `tools_library_policy.py`、`tools_subtitles.py`），**严禁 `git add -A` 或清理覆盖**；Phase 5 `P5-4` 调整 AI 工具层前，**必须先向用户核对这些本地改动的去留**。
+  1. **真库/设备/部署边界**：`8420` 生产真库严禁测试写入；Android 严禁触碰 `emulator-5554`（仅可指定 `qimeng_api35` 或用户授权真机）；PC 服务端与 Android 真机已完成 2026-12-02 基于 `master@3954fa33` 的静默装机且均保持关闭/未拉起状态待用户自行启动验收，Windows 桌面壳尚未部署装机。
+  2. **保护主工作区本地未提交改动**：本地主工作区存在用户自有的未提交 `tools/ai_maintenance/` 改动（含 `registry.py`、`rules.json`、`tools_ingest.py`、`tools_ingest_local.py`、`versions.py` 与新增 `tools_library_policy.py`、`tools_subtitles.py`），**严禁 `git add -A` 或清理覆盖**；Phase 5 `P5-3`/`P5-4` 调整 AI 工具层前，**必须先向用户核对这些本地改动的去留**（`D-18` 第 6 条已明确吸纳路径）。
 
 ## 0.0 2026-12-01 Phase 3 快赢体验批（PR #75，已合入 master@0a6e0e9c / 未装机）
 
