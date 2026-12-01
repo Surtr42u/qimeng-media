@@ -141,11 +141,14 @@ func TestSearchNumberTokenSemantics(t *testing.T) {
 		{"朱诺 1", []string{"朱诺 1.png"}},
 		{"朱诺 2", nil},
 		{"11 (2)", []string{"朱诺 11 (2).png", "朱诺 11（2）.png"}},
-		// 非数字 token 保持旧子串语义。
+		// 非数字 token 保持旧子串语义；无空格「前缀+尾数」（Phase 3 D-06）降级兼容空格分隔编号，仍排除 110/2011。
 		{"1080p", []string{"朱诺 1080p.png"}},
 		{"1080P", []string{"朱诺 1080p.png"}},
 		{"1080", []string{"朱诺 1080p.png"}},
-		{"朱诺11", []string{"朱诺11.png"}},
+		{"朱诺11", []string{
+			"朱诺 11 (1).png", "朱诺 11 (2).png", "朱诺 11 (4).png",
+			"朱诺 11.mp4", "朱诺 11.png", "朱诺 11（2）.png", "朱诺11.png",
+		}},
 	}
 	for _, c := range cases {
 		got := listSearchNames(t, q, libID, c.query)
@@ -163,7 +166,7 @@ func TestSearchNumberTokenSemantics(t *testing.T) {
 func TestSearchNumberTokenCountsAndFacets(t *testing.T) {
 	_, q, libID := seedSearchSemantics(t)
 	ctx := context.Background()
-	for _, query := range []string{"1", "11", "110", "(2)", "朱诺 11", "1080"} {
+	for _, query := range []string{"1", "11", "110", "(2)", "朱诺 11", "朱诺11", "1080"} {
 		items := listSearchNames(t, q, libID, query)
 		count, err := q.CountAssetsFiltered(ctx, db.CountAssetsFilteredParams{
 			LibraryID: libID, SourceIsOther: 0, IncludeCos: 0, CosOnly: 0,

@@ -78,6 +78,9 @@ func (s *Scanner) watchLibraries(ctx context.Context, interval time.Duration) er
 func (s *Scanner) syncWatches(ctx context.Context, workers *errgroup.Group, active map[string]activeWatch, libs []db.Library) {
 	desired := make(map[string]db.Library, len(libs))
 	for _, lib := range libs {
+		if lib.Enabled == 0 {
+			continue // 停用库不保持增量监听，避免禁用后继续触发后台扫描
+		}
 		desired[lib.ID] = lib
 	}
 	for id, watch := range active {
@@ -97,14 +100,22 @@ func (s *Scanner) syncWatches(ctx context.Context, workers *errgroup.Group, acti
 		}
 	}
 	for _, lib := range libs {
+		if lib.Enabled == 0 {
+			continue
+		}
 		if _, exists := active[lib.ID]; exists || ctx.Err() != nil {
 			continue
 		}
 		watchCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
+		g := s.gate(lib.ID)
+		watchGen := g.setWatchCancel(cancel)
 		active[lib.ID] = activeWatch{lib: lib, cancel: cancel, done: done, retryAt: time.Now().Add(defaultWatchRetryInterval)}
 		workers.Go(func() error {
-			defer close(done)
+			defer func() {
+				g.clearWatchCancel(watchGen)
+				close(done)
+			}()
 			err := safego.Run(s.logger, "单库监听", func() error { return s.Watch(watchCtx, lib) })
 			if err != nil && watchCtx.Err() == nil {
 				s.logger.Warn("scanner: 库监听退出，等待重试（轮询兜底）", "libraryId", lib.ID, "err", err)
@@ -146,11 +157,14 @@ func (s *Scanner) pollLibraries(ctx context.Context, libs []db.Library) error {
 	var batch errgroup.Group
 	batch.SetLimit(s.scanWorkerLimit(ctx))
 	for _, lib := range libs {
+		if lib.Enabled == 0 {
+			continue // 停用库跳过后台轮询，避免禁用后继续扫盘
+		}
 		batch.Go(func() error {
 			err := safego.Run(s.logger, "单库轮询", func() error {
 				return s.scanBackground(ctx, lib, "轮询扫描")
 			})
-			if err != nil && !errors.Is(err, ErrAlreadyScanning) && ctx.Err() == nil {
+			if err != nil && !errors.Is(err, ErrAlreadyScanning) && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 				s.logger.Warn("scanner: 轮询扫描库失败", "libraryId", lib.ID, "err", err)
 			}
 			return nil // 下一轮可重试；不把单库故障扩散到整批。

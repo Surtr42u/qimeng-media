@@ -33,6 +33,9 @@ func (s *Scanner) reconcile(ctx context.Context, lib db.Library, existing []db.L
 		})
 	}
 	for _, gone := range existing {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, ok := seen[gone.RelPath]; ok {
 			continue
 		}

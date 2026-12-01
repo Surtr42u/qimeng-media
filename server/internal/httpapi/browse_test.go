@@ -144,6 +144,9 @@ func (f *fakeScanner) UpdateStopWords(_ context.Context, words []string) error {
 // RecomputeEnrichment 测试假扫描器的存量重算空实现（真实逻辑在 scanner 包）。
 func (f *fakeScanner) RecomputeEnrichment(context.Context, string) error { return nil }
 
+// CancelLibraryScan 测试假扫描器的取消空实现（真实逻辑在 scanner 包与 libraries_cancel_test）。
+func (f *fakeScanner) CancelLibraryScan(string) {}
+
 // testEnv 是一套完整测试环境（独立临时目录/库/服务）。
 type testEnv struct {
 	ts      *httptest.Server
