@@ -29,20 +29,16 @@
    - **Migration 只增不改（ADR-0011）**：`0001`–`0026` 严禁修改或删除；所有变更从 `0027` 起连续编号只增。
    - **隐私零泄露**：口令、令牌、密钥、设备序列号、真实内网地址、含本机用户名的绝对路径**禁止入库、禁止写入文档/测试/日志**。
 
-### 1.1 主/子代理分工与模型约定（已启用 `/swarm` 团队模式，3 场景复用 + 5 项优化）
+### 1.1 主/子代理分工与模型约定（已启用 `/swarm` 团队模式）
 
-- **3 场景子代理复用原则**：
-  1. **强相关长任务（同子系统/共享调用链）**：在热缓存窗口内复用同一 Worker，避免冷启动重复读仓。
-  2. **短小轻量任务**：复用 **`HY 高`**（`gemini-4-hydrogen-high`）Worker 顺序或有限并行处理有界短任务。
-  3. **独立长项目或跨 Phase 领域切换**：必须退役旧 Worker 并顺序启用全新 Worker，防止上下文膨胀降智。
-- **5 项协同优化**：① 审查员 `verifier` 同享跨 Phase 换血机制（同 Phase 内复用，跨 Phase 重置）；② 单 Worker 上下文硬阈值：原则上连续承接 ≤2–3 个中长任务或 ≤4 个短任务即轮换；③ 主代理先前置探路提供零盲搜 Brief；④ 同 Phase 合批单次 `codegen` + 单次云端 CI；⑤ 始终严守同时活跃执行/审查 Worker ≤2 并发与绝不牺牲工程质量。
+通用模型分级选型、3 场景复用阈值、并发上限与工作区安全红线以 [`AI_README_FIRST.md`「多代理协同与子代理规范」](../AI_README_FIRST.md#多代理协同与子代理规范) 为全仓唯一权威定义；本节仅约定本轮重构中的角色映射与命名示例。
 
 | 角色 | 职责范围 | 工作区模式 | 模型策略 |
 |---|---|---|---|
-| **主代理（Coordinator）** | 项目理解、前置探路提供零盲搜 Brief、维护本流程书与 Swarm Overview、拆解派发任务卡、审阅回执、合批调度 `codegen`/CI、组织合入与汇报放行（**不亲自下场写业务代码**） | 主工作区 | Gemini 4 Neon（超高思考强度） |
-| **核心重构 Worker（`core-dev` / `p3-server` / `p3-android-net` 等）** | 按单张任务卡精准实施核心服务端/协议/架构重构、编写单测、同步受影响权威文档与执行本地静态检查（同子系统长任务在缓存窗口内连续复用，跨 Phase 或独立长域必换新；单 Worker ≤2–3 中长任务或 ≤4 短任务即轮换，严格 ≤2 并发） | 并行编辑一律使用 `workspace:"share"` 隔离工作副本，完成后提交分支供合入 | **`gemini-4-neon-high`**（Neon 高） |
-| **轻度/运维/文档 Worker（`light-ops` / `p3-ui-desktop` 等）** | 承担有界短任务、安全补丁、消费端常规增强与文档/台账收尾（在热缓存窗口内复用，与核心任务共用并发 ≤2 上限，不越阈值） | 仅改写时使用 `workspace:"share"`（只读核查复用现有热工作区） | **`gemini-4-hydrogen-high`**（HY 高） |
-| **独立审查 / 验证 Worker（`verifier` / `p3-verifier`）** | 按 `AGENTS.md` Review guidelines 做只读 diff 审查、检查裁决 `D-xx` 与 `D-15` 落实情况、盯云端 GitHub Actions 验收结果（同 Phase 内复用，跨 Phase 重置换血） | `workspace:"inherit"`（只读，不修改业务文件） | **`gemini-4-neon-high`**（Neon 高） |
+| **主代理（Coordinator）** | 项目理解、前置探路注入零盲搜 Brief、维护本流程书与 Swarm Overview、拆解派发任务卡、审阅回执、合批调度 `codegen`/CI、组织合入与汇报放行（**不亲自下场写业务代码**） | 主工作区 | 主控协调（超高思考强度） |
+| **核心重构 Worker（`core-dev` / `p<N>-core-*`）** | 按单张任务卡精准实施核心服务端/协议/架构重构、编写单测、同步受影响权威文档与执行本地静态检查（按 `AI_README_FIRST.md` 复用与轮换上限执行，严格 ≤2 活跃并发） | 并行/写代码一律使用 `workspace:"share"` 隔离工作副本，提交落盘后再供合入 | **`gemini-4-neon-high`**（Neon 高） |
+| **轻度/运维/文档 Worker（`light-ops` / `p<N>-web-docs`）** | 承担有界短任务、安全补丁、独立常规前端页与文档/台账收尾（顺序或限额复用，与核心任务共用并发 ≤2 上限） | 写改时使用 `workspace:"share"`（只读核查复用现有热工作区） | **`gemini-4-hydrogen-high`**（HY 高） |
+| **独立审查 / 验证 Worker（`verifier` / `p<N>-verifier`）** | 按 `AGENTS.md` Review guidelines 做只读 diff 审查、检查裁决 `D-xx` 与 `D-15` 落实情况、盯云端 GitHub Actions 验收结果（同阶段复用，跨阶段换血） | `workspace:"inherit"`（只读，不修改业务文件） | **`gemini-4-neon-high`**（Neon 高） |
 | **防卡顿监控（`monitor`）** | 按内置 `swarm_monitor` 规则仅在全员停摆时唤醒对应成员 | `workspace:"inherit"` | 沿用系统默认 |
 
 ### 1.2 云端工作流矩阵（GitHub Actions）
@@ -69,12 +65,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 4 代码与 17/17 云端 CI 已全绿，PR #77 待用户审批合入 `master` 后启动 Phase 5（`P5-1`）** |
-| **当前活跃分支 / PR** | `refactor/phase-4-hash-safety` → **PR #77**（代码基线 `8758299c`，含 `P4-1`–`P4-4` + 收尾文档；另有 PR #76 子代理治理与文档清查 17/17 绿灯待审批合入） |
-| **最近一次 `master` 绿灯基线** | `0a6e0e9c`（schema `0026`；已合并 Phase 3 PR #75，含 Phase 2 PR #74 `b8f2479b` 与 Phase 1 PR #71 `4ed24a08`、Web 安全修复 PR #73 `b0023e8b`） |
-| **当前并行执行模块** | 无活跃业务代码 Worker（`P4-1`–`P4-4` `DONE`，`P4-5` `REVIEW`，`p4-web-docs` 负责 Phase 4 文档与台账收口） |
+| **当前阶段** | **Phases 1–4 及 PR #76（子代理规范与全仓文档清查，`8f5b6020`）已全部收口并随 PR #77 合入 `master`；本周额度告罄，待新会话冷启动 Phase 5（`P5-1`）** |
+| **当前活跃分支 / PR** | `refactor/phase-4-hash-safety` → **PR #77**（已合并 `origin/master@8f5b6020` 并完成跨会话交接终稿；代码基线 `8758299c` 与终稿 `0c7b1753` 均 17/17 云端全绿） |
+| **最近一次 `master` 绿灯基线** | `8f5b6020`（已含 PR #76 子代理治理与文档清查、Phase 3 PR #75 `0a6e0e9c`、Phase 2 PR #74 `b8f2479b`、Web 安全修复 PR #73 `b0023e8b`、Phase 1 PR #71 `4ed24a08`；待合入 PR #77 含 schema `0027`） |
+| **当前并行执行模块** | 无活跃业务代码 Worker（`P4-1`–`P4-5` 全部 `DONE`，`p4-handover` 负责收口交接；所有子代理已落盘退役） |
 | **当前已占用的最新 Migration** | `0027_asset_content_hash`（PR #77 新增；下一可用编号：`0028`） |
-| **下一跳动作 / 换班接手点** | ① 待用户审批合入 PR #77（及 PR #76）至 `master`；② 按需触发 `build-pc.yml` / `build-apk.yml` 发包验收 Phase 3/4 现场能力；③ 从最新 `master` 切出 Phase 5 分支启动 `P5-1`（Migration `0028` 出处/角色真相化）；④ 待双端新包稳定后再执行 Phase 2b 协议正式删除 `size` / `thumbUrlMd` |
+| **下一跳动作 / 换班接手点** | 本周额度告罄，**下次新会话待周额度恢复后直接基于最新 `master` 冷启动 Phase 5（`P5-1` Migration `0028` 出处/角色真相化）**；按需触发 `build-pc.yml` / `build-apk.yml` 发包验收 Phase 1–4 现场能力；待双端新包稳定后再执行 Phase 2b 协议正式删除 `size` / `thumbUrlMd` |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -100,7 +96,7 @@
 | `P4-2` | Phase 4 | 显式文件意图恢复 + 双 `os.Root` 补齐 + Windows 仅大小写改名保护 | `P4-1` | `G4-B` | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `cdab4992` / `843e19d4` / `8758299c` | `ci` `46703317922`（`server` `-race` + `server-windows-filing` ✓）/ `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 17/17 云端全绿待合入；常态空表仅崩溃恢复，移动死锁/暂存清理/大小写两步恢复/fsync 已加固（`D-10`） |
 | `P4-3` | Phase 4 | 扫描按哈希保身份（`reconcile` 升级）+ 上传/入库防重 + 原件无损替换端点 | `P4-2` | `G4-C` | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `c8d6660b` / `8f9c72f7` / `8758299c` | `codegen` `46696911646` / `46702457330` ✓ / `ci` `46703317922` ✓ / `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 17/17 云端全绿待合入；搬家改名哈希保身份、三通道 `duplicatePolicy`、乐观锁 `content_version` 无损替换（旧原件入回收站） |
 | `P4-4` | Phase 4 | 同指纹重复体检只读接口 + 事务合并端点（含 `view_events` ADR 例外、字幕提示与回收站）+ Web 体检页 | `P4-2`, `P4-3` | `G4-D` | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `a19ec74f` / `60d544f7` / `ccaafe1d` / `8f9c72f7` / `8758299c` | `codegen` `46696911646` / `46702457330` ✓ / `ci` `46703317922`（`web` + `sdk-chain` + `android` + `server` ✓）/ `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 17/17 云端全绿待合入；ADR-0059、强制同 `library.kind` 合并、重算 `asset_daily_stats`、Web `/maintenance/duplicates` 体检页（`D-11`） |
-| `P4-5` | Phase 4 | Phase 4 云端 Linux race + Windows 原生文件 CI + 独立只读审查 + 收口汇报 | `P4-1..P4-4` | 串行收口 | `REVIEW` | `refactor/phase-4-hash-safety` (PR #77) | `8758299c` | `codegen` `46702457330`（前置 `46696911646`）✓ / `ci` `46703317922`（7/7 ✓）/ `docs` `46703312388`（2/2 ✓）/ `security` `46703312419`（7/7 ✓）/ `ai-api-pilot` `46703312296`（1/1 ✓） | 17/17 云端全绿，待用户审批合并 PR #77 至 `master` 后放行 Phase 5；未装机 8420 PC / 真机 |
+| `P4-5` | Phase 4 | Phase 4 云端 Linux race + Windows 原生文件 CI + 独立只读审查 + 收口汇报 | `P4-1..P4-4` | 串行收口 | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `8758299c` / `0c7b1753` | 代码基线 `8758299c` 与终稿 `0c7b1753` 均 17/17 云端 CI 全绿：`ci.yml` `46706514709`（7/7 ✓）/ `docs.yml` `46706514763`（2/2 ✓）/ `security.yml` `46706514732`（7/7 ✓）/ `ai-api-pilot.yml` `46706514997`（1/1 ✓）/ `codegen.yml` `46702457330` ✓ | PR #77 已合并 `origin/master@8f5b6020` 并完成跨会话交接终稿；Phases 1–4 全部收口，待新会话冷启动 Phase 5（未装机 8420 PC / 真机） |
 | `P5-1` | Phase 5 | Migration `0028`：出处/角色真相化（`source_origin` + `asset_characters.source_name` 复合主键与 FTS 触发器） | Phase 4 `DONE` | `G5-A` | `TODO` | — | — | — | 非空 `source_name DEFAULT ''`，带 EXPLAIN 计划断言（见 `D-12`） |
 | `P5-2` | Phase 5 | 显式标注 API、重扫防覆盖、词表降级为“兜底+别名归一”、Web/Android 跨出处同名消歧胶囊 | `P5-1` | `G5-B` | `TODO` | — | — | — | 仅同名跨多出处时加后缀消歧 |
 | `P5-3` | Phase 5 | **AI API 专项优化**：Go 服务端 AI 端点/错误契约/最小 scope/硬约束精简升级 + `maintenance` 去留终审 | `P5-2` | `G5-C` | `TODO` | — | — | — | 见 `D-02`、`D-16` |
@@ -299,45 +295,55 @@
 ### 5.1 单个模块的标准执行闭环
 
 ```text
-主代理读任务卡 → 更新 §2 状态为 IN_PROGRESS → 派发执行子代理（按需 share 隔离）
+主代理读任务卡并前置探路（定位精确路径、既有权威函数/SQL 约束、ADR 与 D-xx 裁决）
+   ↓ 更新 §2 状态为 IN_PROGRESS，按任务属性选择模型（Neon 高 / HY 高）与工作区
+派发执行子代理（注入零盲搜 Brief；写代码用 workspace:"share"，严格 ≤2 活跃并发）
+   ↓ 接收回执并核验提交已落盘共享分支（跨领域/达复用上限时，先确认落盘再 kill 轮换）
+主代理复核 diff/红线/裁决 → 合入特性分支（可与下一关联卡错峰并行只读审查）
    ↓
-接收子代理回执 → 主代理复核 diff/红线/裁决 → 合入特性分支
+[若改了 OpenAPI 或 SQL] 同阶段/同批尽量合批推分支触发单次云端 codegen.yml → 下载并提交 api/sdk.lock 与 store/db
    ↓
-[若改了 OpenAPI 或 SQL] 推分支触发云端 codegen.yml → 下载并提交 api/sdk.lock 与 store/db
+本地轻量静态检查（gofmt / check_docs.py / check_privacy.py / check_migrations.py）
    ↓
-本地静态检查（check_docs.py / check_privacy.py / check_migrations.py）
+推送特性分支 / 开 PR → 同阶段尽量合批触发并盯云端 ci.yml + docs.yml + security.yml (+ ai-api-pilot.yml) 全绿
    ↓
-推送特性分支 / 开 PR → 盯云端 ci.yml + docs.yml + security.yml (+ ai-api-pilot.yml) 全绿
+独立只读审查子代理（verifier，workspace:"inherit"，按 AGENTS.md Review guidelines）终审 → 修复发现并重跑受影响云端 CI
    ↓
-派发独立只读审查子代理（按 AGENTS.md Review guidelines）→ 修复发现并重跑受影响云端 CI
-   ↓
-更新本文件 §2（记录已验证 SHA 与 CI Run URL）→ Phase 完结时向用户汇报并请示合并
+更新本文件 §2（记录已验证 SHA 与 CI Run URL）→ Phase 完结时向用户汇报并请示合并（跨 Phase 轮换 verifier）
 ```
 
 ### 5.2 子代理标准派发提示词模板（执行类）
 
-主代理派发写代码子代理时，固定注入以下 6 段上下文，避免子代理偏题或踩红线：
+主代理派发写代码子代理时，固定注入以下 8 段上下文，确保零盲搜、不偏题、可安全落盘：
 
 ```markdown
-【任务卡】<模块 ID：如 P1-1> —— <模块名称>
-【权威参考】先按需读取 docs/REFACTOR_RUNBOOK.md 的 §3 相关裁决（<D-xx>）与 §4 本卡规格，以及 AGENTS.md 路由命中的专题文档。
+【任务卡】<模块 ID：如 P4-1> —— <模块名称>
+【模型与复用边界】模型：<Neon 高 (gemini-4-neon-high) / HY 高 (gemini-4-hydrogen-high)>；工作区：workspace:"share"；复用边界：<仅承接本卡 / 接续同子系统第 N 张卡（≤2-3 中长或 ≤4 短任务），完成后等待核验再决定复用或退役>。
+【权威参考】先按需读取 docs/REFACTOR_RUNBOOK.md 的 §3 相关裁决（<D-xx>）与 §4 本卡规格，以及 AGENTS.md 路由命中的专题文档；协同红线遵守 AI_README_FIRST.md「多代理协同与子代理规范」。
+【前置探路结论】
+- 精确路径/既有入口：<列出已定位的文件路径、核心函数/结构体/SQL 查询名与 ADR 编号>
+- 关键约束与反例：<列出不可绕过的边界或既有调用契约，避免盲搜全仓>
 【允许改动范围】<显式列出目录/文件>
-【严禁触碰】8420 真库、emulator-5554、历史迁移 0001-0026、手改生成物、本卡外的无关重构。
-【执行纪律】不在本地运行重型编译/全量单测/打包（构建与单测全部交由云端 GitHub Actions）；仅做源码修改、单测编写、文档同步与轻量静态核查（如 python -X utf8 tools/check_docs.py / check_privacy.py）。
+【严禁触碰】8420 真库、emulator-5554、历史迁移 0001-0026、手改生成物、本卡外的无关重构、主工作区或工作区中与本卡无关的未提交改动。
+【执行纪律】
+1. 不在本地运行重型编译/全量单测/打包（构建与单测全部交由云端 GitHub Actions）；仅做源码修改、单测编写、文档同步与轻量静态核查（gofmt / python -X utf8 tools/check_docs.py / check_privacy.py / check_migrations.py）。
+2. 提交一律使用显式路径 `git add <files>`，严禁 `git add -A`；先确保提交已落盘目标分支再汇报，勿提前清理任何非本卡文件。
 【回执要求】完成后按以下格式汇报：
-1. 修改/新增/删除文件清单；
-2. 涉及的 D-xx 裁决逐条自检结果；
-3. 是否修改了 api/openapi.yaml 或 SQL（是否需要主代理触发云端 codegen.yml）；
-4. 已同步的权威文档及原因（按 tools/check_docs.py IMPACT_RULES）；
-5. 遗留风险、未覆盖边界或需要主代理特别复核的位置。
+1. 已落盘分支名与 commit SHA（供主代理核验后再决定复用或 kill）；
+2. 修改/新增/删除文件清单；
+3. 涉及的 D-xx 裁决逐条自检结果；
+4. 是否修改了 api/openapi.yaml 或 SQL（是否需要主代理合批触发云端 codegen.yml）；
+5. 已同步的权威文档及原因（按 tools/check_docs.py IMPACT_RULES）；
+6. 遗留风险、未覆盖边界或需要主代理特别复核的位置。
 ```
 
 ### 5.3 换班 / 额度耗尽前的应急交接动作
 
-当主代理察觉上下文过长、额度接近上限或用户要求暂停换 AI 时，**必须在结束当前回合前完成以下 3 步**：
-1. 回收或明确记录所有在途子代理状态（无残留脏改动未落盘）；
-2. 将当前已验证或半成品进度以清晰 commit（半成品前缀 `wip:`）保存在当前特性分支（绝不直接污染 `master`）；
-3. 原位更新本文件 **§2.1「当前指针」与 §2.2「进度总表」**，写明精确 SHA、在途 PR/Run 链接与下一跳动作，确保新 AI 打开本文件即可零损耗接手。
+当主代理察觉上下文过长、额度接近上限或用户要求暂停换 AI 时，**必须在结束当前回合前完成以下 4 步**：
+1. **先核验落盘再退役**：核对所有在途子代理状态与提交结果，**切勿在分支或提交未核验落盘前 `kill` `share` worktree**（`kill` 会永久销毁独立工作区）；未完成部分记清所在分支/worktree 与断点；
+2. **显式路径安全提交**：将当前已验证或半成品进度使用显式 `git add <files>`（**严禁 `git add -A`**，**禁止触碰或清理主工作区用户未提交的脏改动**）提交至当前特性分支（半成品前缀 `wip:`，绝不直接污染 `master`）；
+3. **原位更新总控看板**：更新本文件 **§2.1「当前指针」与 §2.2「进度总表」**，写明精确 SHA、在途 PR/Run 链接与下一跳动作；
+4. **交接提示**：在交付摘要中写明在途 Worker 状态、活跃模型及继续派发建议，确保新 AI 打开本文件即可零损耗接手。
 
 ---
 

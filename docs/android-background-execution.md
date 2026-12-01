@@ -1,4 +1,7 @@
-# Android 后台执行、文件权限与内嵌服务限制（分析 + 实现说明）
+# Android 后台执行、文件权限与内嵌服务限制（历史分析留档，Phase 1 已退役）
+
+> [!NOTE]
+> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-07 历史分析与实现记录。Phase 1（`P1-2`/`P1-3`）已将 Android 收口为**纯客户端轻量 APK**，整体**退役并移除**内嵌 Go 服务端（`EmbeddedServer*`）、`DeviceApply*` 后台结果包 Worker、`server/internal/deviceapply`、`/api/v1/device/apply-tasks*`、`/api/v1/import/qimeng-backup` 与 `device.apply` scope。当前 Android 架构与上传/事件后台任务边界请见 [android/README.md](../android/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
 
 > 状态：2026-11-07 用户追加「Android 后台执行与 AI 权限适配」要求后的实现与分析说明。**本轮只交付代码与文档，未做完整测试、真机验收或安装**；实现状态见 [HANDOVER](HANDOVER.md)，协议以 [api/openapi.yaml](../api/openapi.yaml) 与 [设备结果包文档](api/device.md) 为准。
 

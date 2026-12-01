@@ -1,6 +1,6 @@
 # qimeng-media（绮梦影库）
 
-> 面向 NAS 的自托管多端媒体库，支持 Android 内嵌单机及 PC 过渡形态。此文件只做导航，不增加必读项；唯一强制入口是 AGENTS.md。
+> 面向 NAS 的自托管多端媒体库，采用单中心 Go 服务端（PC 过渡形态 / 未来 NAS）与纯客户端（Android / Web / Tauri 2 桌面壳）。此文件只做导航，不增加必读项；唯一强制入口是 AGENTS.md。
 
 ## 工作入口
 
@@ -47,10 +47,10 @@
 - [行为/推荐/统计](docs/api/engagement.md)
 - [作者/词表](docs/api/authors.md)
 - [上传/整理/回收站](docs/api/files.md)
-- [便携迁移/库快照](docs/api/backup.md)
+- [热备快照与恢复](docs/api/backup.md)：在线 SQLite 快照与离线 `restore-snapshot`（原 `qimeng-backup` 便携迁移已于 Phase 1 退役）
 - [研究/核验](docs/api/research.md)：provider 网关与 Lens sidecar（默认关闭）
-- [维护任务队列](docs/api/maintenance.md)：持久账本、状态机、幂等、Go worker 与幂等冲突保护（源码已实现，未安装；外部执行器领取协议未定稿）
-- [设备结果包](docs/api/device.md)：PC→手机结果包登记/领取/段下载/回传/取消（服务端已实现未安装，Android Worker/配对待做）
+- [维护任务队列](docs/api/maintenance.md)：持久账本、状态机、幂等、Go worker 与幂等冲突保护（Phase 1 按 D-02 冻结保留至 Phase 5 终审）
+- [设备结果包（已退役）](docs/api/device.md)：已于 Phase 1 退役移除（仅保留历史协议迁移说明与退役记录）
 - [Makefile](Makefile)：构建与检查命令
 - [服务端](server/README.md)
 - [Web](web/README.md)
@@ -59,7 +59,7 @@
 - [恢复与跨卷演练](docs/RESTORE.md)
 - [维护工具](tools/README.md)
 - [NAS 部署](deploy/README.md)
-- [Termux](deploy/termux/README.md)
+- [Termux（历史可选路径）](deploy/termux/README.md)
 - [模拟器验收](deploy/emulator-verify/README.md)
 
 ## 按需追溯

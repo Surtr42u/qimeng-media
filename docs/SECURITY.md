@@ -106,7 +106,7 @@ AI 工具平台在**受信执行端进程内**直接处理未入库文件；这�
 - **逻辑存储**：`QIMENG_AI_STORAGES=storageId=绝对路径;...` 是可信配置。storage 根本身即读授权；写入该存储还要求根在 `QIMENG_AI_WRITE_ROOTS` 内。`files.storages`/`files.search` 只返回 storageId/相对路径/不透明 `fileRef`，不返回物理绝对路径；扫描跳过链接/隐藏项，单次最多 20000 条目、每页最多 50 条。
 - **fileRef**：自描述（storageId + 相对路径 + size + mtime），无落盘索引；解析时重新校验 storage、相对路径规范化、根内约束、存在性与 size/mtime。删除/替换/修改 → `FILE_REF_STALE`；伪造/越界 → `FILE_REF_INVALID`；storage 移除 → `FILE_REF_UNAVAILABLE`。引用不能绕过写授权。
 - **原语权限**：`local.files.write`/`local.device` 与业务写权限分开；`QIMENG_AI_READONLY`、`QIMENG_AI_DISABLED_TOOLS`、`QIMENG_AI_GRANTED_PERMISSIONS` 对有副作用原语同样在执行前强制检查。`media.probe` 仅在含 `frames` 时按写操作检查；纯元数据查询与只读模式不写缓存。
-- **覆盖与复制安全**：`media.transfer` 拒绝源/目标同路径、硬链接或同一底层文件（`SOURCE_TARGET_SAME`，`overwrite=true` 不能绕过）；覆盖先写同目录临时文件、校验 size/SHA-256 后原子替换，失败保留旧目标并清理临时文件。`device.pull` 默认拒绝覆盖本地已有文件，拉取到临时文件并核对大小后发布；失败、链接目标与未授权根不破坏旧文件。
+- **覆盖与复制安全**：`media.transfer` 拒绝源/目标同路径、硬链接或同一底层文件（`SOURCE_TARGET_SAME`，`overwrite=true` 不能绕过）；覆盖先写同目录临时文件、校验 size/SHA-256 后原子替换，失败保留旧目标并清理临时文件（原 `device.pull` 已随 Phase 1 `P1-4` 退役）。
 - **部分失败与确认范围**：原语 `partial`/`failed` 不再被记为成功，后续步骤停止，artifact 保留成功/失败项；恢复只重试失败项。Gate 只授权其后的具体步骤（显式 `authorizes` 或到下一道 gate 之前），恢复时核对记录范围；条件跳过的 gate 沿用此前已完成 gate 的授权，一次 `--yes` 只通过一个门禁。
 - **边界**：本地工具不得修改已入库资产的索引、作者、标签、业务关联或正式媒体路径；这些只能走 Go `/api/v1` 的计划/确认/回读。`--state-dir` 由操作者提供，只把该运行目录追加为本次运行的写根，不授权其他媒体目标。
 - **未覆盖**：真实 NAS/多用户目录、网络文件系统语义、跨卷复制失败恢复、fileRef 的加密完整性（当前为配置内可达即可读，非签名令牌）未做现场验收；`QIMENG_AI_STORAGES` 中的路径本身仍由管理员保护。
@@ -145,7 +145,7 @@ AI 工具平台在**受信执行端进程内**直接处理未入库文件；这�
 - **默认关闭**：`config.auth_dev_mode`（env `QIMENG_AUTH_DEV_MODE`）默认 false；关闭时 `POST /api/v1/auth/dev-login` 恒 404，所有 API 依旧要求 Bearer token——生产/默认部署零行为变化。
 - **开启时语义**：`/auth/dev-login` 免密码直接签发 token（未初始化自动创建 admin 占位用户；多会话语义与 /auth/login 相同，ADR-0021——签发独立会话，既有会话不失效）。
 - **App 端免密通道（2026-09-06 起）**：Android 客户端登录时**密码留空即走 dev-login**（`AuthRepositoryImpl` 空密码分支）；服务端未开启 dev 模式时 404 → App 提示「该服务器未开启免密模式，请输入密码登录」并要求密码，生产部署零影响。纯客户端行为，协议面无改动（dev-login 端点 2026-09-03 即有）。
-- **内嵌形态共享密钥门禁（2026-09-30 批A）**：服务端配置 `auth_dev_shared_secret`（env `QIMENG_AUTH_DEV_SHARED_SECRET`）时，`/auth/dev-login` 须携带 `X-Qimeng-Dev-Secret` 请求头且匹配（`subtle.ConstantTimeCompare` 恒时比对）否则 401。**校验顺序（2026-10-17 起）= dev 模式 404 → 限速 → 共享密钥 401**：404 语义优先、不泄露密钥配置状态；404 在限速之前，使生产形态下未鉴权请求无法靠打恒 404 端点耗尽共享限速配额；401 在自动建户之前，越权者触发不了占位用户创建。**未配置密钥时零校验零影响**（Web 端 bat 免密/日常开发完全不变）。Android 内嵌形态由 `EmbeddedServerConfig.generateDevSharedSecret()` 每次拉起子进程随机生成（SecureRandom 32 字节 URL-safe，256bit 熵下限），经 ServerConfigDataSource **内存槽**（不落盘不进日志，生命周期=子进程）供 devLogin 同源带出。
+- **共享密钥门禁（2026-09-30 批A）**：服务端配置 `auth_dev_shared_secret`（env `QIMENG_AUTH_DEV_SHARED_SECRET`）时，`/auth/dev-login` 须携带 `X-Qimeng-Dev-Secret` 请求头且匹配（`subtle.ConstantTimeCompare` 恒时比对）否则 401。**校验顺序（2026-10-17 起）= dev 模式 404 → 限速 → 共享密钥 401**：404 语义优先、不泄露密钥配置状态；404 在限速之前，使生产形态下未鉴权请求无法靠打恒 404 端点耗尽共享限速配额；401 在自动建户之前，越权者触发不了占位用户创建。**未配置密钥时零校验零影响**（Web 端 bat 免密/日常开发完全不变；原 Android 内嵌拉起时注入该密钥的路径已随 Phase 1 `P1-3` 退役）。
 - **适用边界**：默认仅本机调试；日常 PC 启动链的 dev 免密 + LAN 监听是用户明确接受的受信家庭内网例外（见「通用响应与后台可靠性」）。同 LAN 不可信设备可免密取得 admin token，例外不适用于访客网络、生产或远程/隧道访问；这些场景必须关闭 dev。非回环监听的 Warn 仅提醒，不是防护或拦截。
 - **本机开发脚本**：仓库根 `_server-common.cmd`（两份 `启动服务端*.bat` 共用的启动链单点）已默认带 `QIMENG_AUTH_DEV_MODE=1`（2026-09-03 起）——生产/远程部署**必须移除该行**（或改回 `0`）。
 - 部署清单检查项：docker-compose / 生产 yaml **不得**出现 `auth_dev_mode: true`（CI 不做强制 gate，靠部署者自查 + 文档双签）。
@@ -264,7 +264,7 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 云端安全门禁先后确认 Go 1.27.2 命中 [GO-2026-6809](https://pkg.go.dev/vuln/GO-2026-6809)（证书验证）与 1.27.3 命中 [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859)（net/http）；工具链最低版本按官方修复版本依次提升，当前为 1.27.4。各云端构建继续读取 go.mod，不关闭或忽略扫描；仅补丁版本修复，不扩展为依赖批量升级。
 
 - 日常 PC 更新由 build-pc.yml 云端生成 Windows 服务端、Web 与逐文件发布清单；AI 核对来源提交的完整门禁、artifact 摘要和清单哈希后部署，不包含或上传用户配置与数据。日常启动链只运行已安装程序，不再本地编译；该出包通道不自动部署、不替代完整门禁，操作与兼容边界见 deploy/README 和 RESTORE。
-- PHP 风险适用性（2026-10-22）：[php2shell-checker](https://github.com/openai/php2shell-checker) 只依据 PHP 版本判断补丁状态，隐藏版本返回 UNKNOWN，不能用没有 PHP 响应头证明安全。本项目服务端为 Go，Web 为静态 React，Android 内嵌 Go 与 ffmpeg/ffprobe；源码、依赖及部署定义没有 PHP/PHP-FPM/FastCGI 运行链，媒体上传白名单不接受 PHP，故当前交付形态不适用该 PHP 风险。此结论不覆盖宿主上其他 PHP 应用、未来另加的 PHP 代理或其他类型漏洞；引入这些组件须重新核对。
+- PHP 风险适用性（2026-10-22）：[php2shell-checker](https://github.com/openai/php2shell-checker) 只依据 PHP 版本判断补丁状态，隐藏版本返回 UNKNOWN，不能用没有 PHP 响应头证明安全。本项目服务端为 Go，Web 为静态 React，Android 为纯客户端 Compose App（原内嵌 Go 与随包 ffmpeg 已于 Phase 1 退役）；源码、依赖及部署定义没有 PHP/PHP-FPM/FastCGI 运行链，媒体上传白名单不接受 PHP，故当前交付形态不适用该 PHP 风险。此结论不覆盖宿主上其他 PHP 应用、未来另加的 PHP 代理或其他类型漏洞；引入这些组件须重新核对。
 - 按用户 2026-10-20 最新要求恢复 Dependabot 每周版本升级候选及自动安全升级 PR；覆盖 Docker、Go、Web/desktop npm、桌面 Cargo 和 GitHub Actions，每个更新配置（生态 + 目录）最多 1 个常规待处理 PR（安全更新使用 GitHub 独立额度）。只自动提出 PR，仓库不启用自动合并；合并须审阅兼容性并通过当前 head 的完整门禁；GitHub 自动生成的 PR 正文不豁免文档影响说明，必要时由维护者补齐后重新检查。保留 Dependency Graph、漏洞告警及人工安全修复。security.yml 扫描 Go、Web/desktop npm、桌面/补丁测试 Cargo 锁文件与 PR 依赖变化，并对 glib 回移植补丁做来源校验和 Linux release 回归。npm/Cargo 按锁文件，扫描工具固定版本，high 起阻断，不自动忽略既有漏洞；实际扫描结果及受限状态见 HANDOVER；不能仅凭配置存在声称检查通过，告警清零也不表示没有未知漏洞。Actions 固定完整 SHA，顶层 contents: read，checkout 不保留凭据；规则由文档门禁检查。
 - Debian bookworm-slim 基础镜像已固定官方 registry 清单 SHA-256 digest，并核对响应内容哈希；apt 包仍随仓库更新，完整镜像复现与 CI 镜像构建为待办；旧 fnOS 记录仅虚拟机彩排。基础 compose 维持原权限，新增显式 hardened 叠加配置要求部署者指定 UID/GID，并 cap_drop ALL/no-new-privileges；先核对挂载卷权限，见 deploy/README。配置不等于目标 NAS 已验收。
 - GTK3 链的 glib 0.18 使用官方归档加上游 #1343 两行回移植（[ADR-0047](adr/0047-glib安全补丁回移植.md)）；不伪造版本、不配置告警忽略或手工 dismiss。CI 验证快照及 Cargo 实际来源，原版运行时失败和修复版优化测试通过共同构成修复证据；不能仅凭注册表来源消失或扫描不再提示宣称修复。来源、许可及退役条件见 [补丁说明](../desktop/vendor/README.md)。
@@ -293,7 +293,7 @@ SQLite 默认 WAL/FULL：通过连接 DSN 对每条连接设置同步，优先�
 - **auth 限速计数顺序修正**：dev 模式 404 与格式非法请求不再消耗共享配额；窗口仍为进程级共享（不区分 IP）的已知可用性边界已记档。
 - **明文 token 响应加 `Cache-Control: no-store`**（setup/login/dev-login 三处统一 `writeAuthToken`）。
 - **ffmpeg/ffprobe 输入加 `-protocol_whitelist file`**：阻断不可信媒体的外部 URL/本地路径引用面。
-- **local-sync trigger 409 脱敏**：通道级 lastErr（可能含绝对路径）只进服务端日志，响应固定文案。
+- **local-sync trigger 409 脱敏（已于 Phase 1 随 `local-sync` 退役）**：原通道级 lastErr 只进服务端日志，当前对应入库通道为 `ingest-local`。
 - **可靠性同批**（非攻击面，但影响可用性与数据安全兜底）：后台任务统一 `safego` panic 兜底、优雅关闭超时不再 `os.Exit(1)` 跳过清理、HTTP Server 增 IdleTimeout/MaxHeaderBytes、SQLite 连接池显式上限（每连接 32MiB 页缓存 × 不限连接的内存放大）、facets 并发限 4、缩略图预热单飞、回收站恢复残留清理补 `ErrMoveDidNotCreateTarget` 哨兵（ADR-0038 三调用点一致）。
 - **用户拍板保留项**：日常本机启动链的 `QIMENG_AUTH_DEV_MODE=1`（`_server-common.cmd`）与 `:8420` 局域网监听**保持现状**（用户本人使用）。这仍是「免密登录通道暴露给整个局域网」的风险接受项：仅限受信家庭内网，生产/远程部署必须关闭 dev 模式（见「开发模式」节）；同 LAN 的不可信设备（访客 WiFi）可免密取得 admin 的风险由用户承担。
 
@@ -309,9 +309,9 @@ SQLite 默认 WAL/FULL：通过连接 DSN 对每条连接设置同步，优先�
 
 ## 已知安全边界（2026-09-17 全检审计记档，均为风险接受而非遗漏）
 
-- **App 全局明文 HTTP**（`usesCleartextTraffic`，无 network_security_config）：局域网 http 是既定部署形态（本机 18430 与 LAN 8420 都是 http），远程访问走隧道兜底（红线 8）。network_security_config 只能按域名放行明文、无法表达「任意私网 IP 放行、其余拒绝」，收窄会直接断掉核心场景，故维持现状；陌生 WiFi 下连局域网地址时 token/媒体明文过空口属用户责任边界。
-- **Android 内嵌形态回环共享风险的现行缓解**：Android loopback 全设备共享。App 拉起子进程时随机生成 256bit 共享密钥并经内存槽注入；dev-login 校验 `X-Qimeng-Dev-Secret`，不匹配 401。不能因为地址是 127.0.0.1 就认为同机其他 App 不可访问；Termux 未覆盖该缓解的边界见下一条。
-- **Termux 形态 A dev-login 是共享密钥缓解的漏网路径**（2026-10-03 记档）：`deploy/termux/qimeng-start.sh` 同样以 `QIMENG_AUTH_DEV_MODE=1` 绑 127.0.0.1:18430，与上条同一台设备共享回环，但**没有**共享密钥门禁——同机恶意 App 可直接 `POST /auth/dev-login` 免密取得 admin token（后果同上条）。内嵌形态 B 已用随机共享密钥缓解（`X-Qimeng-Dev-Secret`），Termux 形态 A 是该缓解未覆盖的路径。理论缓解 = 密钥落 `~/.qimeng/`（权限 0600）+ App 侧取用，但 App 跨沙箱读 Termux 私有目录无标准通道、如何把密钥交给 App 需产品决策——暂记边界待立项。
+- **App 全局明文 HTTP**（`usesCleartextTraffic`，无 network_security_config）：局域网 http 是既定部署形态（如 LAN 8420；历史本机 18430 内嵌服务已随 Phase 1 退役），远程访问走隧道兜底（红线 8）。network_security_config 只能按域名放行明文、无法表达「任意私网 IP 放行、其余拒绝」，收窄会直接断掉核心场景，故维持现状；陌生 WiFi 下连局域网地址时 token/媒体明文过空口属用户责任边界。
+- **Android 内嵌形态回环共享风险（已随 Phase 1 退役）**：原 App 内嵌 Go 服务端及回环 256bit 共享密钥路径已于 Phase 1 `P1-3` 移除；历史与 Termux 形态 A 边界见下一条。
+- **Termux 形态 A dev-login 是共享密钥缓解的漏网路径**（2026-10-03 记档，Termux 为历史可选路径）：`deploy/termux/qimeng-start.sh` 同样以 `QIMENG_AUTH_DEV_MODE=1` 绑 127.0.0.1:18430，共享本机回环但**没有**共享密钥门禁——同机恶意 App 可直接 `POST /auth/dev-login` 免密取得 admin token。理论缓解 = 密钥落 `~/.qimeng/`（权限 0600）+ App 侧取用，但 App 跨沙箱读 Termux 私有目录无标准通道——暂记边界，该路径仅建议单机私有调试并尽快设密码关闭 `dev_mode`。
 - **App token 明文 DataStore**：2026-09-06 风险接受决策（代码注释记档）。2026-09-17 补备份排除规则（`dataExtractionRules`/`fullBackupContent` 排除 `server_config.preferences_pb`）——明文本机落盘在接受范围，随系统/云备份外带不在，已关闭。2026-10-03 审查批扩排除面：暂存浏览事件 Room 库（`databases/qimeng_events.db` 及 `-wal`/`-shm` 三文件，两规则文件同集排除）——行为数据随系统/云备份外带面一并关闭；`client_prefs`（UI 偏好 + 搜索历史）维持可备份（低敏感口径，风险接受）。
 - **web token 存 localStorage**：Bearer-SPA 常见取舍（XSS 可读面）；多会话模型下泄露后果收敛为单会话（可 logout 吊销），维持现状，有实测需求再动协议（cookie/刷新机制）。
 - **SPA 静态目录相对路径兜底**：`web.static_dir` 为相对路径时先按启动工作目录解析，未命中再按可执行文件所在目录解析；只影响托管目录选择，不绕过 `os.Root` 的根内约束，也不接受请求参数指定目录。可执行文件目录被替换等同于替换程序本体，属于部署完整性边界。
@@ -347,7 +347,9 @@ IPv4 UDP18421仅在HTTP通配IPv4监听时开放，内嵌回环服务不回应�
 X简介原文通过xProfile绑定已核对的HTTPS X/Twitter账号主页，原文1000字符、中文译文2000字符且绑定同一原文，账号路径校验排除帖子、搜索与站内功能路径。简介作为文本展示，旧客户端省略保留原值；便携补充要求与本端已核实账号对应。电脑公开资料采集的原文、账号ID复核和失败证据保留在忽略的本地审计目录。
 
 
-## 设备资料目录
+## 设备资料目录（Phase 1 已收口）
+
+> **Phase 1 退役说明（2026-11-30，`P1-2`/`P1-3`/`P1-4`）**：原 Android 内嵌单机模式、手机端跨端两代维护根目录、`qimeng_backup.json` 自动写回与 `deviceapply` 无前台跨端结果包通道已整体退役。下方保留 Web 本地授权目录（作者 TXT / 上传归档）与历史目录安全约束留档。
 
 统一维护目录是用户选择的设备本地目录，备份含私有资料与离线头像，不进入源码或公开构建产物。Android复用所有文件访问授权，只允许主共享存储内的现存子目录；固定子目录及输出名逐一校验，canonical路径不得经链接越界。派生备份URI、上传归档位置及维护根同时提交偏好，旧SAF备份仍支持。目录编排串行，单文件AtomicFile写入，失败保留错误；单文件成功不能当作整轮全部成功，完整v2可用于恢复资料。TXT与备份读取沿原字节预算。
 

@@ -312,7 +312,7 @@ QIMENG_RESEARCH_SIDECAR_TOKEN=<与 sidecar 相同的 secret>
 - 不绕过风控：不自动解决验证码、不提交登录、不切换 UA/代理规避；检测到风险信号立即 503。
   仅对 Google consent 页做一次普通「接受全部」点击。
 - 无 CORS：不返回 Access-Control-Allow-Origin；浏览器页面不能跨源读取响应。POST 仍需 token。
-- 嵌入式/移动端禁用：Edge/CDP 方案只适用于 PC/NAS；Android 内嵌、离线单机和 Tauri 壳不得启动 sidecar，
+- 嵌入式/移动端禁用：Edge/CDP 方案只适用于 PC/NAS；移动端（Android 纯客户端）、离线单机和 Tauri 壳不得启动 sidecar（原 Android 内嵌模式已于 Phase 1 退役），
   也不得假定有可用浏览器。
 - 日志：结构化日志只包含事件、request_id、耗时、SHA、字节数、域名、错误码/信号；不记录 token、Cookie、
   Authorization、完整搜索 query（只记录长度）或完整本地路径。
