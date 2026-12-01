@@ -76,6 +76,10 @@ class UploadWorkSpecTest {
         assertNull(
             UploadWorkSpec.resolveTargetServerUrl(enqueuedOnLan, "http://100.64.0.99:8420", "uuid-other"),
         )
+        // 3b. 同 URL 复用不同实例：必须拒绝，防同 IP:port 换服后串写
+        assertNull(
+            UploadWorkSpec.resolveTargetServerUrl(enqueuedOnLan, "http://192.168.0.10:8420", "uuid-other"),
+        )
         // 4. 登出/未绑定实例且地址不同：拒绝发送
         assertNull(
             UploadWorkSpec.resolveTargetServerUrl(enqueuedOnLan, "http://100.64.0.10:8420", null),

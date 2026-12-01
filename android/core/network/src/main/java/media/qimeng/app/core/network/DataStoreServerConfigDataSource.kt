@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import media.qimeng.app.core.network.di.ApplicationScope
 import javax.inject.Inject
@@ -52,42 +53,52 @@ class DataStoreServerConfigDataSource @Inject constructor(
     private var cachedBoundInstanceId: String? = null
 
     init {
-        // 进程冷启动预热：把持久化的 token/主备地址/实例身份灌进内存缓存（只取一次，后续靠写穿维持一致）
+        // 进程冷启动预热：把持久化的 token/主备地址/实例身份灌进内存缓存
         appScope.launch {
-            val snapshot = dataStore.data.first()
-            cachedToken = snapshot[KEY_TOKEN]
-            cachedServerUrl = snapshot[KEY_SERVER_URL]?.ifEmpty { null }
-            cachedPrimaryServerUrl = snapshot[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: cachedServerUrl
-            cachedFallbackServerUrl = snapshot[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
-            cachedBoundInstanceId = snapshot[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null }
+            hydrateCaches(dataStore.data.first())
         }
+    }
+
+    /**
+     * 任何 Flow 订阅方读到 DataStore 快照前均先同步刷新全部 5 项内存缓存，
+     * 消除冷启动期「token 流先发射而 init 协程尚未完成预热，导致切网协调器同步读 current*() 拿到 null」的竞态。
+     */
+    private val syncedData: Flow<Preferences> = dataStore.data.onEach(::hydrateCaches)
+
+    private fun hydrateCaches(snapshot: Preferences) {
+        val activeUrl = snapshot[KEY_SERVER_URL]?.ifEmpty { null }
+        cachedToken = snapshot[KEY_TOKEN]
+        cachedServerUrl = activeUrl
+        cachedPrimaryServerUrl = snapshot[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: activeUrl
+        cachedFallbackServerUrl = snapshot[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
+        cachedBoundInstanceId = snapshot[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null }
     }
 
     // distinctUntilChanged：DataStore 的 data Flow 在任一键变更时都会重发射整个 preferences 快照，
     // 去重避免 token 变更触发只关心地址的订阅方空转。
     override val serverUrl: Flow<String> =
-        dataStore.data.map { it[KEY_SERVER_URL].orEmpty() }.distinctUntilChanged()
+        syncedData.map { it[KEY_SERVER_URL].orEmpty() }.distinctUntilChanged()
 
-    override val primaryServerUrl: Flow<String> = dataStore.data
+    override val primaryServerUrl: Flow<String> = syncedData
         .map { prefs -> prefs[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: prefs[KEY_SERVER_URL].orEmpty() }
         .distinctUntilChanged()
 
     override val fallbackServerUrl: Flow<String> =
-        dataStore.data.map { it[KEY_FALLBACK_SERVER_URL].orEmpty() }.distinctUntilChanged()
+        syncedData.map { it[KEY_FALLBACK_SERVER_URL].orEmpty() }.distinctUntilChanged()
 
     override val boundInstanceId: Flow<String?> =
-        dataStore.data.map { it[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null } }.distinctUntilChanged()
+        syncedData.map { it[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null } }.distinctUntilChanged()
 
     override val rememberedNasUrl: Flow<String> =
-        dataStore.data.map { it[KEY_REMEMBERED_NAS_URL].orEmpty() }.distinctUntilChanged()
+        syncedData.map { it[KEY_REMEMBERED_NAS_URL].orEmpty() }.distinctUntilChanged()
 
-    override val rememberedNasUrls: Flow<List<String>> = dataStore.data.map { prefs ->
+    override val rememberedNasUrls: Flow<List<String>> = syncedData.map { prefs ->
         (listOfNotNull(prefs[KEY_REMEMBERED_NAS_URL]) +
             prefs[KEY_NAS_HISTORY].orEmpty().split('\n'))
             .filter(String::isNotEmpty).distinct().take(NAS_HISTORY_LIMIT)
     }.distinctUntilChanged()
 
-    override val token: Flow<String?> = dataStore.data.map { it[KEY_TOKEN] }.distinctUntilChanged()
+    override val token: Flow<String?> = syncedData.map { it[KEY_TOKEN] }.distinctUntilChanged()
 
     override fun currentToken(): String? = cachedToken
 

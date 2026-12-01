@@ -127,6 +127,7 @@ class AuthRepositoryImpl @Inject constructor(
         if (primary != null && normalized == primary) {
             return FallbackAddressSaveResult.SameAsPrimary
         }
+        val tokenSnapshot = serverConfig.currentToken()
 
         // 老会话升级尚无 boundInstanceId 时，仅允许先在当前活跃已登录端匿名锁定，绝不凭空信任候选备用端
         var expectedInstanceId = serverConfig.currentBoundInstanceId()?.takeIf { it.isNotBlank() }
@@ -136,6 +137,9 @@ class AuthRepositoryImpl @Inject constructor(
             val activeProbe = serverIdentityProbe.fetchInstance(activeUrl)
             val resolved = (activeProbe as? InstanceProbeResult.Ok)?.identity?.instanceId
                 ?: return FallbackAddressSaveResult.CurrentInstanceUnbound
+            if (serverConfig.currentToken() != tokenSnapshot || serverConfig.currentPrimaryServerUrl() != primary) {
+                return FallbackAddressSaveResult.CurrentInstanceUnbound
+            }
             serverConfig.updateBoundInstanceId(resolved)
             expectedInstanceId = resolved
         }
@@ -147,6 +151,12 @@ class AuthRepositoryImpl @Inject constructor(
         }
         if (candidateProbe.identity.instanceId != expectedInstanceId) {
             return FallbackAddressSaveResult.InstanceMismatch
+        }
+        if (serverConfig.currentToken() != tokenSnapshot ||
+            serverConfig.currentPrimaryServerUrl() != primary ||
+            serverConfig.currentBoundInstanceId() != expectedInstanceId
+        ) {
+            return FallbackAddressSaveResult.CurrentInstanceUnbound
         }
         serverConfig.updateFallbackServerUrl(normalized)
         return FallbackAddressSaveResult.Saved

@@ -143,9 +143,14 @@ object UploadWorkSpec {
     ): String? {
         val target = spec.targetServerUrl ?: return null
         val active = currentServerUrl?.takeIf { it.isNotBlank() } ?: return null
-        if (ServerRequestBinding(target).matches(active)) return target
         val expectedInstanceId = spec.targetInstanceId?.takeIf { it.isNotBlank() }
-        if (expectedInstanceId != null && expectedInstanceId == currentBoundInstanceId) {
+        val currentInstanceId = currentBoundInstanceId?.takeIf { it.isNotBlank() }
+        // 同 URL 复用不同实例时直接拒绝，避免同 IP:port 换服后误续传到另一实例
+        if (expectedInstanceId != null && currentInstanceId != null && expectedInstanceId != currentInstanceId) {
+            return null
+        }
+        if (ServerRequestBinding(target).matches(active)) return target
+        if (expectedInstanceId != null && expectedInstanceId == currentInstanceId) {
             return active
         }
         return null

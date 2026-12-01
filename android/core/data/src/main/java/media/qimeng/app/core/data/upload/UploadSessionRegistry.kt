@@ -22,9 +22,14 @@ class UploadSessionRegistry @Inject constructor(
     suspend fun lookup(localId: String, target: String, instanceId: String? = null): String? {
         val prefs = dataStore.data.first()
         val storedTarget = prefs[targetKey(localId)] ?: return null
-        val sameUrl = ServerRequestBinding(target).matches(storedTarget)
         val storedInstance = prefs[instanceKey(localId)]?.takeIf { it.isNotBlank() }
-        val sameInstance = !instanceId.isNullOrBlank() && storedInstance == instanceId
+        val expectedInstance = instanceId?.trim()?.ifEmpty { null }
+        // 同 URL 复用不同实例时拒绝复原旧分片把手
+        if (storedInstance != null && expectedInstance != null && storedInstance != expectedInstance) {
+            return null
+        }
+        val sameUrl = ServerRequestBinding(target).matches(storedTarget)
+        val sameInstance = expectedInstance != null && storedInstance == expectedInstance
         if (!sameUrl && !sameInstance) return null
         return prefs[sessionKey(localId)]
     }

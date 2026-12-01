@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
@@ -235,6 +236,29 @@ class DataStoreServerConfigDataSourceTest {
         assertNull(dataSource.boundInstanceId.first())
         assertEquals("http://192.168.0.10:8420", dataSource.currentPrimaryServerUrl())
         assertEquals("http://100.64.0.10:8420", dataSource.currentFallbackServerUrl())
+    }
+
+    @Test
+    fun `冷启动init预热尚未完成时_首次收集token流即同步灌满全部内存缓存`() = runTest {
+        val dataStore = newDataStore(tmpFolder.newFolder())
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("server_url")] = "http://192.168.0.10:8420"
+            prefs[stringPreferencesKey("primary_server_url")] = "http://192.168.0.10:8420"
+            prefs[stringPreferencesKey("fallback_server_url")] = "http://100.64.0.10:8420"
+            prefs[stringPreferencesKey("bound_instance_id")] = "inst-uuid-cold"
+            prefs[stringPreferencesKey("token")] = "cold-token"
+        }
+
+        // StandardTestDispatcher 不立即执行 init 的 launch，模拟冷启动竞态窗口
+        val lazyScope = CoroutineScope(StandardTestDispatcher() + Job()).also { scopes += it }
+        val rebooted = DataStoreServerConfigDataSource(dataStore, lazyScope)
+
+        assertEquals("cold-token", rebooted.token.first())
+        assertEquals("cold-token", rebooted.currentToken())
+        assertEquals("http://192.168.0.10:8420", rebooted.currentServerUrl())
+        assertEquals("http://192.168.0.10:8420", rebooted.currentPrimaryServerUrl())
+        assertEquals("http://100.64.0.10:8420", rebooted.currentFallbackServerUrl())
+        assertEquals("inst-uuid-cold", rebooted.currentBoundInstanceId())
     }
 }
 
