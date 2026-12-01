@@ -63,3 +63,45 @@ WHERE l.enabled = 1
   AND a.asset_id > sqlc.arg(after_id)
 ORDER BY a.asset_id ASC
 LIMIT sqlc.arg(page_size);
+
+-- name: ListDuplicateAssetsByHash :many
+-- Exact content fingerprint match across enabled libraries (Phase 4 P4-3b).
+SELECT a.asset_id, a.library_id, l.kind AS library_kind, a.rel_path, a.file_name, a.media_type, a.size_bytes, a.content_sha256
+FROM assets a
+JOIN libraries l ON l.id = a.library_id
+WHERE l.enabled = 1
+  AND a.size_bytes = sqlc.arg(size_bytes)
+  AND a.content_sha256 = sqlc.arg(content_sha256)
+ORDER BY a.created_at ASC, a.asset_id ASC;
+
+-- name: UpdateAssetMtime :exec
+-- Updates mtime after hash-matched move reconciliation so subsequent scans hit
+-- the zero-read size+mtime fast path without clearing content_sha256.
+UPDATE assets
+SET mtime = sqlc.arg(mtime), updated_at = sqlc.arg(updated_at)
+WHERE asset_id = sqlc.arg(asset_id);
+
+-- name: GetAssetContentMeta :one
+-- Reads content_sha256 and optimistic-lock content_version for detail/replace.
+SELECT content_sha256, content_version
+FROM assets
+WHERE asset_id = sqlc.arg(asset_id);
+
+-- name: ReplaceAssetContentIfVersion :execrows
+-- Optimistic-lock content replacement update (Phase 4 P4-3c).
+UPDATE assets
+SET rel_path = sqlc.arg(rel_path),
+    file_name = sqlc.arg(file_name),
+    media_type = sqlc.arg(media_type),
+    size_bytes = sqlc.arg(size_bytes),
+    mtime = sqlc.arg(mtime),
+    duration_ms = sqlc.arg(duration_ms),
+    width = sqlc.arg(width),
+    height = sqlc.arg(height),
+    video_codec = sqlc.arg(video_codec),
+    audio_codec = sqlc.arg(audio_codec),
+    content_sha256 = sqlc.arg(content_sha256),
+    content_version = content_version + 1,
+    updated_at = sqlc.arg(updated_at)
+WHERE asset_id = sqlc.arg(asset_id)
+  AND content_version = sqlc.arg(expected_content_version);

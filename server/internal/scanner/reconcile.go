@@ -20,24 +20,45 @@ import (
 // reconcile 扫描收尾对账：对"库内有记录但文件树没看到"的消失集执行
 // 移动合并或删除，计数直接累计进 res（合并会把 walk 阶段预记的 Added
 // 回退——被合并的新路径不是"新增"，是老身份换了住址）。
+//
+// Phase 4 P4-3a：按 size_bytes 分桶；若失踪旧资产已有 content_sha256，
+// 在库锁外经安全 os.Root 对同大小新增候选计算 SHA-256 精确比对：
+//   - 哈希一致优先续接原 asset_id（即使 mtime 改变或跨目录搬家也不丢关联）；
+//   - 同大小但哈希不同绝不误续接身份；
+//   - 存量旧资产 content_sha256 为空时优雅回落既有 size+mtime 匹配逻辑。
 func (s *Scanner) reconcile(ctx context.Context, lib db.Library, existing []db.ListScanAssetSnapshotsRow, seen map[string]struct{}, added []db.Asset, res *ScanResult) error {
-	// 候选按size+mtime分桶并预排序；每个候选最多复核一次，避免批量改名N²次SQL/Stat。
-	buckets := make(map[mergeKey][]db.Asset)
+	// 候选按 size_bytes 分桶并按既有 tie-break 预排序；每个候选至多算一次哈希、消费一次。
+	sizeBuckets := make(map[int64][]db.Asset)
 	for _, cand := range added {
-		key := mergeKey{cand.SizeBytes, cand.Mtime}
-		buckets[key] = append(buckets[key], cand)
+		sizeBuckets[cand.SizeBytes] = append(sizeBuckets[cand.SizeBytes], cand)
 	}
-	for _, bucket := range buckets {
+	for _, bucket := range sizeBuckets {
 		sort.Slice(bucket, func(i, j int) bool {
 			return bucket[i].CreatedAt > bucket[j].CreatedAt || (bucket[i].CreatedAt == bucket[j].CreatedAt && bucket[i].AssetID > bucket[j].AssetID)
 		})
 	}
+	consumed := make(map[string]struct{}, len(added))
+	candHashes := make(map[string]string)
+	var libRoot *os.Root
+	defer func() {
+		if libRoot != nil {
+			filing.CloseRoot(libRoot)
+		}
+	}()
+
 	for _, gone := range existing {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if _, ok := seen[gone.RelPath]; ok {
 			continue
+		}
+		// 仅在存在同大小新增候选且旧资产已有哈希时，在库锁外惰性计算候选哈希，
+		// 避免持库锁长时间读盘阻塞同库写入，也避免无候选时的任何磁盘 IO。
+		if bucket := sizeBuckets[gone.SizeBytes]; len(bucket) > 0 {
+			if snap, err := s.q.GetAsset(ctx, gone.AssetID); err == nil && snap.ContentSha256.Valid && snap.ContentSha256.String != "" {
+				s.ensureBucketHashes(ctx, lib.RootPath, &libRoot, bucket, consumed, candHashes)
+			}
 		}
 		err := filing.WithLibraryGate(lib.ID, func() error {
 			current, err := s.q.GetAsset(ctx, gone.AssetID)
@@ -57,7 +78,7 @@ func (s *Scanner) reconcile(ctx context.Context, lib db.Library, existing []db.L
 			if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-			cand, found, err := s.takeLiveMergeCandidate(ctx, lib, gone, buckets)
+			cand, found, err := s.takeLiveMergeCandidate(ctx, lib, current, sizeBuckets[current.SizeBytes], consumed, candHashes)
 			if err != nil {
 				return err
 			}
@@ -71,6 +92,7 @@ func (s *Scanner) reconcile(ctx context.Context, lib db.Library, existing []db.L
 			if err := s.applyMoveMerge(ctx, lib, current, cand); err != nil {
 				return err
 			}
+			consumed[cand.AssetID] = struct{}{}
 			res.Moved++
 			res.Added--
 			return nil
@@ -82,47 +104,162 @@ func (s *Scanner) reconcile(ctx context.Context, lib db.Library, existing []db.L
 	return nil
 }
 
-type mergeKey struct {
-	size  int64
-	mtime string
+// ensureBucketHashes 在库锁外经安全 os.Root 为尚未缓存的同大小候选计算 SHA-256。
+// 单候选最多算一次；读盘失败/非常规文件/并发变更的候选记空串跳过（绝不误匹配）。
+func (s *Scanner) ensureBucketHashes(ctx context.Context, rootPath string, rootPtr **os.Root, bucket []db.Asset, consumed map[string]struct{}, cache map[string]string) {
+	if *rootPtr == nil {
+		root, err := os.OpenRoot(rootPath)
+		if err != nil {
+			s.logger.Warn("scanner: 打开库根计算搬家候选哈希失败", "err", err)
+			return
+		}
+		*rootPtr = root
+	}
+	root := *rootPtr
+	for _, cand := range bucket {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, used := consumed[cand.AssetID]; used {
+			continue
+		}
+		if _, cached := cache[cand.AssetID]; cached {
+			continue
+		}
+		relOS := filepath.FromSlash(cand.RelPath)
+		fi, err := root.Lstat(relOS)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			cache[cand.AssetID] = ""
+			continue
+		}
+		if fi.Size() != cand.SizeBytes || store.FormatTimestamp(fi.ModTime()) != cand.Mtime {
+			cache[cand.AssetID] = ""
+			continue
+		}
+		digest, err := filing.FileSHA256InRoot(root, relOS)
+		if err != nil || digest.Size != cand.SizeBytes {
+			cache[cand.AssetID] = ""
+			continue
+		}
+		cache[cand.AssetID] = digest.SHA256
+	}
 }
 
-// takeLiveMergeCandidate 只从匹配桶按既有tie-break消费，锁内复核候选仍是同一身份/路径。
-func (s *Scanner) takeLiveMergeCandidate(ctx context.Context, lib db.Library, gone db.ListScanAssetSnapshotsRow, buckets map[mergeKey][]db.Asset) (db.Asset, bool, error) {
-	key := mergeKey{gone.SizeBytes, gone.Mtime}
-	for len(buckets[key]) > 0 {
-		bucket := buckets[key]
-		cand := bucket[0]
-		buckets[key] = bucket[1:]
+// takeLiveMergeCandidate 在同大小候选桶中为失踪资产挑选移动合并目标：
+//   - 旧资产已有 content_sha256：严格按哈希一致匹配（同大小异哈希绝不误续接，
+//     多哈希匹配时优先 mtime 一致者，其余沿用 CreatedAt/AssetID 降序）；
+//   - 旧资产 content_sha256 为空：回落既有 size+mtime 精确匹配。
+func (s *Scanner) takeLiveMergeCandidate(ctx context.Context, lib db.Library, gone db.Asset, bucket []db.Asset, consumed map[string]struct{}, candHashes map[string]string) (db.Asset, bool, error) {
+	if len(bucket) == 0 {
+		return db.Asset{}, false, nil
+	}
+	if gone.ContentSha256.Valid && gone.ContentSha256.String != "" {
+		return s.takeLiveHashCandidate(ctx, lib, gone, bucket, consumed, candHashes)
+	}
+	return s.takeLiveMtimeCandidate(ctx, lib, gone, bucket, consumed)
+}
+
+func (s *Scanner) takeLiveHashCandidate(ctx context.Context, lib db.Library, gone db.Asset, bucket []db.Asset, consumed map[string]struct{}, candHashes map[string]string) (db.Asset, bool, error) {
+	wantHash := gone.ContentSha256.String
+	var (
+		chosen     db.Asset
+		chosenMhit bool
+		matches    int
+	)
+	for _, cand := range bucket {
 		if cand.AssetID == gone.AssetID {
 			continue
 		}
-		current, err := s.q.GetAsset(ctx, cand.AssetID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if _, used := consumed[cand.AssetID]; used {
 			continue
 		}
+		candHash := candHashes[cand.AssetID]
+		if candHash == "" || candHash != wantHash {
+			continue
+		}
+		live, err := s.verifyLiveCandidate(ctx, lib, cand)
 		if err != nil {
 			return db.Asset{}, false, err
 		}
-		if current.RelPath != cand.RelPath || current.UpdatedAt != cand.UpdatedAt {
+		if !live {
 			continue
 		}
-		fi, err := os.Stat(filepath.Join(lib.RootPath, filepath.FromSlash(cand.RelPath)))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+		matches++
+		mtimeHit := cand.Mtime == gone.Mtime
+		// 桶已按 (CreatedAt DESC, AssetID DESC) 预排序：首次命中即为最新；
+		// 仅当既有选中 mtime 不一致而当前候选 mtime 也一致时优先提升。
+		if matches == 1 || (!chosenMhit && mtimeHit) {
+			chosen = cand
+			chosenMhit = mtimeHit
 		}
-		if err != nil {
-			return db.Asset{}, false, err
-		}
-		if fi.Size() != cand.SizeBytes || store.FormatTimestamp(fi.ModTime()) != cand.Mtime {
-			continue
-		}
-		if len(bucket) > 1 {
-			s.logger.Warn("scanner: 移动合并快照有多个候选，选择最新有效身份", "oldPath", gone.RelPath, "newPath", cand.RelPath, "candidates", len(bucket))
-		}
-		return cand, true, nil
 	}
-	return db.Asset{}, false, nil
+	if matches == 0 {
+		return db.Asset{}, false, nil
+	}
+	if matches > 1 {
+		s.logger.Warn("scanner: 按哈希移动合并有多个同指纹候选，选择优先匹配项",
+			"oldPath", gone.RelPath, "newPath", chosen.RelPath, "candidates", matches)
+	}
+	return chosen, true, nil
+}
+
+func (s *Scanner) takeLiveMtimeCandidate(ctx context.Context, lib db.Library, gone db.Asset, bucket []db.Asset, consumed map[string]struct{}) (db.Asset, bool, error) {
+	var (
+		chosen  db.Asset
+		matches int
+	)
+	for _, cand := range bucket {
+		if cand.AssetID == gone.AssetID || cand.Mtime != gone.Mtime {
+			continue
+		}
+		if _, used := consumed[cand.AssetID]; used {
+			continue
+		}
+		live, err := s.verifyLiveCandidate(ctx, lib, cand)
+		if err != nil {
+			return db.Asset{}, false, err
+		}
+		if !live {
+			continue
+		}
+		matches++
+		if matches == 1 {
+			chosen = cand
+		}
+	}
+	if matches == 0 {
+		return db.Asset{}, false, nil
+	}
+	if matches > 1 {
+		s.logger.Warn("scanner: 移动合并快照有多个候选，选择最新有效身份",
+			"oldPath", gone.RelPath, "newPath", chosen.RelPath, "candidates", matches)
+	}
+	return chosen, true, nil
+}
+
+// verifyLiveCandidate 锁内复核候选仍是同一 DB 身份与磁盘文件（size+mtime 未漂移）。
+func (s *Scanner) verifyLiveCandidate(ctx context.Context, lib db.Library, cand db.Asset) (bool, error) {
+	current, err := s.q.GetAsset(ctx, cand.AssetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current.RelPath != cand.RelPath || current.UpdatedAt != cand.UpdatedAt {
+		return false, nil
+	}
+	fi, err := os.Stat(filepath.Join(lib.RootPath, filepath.FromSlash(cand.RelPath)))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.Size() != cand.SizeBytes || store.FormatTimestamp(fi.ModTime()) != cand.Mtime {
+		return false, nil
+	}
+	return true, nil
 }
 
 // deleteGone 删除一条消失记录（view_events 无外键，事件流天然保留）。
@@ -160,23 +297,41 @@ func (s *Scanner) applyMoveMerge(ctx context.Context, lib db.Library, gone, cand
 	if s.conn == nil {
 		return errors.New("scanner: 移动合并需要事务连接")
 	}
-	if err := s.runAssetTx(ctx, func(q *db.Queries) error {
-		// 改名/移动合并=旧身份换路径：TXT 作品行必须同事务由旧文件名替换为
-		// 新文件名（只追加会留下旧行，下次统一重建即成无文件可匹配的污染）。
-		if err := (&authorattach.Service{Logger: s.logger}).RenameAssetWorks(
-			ctx, q, s.now(), gone.AssetID, path.Base(gone.RelPath), path.Base(cand.RelPath)); err != nil {
-			return fmt.Errorf("更新作者TXT作品行: %w", err)
+	tx, err := s.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("scanner: 开启移动合并事务 %s→%s: %w", gone.RelPath, cand.RelPath, err)
+	}
+	defer func() {
+		if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
+			s.logger.WarnContext(ctx, "scanner: 移动合并事务回滚失败", "error", rerr)
 		}
-		if err := q.DeleteAsset(ctx, cand.AssetID); err != nil {
-			return err
-		}
-		_, err := q.MoveAssetPath(ctx, db.MoveAssetPathParams{
-			RelPath: cand.RelPath, FileName: cand.FileName,
-			UpdatedAt: store.FormatTimestamp(s.now()), AssetID: gone.AssetID,
-		})
-		return err
+	}()
+	qtx := s.q.WithTx(tx)
+	now := s.now()
+	nowStr := store.FormatTimestamp(now)
+	// 改名/移动合并=旧身份换路径：TXT 作品行必须同事务由旧文件名替换为
+	// 新文件名（只追加会留下旧行，下次统一重建即成无文件可匹配的污染）。
+	if err := (&authorattach.Service{Logger: s.logger}).RenameAssetWorks(
+		ctx, qtx, now, gone.AssetID, path.Base(gone.RelPath), path.Base(cand.RelPath)); err != nil {
+		return fmt.Errorf("scanner: 移动合并 %s→%s: 更新作者TXT作品行: %w", gone.RelPath, cand.RelPath, err)
+	}
+	if err := qtx.DeleteAsset(ctx, cand.AssetID); err != nil {
+		return fmt.Errorf("scanner: 移动合并 %s→%s: %w", gone.RelPath, cand.RelPath, err)
+	}
+	if _, err := qtx.MoveAssetPath(ctx, db.MoveAssetPathParams{
+		RelPath: cand.RelPath, FileName: cand.FileName,
+		UpdatedAt: nowStr, AssetID: gone.AssetID,
 	}); err != nil {
 		return fmt.Errorf("scanner: 移动合并 %s→%s: %w", gone.RelPath, cand.RelPath, err)
+	}
+	// 按哈希续接跨工具/改 mtime 搬家时，同事务同步最新 mtime，避免下次扫描误判内容变更并清空 content_sha256。
+	if cand.Mtime != gone.Mtime {
+		if err := store.UpdateAssetMtime(ctx, tx, gone.AssetID, cand.Mtime, nowStr); err != nil {
+			return fmt.Errorf("scanner: 移动合并 %s→%s: %w", gone.RelPath, cand.RelPath, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("scanner: 提交移动合并 %s→%s: %w", gone.RelPath, cand.RelPath, err)
 	}
 
 	if lib.Kind == LibraryKindCos {

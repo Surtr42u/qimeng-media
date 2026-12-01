@@ -21,12 +21,17 @@ type SessionUpload struct {
 	SourceMtime                    *int64
 	LibraryID, Filename, Directory string
 	Size                           int64
+	DuplicatePolicy                DuplicatePolicy
 }
 
 // CreateUploadSession 的前置校验在创建暂存文件之前完成，避免坏请求占用会话。
 func (s *Service) CreateUploadSession(ctx context.Context, input SessionUpload) (uploadsess.Snapshot, error) {
 	empty := uploadsess.Snapshot{}
 	if err := validateUploadMetadata(input.UploadID, input.SourceMtime); err != nil {
+		return empty, err
+	}
+	dupPolicy, err := ParseDuplicatePolicy(string(input.DuplicatePolicy))
+	if err != nil {
 		return empty, err
 	}
 	if input.UploadID == "" {
@@ -87,69 +92,109 @@ func (s *Service) CreateUploadSession(ctx context.Context, input SessionUpload) 
 	if err := s.checkUploadStorage(ctx, lib.RootPath, input.Size); err != nil {
 		return empty, err
 	}
-	snapshot, err := s.uploads.CreateWithMetadata(lib.ID, name, dir, input.Size, uploadsess.Metadata{ID: input.UploadID, RequestHash: hash, SourceMtime: input.SourceMtime})
+	snapshot, err := s.uploads.CreateWithMetadata(lib.ID, name, dir, input.Size, uploadsess.Metadata{
+		ID:              input.UploadID,
+		RequestHash:     hash,
+		SourceMtime:     input.SourceMtime,
+		DuplicatePolicy: string(dupPolicy),
+	})
 	if err != nil {
 		return empty, fail(InternalFailure, "创建上传会话", err)
 	}
 	return snapshot, nil
 }
 
-// CompleteUploadSession 独占完成流程，失败保留已封存源和已发布落点，成功才释放会话。
+// CompleteUploadSession 兼容既有调用方：沿用会话/缺省策略并仅返回资产行。
 func (s *Service) CompleteUploadSession(ctx context.Context, id string) (db.Asset, error) {
+	res, err := s.CompleteUploadSessionWithResult(ctx, id, "")
+	return res.Asset, err
+}
+
+// CompleteUploadSessionWithResult 独占完成流程：校验后先按内容指纹执行防重，
+// skip 时清理会话不落盘，reject 时返回 DuplicateAssetError，allow 照常落盘入库。
+func (s *Service) CompleteUploadSessionWithResult(ctx context.Context, id string, overridePolicy DuplicatePolicy) (UploadResult, error) {
 	requestUnlock := s.lockUpload(id)
 	defer requestUnlock()
 	if asset, found, err := s.replayUpload(ctx, id, ""); found || err != nil {
-		return asset, err
+		return UploadResult{Asset: asset}, err
 	}
 	unlock, err := s.uploads.LockCompletion(id)
 	if err != nil {
-		return db.Asset{}, err
+		return UploadResult{}, err
 	}
 	defer unlock()
 	if err := s.uploads.Touch(id); err != nil {
-		return db.Asset{}, fail(InternalFailure, "查询上传会话", err)
+		return UploadResult{}, fail(InternalFailure, "查询上传会话", err)
 	}
 	seal, err := s.uploads.Seal(id)
 	if err != nil {
-		return db.Asset{}, fail(InternalFailure, "终结上传会话", err)
+		return UploadResult{}, fail(InternalFailure, "终结上传会话", err)
+	}
+	dupPolicy, err := effectiveDuplicatePolicy(overridePolicy, DuplicatePolicy(seal.DuplicatePolicy))
+	if err != nil {
+		return UploadResult{}, err
 	}
 	policy := s.UploadPolicy(ctx)
 	if policy.Disabled {
 		sysmon.Default.IncUpload(sysmon.UploadFail)
-		return db.Asset{}, fail(UploadDisabled, "上传已关闭", nil)
+		return UploadResult{}, fail(UploadDisabled, "上传已关闭", nil)
 	}
 	head, err := ReadUploadHead(seal.Path)
 	if err != nil {
-		return db.Asset{}, fail(InternalFailure, "读取分片文件头", err)
+		return UploadResult{}, fail(InternalFailure, "读取分片文件头", err)
 	}
 	if err := filing.ValidateUpload(seal.FileName, seal.Size, policy.MaxBytes, head); err != nil {
 		sysmon.Default.IncUpload(sysmon.UploadFail)
-		return db.Asset{}, err
+		return UploadResult{}, err
 	}
 	lib, err := s.q.GetLibrary(ctx, seal.LibraryID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return db.Asset{}, fail(LibraryGone, "查询库", err)
+		return UploadResult{}, fail(LibraryGone, "查询库", err)
 	}
 	if err != nil {
-		return db.Asset{}, fail(InternalFailure, "查询库", err)
+		return UploadResult{}, fail(InternalFailure, "查询库", err)
 	}
 	mediaType, ok := scanner.ClassifyMedia(seal.FileName)
 	if !ok {
 		sysmon.Default.IncUpload(sysmon.UploadFail)
-		return db.Asset{}, filing.ErrUploadExtension
+		return UploadResult{}, filing.ErrUploadExtension
+	}
+	var duplicates []DuplicateAsset
+	if seal.PlacedRel == "" {
+		contentSHA := seal.ContentSHA256
+		if contentSHA == "" {
+			if digest, derr := filing.FileSHA256(seal.Path); derr == nil {
+				contentSHA = digest.SHA256
+				seal.ContentSHA256 = contentSHA
+			}
+		}
+		var (
+			skipRes UploadResult
+			skipped bool
+		)
+		duplicates, skipRes, skipped, err = s.checkUploadDuplicates(ctx, seal.Size, contentSHA, dupPolicy)
+		if err != nil {
+			return UploadResult{}, err
+		}
+		if skipped {
+			if ferr := s.uploads.Finish(id); ferr != nil && !errors.Is(ferr, uploadsess.ErrSessionNotFound) {
+				s.logger.Warn("跳过重复后清理上传会话失败", "id", id, "err", ferr)
+			}
+			return skipRes, nil
+		}
 	}
 	if err := s.checkUploadStorage(ctx, s.cfg.DataDir, 0); err != nil {
-		return db.Asset{}, err
+		return UploadResult{}, err
 	}
 	if err := s.checkUploadStorage(ctx, lib.RootPath, 0); err != nil {
-		return db.Asset{}, err
+		return UploadResult{}, err
 	}
 	name, rel, absolute, intentID, err := s.placeSealedWithIntent(ctx, lib, seal, true)
 	if err != nil {
 		if errors.Is(err, ErrSealedSizeMismatch) {
 			sysmon.Default.IncUpload(sysmon.UploadFail)
 		}
-		return db.Asset{}, fail(InternalFailure, "落盘分片成品文件", err)
+		return UploadResult{}, fail(InternalFailure, "落盘分片成品文件", err)
 	}
 	receipt := &db.SaveUploadReceiptParams{UploadID: id, RequestHash: seal.RequestHash}
 	clearKind := ""
@@ -158,12 +203,12 @@ func (s *Service) CompleteUploadSession(ctx context.Context, id string) (db.Asse
 	}
 	asset, err := s.ingestPlaced(ctx, lib.ID, absolute, rel, name, mediaType, receipt, true, seal.ContentSHA256, intentID, clearKind)
 	if err != nil {
-		return db.Asset{}, fail(InternalFailure, "入库上传资产", err)
+		return UploadResult{}, fail(InternalFailure, "入库上传资产", err)
 	}
 	if err := s.uploads.Finish(id); err != nil && !errors.Is(err, uploadsess.ErrSessionNotFound) {
 		s.logger.Warn("清理已完成上传会话失败", "id", id, "err", err)
 	}
-	return asset, nil
+	return UploadResult{Asset: asset, DuplicateMatches: duplicates}, nil
 }
 
 func uploadFilename(raw string) (string, string, error) {

@@ -157,6 +157,7 @@ func TestRequiredAIScopeAssetSubroutes(t *testing.T) {
 		{http.MethodDelete, "/api/v1/trash", aiauth.ScopeAssetDelete, true},
 		{http.MethodPost, "/api/v1/trash/t1/restore", aiauth.ScopeTrashRestore, true},
 		{http.MethodPost, "/api/v1/assets/upload", aiauth.ScopeAssetUpload, true},
+		{http.MethodPost, "/api/v1/assets/a1/replace", aiauth.ScopeAssetUpload, true},
 		{http.MethodPost, "/api/v1/tags", aiauth.ScopeTagWrite, true},
 		{http.MethodPut, "/api/v1/sources/custom", aiauth.ScopeSourceWrite, true},
 		{http.MethodPost, "/api/v1/libraries", aiauth.ScopeLibraryWrite, true},

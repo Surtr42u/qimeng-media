@@ -143,6 +143,7 @@ func (s *Service) persistUploadedAsset(
 		if err := store.SetAssetContentSHA256(ctx, tx, asset.AssetID, contentSHA256); err != nil {
 			return db.Asset{}, err
 		}
+		asset.ContentSha256 = sql.NullString{String: contentSHA256, Valid: true}
 	}
 	if receipt != nil {
 		value := *receipt

@@ -18,13 +18,56 @@ func (s *Server) PostApiV1AssetsUpload(w http.ResponseWriter, r *http.Request, p
 	if params.UploadId != nil {
 		id = params.UploadId.String()
 	}
-	asset, err := s.writes.Direct(r.Context(), mediawrite.DirectUpload{LibraryID: params.LibraryId,
-		Directory: params.Dir, Filename: params.Filename, ContentLength: r.ContentLength, Body: r.Body, UploadID: id, SourceMtime: params.SourceMtime})
+	var dupPolicy mediawrite.DuplicatePolicy
+	if params.DuplicatePolicy != nil {
+		dupPolicy = mediawrite.DuplicatePolicy(*params.DuplicatePolicy)
+	}
+	res, err := s.writes.DirectWithResult(r.Context(), mediawrite.DirectUpload{
+		LibraryID:       params.LibraryId,
+		Directory:       params.Dir,
+		Filename:        params.Filename,
+		ContentLength:   r.ContentLength,
+		Body:            r.Body,
+		UploadID:        id,
+		SourceMtime:     params.SourceMtime,
+		DuplicatePolicy: dupPolicy,
+	})
 	if err != nil {
 		s.writeUploadServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.assembleUploadDetail(asset))
+	status := http.StatusCreated
+	if res.DuplicateSkipped {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, s.assembleUploadResultDetail(res))
+}
+
+func (s *Server) assembleUploadResultDetail(res mediawrite.UploadResult) gen.AssetDetail {
+	detail := s.assembleUploadDetail(res.Asset)
+	if res.DuplicateSkipped {
+		detail.DuplicateSkipped = ptr(true)
+	}
+	if len(res.DuplicateMatches) > 0 {
+		matches := duplicateAssetsToGen(res.DuplicateMatches)
+		detail.DuplicateMatches = &matches
+	}
+	return detail
+}
+
+func duplicateAssetsToGen(items []mediawrite.DuplicateAsset) []gen.DuplicateAssetSummary {
+	out := make([]gen.DuplicateAssetSummary, 0, len(items))
+	for _, item := range items {
+		out = append(out, gen.DuplicateAssetSummary{
+			AssetId:       item.AssetID,
+			LibraryId:     item.LibraryID,
+			LibraryKind:   gen.DuplicateAssetSummaryLibraryKind(item.LibraryKind),
+			Path:          item.Path,
+			SizeBytes:     item.SizeBytes,
+			ContentSha256: item.ContentSHA256,
+		})
+	}
+	return out
 }
 
 // assembleUploadDetail 装配两条上传通道 201 响应的 AssetDetail：新上传资产
@@ -44,6 +87,7 @@ func (s *Server) assembleUploadDetail(asset db.Asset) gen.AssetDetail {
 		SizeBytes:  base.SizeBytes,
 		Source:     base.Source,
 		ThumbUrl:   base.ThumbUrl,
+		LibraryId:  ptr(asset.LibraryID),
 		Directory:  ptr(dirOf(asset.RelPath)),
 		RelPath:    ptr(asset.RelPath),
 		ViewCount:  ptr(0),
@@ -51,6 +95,12 @@ func (s *Server) assembleUploadDetail(asset db.Asset) gen.AssetDetail {
 		Characters: ptr([]string{}),
 		Tags:       ptr([]gen.AssetDetailTag{}),
 		Authors:    ptr([]gen.AssetDetailAuthor{}),
+	}
+	if asset.ContentSha256.Valid && asset.ContentSha256.String != "" {
+		detail.ContentSha256 = ptr(asset.ContentSha256.String)
+	}
+	if asset.ContentVersion > 0 {
+		detail.ContentVersion = ptr(asset.ContentVersion)
 	}
 	orig := s.signedMediaURL(mediaPathOrig + asset.AssetID)
 	detail.OrigUrl = &orig
@@ -93,7 +143,17 @@ func writeUploadErr(w http.ResponseWriter, err error) {
 
 // 业务失败在这里一次映射为 HTTP；诊断 Op/底层路径只进入 internalErr 日志。
 func (s *Server) writeUploadServiceError(w http.ResponseWriter, err error) {
+	var dupErr *mediawrite.DuplicateAssetError
+	if errors.As(err, &dupErr) {
+		writeErrWithDetails(w, http.StatusConflict, codeDuplicateAsset, "库内已存在同内容指纹资产", map[string]any{
+			"duplicates": duplicateAssetsToGen(dupErr.Duplicates),
+		})
+		return
+	}
 	switch {
+	case errors.Is(err, mediawrite.ErrInvalidDuplicatePolicy):
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "duplicatePolicy 仅支持 allow、skip 或 reject")
+		return
 	case errors.Is(err, mediawrite.ErrUploadMetadata):
 		writeErr(w, http.StatusBadRequest, codeInvalidParam, "上传任务 ID 或源修改时间不合法")
 		return

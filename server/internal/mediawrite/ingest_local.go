@@ -31,6 +31,8 @@ const (
 	IngestLocalStatusIngested = "ingested"
 	// IngestLocalStatusPresent 目标已存在且 size+SHA256 一致（源未动）。
 	IngestLocalStatusPresent = "already_present"
+	// IngestLocalStatusDuplicateSkipped duplicatePolicy=skip 命中库内同指纹跳过落盘与入库（源未动）。
+	IngestLocalStatusDuplicateSkipped = "duplicate_skipped"
 )
 
 var (
@@ -48,24 +50,27 @@ var (
 
 // IngestLocalRequest 本机直接入库请求。
 type IngestLocalRequest struct {
-	LibraryID  string
-	SourcePath string // 源绝对路径（必须落在授权读根内）
-	FileName   string // 库内文件名（走既有命名/扩展名校验）
-	Directory  string // 库内目标目录（相对路径，空 = 库根）
-	Move       bool   // true=移动（跨分区校验通过后才删源）；false=复制保留源
+	LibraryID       string
+	SourcePath      string          // 源绝对路径（必须落在授权读根内）
+	FileName        string          // 库内文件名（走既有命名/扩展名校验）
+	Directory       string          // 库内目标目录（相对路径，空 = 库根）
+	Move            bool            // true=移动（跨分区校验通过后才删源）；false=复制保留源
+	DuplicatePolicy DuplicatePolicy // allow（缺省）/ skip / reject
 }
 
 // IngestLocalResult 本机直接入库结果。
 type IngestLocalResult struct {
-	Status     string
-	AssetID    string
-	LibraryID  string
-	RelPath    string
-	FileName   string
-	MediaType  string
-	SizeBytes  int64
-	SHA256     string // 未撞大小同卷快路径为空；撞大小/复制/幂等比对路径恒有值
-	SourceKept bool
+	Status           string
+	AssetID          string
+	LibraryID        string
+	RelPath          string
+	FileName         string
+	MediaType        string
+	SizeBytes        int64
+	SHA256           string // 未撞大小同卷快路径为空；撞大小/复制/幂等比对路径恒有值
+	SourceKept       bool
+	DuplicateSkipped bool
+	DuplicateMatches []DuplicateAsset
 }
 
 type ingestLocalIntentPayload struct {
@@ -75,9 +80,13 @@ type ingestLocalIntentPayload struct {
 	ExpectedSize int64  `json:"expectedSize"`
 }
 
-// IngestLocal 本机/局域网直接入库：双 os.Root 校验源与目标 → 写文件意图 → 移动或复制
-// → 复用上传建索引管线并同事务删意图。
+// IngestLocal 本机/局域网直接入库：双 os.Root 校验源与目标 → D-09 大小预检与结构化防重
+// → 写文件意图 → 移动或复制 → 复用上传建索引管线并同事务删意图。
 func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (IngestLocalResult, error) {
+	dupPolicy, err := ParseDuplicatePolicy(string(req.DuplicatePolicy))
+	if err != nil {
+		return IngestLocalResult{}, err
+	}
 	lib, name, mediaType, dir, matchedRoot, srcRel, src, err := s.prepareIngestLocal(ctx, req)
 	if err != nil {
 		return IngestLocalResult{}, err
@@ -114,6 +123,14 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return IngestLocalResult{}, fail(InternalFailure, "检查目标路径", statErr)
 	}
+
+	// D-09 同盘快路径预检：先按 size_bytes 查启用库是否存在同大小资产。
+	// 无撞大小零读盘直接进入落盘；仅撞大小时算完 SHA-256 并按 duplicatePolicy 执行防重。
+	preDigest, duplicates, skipRes, skipped, err := s.precheckIngestLocalDuplicates(ctx, readRoot, srcRel, srcInfo.Size(), dupPolicy)
+	if err != nil || skipped {
+		return skipRes, err
+	}
+
 	if dir != "" {
 		if err := libRoot.MkdirAll(filepath.FromSlash(dir), dirPerm); err != nil {
 			return IngestLocalResult{}, fail(InternalFailure, "创建目标目录", err)
@@ -131,7 +148,7 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		return IngestLocalResult{}, fail(InternalFailure, "记录本机入库意图", err)
 	}
 
-	digest, moved, err := s.placeIngestLocalFile(ctx, lib, dir, intent, readRoot, srcRel, src, libRoot, targetRelOS, target, srcInfo.Size(), req.Move)
+	digest, moved, err := s.placeIngestLocalFile(ctx, lib, dir, intent, readRoot, srcRel, src, libRoot, targetRelOS, target, srcInfo.Size(), req.Move, preDigest)
 	if err != nil {
 		s.deleteIntentBestEffort(ctx, intent.IntentID)
 		return IngestLocalResult{}, err
@@ -151,16 +168,64 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		}
 	}
 	return IngestLocalResult{
-		Status:     IngestLocalStatusIngested,
-		AssetID:    asset.AssetID,
-		LibraryID:  lib.ID,
-		RelPath:    rel,
-		FileName:   name,
-		MediaType:  mediaType,
-		SizeBytes:  asset.SizeBytes,
-		SHA256:     digest.SHA256,
-		SourceKept: sourceKept,
+		Status:           IngestLocalStatusIngested,
+		AssetID:          asset.AssetID,
+		LibraryID:        lib.ID,
+		RelPath:          rel,
+		FileName:         name,
+		MediaType:        mediaType,
+		SizeBytes:        asset.SizeBytes,
+		SHA256:           digest.SHA256,
+		SourceKept:       sourceKept,
+		DuplicateMatches: duplicates,
 	}, nil
+}
+
+// precheckIngestLocalDuplicates 实现 D-09 预检与 P4-3b 结构化防重：
+// 无撞 size_bytes 直接返回零值（毫秒 rename 快路径不读全文件）；撞大小算源 SHA-256 并按策略处理。
+func (s *Service) precheckIngestLocalDuplicates(
+	ctx context.Context,
+	readRoot *os.Root,
+	srcRel string,
+	srcSize int64,
+	dupPolicy DuplicatePolicy,
+) (filing.Digest, []DuplicateAsset, IngestLocalResult, bool, error) {
+	hasSameSize, err := store.HasEnabledAssetBySize(ctx, s.conn, srcSize)
+	if err != nil {
+		return filing.Digest{}, nil, IngestLocalResult{}, false, fail(InternalFailure, "按大小预检同指纹候选", err)
+	}
+	if !hasSameSize {
+		return filing.Digest{}, nil, IngestLocalResult{}, false, nil
+	}
+	digest, err := filing.FileSHA256InRoot(readRoot, srcRel)
+	if err != nil {
+		return filing.Digest{}, nil, IngestLocalResult{}, false, fail(InternalFailure, "计算源文件摘要", err)
+	}
+	duplicates, err := s.findDuplicates(ctx, srcSize, digest.SHA256)
+	if err != nil || len(duplicates) == 0 {
+		return digest, nil, IngestLocalResult{}, false, err
+	}
+	switch dupPolicy {
+	case DuplicatePolicyReject:
+		return digest, nil, IngestLocalResult{}, false, &DuplicateAssetError{Duplicates: duplicates}
+	case DuplicatePolicySkip:
+		first := duplicates[0]
+		return digest, duplicates, IngestLocalResult{
+			Status:           IngestLocalStatusDuplicateSkipped,
+			AssetID:          first.AssetID,
+			LibraryID:        first.LibraryID,
+			RelPath:          first.Path,
+			FileName:         first.FileName,
+			MediaType:        first.MediaType,
+			SizeBytes:        first.SizeBytes,
+			SHA256:           digest.SHA256,
+			SourceKept:       true,
+			DuplicateSkipped: true,
+			DuplicateMatches: duplicates,
+		}, true, nil
+	default:
+		return digest, duplicates, IngestLocalResult{}, false, nil
+	}
 }
 
 func (s *Service) prepareIngestLocal(ctx context.Context, req IngestLocalRequest) (db.Library, string, string, string, string, string, string, error) {
@@ -205,24 +270,14 @@ func (s *Service) placeIngestLocalFile(
 	targetRelOS, targetAbs string,
 	srcSize int64,
 	move bool,
+	preDigest filing.Digest,
 ) (filing.Digest, bool, error) {
-	var digest filing.Digest
+	digest := preDigest
 	moved := false
 	if move {
-		// D-09 同盘快路径预检：先按 size_bytes 查启用库是否存在同大小资产。
-		// 无撞大小直接毫秒级 rename（content_sha256 留 NULL 交后台低速补算）；
-		// 仅撞大小时经读根句柄同步计算源 SHA-256 并随入库落盘。
-		hasSameSize, err := store.HasEnabledAssetBySize(ctx, s.conn, srcSize)
-		if err != nil {
-			return filing.Digest{}, false, fail(InternalFailure, "按大小预检同指纹候选", err)
-		}
-		if hasSameSize {
-			digest, err = filing.FileSHA256InRoot(readRoot, srcRel)
-			if err != nil {
-				return filing.Digest{}, false, fail(InternalFailure, "计算源文件摘要", err)
-			}
-		}
-		// 同分区 rename 是原子零拷贝；跨分区（EXDEV）走下面的双 os.Root 暂存复制+复核+转正分支。
+		// 同分区 rename 是原子零拷贝（未撞大小时 preDigest 为空，交后台低速补算；
+		// 撞大小时 preDigest 已由预检算出，此处直接复用不二次读盘）；
+		// 跨分区（EXDEV）走下面的双 os.Root 暂存复制+复核+转正分支。
 		if err := s.ingestRename(srcAbs, targetAbs); err == nil {
 			moved = true
 		} else if !filing.IsCrossDeviceError(err) {

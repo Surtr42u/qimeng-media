@@ -247,6 +247,18 @@ func (s *Server) GetApiV1AssetsAssetId(w http.ResponseWriter, r *http.Request, a
 	if row.AudioCodec.Valid {
 		detail.AudioCodec = ptr(row.AudioCodec.String)
 	}
+	if s.conn != nil {
+		if hash, hasHash, ver, merr := store.GetAssetContentMeta(ctx, s.conn, row.AssetID); merr == nil {
+			if hasHash {
+				detail.ContentSha256 = ptr(hash)
+			}
+			if ver > 0 {
+				detail.ContentVersion = ptr(ver)
+			}
+		} else {
+			s.logger.Warn("查询资产内容指纹/版本失败", "assetId", row.AssetID, "err", merr)
+		}
+	}
 	if lv, ok := st.lastViewed.(string); ok && lv != "" {
 		// R8（审计清偿批）：协议统一毫秒整型（与 HistoryItem 同型）；解析失败
 		// （零值）省略字段而非落 1970 前的负毫秒。

@@ -76,16 +76,17 @@ type Snapshot struct {
 // 字节数。Path 供 httpapi 读文件头（魔数终检）并把文件搬进库；Dir 是创建时
 // 校验规范化后的目标子目录（空 = 库根，语义与直传 dir 参数逐字一致）。
 type SealedSession struct {
-	RequestHash   string
-	SourceMtime   *int64
-	ID            string
-	LibraryID     string
-	FileName      string
-	Dir           string
-	Size          int64
-	Path          string
-	PlacedRel     string // 已发布的库内落点，入库失败时 complete 继续此处，避免重复文件。
-	ContentSHA256 string // 流式追加期间同步计算的 64 位小写 SHA-256（零二次读盘）。
+	RequestHash     string
+	SourceMtime     *int64
+	DuplicatePolicy string
+	ID              string
+	LibraryID       string
+	FileName        string
+	Dir             string
+	Size            int64
+	Path            string
+	PlacedRel       string // 已发布的库内落点，入库失败时 complete 继续此处，避免重复文件。
+	ContentSHA256   string // 流式追加期间同步计算的 64 位小写 SHA-256（零二次读盘）。
 }
 
 // session 是单条上传会话。mu 串行化该会话的全部字节追加与终结（tus 的
@@ -510,7 +511,8 @@ func sealedSnapshot(s *session) SealedSession {
 		ID: s.id, LibraryID: s.libraryID, FileName: s.fileName, Dir: s.dir,
 		Size: s.size, Path: s.tempPath, PlacedRel: s.placedRel,
 		RequestHash: s.metadata.RequestHash, SourceMtime: s.metadata.SourceMtime,
-		ContentSHA256: s.contentSHA256,
+		DuplicatePolicy: s.metadata.DuplicatePolicy,
+		ContentSHA256:   s.contentSHA256,
 	}
 }
 

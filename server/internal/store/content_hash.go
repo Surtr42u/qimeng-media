@@ -174,3 +174,145 @@ WHERE asset_id = ?
 	}
 	return affected, nil
 }
+
+// DuplicateAssetRow 表示命中同内容指纹（size_bytes + content_sha256）的已有启用库资产摘要。
+type DuplicateAssetRow struct {
+	AssetID       string
+	LibraryID     string
+	LibraryKind   string
+	RelPath       string
+	FileName      string
+	MediaType     string
+	SizeBytes     int64
+	ContentSHA256 string
+}
+
+// ListDuplicateAssetsByHash 查询启用库中与给定 (size_bytes, content_sha256) 完全一致的已有资产。
+func ListDuplicateAssetsByHash(ctx context.Context, exec SQLExecutor, sizeBytes int64, contentSHA256 string) ([]DuplicateAssetRow, error) {
+	if exec == nil {
+		return nil, errors.New("store: ListDuplicateAssetsByHash 需要非空数据库连接")
+	}
+	if contentSHA256 == "" {
+		return nil, nil
+	}
+	rows, err := exec.QueryContext(ctx, `
+SELECT a.asset_id, a.library_id, l.kind, a.rel_path, a.file_name, a.media_type, a.size_bytes, a.content_sha256
+FROM assets a
+JOIN libraries l ON l.id = a.library_id
+WHERE l.enabled = 1
+  AND a.size_bytes = ?
+  AND a.content_sha256 = ?
+ORDER BY a.created_at ASC, a.asset_id ASC`, sizeBytes, contentSHA256)
+	if err != nil {
+		return nil, fmt.Errorf("store: 按内容指纹查询重复资产: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []DuplicateAssetRow
+	for rows.Next() {
+		var (
+			item DuplicateAssetRow
+			hash sql.NullString
+		)
+		if err := rows.Scan(
+			&item.AssetID, &item.LibraryID, &item.LibraryKind, &item.RelPath,
+			&item.FileName, &item.MediaType, &item.SizeBytes, &hash,
+		); err != nil {
+			return nil, fmt.Errorf("store: 扫描重复资产行: %w", err)
+		}
+		item.ContentSHA256 = hash.String
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: 遍历重复资产结果: %w", err)
+	}
+	return out, nil
+}
+
+// UpdateAssetMtime 在按哈希续接搬家身份后同步更新 mtime，确保下次扫描命中 size+mtime 快路径且不清空哈希。
+func UpdateAssetMtime(ctx context.Context, exec SQLExecutor, assetID, mtime, updatedAt string) error {
+	if exec == nil {
+		return errors.New("store: UpdateAssetMtime 需要非空数据库连接")
+	}
+	if _, err := exec.ExecContext(ctx,
+		`UPDATE assets SET mtime = ?, updated_at = ? WHERE asset_id = ?`,
+		mtime, updatedAt, assetID,
+	); err != nil {
+		return fmt.Errorf("store: 更新资产 mtime: %w", err)
+	}
+	return nil
+}
+
+// GetAssetContentMeta 读取资产的 content_sha256 与乐观锁 content_version。
+func GetAssetContentMeta(ctx context.Context, exec SQLExecutor, assetID string) (string, bool, int64, error) {
+	if exec == nil {
+		return "", false, 0, errors.New("store: GetAssetContentMeta 需要非空数据库连接")
+	}
+	var (
+		raw sql.NullString
+		ver int64
+	)
+	err := exec.QueryRowContext(ctx,
+		`SELECT content_sha256, content_version FROM assets WHERE asset_id = ?`,
+		assetID,
+	).Scan(&raw, &ver)
+	if err != nil {
+		return "", false, 0, err
+	}
+	return raw.String, raw.Valid && raw.String != "", ver, nil
+}
+
+// ReplaceAssetContentParams 是原件无损替换事务的条件更新参数（Phase 4 P4-3c）。
+type ReplaceAssetContentParams struct {
+	AssetID                string
+	ExpectedContentVersion int64
+	RelPath                string
+	FileName               string
+	MediaType              string
+	SizeBytes              int64
+	Mtime                  string
+	DurationMs             sql.NullInt64
+	Width                  sql.NullInt64
+	Height                 sql.NullInt64
+	VideoCodec             sql.NullString
+	AudioCodec             sql.NullString
+	ContentSHA256          string
+	UpdatedAt              string
+}
+
+// ReplaceAssetContentIfVersion 在 content_version 匹配时更新原件元数据与哈希并递增版本号；
+// 返回影响行数（0 表示并发版本冲突或资产已删除）。
+func ReplaceAssetContentIfVersion(ctx context.Context, exec SQLExecutor, p ReplaceAssetContentParams) (int64, error) {
+	if exec == nil {
+		return 0, errors.New("store: ReplaceAssetContentIfVersion 需要非空数据库连接")
+	}
+	res, err := exec.ExecContext(ctx, `
+UPDATE assets
+SET rel_path = ?,
+    file_name = ?,
+    media_type = ?,
+    size_bytes = ?,
+    mtime = ?,
+    duration_ms = ?,
+    width = ?,
+    height = ?,
+    video_codec = ?,
+    audio_codec = ?,
+    content_sha256 = ?,
+    content_version = content_version + 1,
+    updated_at = ?
+WHERE asset_id = ?
+  AND content_version = ?`,
+		p.RelPath, p.FileName, p.MediaType, p.SizeBytes, p.Mtime,
+		p.DurationMs, p.Width, p.Height, p.VideoCodec, p.AudioCodec,
+		p.ContentSHA256, p.UpdatedAt, p.AssetID, p.ExpectedContentVersion,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: 乐观锁更新替换资产: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: 读取替换资产影响行数: %w", err)
+	}
+	return affected, nil
+}
