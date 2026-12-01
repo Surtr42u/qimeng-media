@@ -56,6 +56,9 @@ export const AUTHOR_MIRROR_QUERY_KEY = [...AUTHORS_QUERY_KEY, 'mirror'] as const
 
 export const TRASH_QUERY_KEY = ['api/v1/trash'] as const
 
+/** 同指纹重复体检分组（GET /api/v1/duplicates，合并或库内容变更后整族失效） */
+export const DUPLICATES_QUERY_KEY = ['api/v1/duplicates'] as const
+
 /** 推荐流（limit 追加为第二段；上传入库后首页卡片流需刷新） */
 export const RECOMMENDATIONS_QUERY_KEY = ['api/v1/recommendations'] as const
 

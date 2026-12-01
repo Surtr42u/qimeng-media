@@ -1,7 +1,14 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import { invalidateLibraryContent, invalidateActivityData } from './query-invalidation'
-import { HISTORY_QUERY_KEY, RANKINGS_QUERY_KEY, STATS_QUERY_KEY, RECOMMENDATIONS_QUERY_KEY } from './query-keys'
+import {
+  DUPLICATES_QUERY_KEY,
+  HISTORY_QUERY_KEY,
+  RANKINGS_QUERY_KEY,
+  RECOMMENDATIONS_QUERY_KEY,
+  STATS_QUERY_KEY,
+  TRASH_QUERY_KEY,
+} from './query-keys'
 
 describe('库内容变更缓存刷新', () => {
   it('浏览事件确认后使回顾、周期榜与历史陈旧，推荐顺序保持稳定', () => {
@@ -33,5 +40,16 @@ describe('库内容变更缓存刷新', () => {
       expect(client.getQueryState(ranking)?.isInvalidated).toBe(true)
       expect(client.getQueryCache().findAll()).toHaveLength(3)
     } finally { unsubscribe(); client.clear() }
+  })
+
+  it('库内容变更同时失效重复体检与回收站缓存', () => {
+    const client = new QueryClient()
+    const dupKey = [...DUPLICATES_QUERY_KEY, 'list', 'all', 50]
+    client.setQueryData(dupKey, { totalGroups: 1, reclaimableBytes: 10, groups: [] })
+    client.setQueryData(TRASH_QUERY_KEY, [])
+    invalidateLibraryContent(client)
+    expect(client.getQueryState(dupKey)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(TRASH_QUERY_KEY)?.isInvalidated).toBe(true)
+    client.clear()
   })
 })

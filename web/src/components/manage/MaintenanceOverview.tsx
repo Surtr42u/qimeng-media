@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { Activity, ArrowDown, ArrowUp, ChevronRight, Cpu, FileWarning, FolderSearch, HardDrive, MemoryStick, Server, Trash2, Upload } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ChevronRight, CopyCheck, Cpu, FileWarning, FolderSearch, HardDrive, MemoryStick, Server, Trash2, Upload } from 'lucide-react'
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { TIP_STYLE } from '@/components/data/chart-shared'
 import type { useMaintenanceMonitor } from '@/hooks/use-maintenance-monitor'
 import { formatBytes } from '@/lib/format'
-import { MAINTENANCE_FILES_PATH, MAINTENANCE_UPLOAD_PATH, MAINTENANCE_STORAGE_PATH, MAINTENANCE_LOGS_PATH } from '@/lib/route-keys'
+import { MAINTENANCE_DUPLICATES_PATH, MAINTENANCE_FILES_PATH, MAINTENANCE_UPLOAD_PATH, MAINTENANCE_STORAGE_PATH, MAINTENANCE_LOGS_PATH } from '@/lib/route-keys'
 import { LOCALE_ZH } from '@/lib/constants'
 import { serviceUploadPath } from '@/lib/manage-origin'
 
@@ -86,6 +86,7 @@ export function MaintenanceOverview({ monitor, trashLabel, logsLabel }: {
         <div className="monitor-shortcuts">
           <Link className="monitor-shortcut" to={MAINTENANCE_FILES_PATH}><FolderSearch aria-hidden="true" /><span><strong>文件管理</strong><small>目录、注册与扫描</small></span><ChevronRight aria-hidden="true" /></Link>
           <Link className="monitor-shortcut" to="/app/maintenance/trash"><Trash2 aria-hidden="true" /><span><strong>回收站</strong><small>{trashLabel}</small></span><ChevronRight aria-hidden="true" /></Link>
+          <Link className="monitor-shortcut" to={serviceUploadPath(MAINTENANCE_DUPLICATES_PATH)}><CopyCheck aria-hidden="true" /><span><strong>重复文件体检</strong><small>指纹查重与安全合并</small></span><ChevronRight aria-hidden="true" /></Link>
         </div>
       </section>
       <section className="chart-card monitor-span-2">
