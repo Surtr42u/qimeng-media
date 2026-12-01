@@ -1,22 +1,22 @@
 # 绮梦影库（qimeng-media）
 
-**支持手机单机、PC 与 NAS 的自托管多端媒体库**
+**面向 NAS 的自托管多端媒体库（单中心 Go 服务端 + 纯客户端）**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Go](https://img.shields.io/badge/Go-1.27-00ADD8.svg)](https://go.dev) [![Node](https://img.shields.io/badge/Node-24%20LTS-339933.svg)](https://nodejs.org)
 
 > 本项目由 AI 实施维护，以协议先行（`api/openapi.yaml`）和文档驱动组织开发；重大技术决策见 `docs/adr/`。
-> 旧 Android 单机项目已停用，仅提供历史交互/领域依据；本项目 Android 的内嵌单机模式仍在使用。
-> 当前以手机单机与 PC 过渡使用，未来 NAS 硬件须重新部署验收。AI 工作先读 [AGENTS.md](AGENTS.md)，再按任务补读，不默认通读文档。
+> 旧 Android 单机项目与本仓早期 Android 内嵌单机模式均已停用/退役（Phase 1 起 Android 收口为纯客户端），仅提供历史交互/领域依据。
+> 当前以 PC 原生服务端过渡部署，未来 NAS 硬件须重新部署验收。AI 工作先读 [AGENTS.md](AGENTS.md)，再按任务补读，不默认通读文档。
 
 ## 这是什么
 
 一个自托管的家庭媒体库系统：
 
-- **服务端**（Go模块化单体，可部署NAS/常开PC，Android也可内嵌）：扫描媒体目录、生成缩略图、存储索引与行为数据、计算推荐、提供 API 与媒体直链
+- **服务端**（Go 模块化单体，部署于常开 PC 或未来 NAS）：扫描媒体目录、生成 `1024px` 单档缩略图、存储索引与行为数据、计算推荐、提供 API 与媒体直链
 - **Web 端**（React PWA）：电脑浏览器打开即用，手机可"安装"到桌面
-- **Android端**（Kotlin + Compose）：可连接服务端，也可运行内嵌服务端单机使用；直链播放
+- **Android 端**（Kotlin + Compose 纯客户端）：连接 PC/NAS 服务端，支持 LAN ↔ Tailscale 主备自动切换、直链播放、外挂字幕、上传采集与离线浏览事件补传
 - **桌面壳**（Tauri 2）：复用同一套 Web UI 的原生桌面应用
-- **使用场景**：支持集中存储和手机单机/PC过渡形态。上传后需按独立副本与恢复核对要求再释放原机文件，不能把上传成功当作灾备已具备
+- **使用场景**：单中心集中存储与 PC 过渡部署形态。上传后需按独立副本与恢复核对要求再释放原机文件，不能把上传成功当作灾备已具备
 
 ## 核心特性
 
@@ -27,7 +27,7 @@
 - 标签、收藏、点赞、视频时间轴标记
 - 按天聚合的浏览统计与趋势分析；[浏览回顾](docs/GUIDE_UI.md#浏览回顾与相关交互)独立展示停留时长/媒体类型构成、探索与回访、兴趣变化
 - 文件上传与整理（移动/重命名/回收站防误删）；手机首次上传采用本次时间，归档后再传PC/NAS保留
-- Android本机/NAS双模式、最近成功地址记忆与局域网自动发现
+- Android LAN ↔ Tailscale 主备无感自动切换、最近成功地址记忆与局域网自动发现
 
 ## 技术架构（一图流）
 
@@ -41,7 +41,7 @@
                     openapi.yaml ← 协议宪法，三端 SDK 自动生成
 ```
 
-服务端可在 PC 原生运行、通过 Docker 部署，或内嵌到 Android。Android 单机模式在手机保存媒体和数据并调用本机服务端；连接模式调用 PC/未来 NAS。原件释放条件见[恢复与备份](docs/RESTORE.md)，上传成功不代表已具备独立备份。
+服务端在常开 PC 原生运行或通过 Docker 部署于 NAS；Android、Web 与 Tauri 桌面壳均为连接该服务端的纯客户端。原件释放条件见[恢复与备份](docs/RESTORE.md)，上传成功不代表已具备独立备份。
 
 ## 快速开始（Docker）
 
@@ -63,7 +63,7 @@ qimeng-media/
 ├── api/openapi.yaml     协议宪法（先改协议，再生成代码）
 ├── server/              Go 服务端（模块化单体）
 ├── web/                 React + Vite + shadcn/ui (PWA)
-├── android/             Kotlin + Compose（连接模式 / 内嵌服务端单机模式）
+├── android/             Kotlin + Compose（纯客户端）
 ├── desktop/             Tauri 2 桌面壳（连接模式：加载服务端 Web UI，ADR-0020）
 └── docs/                架构、领域规则、安全、监控、计划、ADR
 ```

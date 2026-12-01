@@ -1,6 +1,9 @@
 # 独立 AI 平台：部署、升级与运行边界
 
-> 状态：2026-11-07 用户追加「独立部署与扩展」要求后的实现说明。平台代码在 [`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，业务底座仍是 Go `/api/v1`；本文不替代 [任务书](AI_PLATFORM_TASKBOOK.md)、[ADR-0056](adr/0056-独立AI接入平台架构.md) 与 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。
+> [!NOTE]
+> **现状对齐说明（2026-12-01，Phase 1 收口）**：Phase 1（`P1-2`–`P1-4`）已退役 Android 内嵌 Go 服务及 `backup.export` / `device.apply.*` / `local.device` 等跨端工具与权限；当前工具包版本为 `platformVersion 2.0.0`、`toolContractVersion 3.0.0`、`rulesVersion 2026-11-30.1`（54 个注册工具），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+
+> 状态：2026-11-07 用户追加「独立部署与扩展」要求后的实现说明（已同步 Phase 1 收口指针）。平台代码在 [`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，业务底座仍是 Go `/api/v1`；本文不替代 [任务书](AI_PLATFORM_TASKBOOK.md)、[ADR-0056](adr/0056-独立AI接入平台架构.md) 与 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。
 
 ## 1. 形态与进程边界
 
@@ -13,7 +16,7 @@
 
 - HTTP 接入只保留扩展能力（未来可选），本轮不实现独立网络服务；Web/PC/Android 继续直连 Go API。**Go 侧**已提供 AI 客户端管理（`/api/v1/ai-clients`）、审计查询（`/api/v1/ai-audit`）与外部执行器通道（`/api/v1/maintenance/executor`），它们属于 Go 服务，不是 AI 平台监听端口。
 - AI 平台不写 SQLite/TXT、不复制领域规则；所有业务读写走 Go `/api/v1`，长任务复用 Go 维护任务账本（不建第二套任务系统）。
-- PC 与 Android 内嵌 Go 服务可各自独立运行；Android 不要求部署完整 AI 执行器，后台执行能力通过设备 Worker 与设备级令牌衔接（见 [Android 后台执行分析](android-background-execution.md)）。
+- PC/NAS Go 服务独立运行；Android 已收口为纯客户端（原内嵌 Go 服务与设备结果包 Worker 已随 Phase 1 退役，不再承载后台设备结果包应用）。
 
 ## 2. 配置
 
@@ -51,7 +54,7 @@
 | Go API 版本 | `/api/v1/system/status` 等 | 只增协议优先；AI 平台按工具能力核对降级，不猜测旧参数 |
 
 - 升级 AI 工具包：替换 `tools/ai_maintenance/` 后运行 `version`/`catalog` 自检；不需要重新构建三端。
-- 当前工具包版本：`platformVersion` 1.4.1、`toolContractVersion` 1.4.0、`rulesVersion` 2026-11-10.4，共 48 个工具（含 `platform.context`/`platform.recipe`、`files.storages`/`files.search`、`backup.export`、`device.apply.prepare/submit/status`、`maintenance.claim/heartbeat/step.record/artifact.record/complete`、`media.organize.prepare` scan 模式等）；Python 侧 288 项测试通过。版本以 `version` 输出与 `rules.json` 为准。
+- 当前工具包版本（Phase 1 `P1-4` 收口）：`platformVersion` `2.0.0`、`toolContractVersion` `3.0.0`、`rulesVersion` `2026-11-30.1`，共 54 个注册工具（含 `platform.context`/`platform.recipe`、`files.storages`/`files.search`、`asset.ingest.local.prepare/asset.ingest.local`、`research.work`/`platform.artifact.read`、`maintenance.*` 等；已移除已退役的 `backup.export`、`device.apply.*`、`device.info/push/pull`）。版本以 `version` 输出与 `rules.json` 为准。
 - 升级 Go：先发布协议与实现，再按需更新 AI 工具包；工具会按 `openapiSha256`/能力核对报告 `supported/unavailable/incompatible`。
 - 工具新增/废弃：只增 ToolSpec + 实现模块；废弃用 `deprecated/replacedBy`，精简目录默认隐藏，执行返回 `TOOL_DEPRECATED`。
 

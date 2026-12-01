@@ -1,5 +1,8 @@
 # 外部AI维护 P0：现状、缺口与最小阶段方案
 
+> [!NOTE]
+> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-06/08 历史阶段底稿。Phase 1（`P1-2`–`P1-4`）已**整体退役并移除** `server/internal/deviceapply`、`server/internal/syncchannel`、`server/internal/portablebackup`、`server/internal/localsync`、`DeviceApply*`、`/api/v1/device/apply-tasks*`、`/api/v1/import|export/qimeng-backup`、Android 内嵌 Go 服务及 `device.apply.*` / `backup.export` AI 工具；`maintenance` 包按 `D-02` 冻结保留至 Phase 5 终审。当前权威调度、工具平台与架构请分别见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)、[tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [CAPABILITY_MAP](CAPABILITY_MAP.md)。
+
 > **历史状态（2026-11-07）：本文保留为历史基线，不再作为并行执行清单。** 现行执行清单见 [外部 AI 接入平台统一任务书 V2](AI_PLATFORM_TASKBOOK.md)；文中已完成事项迁入 V2 状态表与 [HANDOVER](HANDOVER.md)，未完成方案按 V2 R0–R8 推进。
 
 > 状态：P0 底稿（2026-11-06），P1/P2 已落地部分能力，P3 第一刀与 P4 服务端第一刀已落地（2026-11-07）。依据[外部AI维护任务书](AI_MAINTENANCE_TASKBOOK.md)与 [ADR-0052](adr/0052-外部AI维护需求修订.md) 撰写；第六百九十一/六百九十二笔已落地作者合并端点与规则包/只读 CLI，第六百九十六笔落地持久任务账本与端点（worker 待做），第六百九十七笔落地设备结果包服务端 API（Android Worker/配对/真机同步待做），其余默认方案仍待推进。
