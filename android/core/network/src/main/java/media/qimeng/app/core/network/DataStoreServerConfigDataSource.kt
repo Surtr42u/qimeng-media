@@ -42,12 +42,24 @@ class DataStoreServerConfigDataSource @Inject constructor(
     @Volatile
     private var cachedServerUrl: String? = null
 
+    @Volatile
+    private var cachedPrimaryServerUrl: String? = null
+
+    @Volatile
+    private var cachedFallbackServerUrl: String? = null
+
+    @Volatile
+    private var cachedBoundInstanceId: String? = null
+
     init {
-        // 进程冷启动预热：把持久化的 token/地址灌进内存缓存（只取一次，后续靠写穿维持一致）
+        // 进程冷启动预热：把持久化的 token/主备地址/实例身份灌进内存缓存（只取一次，后续靠写穿维持一致）
         appScope.launch {
             val snapshot = dataStore.data.first()
             cachedToken = snapshot[KEY_TOKEN]
-            cachedServerUrl = snapshot[KEY_SERVER_URL]
+            cachedServerUrl = snapshot[KEY_SERVER_URL]?.ifEmpty { null }
+            cachedPrimaryServerUrl = snapshot[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: cachedServerUrl
+            cachedFallbackServerUrl = snapshot[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
+            cachedBoundInstanceId = snapshot[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null }
         }
     }
 
@@ -55,6 +67,16 @@ class DataStoreServerConfigDataSource @Inject constructor(
     // 去重避免 token 变更触发只关心地址的订阅方空转。
     override val serverUrl: Flow<String> =
         dataStore.data.map { it[KEY_SERVER_URL].orEmpty() }.distinctUntilChanged()
+
+    override val primaryServerUrl: Flow<String> = dataStore.data
+        .map { prefs -> prefs[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: prefs[KEY_SERVER_URL].orEmpty() }
+        .distinctUntilChanged()
+
+    override val fallbackServerUrl: Flow<String> =
+        dataStore.data.map { it[KEY_FALLBACK_SERVER_URL].orEmpty() }.distinctUntilChanged()
+
+    override val boundInstanceId: Flow<String?> =
+        dataStore.data.map { it[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null } }.distinctUntilChanged()
 
     override val rememberedNasUrl: Flow<String> =
         dataStore.data.map { it[KEY_REMEMBERED_NAS_URL].orEmpty() }.distinctUntilChanged()
@@ -69,11 +91,52 @@ class DataStoreServerConfigDataSource @Inject constructor(
 
     override fun currentToken(): String? = cachedToken
 
-    override fun currentServerUrl(): String? = cachedServerUrl
+    override fun currentServerUrl(): String? = cachedServerUrl?.ifEmpty { null }
+
+    override fun currentPrimaryServerUrl(): String? =
+        cachedPrimaryServerUrl?.ifEmpty { null } ?: cachedServerUrl?.ifEmpty { null }
+
+    override fun currentFallbackServerUrl(): String? = cachedFallbackServerUrl?.ifEmpty { null }
+
+    override fun currentBoundInstanceId(): String? = cachedBoundInstanceId?.ifEmpty { null }
 
     override suspend fun updateServerUrl(url: String) {
-        dataStore.edit { it[KEY_SERVER_URL] = url }
-        cachedServerUrl = url
+        dataStore.edit { prefs ->
+            prefs[KEY_SERVER_URL] = url
+            if (url.isEmpty()) prefs.remove(KEY_PRIMARY_SERVER_URL) else prefs[KEY_PRIMARY_SERVER_URL] = url
+        }
+        val normalized = url.ifEmpty { null }
+        cachedServerUrl = normalized
+        cachedPrimaryServerUrl = normalized
+    }
+
+    override suspend fun switchActiveServerUrl(url: String) {
+        dataStore.edit { prefs ->
+            // 若旧存量数据尚未单独落盘主地址，切换活跃地址前先锁定原活跃地址为主地址，防止回切丢主址。
+            val existingActive = prefs[KEY_SERVER_URL]
+            if (prefs[KEY_PRIMARY_SERVER_URL].isNullOrEmpty() && !existingActive.isNullOrEmpty()) {
+                prefs[KEY_PRIMARY_SERVER_URL] = existingActive
+                cachedPrimaryServerUrl = existingActive
+            }
+            prefs[KEY_SERVER_URL] = url
+        }
+        cachedServerUrl = url.ifEmpty { null }
+    }
+
+    override suspend fun updateFallbackServerUrl(url: String?) {
+        val clean = url?.trim()?.ifEmpty { null }
+        dataStore.edit { prefs ->
+            if (clean == null) prefs.remove(KEY_FALLBACK_SERVER_URL) else prefs[KEY_FALLBACK_SERVER_URL] = clean
+        }
+        cachedFallbackServerUrl = clean
+    }
+
+    override suspend fun updateBoundInstanceId(instanceId: String?) {
+        val clean = instanceId?.trim()?.ifEmpty { null }
+        dataStore.edit { prefs ->
+            if (clean == null) prefs.remove(KEY_BOUND_INSTANCE_ID) else prefs[KEY_BOUND_INSTANCE_ID] = clean
+        }
+        cachedBoundInstanceId = clean
     }
 
     override suspend fun rememberLoginAddress(url: String) {
@@ -93,16 +156,29 @@ class DataStoreServerConfigDataSource @Inject constructor(
     }
 
     override suspend fun clearToken() {
-        dataStore.edit { it.remove(KEY_TOKEN) }
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_TOKEN)
+            prefs.remove(KEY_BOUND_INSTANCE_ID)
+        }
         cachedToken = null
+        cachedBoundInstanceId = null
     }
 
     private companion object {
         const val NAS_HISTORY_LIMIT = 5
         val KEY_NAS_HISTORY = stringPreferencesKey("remembered_nas_urls")
 
-        /** 服务端地址键（ServerAddress.normalize 的产物，规范化 base URL）。 */
+        /** 当前活跃服务端地址键（ServerAddress.normalize 的产物，规范化 base URL）。 */
         val KEY_SERVER_URL = stringPreferencesKey("server_url")
+
+        /** 主服务器地址键（缺省时向后兼容回退到 KEY_SERVER_URL）。 */
+        val KEY_PRIMARY_SERVER_URL = stringPreferencesKey("primary_server_url")
+
+        /** 备用服务器地址键（如 Tailscale / 远程隧道地址，仅保存用户显式配置且通过实例核验的值）。 */
+        val KEY_FALLBACK_SERVER_URL = stringPreferencesKey("fallback_server_url")
+
+        /** 当前会话绑定的服务端实例 UUID（GET /api/v1/instance 持久化身份，清会话同步清除）。 */
+        val KEY_BOUND_INSTANCE_ID = stringPreferencesKey("bound_instance_id")
 
         /** 登录 token 键（POST /auth/login 返回；ADR-0021 多设备并发会话）。 */
         val KEY_TOKEN = stringPreferencesKey("token")

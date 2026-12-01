@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import media.qimeng.app.core.data.repository.FallbackAddressSaveResult
 import media.qimeng.app.core.network.ServerAddress
 import media.qimeng.app.core.testing.FakeAuthRepository
 import media.qimeng.app.core.testing.MainDispatcherRule
@@ -93,5 +94,53 @@ class ServerSettingsViewModelTest {
         advanceUntilIdle()
         assertEquals("http://10.1.2.3:9999", vm.uiState.value.urlInput)
         assertEquals("http://192.0.2.99", vm.uiState.value.currentUrl)
+    }
+
+    @Test
+    fun `备用地址校验保存_格式错拦截_跨实例报错_清除生效`() = runTest(mainDispatcherRule.testDispatcher) {
+        val auth = FakeAuthRepository(
+            initialServerUrl = initialUrl,
+            initialLoggedIn = true,
+            initialPrimaryServerUrl = initialUrl,
+        )
+        val vm = viewModel(auth)
+        advanceUntilIdle()
+
+        // 1. 非法地址本地拦截，不触发仓库请求
+        vm.onFallbackUrlChange("ftp://bad")
+        vm.saveFallbackUrl()
+        advanceUntilIdle()
+        assertEquals(FallbackSaveFeedback.InvalidAddress, vm.uiState.value.fallbackFeedback)
+        assertTrue(auth.saveFallbackCalls.isEmpty())
+
+        // 2. 服务端实例不匹配时回显拒绝提示且不保存
+        auth.nextFallbackSaveResult = FallbackAddressSaveResult.InstanceMismatch
+        vm.onFallbackUrlChange("100.64.0.99:8420")
+        vm.saveFallbackUrl()
+        advanceUntilIdle()
+        assertEquals(listOf("http://100.64.0.99:8420"), auth.saveFallbackCalls)
+        assertEquals(FallbackSaveFeedback.InstanceMismatch, vm.uiState.value.fallbackFeedback)
+        assertEquals("", vm.uiState.value.savedFallbackUrl)
+
+        // 3. 校验通过保存并规范化输入
+        auth.nextFallbackSaveResult = FallbackAddressSaveResult.Saved
+        vm.onFallbackUrlChange("100.64.0.10:8420")
+        vm.saveFallbackUrl()
+        advanceUntilIdle()
+        assertEquals(FallbackSaveFeedback.Saved, vm.uiState.value.fallbackFeedback)
+        assertEquals("http://100.64.0.10:8420", vm.uiState.value.savedFallbackUrl)
+        assertEquals("http://100.64.0.10:8420", vm.uiState.value.fallbackUrlInput)
+
+        // 4. 活跃地址切到备用地址时 isUsingFallback 置真
+        auth.setActiveServerUrl("http://100.64.0.10:8420")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isUsingFallback)
+
+        // 5. 清除备用地址
+        vm.clearFallbackUrl()
+        advanceUntilIdle()
+        assertEquals(FallbackSaveFeedback.Cleared, vm.uiState.value.fallbackFeedback)
+        assertEquals("", vm.uiState.value.savedFallbackUrl)
+        assertEquals("", vm.uiState.value.fallbackUrlInput)
     }
 }

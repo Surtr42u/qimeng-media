@@ -142,6 +142,63 @@ class AuthInterceptorTest {
             .use {}
     }
 
+    @Test
+    fun `401与403鉴权错误绝不触发切网监听`() = runTest {
+        serverConfig.updateServerUrl("http://127.0.0.1:1")
+        val notified = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                AuthInterceptor(
+                    serverConfig = serverConfig,
+                    sessionEvents = sessionEvents,
+                    appScope = CoroutineScope(UnconfinedTestDispatcher()),
+                    reachabilityFailureListener = ReachabilityFailureListener { notified += it },
+                ),
+            )
+            .addInterceptor(fakeTransport())
+            .build()
+
+        respondStatus = 403
+        client.newCall(Request.Builder().url(TEST_URL).build()).execute().use {}
+        respondStatus = HTTP_UNAUTHORIZED
+        client.newCall(Request.Builder().url(TEST_URL).build()).execute().use {}
+
+        assertEquals(emptyList<String>(), notified)
+    }
+
+    @Test
+    fun `已登录请求遇IOException时通知切网监听_未登录时不触发`() = runTest {
+        serverConfig.updateServerUrl("http://127.0.0.1:1")
+        val notified = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                AuthInterceptor(
+                    serverConfig = serverConfig,
+                    sessionEvents = sessionEvents,
+                    appScope = CoroutineScope(UnconfinedTestDispatcher()),
+                    reachabilityFailureListener = ReachabilityFailureListener { notified += it },
+                ),
+            )
+            .addInterceptor { throw IOException("timeout") }
+            .build()
+
+        try {
+            client.newCall(Request.Builder().url(TEST_URL).build()).execute()
+        } catch (_: IOException) {
+            // 预期抛给业务层
+        }
+        assertEquals(listOf("http://127.0.0.1:1"), notified)
+
+        // 未登录态下的 IOException 不触发已登录切网
+        serverConfig.clearToken()
+        try {
+            client.newCall(Request.Builder().url(TEST_URL).build()).execute()
+        } catch (_: IOException) {
+            // 预期抛给业务层
+        }
+        assertEquals(listOf("http://127.0.0.1:1"), notified)
+    }
+
     private companion object {
         /** 被测拦截器按协议名注入的鉴权头（与 AuthInterceptor 的私有常量同值，改动须两处同步） */
         const val HEADER_AUTHORIZATION = "Authorization"

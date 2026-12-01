@@ -19,17 +19,22 @@ import media.qimeng.app.core.network.ServerRequestBinding
 class UploadSessionRegistry @Inject constructor(
     @ClientPrefsDataStore private val dataStore: DataStore<Preferences>,
 ) {
-    suspend fun lookup(localId: String, target: String): String? {
+    suspend fun lookup(localId: String, target: String, instanceId: String? = null): String? {
         val prefs = dataStore.data.first()
         val storedTarget = prefs[targetKey(localId)] ?: return null
-        if (!ServerRequestBinding(target).matches(storedTarget)) return null
+        val sameUrl = ServerRequestBinding(target).matches(storedTarget)
+        val storedInstance = prefs[instanceKey(localId)]?.takeIf { it.isNotBlank() }
+        val sameInstance = !instanceId.isNullOrBlank() && storedInstance == instanceId
+        if (!sameUrl && !sameInstance) return null
         return prefs[sessionKey(localId)]
     }
 
-    suspend fun remember(localId: String, target: String, sessionId: String) {
+    suspend fun remember(localId: String, target: String, sessionId: String, instanceId: String? = null) {
         dataStore.edit { prefs ->
             prefs[targetKey(localId)] = target
             prefs[sessionKey(localId)] = sessionId
+            val cleanInstance = instanceId?.trim()?.ifEmpty { null }
+            if (cleanInstance == null) prefs.remove(instanceKey(localId)) else prefs[instanceKey(localId)] = cleanInstance
         }
     }
 
@@ -37,9 +42,11 @@ class UploadSessionRegistry @Inject constructor(
         dataStore.edit { prefs ->
             prefs.remove(targetKey(localId))
             prefs.remove(sessionKey(localId))
+            prefs.remove(instanceKey(localId))
         }
     }
 
     private fun sessionKey(id: String) = stringPreferencesKey("upload_session_$id")
     private fun targetKey(id: String) = stringPreferencesKey("upload_session_target_$id")
+    private fun instanceKey(id: String) = stringPreferencesKey("upload_session_instance_$id")
 }

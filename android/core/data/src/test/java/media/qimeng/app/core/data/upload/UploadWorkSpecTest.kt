@@ -48,10 +48,42 @@ class UploadWorkSpecTest {
 
     @Test
     fun `入队服务器身份跨序列化保留且旧载荷不猜目标`() {
-        val current = spec().copy(targetServerUrl = "https://synthetic.invalid/")
-        assertEquals(current.targetServerUrl,
-            UploadWorkSpec.specFromInputData(UploadWorkSpec.itemToInputData(current))!!.targetServerUrl)
+        val current = spec().copy(targetServerUrl = "https://synthetic.invalid/", targetInstanceId = "uuid-nas-1")
+        val restored = UploadWorkSpec.specFromInputData(UploadWorkSpec.itemToInputData(current))!!
+        assertEquals(current.targetServerUrl, restored.targetServerUrl)
+        assertEquals("uuid-nas-1", restored.targetInstanceId)
         assertNull(UploadWorkSpec.specFromInputData(UploadWorkSpec.itemToInputData(spec()))!!.targetServerUrl)
+        assertNull(UploadWorkSpec.specFromInputData(UploadWorkSpec.itemToInputData(spec()))!!.targetInstanceId)
+    }
+
+    @Test
+    fun `同实例无感切网允许上传续传_不同实例或未绑定拒绝发送`() {
+        val enqueuedOnLan = spec().copy(
+            targetServerUrl = "http://192.168.0.10:8420",
+            targetInstanceId = "uuid-nas-1",
+        )
+        // 1. 未切网：原地址匹配放行
+        assertEquals(
+            "http://192.168.0.10:8420",
+            UploadWorkSpec.resolveTargetServerUrl(enqueuedOnLan, "http://192.168.0.10:8420", "uuid-nas-1"),
+        )
+        // 2. 同实例 LAN -> Tailscale 无感切网：自动改路由到新活跃地址
+        assertEquals(
+            "http://100.64.0.10:8420",
+            UploadWorkSpec.resolveTargetServerUrl(enqueuedOnLan, "http://100.64.0.10:8420", "uuid-nas-1"),
+        )
+        // 3. 手动换到不同实例：拒绝发送
+        assertNull(
+            UploadWorkSpec.resolveTargetServerUrl(enqueuedOnLan, "http://100.64.0.99:8420", "uuid-other"),
+        )
+        // 4. 登出/未绑定实例且地址不同：拒绝发送
+        assertNull(
+            UploadWorkSpec.resolveTargetServerUrl(enqueuedOnLan, "http://100.64.0.10:8420", null),
+        )
+        // 5. 旧载荷缺 targetServerUrl：拒绝发送
+        assertNull(
+            UploadWorkSpec.resolveTargetServerUrl(spec(), "http://192.168.0.10:8420", "uuid-nas-1"),
+        )
     }
 
     private fun spec(

@@ -11,9 +11,15 @@ import kotlinx.coroutines.flow.map
 class FakeServerConfigDataSource(
     initialServerUrl: String = "",
     initialToken: String? = null,
+    initialPrimaryServerUrl: String = initialServerUrl,
+    initialFallbackServerUrl: String = "",
+    initialBoundInstanceId: String? = null,
 ) : ServerConfigDataSource {
 
     private val serverUrlState = MutableStateFlow(initialServerUrl)
+    private val primaryServerUrlState = MutableStateFlow(initialPrimaryServerUrl)
+    private val fallbackServerUrlState = MutableStateFlow(initialFallbackServerUrl)
+    private val boundInstanceIdState = MutableStateFlow(initialBoundInstanceId)
     private val tokenState = MutableStateFlow(initialToken)
     private val rememberedNasState = MutableStateFlow("")
 
@@ -23,6 +29,12 @@ class FakeServerConfigDataSource(
 
     override val serverUrl: Flow<String> = serverUrlState
 
+    override val primaryServerUrl: Flow<String> = primaryServerUrlState
+
+    override val fallbackServerUrl: Flow<String> = fallbackServerUrlState
+
+    override val boundInstanceId: Flow<String?> = boundInstanceIdState
+
     override val rememberedNasUrl: Flow<String> = rememberedNasState
 
     override val token: Flow<String?> = tokenState
@@ -31,8 +43,31 @@ class FakeServerConfigDataSource(
 
     override fun currentServerUrl(): String? = serverUrlState.value.ifEmpty { null }
 
+    override fun currentPrimaryServerUrl(): String? =
+        primaryServerUrlState.value.ifEmpty { null } ?: serverUrlState.value.ifEmpty { null }
+
+    override fun currentFallbackServerUrl(): String? = fallbackServerUrlState.value.ifEmpty { null }
+
+    override fun currentBoundInstanceId(): String? = boundInstanceIdState.value?.ifEmpty { null }
+
     override suspend fun updateServerUrl(url: String) {
         serverUrlState.value = url
+        primaryServerUrlState.value = url
+    }
+
+    override suspend fun switchActiveServerUrl(url: String) {
+        if (primaryServerUrlState.value.isEmpty() && serverUrlState.value.isNotEmpty()) {
+            primaryServerUrlState.value = serverUrlState.value
+        }
+        serverUrlState.value = url
+    }
+
+    override suspend fun updateFallbackServerUrl(url: String?) {
+        fallbackServerUrlState.value = url?.trim().orEmpty()
+    }
+
+    override suspend fun updateBoundInstanceId(instanceId: String?) {
+        boundInstanceIdState.value = instanceId?.trim()?.ifEmpty { null }
     }
 
     override suspend fun rememberLoginAddress(url: String) {
@@ -48,6 +83,7 @@ class FakeServerConfigDataSource(
     override suspend fun clearToken() {
         tokenState.value = null
         cachedTokenForTest = null
+        boundInstanceIdState.value = null
     }
 }
 

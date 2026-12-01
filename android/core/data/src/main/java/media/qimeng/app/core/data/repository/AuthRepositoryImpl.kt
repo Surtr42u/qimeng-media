@@ -5,8 +5,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import media.qimeng.app.core.network.AuthApiFactory
+import media.qimeng.app.core.network.InstanceProbeResult
 import media.qimeng.app.core.network.ServerAddress
 import media.qimeng.app.core.network.ServerConfigDataSource
+import media.qimeng.app.core.network.ServerIdentityProbe
 import media.qimeng.app.core.network.SessionEventBus
 import media.qimeng.sdk.infrastructure.ClientException
 import media.qimeng.sdk.infrastructure.ServerException
@@ -29,10 +31,17 @@ internal const val logoutRevokeTimeoutMs = 3_000L
 class AuthRepositoryImpl @Inject constructor(
     private val serverConfig: ServerConfigDataSource,
     private val authApiFactory: AuthApiFactory,
+    private val serverIdentityProbe: ServerIdentityProbe,
     sessionEventBus: SessionEventBus,
 ) : AuthRepository {
 
     override val serverUrl: Flow<String> = serverConfig.serverUrl
+
+    override val primaryServerUrl: Flow<String> = serverConfig.primaryServerUrl
+
+    override val fallbackServerUrl: Flow<String> = serverConfig.fallbackServerUrl
+
+    override val boundInstanceId: Flow<String?> = serverConfig.boundInstanceId
 
     override val rememberedNasUrl: Flow<String> = serverConfig.rememberedNasUrl
 
@@ -62,10 +71,26 @@ class AuthRepositoryImpl @Inject constructor(
         }
 
         // 第二步：登录（密码非空走密码登录；空密码走 dev-login 免密通道——仅 dev 模式服务端可用）；
-        // 成功后先写地址与历史记忆再写 token（壳层由 token 流驱动跳壳，地址落盘后才翻登录态）
+        // 成功后匿名读取 /api/v1/instance 锁定当前会话 boundInstanceId，先写地址与历史记忆再写 token
+        // （壳层由 token 流驱动跳壳，地址与实例身份落盘后才翻登录态）
         return try {
             val token = if (password.isEmpty()) api.devLogin() else api.login(password)
-            serverConfig.updateServerUrl(baseUrl)
+            val fetchedInstanceId = (serverIdentityProbe.fetchInstance(baseUrl) as? InstanceProbeResult.Ok)
+                ?.identity?.instanceId
+            val existingPrimary = serverConfig.currentPrimaryServerUrl()
+            val existingFallback = serverConfig.currentFallbackServerUrl()
+            val existingBound = serverConfig.currentBoundInstanceId()
+            val isSameInstancePairMember =
+                (baseUrl == existingPrimary || baseUrl == existingFallback) &&
+                    !existingPrimary.isNullOrBlank() &&
+                    (existingBound == null || fetchedInstanceId == null || existingBound == fetchedInstanceId)
+            if (isSameInstancePairMember) {
+                serverConfig.switchActiveServerUrl(baseUrl)
+            } else {
+                serverConfig.updateServerUrl(baseUrl)
+                serverConfig.updateFallbackServerUrl(null)
+            }
+            serverConfig.updateBoundInstanceId(fetchedInstanceId)
             serverConfig.rememberLoginAddress(baseUrl)
             serverConfig.updateToken(token)
             LoginResult.Success
@@ -82,6 +107,49 @@ class AuthRepositoryImpl @Inject constructor(
         } catch (e: ServerException) {
             LoginResult.Failure(LoginError.Other("login server error ${e.statusCode}"))
         }
+    }
+
+    override suspend fun saveFallbackServerUrl(rawAddress: String): FallbackAddressSaveResult {
+        val trimmed = rawAddress.trim()
+        if (trimmed.isEmpty()) {
+            val primary = serverConfig.currentPrimaryServerUrl()
+            val fallback = serverConfig.currentFallbackServerUrl()
+            val active = serverConfig.currentServerUrl()
+            if (!primary.isNullOrBlank() && active == fallback && primary != fallback) {
+                serverConfig.switchActiveServerUrl(primary)
+            }
+            serverConfig.updateFallbackServerUrl(null)
+            return FallbackAddressSaveResult.Saved
+        }
+        val normalized = ServerAddress.normalize(trimmed)
+            ?: return FallbackAddressSaveResult.InvalidAddress
+        val primary = serverConfig.currentPrimaryServerUrl()
+        if (primary != null && normalized == primary) {
+            return FallbackAddressSaveResult.SameAsPrimary
+        }
+
+        // 老会话升级尚无 boundInstanceId 时，仅允许先在当前活跃已登录端匿名锁定，绝不凭空信任候选备用端
+        var expectedInstanceId = serverConfig.currentBoundInstanceId()?.takeIf { it.isNotBlank() }
+        if (expectedInstanceId == null) {
+            val activeUrl = serverConfig.currentServerUrl()?.takeIf { it.isNotBlank() }
+                ?: return FallbackAddressSaveResult.CurrentInstanceUnbound
+            val activeProbe = serverIdentityProbe.fetchInstance(activeUrl)
+            val resolved = (activeProbe as? InstanceProbeResult.Ok)?.identity?.instanceId
+                ?: return FallbackAddressSaveResult.CurrentInstanceUnbound
+            serverConfig.updateBoundInstanceId(resolved)
+            expectedInstanceId = resolved
+        }
+
+        // 零凭据匿名核对目标 /api/v1/instance，若实例身份不一致则拒绝保存
+        val candidateProbe = serverIdentityProbe.fetchInstance(normalized)
+        if (candidateProbe !is InstanceProbeResult.Ok) {
+            return FallbackAddressSaveResult.Unreachable
+        }
+        if (candidateProbe.identity.instanceId != expectedInstanceId) {
+            return FallbackAddressSaveResult.InstanceMismatch
+        }
+        serverConfig.updateFallbackServerUrl(normalized)
+        return FallbackAddressSaveResult.Saved
     }
 
     // 清 token 前尽力吊销当前会话（ADR-0021 多设备并发会话：登录不再挤掉其他设备，本设备的
@@ -104,9 +172,15 @@ class AuthRepositoryImpl @Inject constructor(
     }
 
     // 吊销用的是此刻仍是旧值的 token/地址（先吊销再切地址），随后按既定次序先写地址再清 token
-    // ——顺序理由见接口 KDoc（换登录页回填的确定性）
+    // ——顺序理由见接口 KDoc（换登录页回填的确定性）；主动切换全新地址时同步清理旧备用地址与旧 boundInstanceId
     override suspend fun logoutWithStagedUrl(url: String) {
         revokeCurrentSessionBestEffort()
+        val existingPrimary = serverConfig.currentPrimaryServerUrl()
+        val existingFallback = serverConfig.currentFallbackServerUrl()
+        val normalized = ServerAddress.normalize(url)
+        if (normalized == null || (normalized != existingPrimary && normalized != existingFallback)) {
+            serverConfig.updateFallbackServerUrl(null)
+        }
         serverConfig.updateServerUrl(url)
         serverConfig.clearToken()
     }

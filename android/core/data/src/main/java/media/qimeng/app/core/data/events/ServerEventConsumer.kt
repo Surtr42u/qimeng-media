@@ -11,6 +11,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -69,12 +71,20 @@ class ServerEventConsumer @Inject constructor(
     /** 当前活跃连接（循环内赋值；循环出口 finally 兜底 cancel，登出线程与 OkHttp 线程跨线程访问） */
     private val activeSource = AtomicReference<EventSource?>(null)
 
-    /** App 启动接线（QimengApplication.onCreate 调一次）：观察登录态驱动连接起停 */
+    /** App 启动接线（QimengApplication.onCreate 调一次）：观察登录态与当前活跃地址驱动连接起停/切网重连 */
     fun onAppCreate() {
         appScope.launch {
-            authRepository.isLoggedIn.collect { loggedIn ->
+            combine(authRepository.isLoggedIn, authRepository.serverUrl) { loggedIn, url ->
+                if (loggedIn) url else null
+            }.distinctUntilChanged().collect { activeUrl ->
                 transitionMutex.withLock {
-                    if (loggedIn) startConnectionLocked() else stopConnectionLocked()
+                    if (activeUrl != null) {
+                        // 主/备无感切网导致活跃地址变更时立即重建 SSE，不再干等旧连接 60s 读空闲超时
+                        stopConnectionLocked()
+                        startConnectionLocked()
+                    } else {
+                        stopConnectionLocked()
+                    }
                 }
             }
         }
