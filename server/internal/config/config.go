@@ -283,6 +283,8 @@ type Config struct {
 	// 空 = 该端点一律拒绝（默认关闭）；源路径必须落在任一读根内，库内目标路径
 	// 仍受库根与命名规则约束（三条硬约束：根内、不覆盖、删除走回收站不在此端点）。
 	IngestLocal IngestLocalConfig `yaml:"ingest_local"`
+	// HashBackfill 是 P2 存量 SHA-256 后台单并发限速补算配置（Phase 4 D-08）。
+	HashBackfill HashBackfillConfig `yaml:"hash_backfill"`
 }
 
 // IngestLocalConfig 本机直接入库的授权读根。
@@ -332,6 +334,9 @@ func Load(path string) (*Config, error) {
 		AI: AIConfig{
 			RateLimitPerMinute: DefaultAIRateLimitPerMinute,
 			RateLimitBurst:     DefaultAIRateLimitBurst,
+		},
+		HashBackfill: HashBackfillConfig{
+			RateMBps: DefaultHashBackfillRateMBps,
 		},
 	}
 
@@ -401,6 +406,7 @@ func Load(path string) (*Config, error) {
 	if cfg.MaintenanceWorker.Concurrency > MaxMaintenanceWorkerConcurrency {
 		cfg.MaintenanceWorker.Concurrency = MaxMaintenanceWorkerConcurrency
 	}
+	normalizeHashBackfillConfig(&cfg.HashBackfill)
 	// 研究段：预算兜底后强制校验（端点只允许回环、配置端点必须带凭据）。
 	// 与 backup/trash 同款「加载末尾统一兜底」位置；校验失败拒绝启动，避免
 	// 运行时才发现 sidecar 地址写错或凭据缺失。
@@ -428,6 +434,7 @@ func applyEnv(cfg *Config) error {
 		applyAIEnv,
 		applyScannerEnv,
 		applyResearchEnv,
+		applyHashBackfillEnv,
 	} {
 		if err := section(cfg); err != nil {
 			return err

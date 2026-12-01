@@ -153,6 +153,7 @@ func (s *Server) fetchAssetCosWork(ctx context.Context, assetID string) string {
 
 // GetApiV1AssetsAssetId 资产详情：组装全部关联数据与签名直链。
 func (s *Server) GetApiV1AssetsAssetId(w http.ResponseWriter, r *http.Request, assetID gen.AssetId) {
+	s.touchForeground()
 	row, err := s.q.GetAssetWithLibrary(r.Context(), assetID.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")

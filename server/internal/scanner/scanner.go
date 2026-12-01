@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -120,8 +121,9 @@ type Scanner struct {
 	// 用户自定义出处；并发安全，按库/路径复用同一实例（匹配结果带缓存）。
 	matcher *sourcematcher.Matcher
 
-	gates     sync.Map // libraryID -> *libraryGate
-	admission scanAdmission
+	gates       sync.Map // libraryID -> *libraryGate
+	admission   scanAdmission
+	activeScans atomic.Int64 // 当前在途全量扫描数，供 bgbudget P2 让路探针无锁读取
 }
 
 // New 构造扫描器。q/bus 必填（nil 会 panic 于首次使用，构造期不校验以保持
@@ -181,6 +183,14 @@ func (s *Scanner) SetConn(conn *sql.DB) {
 	s.conn = conn
 }
 
+// IsScanning 无锁报告当前是否有任意媒体库正在执行全量扫描，供 bgbudget P2 补算让路。
+func (s *Scanner) IsScanning() bool {
+	if s == nil {
+		return false
+	}
+	return s.activeScans.Load() > 0
+}
+
 // Scan 对单个库做一次全量扫描：遍历 → 变更检测入库 → 差集 → 移动合并/清理。
 // 全流程概览（各步细节在对应函数注释）：
 //
@@ -203,7 +213,11 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 	if !g.beginScan() {
 		return ScanResult{}, fmt.Errorf("库 %s(%s): %w", lib.Name, lib.ID, ErrAlreadyScanning)
 	}
-	defer g.endScan()
+	s.activeScans.Add(1)
+	defer func() {
+		s.activeScans.Add(-1)
+		g.endScan()
+	}()
 	ctx, cancel := context.WithCancel(ctx)
 	cancelGen := g.setScanCancel(cancel)
 	defer func() {

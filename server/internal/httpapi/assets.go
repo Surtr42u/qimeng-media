@@ -31,6 +31,7 @@ const sortKeyFileDate = "fileDate"
 // （P2-1 重构后 handler 已压回警戒线内：方向分支进 queryListRows，
 // 目录/游标归一进 assets_filters，计数进 fillTotalMatched。）
 func (s *Server) GetApiV1Assets(w http.ResponseWriter, r *http.Request, params gen.GetApiV1AssetsParams) {
+	s.touchForeground()
 	limit, ok := resolvePageLimit(w, params.Limit)
 	if !ok {
 		return

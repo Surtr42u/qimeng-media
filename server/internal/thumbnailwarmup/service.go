@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"qimeng-media/server/internal/bgbudget"
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/store/db"
@@ -52,6 +53,7 @@ type Service struct {
 	q         Candidates
 	bus       *events.Bus
 	thumbs    Thumbnails
+	bgBudget  *bgbudget.Budget
 	logger    *slog.Logger
 	readyAt   time.Time
 	wake      chan struct{}
@@ -95,6 +97,11 @@ func (s *Service) now() time.Time {
 		return s.clock()
 	}
 	return time.Now()
+}
+
+// SetBudget 绑定后台 I/O 让路调度器（启动前装配）；nil 时保持既有无节流行为。
+func (s *Service) SetBudget(b *bgbudget.Budget) {
+	s.bgBudget = b
 }
 
 // Notify 合并突发变更；当前回填期间的通知保留为下一轮，补游标前的新行。
@@ -258,6 +265,7 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 	snap := Snapshot{at: time.Now(), epoch: s.epoch.Load()}
 	after := ""
 	submitted := 0
+	throttleStreak := 0
 	metadataFailed := 0
 	var firstMetadataErr error
 	defer func() {
@@ -310,6 +318,17 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 			}
 			if !submit {
 				continue
+			}
+			// P1 前台 5s 活跃窗内按步进退避放缓投递节奏，不阻塞只读 Progress 统计。
+			if s.bgBudget != nil {
+				if s.bgBudget.WarmupThrottled() {
+					if err := s.bgBudget.WaitWarmupPace(ctx, throttleStreak); err != nil {
+						return snap, submitted, err
+					}
+					throttleStreak++
+				} else {
+					throttleStreak = 0
+				}
 			}
 			src := filepath.Join(r.RootPath, filepath.FromSlash(r.RelPath))
 			if !filing.PathWithinRoot(r.RootPath, src) {

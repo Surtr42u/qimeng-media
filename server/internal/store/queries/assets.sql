@@ -36,6 +36,10 @@ ON CONFLICT (library_id, rel_path) DO UPDATE SET
     audio_codec  = excluded.audio_codec,
     source       = excluded.source,
     cos_work     = excluded.cos_work,
+    content_sha256 = CASE
+        WHEN assets.size_bytes != excluded.size_bytes OR assets.mtime != excluded.mtime THEN NULL
+        ELSE assets.content_sha256
+    END,
     updated_at   = excluded.updated_at
 RETURNING *;
 

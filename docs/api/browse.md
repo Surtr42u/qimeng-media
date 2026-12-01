@@ -84,7 +84,7 @@ cursor 分页；
 端点：GET /media/orig、/media/thumb（size=sm/md/lg）
 
 HMAC 签名直链；
-原图/视频支持 Range，查看始终发送原件，不按需缩放。缩略图缓存和旧版本 URL 的行为见本页「缩略图表示版本」。
+原图/视频支持 Range，查看始终发送原件，不按需缩放。缩略图缓存和旧版本 URL 的行为见本页「缩略图表示版本」。`GET /media/orig/{assetId}`、`GET /media/thumb/{assetId}` 与 `GET /assets`、`GET /assets/{assetId}` 均在入口无锁刷新服务端 P0 前台活跃标记（Phase 4 D-08，`bgbudget`），促使后台缩略图预热（5s 窗）与存量 SHA-256 补算（10s 窗）自动让路，对响应契约零影响。
 
 ## 排序
 

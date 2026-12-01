@@ -28,10 +28,12 @@ import (
 	"qimeng-media/server/internal/authoredit"
 	"qimeng-media/server/internal/authorimport"
 	"qimeng-media/server/internal/backup"
+	"qimeng-media/server/internal/bgbudget"
 	"qimeng-media/server/internal/buildinfo"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
 	"qimeng-media/server/internal/events"
+	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi"
 	"qimeng-media/server/internal/landiscovery"
 	"qimeng-media/server/internal/libraryrevision"
@@ -183,6 +185,9 @@ func main() {
 	// 系统监控采集器尽早创建：startedAt 即进程启动近似时刻，CPU/网络
 	// 的差分基线也从这里起算（见 sysmon.NewCollector 注释）。
 	sysCollector := sysmon.NewCollector()
+	// 后台 I/O 三级让路调度器（Phase 4 D-08）：P0 前台无锁记录、P1 缩略图预热降并发/退避、
+	// P2 存量 SHA-256 补算限速让路；各子系统只读探针在构造后单点接线。
+	ioBudget := bgbudget.New(bgbudget.Options{})
 	// 缩略图配置接线：WarmupConcurrency（默认 2，机械盘友好）/LongSide（<=0 回落
 	// SizeDefault=1024）在此从 config 传入 Generator（内部建池）。
 	// FFmpegPath/FFprobePath 空时 Generator 内部回退裸命令名走 PATH 自动发现。
@@ -192,7 +197,9 @@ func main() {
 		LongSide:          cfg.Thumbnail.LongSide,
 		FFmpegPath:        cfg.Thumbnail.FFmpegPath,
 		FFprobePath:       cfg.Thumbnail.FFprobePath,
+		BgBudget:          ioBudget,
 	})
+	ioBudget.SetThumbProbe(thumbs.HasPendingWork)
 
 	// ffmpeg/ffprobe 启动期自检（告警不阻断）：缺失=既定降级形态，提前到部署
 	// 当下暴露（M6 单机形态二进制投放错误时第一时间可见，不等首次调用）。
@@ -257,6 +264,7 @@ func main() {
 	// 事务宿主接线：富化写入（资产+角色行）单资产单事务的 BeginTx 宿主，
 	// 漏接线会退回逐语句 autocommit（中间态窗口回归，见 scanner.SetConn）。
 	scan.SetConn(conn)
+	ioBudget.SetScanProbe(scan.IsScanning)
 
 	revisionService := libraryrevision.NewService(queries, logger, time.Now)
 	writeService := mediawrite.New(mediawrite.Options{Conn: conn, Queries: queries, Bus: bus,
@@ -331,6 +339,7 @@ func main() {
 		Mirror:     mirrorWriter,
 		AuthorEdit: authorEditService,
 		Research:   researchService,
+		BgBudget:   ioBudget,
 	})
 	if err != nil {
 		logger.Error("组装 HTTP 服务失败", "error", err)
@@ -394,6 +403,16 @@ func main() {
 	writeService.StartLibraryMetrics(ctx)
 	// 回填主管随进程取消；开机静默窗、变更通知及周期兜底由业务服务统一处理。
 	apiSrv.StartThumbnailWarmup(ctx)
+	// P2 存量 SHA-256 后台单并发限速补算（Phase 4 D-08）：复用开机静默窗并随库变更唤醒。
+	hashBackfill := hashbackfill.New(hashbackfill.Options{
+		Conn:      conn,
+		Budget:    ioBudget,
+		RateMBps:  cfg.HashBackfill.RateMBps,
+		BootDelay: cfg.Thumbnail.WarmupDelay,
+		Logger:    logger,
+	})
+	subscribeHashBackfillWake(bus, hashBackfill, logger)
+	safego.Go(logger, "存量 SHA-256 补算", func() { hashBackfill.Run(ctx) })
 
 	// 动态管理库监听与轮询兜底；事件新增/删除/改名合并后整库对账，
 	// 保留移动身份；后台全扫跨库串行，避免启动时争抢磁盘与大快照内存。
@@ -471,6 +490,11 @@ func main() {
 	if err := apiSrv.WaitThumbnailWarmup(shutdownCtx); err != nil {
 		logger.Warn("等待缩略图及图片尺寸回填退出超时", "error", err)
 	}
+	hashWaitCtx, hashWaitCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	if err := hashBackfill.Wait(hashWaitCtx); err != nil {
+		logger.Warn("等待存量 SHA-256 补算退出超时", "error", err)
+	}
+	hashWaitCancel()
 	thumbs.Close()
 	// 在途上传会话与临时分片文件的关停清理（ADR-0028）：尽力而为，删不掉
 	// 的遗留由下轮孤儿清理兜底；须在 HTTP 已 Shutdown（无在途 PATCH）后执行。

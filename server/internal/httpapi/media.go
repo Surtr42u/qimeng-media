@@ -92,6 +92,7 @@ func mediaKindFor(mediaType string) sysmon.MediaKind {
 // 且基于 io.Seeker 零拷贝发送——任何"手写 read+write 循环"都会丢失
 // Range 语义（视频拖进度条即碎）或把大文件整段读进内存。
 func (s *Server) GetMediaOrigAssetId(w http.ResponseWriter, r *http.Request, assetID gen.AssetId, params gen.GetMediaOrigAssetIdParams) {
+	s.touchForeground()
 	row, err := s.q.GetAssetWithLibrary(r.Context(), assetID.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		// 签名有效但资产不存在（已删除/链接来自旧数据）：404。
@@ -153,6 +154,7 @@ func (s *Server) GetMediaOrigAssetId(w http.ResponseWriter, r *http.Request, ass
 // SHA-256(策略:assetId:尺寸:表示版本)，表示版本包含原件 size/mtime、格式和配置；
 // 强 ETag 另校验实际输出字节。旧版本 410，缺版本 URL 须重验证（ADR-0040）。
 func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, assetID gen.AssetId, params gen.GetMediaThumbAssetIdParams) {
+	s.touchForeground()
 	row, err := s.q.GetAssetWithLibrary(r.Context(), assetID.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")

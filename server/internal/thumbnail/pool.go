@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 
 	"qimeng-media/server/internal/sysmon"
 )
@@ -61,8 +62,9 @@ type WorkerPool struct {
 	// mu 保护 closed 与向 tasks 的发送：close(tasks) 与向已关闭 channel
 	// 发送并发发生会 panic，锁内"检查 closed + 发送"与锁内"置位 + close"
 	// 互斥，从根上排除竞态。
-	mu     sync.Mutex
-	closed bool
+	mu       sync.Mutex
+	closed   bool
+	inFlight atomic.Int64 // 正在执行的后台任务数，供 bgbudget P2 忙碌探针无锁读取
 }
 
 // NewWorkerPool 启动 worker 池。workers<=0 时使用 DefaultWarmupConcurrency（2，机械盘友好）；
@@ -106,6 +108,8 @@ func (p *WorkerPool) work() {
 // 崩溃退出（否则池逐步失去 worker、队列永远不消化），进程也不因后台
 // 任务 panic 退出。任务级 recover 后继续处理后续任务。
 func (p *WorkerPool) handleTask(task Task) {
+	p.inFlight.Add(1)
+	defer p.inFlight.Add(-1)
 	defer task.reservation.release()
 	defer func() {
 		if r := recover(); r != nil {
@@ -145,6 +149,14 @@ func (p *WorkerPool) Submit(t Task) error {
 	default:
 		return ErrQueueFull
 	}
+}
+
+// PendingCount 返回队列等待与正在执行的后台任务总数（并发安全近似值，供 bgbudget 让路判断）。
+func (p *WorkerPool) PendingCount() int {
+	if p == nil {
+		return 0
+	}
+	return len(p.tasks) + int(p.inFlight.Load())
 }
 
 // Close 优雅关闭：停止接收新任务，等已入队任务全部执行完再返回（应用停机路径

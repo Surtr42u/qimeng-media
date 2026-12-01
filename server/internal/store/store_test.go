@@ -299,10 +299,39 @@ func idForIndex(i int) string {
 // 第八步验证 0001 down（业务表全删）。
 func TestMigrateDownThenUp(t *testing.T) {
 	conn, _ := openTestDB(t) // 已 up
+	if !columnExists(t, conn, "assets", "content_sha256") || !columnExists(t, conn, "assets", "content_version") {
+		t.Fatal("0027 content_sha256/content_version 列缺失")
+	}
+	if !tableExists(t, conn, "file_intents") || !tableExists(t, conn, "asset_merges") {
+		t.Fatal("0027 file_intents/asset_merges 表缺失")
+	}
+	for _, idx := range []string{"idx_assets_content_sha256", "idx_assets_size_bytes", "idx_file_intents_created_at"} {
+		if !objExists(t, conn, "index", idx) {
+			t.Fatalf("0027 索引 %s 缺失", idx)
+		}
+	}
+	// 先验证 0027 down 可逆且不影响 0026 对象。
+	if err := MigrateDown(conn, 1); err != nil {
+		t.Fatalf("MigrateDown(0027) 失败: %v", err)
+	}
+	if columnExists(t, conn, "assets", "content_sha256") || columnExists(t, conn, "assets", "content_version") {
+		t.Fatal("0027 down 后 assets 新增列未回退")
+	}
+	if tableExists(t, conn, "file_intents") || tableExists(t, conn, "asset_merges") {
+		t.Fatal("0027 down 后新增表未回退")
+	}
+	for _, idx := range []string{"idx_assets_content_sha256", "idx_assets_size_bytes", "idx_file_intents_created_at"} {
+		if objExists(t, conn, "index", idx) {
+			t.Fatalf("0027 down 后索引 %s 未回退", idx)
+		}
+	}
+	if !columnExists(t, conn, "device_apply_tasks", "verification_json") {
+		t.Fatal("0027 down 误删了 0026 对象")
+	}
 	if !objExists(t, conn, "trigger", "creator_profile_revision_deleted") {
 		t.Fatal("0022 version floor trigger missing")
 	}
-	// 先回退到 0021（新增 migration 时步数随最新版本变化）。
+	// 再回退到 0021（新增 migration 时步数随最新版本变化）。
 	migrateDownTo(t, conn, 21)
 	if objExists(t, conn, "trigger", "creator_profile_revision_deleted") {
 		t.Fatal("0022 trigger not rolled back")
@@ -568,6 +597,12 @@ func TestMigrateDownThenUp(t *testing.T) {
 	}
 	if !columnExists(t, conn, "asset_tags", "created_at") {
 		t.Error("二次迁移后缺少 asset_tags.created_at（0004 未应用）")
+	}
+	if !columnExists(t, conn, "assets", "content_sha256") || !tableExists(t, conn, "file_intents") || !tableExists(t, conn, "asset_merges") {
+		t.Error("二次迁移后缺少 0027 表/列")
+	}
+	if !objExists(t, conn, "index", "idx_assets_content_sha256") || !objExists(t, conn, "index", "idx_assets_size_bytes") {
+		t.Error("二次迁移后缺少 0027 索引")
 	}
 }
 

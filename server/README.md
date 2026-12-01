@@ -21,6 +21,7 @@
 | 统计只读装载 | internal/statsread/；总览/趋势/榜单/浏览回顾共用窗口；日/类型/来源聚合及精确全量数，stats 仍为纯函数 |
 | 事件统计编排 | internal/eventstats/；事务内读真相/重建，stats 保持纯函数（ADR-0040） |
 | 上传/入库 | mediawrite 负责编排直传、分片会话创建/完成、本机直接入库与共用建索引；uploadsess 管分片会话 |
+| 后台 I/O 调度与哈希补算 | internal/bgbudget/（P0/P1/P2 三级让路与流式限速）、internal/hashbackfill/（存量 SHA-256 单并发限速补算 Worker） |
 
 此表是定位入口，完整包职责只维护在架构边界表。HTTP 路由使用标准库 ServeMux，废弃的 M0 初始化清单不再适用。
 
@@ -112,7 +113,15 @@ mediawrite 把完成凭据与资产行同事务提交（migration 0020），七�
 |---|---|---|
 | read_roots | QIMENG_INGEST_LOCAL_ROOTS | 允许作为入库源的绝对目录列表（逗号/分号分隔）；判定含 `..` 与符号链接逃逸拒绝 |
 
-与 AI 平台 `QIMENG_AI_READ_ROOTS` 各自独立配置（服务端不读 AI 进程环境）。同分区 rename、跨分区复制+摘要复核后删源、目标不覆盖等边界见 [上传 API](../docs/api/files.md#入库通道选型与本机直接入库2026-11-28) 与 [SECURITY](../docs/SECURITY.md#本机直接入库ingest-local2026-11-28)。
+与 AI 平台 `QIMENG_AI_READ_ROOTS` 各自独立配置（服务端不读 AI 进程环境）。同分区 rename（按 `size_bytes` 预检撞表才算 SHA-256，未撞表留空交后台补算）、跨分区复制+摘要复核后删源、目标不覆盖等边界见 [上传 API](../docs/api/files.md#入库通道选型与本机直接入库2026-11-28)、[文件规则](../docs/domain/files.md) 与 [SECURITY](../docs/SECURITY.md#本机直接入库ingest-local2026-11-28)。
+
+### 后台 I/O 让路与存量 SHA-256 补算（hash_backfill，Phase 4 D-08）
+
+进程内 `bgbudget` 协调 P0 前台直链/列表详情（无锁原子记录）、P1 缩略图预热（前台 5s 活跃窗降并发 1 + 步进退避）与 P2 存量 SHA-256 补算（严格单并发 + 流式读限速；遇扫描、缩略图忙碌或前台 10s 内活跃即暂停让路）。
+
+| YAML hash_backfill 字段 | 环境变量 | 默认/校验与边界 |
+|---|---|---|
+| rate_mbps | QIMENG_HASH_BACKFILL_MBPS | 50（单位：MiB/s）；范围 1–500，环境变量越界/非整数拒启，YAML <=0 回落 50、>500 收敛至 500 |
 
 ### 研究流水线配置（research）
 

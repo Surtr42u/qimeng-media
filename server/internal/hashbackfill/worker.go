@@ -1,0 +1,339 @@
+package hashbackfill
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"qimeng-media/server/internal/bgbudget"
+	"qimeng-media/server/internal/filing"
+	"qimeng-media/server/internal/store"
+)
+
+const (
+	// pageSize 是单次游标查询上限（与 thumbnailwarmup 同口径，有界内存）。
+	pageSize = 256
+	// defaultReconcileInterval 是周期兜底间隔，覆盖外部变更或先前暂不可用文件的重算。
+	defaultReconcileInterval = 15 * time.Minute
+	// defaultChangeDebounce 合并突发 library.changed 唤醒，避免高频触发空扫。
+	defaultChangeDebounce = 5 * time.Second
+)
+
+// Options 配置存量 SHA-256 补算 Worker。
+type Options struct {
+	Conn              *sql.DB
+	Budget            *bgbudget.Budget
+	RateMBps          int
+	BootDelay         time.Duration
+	ReconcileInterval time.Duration
+	ChangeDebounce    time.Duration
+	Logger            *slog.Logger
+}
+
+// Stats 汇总单轮补算的处理计数。
+type Stats struct {
+	Scanned int
+	Updated int
+	Skipped int
+}
+
+// Worker 执行 P2 单并发限速 SHA-256 补算；经 New 构造，由组合根启动一次并在停机时 Wait 收敛。
+type Worker struct {
+	conn              *sql.DB
+	budget            *bgbudget.Budget
+	rateBytesPerSec   int64
+	bootDelay         time.Duration
+	reconcileInterval time.Duration
+	changeDebounce    time.Duration
+	logger            *slog.Logger
+
+	runMu sync.Mutex
+	wake  chan struct{}
+	done  chan struct{}
+}
+
+// New 构造存量 SHA-256 补算 Worker。
+func New(opts Options) *Worker {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.ReconcileInterval <= 0 {
+		opts.ReconcileInterval = defaultReconcileInterval
+	}
+	if opts.ChangeDebounce < 0 {
+		opts.ChangeDebounce = defaultChangeDebounce
+	}
+	return &Worker{
+		conn:              opts.Conn,
+		budget:            opts.Budget,
+		rateBytesPerSec:   bgbudget.RateBytesPerSec(opts.RateMBps),
+		bootDelay:         opts.BootDelay,
+		reconcileInterval: opts.ReconcileInterval,
+		changeDebounce:    opts.ChangeDebounce,
+		logger:            opts.Logger,
+		wake:              make(chan struct{}, 1),
+		done:              make(chan struct{}),
+	}
+}
+
+// Notify 唤醒补算循环处理新增或重置的缺哈希资产（非阻塞、合并突发）。
+func (w *Worker) Notify() {
+	if w == nil {
+		return
+	}
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run 启动单并发后台补算循环，直至 ctx 取消并干净退出。
+func (w *Worker) Run(ctx context.Context) {
+	defer close(w.done)
+	if w.conn == nil {
+		return
+	}
+	if !waitContext(ctx, w.bootDelay) {
+		return
+	}
+	w.drainWake()
+	w.runRound(ctx)
+
+	timer := time.NewTimer(w.reconcileInterval)
+	defer timer.Stop()
+	for {
+		full := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.wake:
+			if !waitContext(ctx, w.changeDebounce) {
+				return
+			}
+		case <-timer.C:
+			full = true
+		}
+		w.drainWake()
+		w.runRound(ctx)
+		if full {
+			timer.Reset(w.reconcileInterval)
+		}
+	}
+}
+
+// Wait 在进程停机取消 ctx 后等待补算循环退出，避免关库后仍在写数据库。
+func (w *Worker) Wait(ctx context.Context) error {
+	if w == nil {
+		return nil
+	}
+	select {
+	case <-w.done:
+		return nil
+	default:
+	}
+	select {
+	case <-w.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (w *Worker) runRound(ctx context.Context) {
+	start := time.Now()
+	stats, err := w.RunOnce(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			w.logger.Warn("存量 SHA-256 补算失败，将在下轮重试", "err", err)
+		}
+		return
+	}
+	if stats.Updated > 0 {
+		w.logger.Info("存量 SHA-256 补算完成",
+			"scanned", stats.Scanned, "updated", stats.Updated,
+			"skipped", stats.Skipped, "elapsedMs", time.Since(start).Milliseconds())
+	}
+}
+
+// RunOnce 执行一轮完整的游标分页补算（严格单并发），供调度循环与测试直接调用。
+func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
+	if w.conn == nil {
+		return Stats{}, errors.New("hashbackfill: 数据库连接为空")
+	}
+	w.runMu.Lock()
+	defer w.runMu.Unlock()
+
+	var stats Stats
+	afterID := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		rows, err := store.ListAssetsMissingContentHashPage(ctx, w.conn, afterID, pageSize)
+		if err != nil {
+			return stats, err
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return stats, err
+			}
+			if w.budget != nil {
+				if err := w.budget.WaitBackfillReady(ctx); err != nil {
+					return stats, err
+				}
+			}
+			stats.Scanned++
+			updated, err := w.processCandidate(ctx, row)
+			if err != nil {
+				if ctx.Err() != nil {
+					return stats, ctx.Err()
+				}
+				stats.Skipped++
+				w.logger.Warn("跳过存量 SHA-256 补算资产", "assetId", row.AssetID, "relPath", row.RelPath, "err", err)
+				continue
+			}
+			if updated {
+				stats.Updated++
+			} else {
+				stats.Skipped++
+			}
+		}
+		if len(rows) < pageSize {
+			return stats, nil
+		}
+		afterID = rows[len(rows)-1].AssetID
+	}
+}
+
+func (w *Worker) processCandidate(ctx context.Context, row store.ContentHashCandidate) (bool, error) {
+	relOS := filepath.FromSlash(row.RelPath)
+	if !filing.PathWithinRoot(row.RootPath, filepath.Join(row.RootPath, relOS)) {
+		return false, filing.ErrPathEscape
+	}
+	root, err := os.OpenRoot(row.RootPath)
+	if err != nil {
+		return false, fmt.Errorf("打开库根: %w", err)
+	}
+	defer filing.CloseRoot(root)
+
+	digest, ok, err := w.hashRegularInRoot(ctx, root, relOS, row.SizeBytes, row.Mtime)
+	if err != nil || !ok {
+		return false, err
+	}
+	affected, err := store.UpdateAssetContentSHA256IfMatch(ctx, w.conn, store.ContentHashUpdateParams{
+		AssetID:       row.AssetID,
+		LibraryID:     row.LibraryID,
+		RootPath:      row.RootPath,
+		RelPath:       row.RelPath,
+		SizeBytes:     row.SizeBytes,
+		Mtime:         row.Mtime,
+		UpdatedAt:     row.UpdatedAt,
+		ContentSHA256: digest,
+	})
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+// hashRegularInRoot 在 os.Root 边界内校验普通文件（拒绝符号链接/目录等），
+// 按 P2 限速流式计算 SHA-256，并在返回前二次复核文件身份与 size+mtime 未变化。
+func (w *Worker) hashRegularInRoot(ctx context.Context, root *os.Root, relOS string, wantSize int64, wantMtime string) (string, bool, error) {
+	linfo, err := root.Lstat(relOS)
+	if err != nil {
+		return "", false, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return "", false, filing.ErrSourceNotRegular
+	}
+	if linfo.Size() != wantSize || store.FormatTimestamp(linfo.ModTime()) != wantMtime {
+		return "", false, nil
+	}
+
+	f, err := root.Open(relOS)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = f.Close() }()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return "", false, filing.ErrSourceNotRegular
+	}
+	if finfo.Size() != wantSize || store.FormatTimestamp(finfo.ModTime()) != wantMtime {
+		return "", false, nil
+	}
+
+	var pauseCheck func(context.Context) error
+	if w.budget != nil {
+		pauseCheck = w.budget.WaitBackfillReady
+	}
+	reader := bgbudget.NewRateLimitedReader(ctx, f, w.rateBytesPerSec, pauseCheck)
+	hasher := sha256.New()
+	written, err := io.Copy(hasher, reader)
+	if err != nil {
+		return "", false, err
+	}
+	if written != wantSize {
+		return "", false, nil
+	}
+
+	// 写回前二次复核：确保哈希期间目标路径未被替换或原地改写。
+	afterLstat, err := root.Lstat(relOS)
+	if err != nil {
+		return "", false, err
+	}
+	if afterLstat.Mode()&os.ModeSymlink != 0 || !afterLstat.Mode().IsRegular() || !os.SameFile(finfo, afterLstat) {
+		return "", false, nil
+	}
+	if afterLstat.Size() != wantSize || store.FormatTimestamp(afterLstat.ModTime()) != wantMtime {
+		return "", false, nil
+	}
+	afterFinfo, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if !afterFinfo.Mode().IsRegular() || !os.SameFile(finfo, afterFinfo) {
+		return "", false, nil
+	}
+	if afterFinfo.Size() != wantSize || store.FormatTimestamp(afterFinfo.ModTime()) != wantMtime {
+		return "", false, nil
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), true, nil
+}
+
+func (w *Worker) drainWake() {
+	select {
+	case <-w.wake:
+	default:
+	}
+}
+
+func waitContext(ctx context.Context, delay time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if delay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}

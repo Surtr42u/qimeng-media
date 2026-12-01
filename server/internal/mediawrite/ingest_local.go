@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"qimeng-media/server/internal/filing"
+	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 )
 
@@ -145,8 +146,22 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		}
 	}
 
+	var digest filing.Digest
 	moved := false
 	if req.Move {
+		// D-09 同盘快路径预检：先按 size_bytes 查启用库是否存在同大小资产。
+		// 无撞大小直接毫秒级 rename（content_sha256 留 NULL 交后台低速补算）；
+		// 仅撞大小时同步计算源 SHA-256 并随入库落盘。
+		hasSameSize, err := store.HasEnabledAssetBySize(ctx, s.conn, srcInfo.Size())
+		if err != nil {
+			return IngestLocalResult{}, fail(InternalFailure, "按大小预检同指纹候选", err)
+		}
+		if hasSameSize {
+			digest, err = filing.FileSHA256(src)
+			if err != nil {
+				return IngestLocalResult{}, fail(InternalFailure, "计算源文件摘要", err)
+			}
+		}
 		// 同分区 rename 是原子零拷贝；跨分区（EXDEV）走下面的复制+复核分支。
 		if err := s.ingestRename(src, target); err == nil {
 			moved = true
@@ -155,7 +170,6 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		}
 	}
 
-	var digest filing.Digest
 	if !moved {
 		// 复制前先确认目标所在卷余量（rename 路径不新增占用，无需检查）。
 		if err := s.checkUploadStorage(ctx, lib.RootPath, srcInfo.Size()); err != nil {
@@ -170,7 +184,7 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		}
 	}
 
-	asset, err := s.IngestPlacedLocal(ctx, lib.ID, target, rel, name, mediaType)
+	asset, err := s.ingestPlaced(ctx, lib.ID, target, rel, name, mediaType, nil, false, digest.SHA256)
 	if err != nil {
 		// 索引失败不删源：同卷 rename 的源已变成库内文件（数据仍在库内，重扫可
 		// 补索引）；复制路径的源保持原位，重试零损失。
@@ -220,7 +234,7 @@ func (s *Service) ingestLocalExisting(
 	if srcDigest != dstDigest {
 		return IngestLocalResult{}, ErrIngestTargetExists
 	}
-	asset, err := s.IngestPlacedLocal(ctx, lib.ID, target, rel, name, mediaType)
+	asset, err := s.ingestPlaced(ctx, lib.ID, target, rel, name, mediaType, nil, false, dstDigest.SHA256)
 	if err != nil {
 		return IngestLocalResult{}, fail(InternalFailure, "入库索引", err)
 	}

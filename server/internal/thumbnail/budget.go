@@ -127,3 +127,12 @@ func (b *representationBudget) snapshotKeys() []string {
 	}
 	return out
 }
+
+func (b *representationBudget) activeCount() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.refs)
+}

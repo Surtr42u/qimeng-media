@@ -85,7 +85,7 @@ func (s *Service) direct(ctx context.Context, input DirectUpload, receipt *db.Sa
 	if err := root.MkdirAll(filepath.FromSlash(path.Join(".", dir)), dirPerm); err != nil {
 		return db.Asset{}, fail(InternalFailure, "创建目标目录", err)
 	}
-	tmp, err := s.receiveUploadToRoot(ctx, root, dir, input.Filename, input.Body, input.ContentLength, policy.MaxBytes)
+	tmp, contentSHA256, err := s.receiveUploadToRoot(ctx, root, dir, input.Filename, input.Body, input.ContentLength, policy.MaxBytes)
 	if err != nil {
 		return db.Asset{}, err
 	}
@@ -110,7 +110,7 @@ func (s *Service) direct(ctx context.Context, input DirectUpload, receipt *db.Sa
 		sysmon.Default.IncUpload(sysmon.UploadFail)
 		return db.Asset{}, fail(InternalFailure, "落盘上传文件", err)
 	}
-	asset, err := s.ingestPlaced(ctx, lib.ID, filepath.Join(lib.RootPath, filepath.FromSlash(targetRel)), targetRel, finalName, mediaType, receipt, true)
+	asset, err := s.ingestPlaced(ctx, lib.ID, filepath.Join(lib.RootPath, filepath.FromSlash(targetRel)), targetRel, finalName, mediaType, receipt, true, contentSHA256)
 	if err != nil {
 		return db.Asset{}, fail(InternalFailure, "入库上传资产", err)
 	}

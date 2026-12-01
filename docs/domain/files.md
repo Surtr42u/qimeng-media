@@ -10,6 +10,15 @@
 
 文件事件是扫描线索，不直接决定身份删除。已有媒体路径的内容写入按 size+mtime 检查并更新；新增、删除、改名、目录整体移入及事件队列超限统一合并为整库扫描，继续使用原移动合并和不完整扫描保护。单个删除/改名事件不得先删除旧资产行，否则收藏/标签等关联会在识别移动前级联丢失。跨库移动仍不属于同库身份合并保证。
 
+### 内容 SHA-256 指纹与后台限速补算（Phase 4 D-08/D-09，Migration `0027`）
+
+- **数据库落位（`0027_asset_content_hash`）**：`assets` 新增可空 `content_sha256`（64 位小写 hex，索引 `idx_assets_content_sha256`）、`idx_assets_size_bytes`（服务 `ingest-local` 同大小预检）与 `content_version`（`NOT NULL DEFAULT 1`，供后续原件无损替换乐观锁）；同批建立 `file_intents`（in-flight 物理意图账本，常态为空）与 `asset_merges`（同指纹合并不可篡改审计与幂等回执）。
+- **三路写入与补算口径**：
+  - **直传 & 分片上传**：在写暂存文件流时同步流式计算 SHA-256（零二次读盘；分片中断或超限回滚同步恢复 `sha256` 二进制状态），与资产行同事务落库 `content_sha256`。
+  - **`ingest-local` 同盘快路径（D-09）**：同盘 `rename` 前先经 `idx_assets_size_bytes` 检查启用库中是否存在同大小资产——无撞大小直接毫秒级 `rename` 入库（`content_sha256` 留 `NULL` 交后台补算）；仅存在同大小资产、目标已存在幂等比对或跨盘校验复制时计算并落库 `content_sha256`。
+  - **日常扫描变更置空**：未变文件仍走 `size+mtime` 快路径零读盘；当扫描/增量更新检测到已知路径的 `size` 或 `mtime` 变化而更新资产行时，自动将 `content_sha256` 置为 `NULL` 交后台重算。
+  - **存量后台单并发限速补算（`hashbackfill`）**：按 `asset_id` 游标分批（≤256/批）扫描启用库中缺失 `content_sha256` 的资产，经 `os.OpenRoot` 打开并拒绝符号链接与非普通文件；接入 `bgbudget` P2 优先级与 `RateLimitedReader`（默认 50 MiB/s，可配 `hash_backfill.rate_mbps` / `QIMENG_HASH_BACKFILL_MBPS`，范围 1–500），检测到扫描进行中、缩略图忙碌或前台 10s 内活跃即暂停让路；写回前复核同一常规文件与 `size+mtime`，SQL 采用条件更新（匹配库根/路径/size/mtime/updated_at 且当前哈希仍为空）严防覆盖并发修改。
+
 监听注册后先对账一次；库列表变化由后台主管同步，监听失败重试，轮询始终独立兜底。网络挂载可能静默漏事件，不能按“监听注册成功”自动延长周期。默认周期、配置和资源边界见 [服务端扫描说明](../../server/README.md#媒体库后台扫描)。未变化媒体不会重跑视频探测，也不会因为空扫重建缩略图；无变更不广播 library.changed。
 
 全轮扫描快照只保留身份/路径/size/mtime/updated_at，移动候选仍按旧 created_at/asset_id tie-break；差集短提交点重新读取完整实时行，部分失败仍禁止差集删除。只缩小投影，不截候选或改成未变文件逐项 SQL；SQL 源与云端 sqlc 输出同批交付。

@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"sync"
 
+	"qimeng-media/server/internal/events"
+	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi"
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/scanner"
@@ -163,4 +165,25 @@ func (a *sysStatusAdapter) snapshot(ctx context.Context) (sysmon.SystemStatus, e
 		Version: a.version,
 	})
 	return st, errors.Join(libsErr, snapErr)
+}
+
+// subscribeHashBackfillWake 监听库变更事件并唤醒存量 SHA-256 补算 Worker（忽略纯元数据补齐），
+// 总线关闭时协程自动退出。
+func subscribeHashBackfillWake(bus *events.Bus, worker *hashbackfill.Worker, logger *slog.Logger) {
+	if bus == nil || worker == nil {
+		return
+	}
+	sub, err := bus.Subscribe(events.TopicLibraryChanged)
+	if err != nil {
+		logger.Warn("订阅存量 SHA-256 补算唤醒事件失败（仅依赖周期兜底）", "err", err)
+		return
+	}
+	safego.Go(logger, "SHA-256 补算唤醒订阅", func() {
+		for event := range sub.C {
+			if event.LibraryChange != nil && event.LibraryChange.MetadataOnly {
+				continue
+			}
+			worker.Notify()
+		}
+	})
 }

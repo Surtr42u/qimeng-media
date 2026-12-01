@@ -24,7 +24,7 @@ import (
 // 调用方保证 finalPath 处的文件已过四道校验与冲突解析（finalName 即落盘名）；
 // 返回资产领域对象；签名直链和响应字段由接口层装配。
 func (s *Service) IngestPlacedUpload(ctx context.Context, libraryID, finalPath, relPath, finalName, mediaType string) (db.Asset, error) {
-	return s.ingestPlaced(ctx, libraryID, finalPath, relPath, finalName, mediaType, nil, true)
+	return s.ingestPlaced(ctx, libraryID, finalPath, relPath, finalName, mediaType, nil, true, "")
 }
 
 // IngestPlacedLocal 本机/局域网直接入库（2026-11-28）的建索引通道：文件已落在
@@ -32,10 +32,10 @@ func (s *Service) IngestPlacedUpload(ctx context.Context, libraryID, finalPath, 
 // 不缺），但不计 upload.* 指标、不发 upload.done 事件——它不是 HTTP 上传，
 // 客户端不该弹「上传完成」。调用方保证路径已过根内校验与不覆盖检查。
 func (s *Service) IngestPlacedLocal(ctx context.Context, libraryID, finalPath, relPath, finalName, mediaType string) (db.Asset, error) {
-	return s.ingestPlaced(ctx, libraryID, finalPath, relPath, finalName, mediaType, nil, false)
+	return s.ingestPlaced(ctx, libraryID, finalPath, relPath, finalName, mediaType, nil, false, "")
 }
 
-func (s *Service) ingestPlaced(ctx context.Context, libraryID, finalPath, relPath, finalName, mediaType string, receipt *db.SaveUploadReceiptParams, asUpload bool) (db.Asset, error) {
+func (s *Service) ingestPlaced(ctx context.Context, libraryID, finalPath, relPath, finalName, mediaType string, receipt *db.SaveUploadReceiptParams, asUpload bool, contentSHA256 string) (db.Asset, error) {
 	// 元数据：size/mtime 以落盘事实为准；视频探测失败留空（scanner 同语义）。
 	fi, err := os.Stat(finalPath)
 	if err != nil {
@@ -79,7 +79,7 @@ func (s *Service) ingestPlaced(ctx context.Context, libraryID, finalPath, relPat
 		if latest.Size() != fi.Size() || !latest.ModTime().Equal(fi.ModTime()) {
 			return errors.New("上传落点在探测期间变化")
 		}
-		asset, err = s.persistUploadedAsset(ctx, params_, receipt)
+		asset, err = s.persistUploadedAsset(ctx, params_, receipt, contentSHA256)
 		return err
 	})
 	if err != nil {
@@ -113,7 +113,7 @@ func (s *Service) ingestPlaced(ctx context.Context, libraryID, finalPath, relPat
 // persistUploadedAsset 把资产行写入独立单写事务（SQLite 单写者，单条
 // UpsertAsset + Commit）：文件已落盘后入库；失败时资产行不落库（文件已
 // 落盘但无 DB 行 = 既有语义不变，重传自愈，不得半更新）。
-func (s *Service) persistUploadedAsset(ctx context.Context, row db.UpsertAssetParams, receipt *db.SaveUploadReceiptParams) (db.Asset, error) {
+func (s *Service) persistUploadedAsset(ctx context.Context, row db.UpsertAssetParams, receipt *db.SaveUploadReceiptParams, contentSHA256 string) (db.Asset, error) {
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return db.Asset{}, err
@@ -123,6 +123,11 @@ func (s *Service) persistUploadedAsset(ctx context.Context, row db.UpsertAssetPa
 	asset, err := qtx.UpsertAsset(ctx, row)
 	if err != nil {
 		return db.Asset{}, err
+	}
+	if contentSHA256 != "" {
+		if err := store.SetAssetContentSHA256(ctx, tx, asset.AssetID, contentSHA256); err != nil {
+			return db.Asset{}, err
+		}
 	}
 	if receipt != nil {
 		value := *receipt
