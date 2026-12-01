@@ -61,7 +61,7 @@ d131e9619c6428e6186f65a7a6fef083484237570c122d16ad43e05823791a22  android/sdk/do
 5ff7457e26e825bee81d813c14341e1a8bb123088f07969a02a20f3ccdca931d  android/sdk/docs/CustomSourceGroups.md
 8e14d1bf41d868a2a10323e9c841a8fd887bf01641e01127e62c10b795fcd1f0  android/sdk/docs/CustomSources.md
 f2d0a7db1771c903417a1077bd8de0ce658b33b3ee8bf0ad719707640b773662  android/sdk/docs/DateCountBucket.md
-e8dbf517475b8c9b859d5a1763c914a7c75e9bfaeb9ec114fcd84dce4b30640b  android/sdk/docs/DefaultApi.md
+c9f7a1331df386adf31fe1017c4250b1c4a91685bc608e8aeae47acb743d7381  android/sdk/docs/DefaultApi.md
 95a269db44976a5d094437cfbe51341cde2231a40224d1b38abc848256ebba1c  android/sdk/docs/DirTree.md
 dfdf0348b42c03a8d7a3f2af1418efef6866081647c02712337a20ea9b044e02  android/sdk/docs/DiscoveryItem.md
 2edbf884700f211cd4f29825517c1587871e288934fd84c9163ec4b3a2b9e13e  android/sdk/docs/DuplicateAssetSummary.md
@@ -158,7 +158,7 @@ fecdc6c20679342c8623b72eeb8d7155ee9d9151bd2c0d5a4c7486e62ad8de72  android/sdk/gr
 2209f919a22528af59a2af2ad97e8d056cca18e39f7d87aa3fd549a73b180150  android/sdk/gradlew.bat
 b30ad969fcb6498e130da05624a77797593457e0c30ef5dc76aca2a17c17d623  android/sdk/sdk.gradle
 8aa8fdd6a92c41df3cd31295c1aa2be12d0ffa178790983ab815ae4d98b63741  android/sdk/settings.gradle
-f0c1470c3483e6e424825c685cff09a4e6d789c9e76929860557b9b0e121f8de  android/sdk/src/main/kotlin/media/qimeng/sdk/apis/DefaultApi.kt
+3010054a702c29f455daca10c513a0dc11094403c0cb122779b7de12a5e7d4c4  android/sdk/src/main/kotlin/media/qimeng/sdk/apis/DefaultApi.kt
 27f34e346b13e09b9794d8400c23677418e1dabc5777e4dd205908e9a7e2056c  android/sdk/src/main/kotlin/media/qimeng/sdk/infrastructure/ApiAbstractions.kt
 6220ecd56413b3ddc9cb07a1e9272532d41f5ce330b393fa24fc0991864c3cf5  android/sdk/src/main/kotlin/media/qimeng/sdk/infrastructure/ApiClient.kt
 07fbd42f3d8ed46d32a594fbd35d31ec619224d479d96b2e4b5d61dec51abba7  android/sdk/src/main/kotlin/media/qimeng/sdk/infrastructure/ApiResponse.kt
@@ -225,7 +225,7 @@ c4f4eb7d3250492d2324e21b2af267b757cf34b810ff6521576bb14f1c25cd6f  android/sdk/sr
 8968b577cfafd6618f816d260ba7381106d31488b639eb831c592af554e86c90  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CountRange.kt
 844bb5082e800c47853e8cc26527482c0a9db23a6770417e405e22c3796c3242  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CreateAiClientRequest.kt
 789126e08f3fe6ed3899ff0ce9708f86d1bfbefb7a49a13ef0724f7c4edc8712  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CreateMaintenanceJobRequest.kt
-1dea089f175ce34beea467331aa3566edcfbd4c656948b909654ade2f125becb  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CreateUploadRequest.kt
+e893739702dca9aa12097ca7ca8c25bb95d03473e1c02aaff61417ff7cce01be  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CreateUploadRequest.kt
 a4a07c1bf61fb3b9fe45e4573c4b0b56a5722e550250f4712ba54322a677eec3  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CreatorProfile.kt
 853681682a8cfe0a9f6352e3b95b720399b797c339659752b70cfd731d655807  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CreatorProfileCandidate.kt
 c0a00d86bf666c047aea71b51d1fac77e074e6743f5a15f5fe4771abf5fa8027  android/sdk/src/main/kotlin/media/qimeng/sdk/models/CreatorProfileWrite.kt
@@ -250,7 +250,7 @@ c7be27518833058032c59eca98f6c942c844f513b462278956345bb80e8682df  android/sdk/sr
 22974c5ef94a1ab51376021514cd88952d83a4deac0f430bd5ab98469c606e96  android/sdk/src/main/kotlin/media/qimeng/sdk/models/HeartbeatMaintenanceJobRequest.kt
 1aa567bbb07763886c36bfa08e0d8dbda187c01367aca1806006566a8755a72c  android/sdk/src/main/kotlin/media/qimeng/sdk/models/HistoryItem.kt
 c09c7bcb09bb177dbbc2b56469cd2f5338e7615666bb5412ed8da98e620e175a  android/sdk/src/main/kotlin/media/qimeng/sdk/models/HistoryPage.kt
-67cc01773186c6e45fc4372ecd405ded0d5577c6f3af1becd6593a04df454dd7  android/sdk/src/main/kotlin/media/qimeng/sdk/models/IngestLocalRequest.kt
+2fcefbba73be3aab09db8a2d8f40ae63a37985506b964f421fc8baf8374c4a84  android/sdk/src/main/kotlin/media/qimeng/sdk/models/IngestLocalRequest.kt
 720583d81ba678874da24833c05f2527dc7cd5b94a063807208ca6e6bbad5bf2  android/sdk/src/main/kotlin/media/qimeng/sdk/models/IngestLocalResult.kt
 fba53e46a7392c3651259167f9a0e5128c2bd471a61d24e272f11a22aa6d8daa  android/sdk/src/main/kotlin/media/qimeng/sdk/models/InstanceInfo.kt
 869b62268a454d55c89356eb84c0e4db3414477663f150f7acffef02eb946ac4  android/sdk/src/main/kotlin/media/qimeng/sdk/models/Library.kt
