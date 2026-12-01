@@ -24,7 +24,7 @@ var (
 )
 
 // isoBMFFImageBrands 是基于 ISO BMFF (ftyp) 的静图格式主品牌：不能当作视频 mov
-// 强行覆盖 demuxer，以免影响 ReadImageDimensions 对 HEIF/AVIF 的 ffprobe 探测。
+// 强行覆盖 demuxer，以免影响 ReadImageDimensions 对 HEIF/AVIF/JPEG 2000/JPEG XL 的 ffprobe 探测。
 var isoBMFFImageBrands = map[string]bool{
 	"heic": true,
 	"heix": true,
@@ -36,6 +36,10 @@ var isoBMFFImageBrands = map[string]bool{
 	"msf1": true,
 	"avif": true,
 	"avis": true,
+	"jp2 ": true,
+	"jpx ": true,
+	"jpm ": true,
+	"jxl ": true,
 }
 
 // containerExpectedExts 定义各 FFmpeg 视频 demuxer 对应的常规扩展名集合。

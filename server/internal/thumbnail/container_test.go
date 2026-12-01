@@ -42,6 +42,8 @@ func TestSniffContainerFormat(t *testing.T) {
 		{"QuickTime ftyp qt", makeFTYPHeader("qt  "), "mov"},
 		{"HEIC 静图不强转 mov", makeFTYPHeader("heic"), ""},
 		{"AVIF 静图不强转 mov", makeFTYPHeader("avif"), ""},
+		{"JPEG 2000 静图不强转 mov", makeFTYPHeader("jp2 "), ""},
+		{"JPEG XL 静图不强转 mov", makeFTYPHeader("jxl "), ""},
 		{"FLV", flv, "flv"},
 		{"AVI", avi, "avi"},
 		{"WebP 不误判为 AVI", webp, ""},
@@ -119,6 +121,7 @@ func TestParseTagDuration(t *testing.T) {
 		{"纯秒数兜底", map[string]string{"DURATION": "12.5"}, 12.5},
 		{"非法格式返回0", map[string]string{"DURATION": "invalid"}, 0},
 		{"负值返回0", map[string]string{"DURATION": "-00:00:05"}, 0},
+		{"中间段负值返回0", map[string]string{"DURATION": "00:-01:05"}, 0},
 		{"缺失返回0", nil, 0},
 	}
 	for _, tc := range cases {
