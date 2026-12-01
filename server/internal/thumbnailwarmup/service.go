@@ -60,16 +60,41 @@ type Service struct {
 	epoch     atomic.Uint64
 	// 回填和统计各自有界，慢速投递期间不锁住进度请求。
 	progressGate chan struct{}
-	cacheMu      sync.Mutex
-	cache        *Snapshot
-	done         chan struct{}
+	orphanGate   chan struct{}
+	orphanMu     sync.Mutex
+	lastOrphanAt time.Time
+	// orphanInterval / orphanMinAge / clock 供测试注入覆盖，生产零值走默认常量与 time.Now。
+	orphanInterval time.Duration
+	orphanMinAge   time.Duration
+	clock          func() time.Time
+	cacheMu        sync.Mutex
+	cache          *Snapshot
+	done           chan struct{}
 }
 
 func New(q Candidates, thumbs Thumbnails, logger *slog.Logger, readyAt time.Time, bus *events.Bus) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{q: q, bus: bus, thumbs: thumbs, logger: logger, readyAt: readyAt, wake: make(chan struct{}, 1), progressGate: make(chan struct{}, 1), done: make(chan struct{})}
+	return &Service{
+		q:              q,
+		bus:            bus,
+		thumbs:         thumbs,
+		logger:         logger,
+		readyAt:        readyAt,
+		wake:           make(chan struct{}, 1),
+		progressGate:   make(chan struct{}, 1),
+		orphanGate:     make(chan struct{}, 1),
+		orphanInterval: orphanReconcileInterval,
+		done:           make(chan struct{}),
+	}
+}
+
+func (s *Service) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 // Notify 合并突发变更；当前回填期间的通知保留为下一轮，补游标前的新行。
@@ -176,6 +201,9 @@ func (s *Service) reconcileScope(ctx context.Context, scope changeScope) {
 	if submitted > 0 {
 		s.logger.Info("缩略图预热投递完成", "candidates", candidates, "submitted", submitted, "full", scope.all, "elapsedMs", time.Since(start).Milliseconds())
 	}
+	if scope.all && ctx.Err() == nil {
+		s.maybeReconcileOrphans(ctx)
+	}
 }
 
 func (s *Service) Progress(ctx context.Context) (Snapshot, error) {
@@ -276,7 +304,7 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 				}
 			}
 			// 命中只触碰缓存，不逐个 Stat 原件或检查祖先目录。
-			if s.thumbs.HasStoredThumbnail(r.AssetID, thumbnail.SizeGrid, r.SizeBytes, r.Mtime) {
+			if s.thumbs.HasStoredThumbnail(r.AssetID, thumbnail.SizeDefault, r.SizeBytes, r.Mtime) {
 				snap.Covered++
 				continue
 			}
@@ -287,7 +315,7 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 			if !filing.PathWithinRoot(r.RootPath, src) {
 				continue
 			}
-			task := thumbnail.Task{AssetID: r.AssetID, SourcePath: src, Kind: thumbnail.Kind(r.MediaType), Sizes: []thumbnail.Size{thumbnail.SizeGrid}}
+			task := thumbnail.Task{AssetID: r.AssetID, SourcePath: src, Kind: thumbnail.Kind(r.MediaType), Sizes: []thumbnail.Size{thumbnail.SizeDefault}}
 			if err := s.submit(ctx, task); err != nil {
 				if errors.Is(err, thumbnail.ErrSourceUnavailable) {
 					// 删除/离线挂载等单资产失败不阻塞后续健康资产；周期全量仍会重试。

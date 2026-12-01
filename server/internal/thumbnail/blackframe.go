@@ -178,7 +178,8 @@ func (g *Generator) lumaSamplesAt(ctx context.Context, videoPath string, at time
 	grid := fmt.Sprintf("%d:%d", lumaSampleGrid, lumaSampleGrid)
 	var out bytes.Buffer
 	args := []string{"-ss", formatSeconds(at)}
-	args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
+	args = append(args, inputProtocolArgs()...)        // 输入侧协议白名单，须在 -i 前
+	args = append(args, inputFormatArgs(videoPath)...) // 容器魔数与扩展名错配时显式指定 demuxer
 	args = append(args,
 		"-i", videoPath,
 		"-vf", "scale="+grid+":out_range=full,format=gray",

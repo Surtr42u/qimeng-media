@@ -7,8 +7,6 @@
 
 import type { AssetSummary } from '@/api/generated'
 import { EmptyNote } from './EmptyNote'
-import { useThumbSize } from '@/hooks/use-thumb-size'
-import { applyThumbSize } from '@/lib/thumb-size'
 
 export function ContentRankGrid({
   items,
@@ -17,15 +15,13 @@ export function ContentRankGrid({
   items: AssetSummary[]
   onOpen: (a: AssetSummary) => void
 }) {
-  // 档位偏好接入选点（与 MediaCard 同口径；auto=服务端下发原样）
-  const [thumbSize] = useThumbSize()
   if (!items.length) return <EmptyNote />
   return (
     <div className="rank-cards">
       {items.map((a) => (
         <div className="rank-item" key={a.id} onClick={() => onOpen(a)} role="button" tabIndex={0} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(a) } }}>
           <div className="rank-cover">
-            <img src={applyThumbSize(a.thumbUrl ?? '', thumbSize)} alt="" loading="lazy" />
+            <img src={a.thumbUrl ?? ''} alt="" loading="lazy" />
           </div>
           <p className="rank-title">{a.fileName ?? ''}</p>
         </div>

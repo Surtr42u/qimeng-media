@@ -497,8 +497,8 @@ func TestGeneratorEnsureIntegration(t *testing.T) {
 				t.Errorf("二次 Ensure 重写了缓存文件（应命中缓存跳过）：%v -> %v", before, after.ModTime())
 			}
 
-			// 布局：路径必须形如 dataDir/thumbs/{key[:2]}/{key}.webp。
-			key := CacheKey(assetID, SizeGrid, version)
+			// 布局：路径必须形如 dataDir/thumbs/{assetHash}/{key}.webp（v5 单档规范像素 1024px）。
+			key := CacheKey(assetID, gen.CanonicalSize(), version)
 			want := filepath.Join(dataDir, "thumbs", CacheKey(assetID, 0), key+gen.StillFormat().Ext())
 			if path != want {
 				t.Errorf("目录布局 = %s，期望 %s", path, want)

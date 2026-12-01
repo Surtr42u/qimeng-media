@@ -13,13 +13,11 @@ import { QueryNotice } from '@/components/ui/query-notice'
 import { SkeletonGrid } from '@/components/ui/skeleton-grid'
 import { assetToCard } from '@/hooks/use-assets'
 import { useMineWorkspace, type MineTab } from '@/hooks/use-mine-workspace'
-import { useThumbSize } from '@/hooks/use-thumb-size'
 import { LOCALE_ZH } from '@/lib/constants'
 import { authorDisplayName, formatBytes, formatDateTime, formatDuration } from '@/lib/format'
 import { batchFailureReason } from '@/lib/batch'
 import { statsReadMessage } from '@/lib/stats-contract'
 import { assetDetail, AUTHORS_PATH, DATA_PATH, HOME_PATH, MAINTENANCE_LIBRARIES_PATH, SETTINGS_PATH, authorCollectionPath } from '@/lib/route-keys'
-import { applyThumbSize } from '@/lib/thumb-size'
 
 /** 历史卡渲染项：协议 HistoryItem，仅展示历史与时长信息 */
 type HistRenderItem = HistoryItem
@@ -29,14 +27,12 @@ type HistRenderItem = HistoryItem
  *  只认浅等 props，调用方逐条新建 onClick 闭包会让 memo 形同虚设——id 绑定
  *  移进卡片内部，页面级 onOpen 用 useCallback 稳定后全列表共用。 */
 function HistCardItemImpl({ item, onOpen }: { item: HistRenderItem; onOpen?: (id?: string) => void }) {
-  // 档位偏好接入选点（与 MediaCard 同口径；auto=服务端下发原样）
-  const [thumbSize] = useThumbSize()
   const handleClick = onOpen ? () => onOpen(item.id) : undefined
   return (
     <article className="hist-card card" onClick={handleClick} role={handleClick ? 'button' : undefined} tabIndex={handleClick ? 0 : undefined} aria-label={item.fileName} onKeyDown={event => { if (handleClick && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); handleClick() } }}>
       <div className="hc-cover card--cover">
         {/* 与 MediaCard 同款优化口径：lazy + 异步解码避免滚动掉帧 */}
-        <img src={applyThumbSize(item.thumbUrl ?? '', thumbSize)} alt="" loading="lazy" decoding="async" />
+        <img src={item.thumbUrl ?? ''} alt="" loading="lazy" decoding="async" />
         <span className="hc-time">{formatDateTime(item.lastViewedAt)}</span>
         {item.durationMs ? <span className="hc-duration">{formatDuration(item.durationMs)}</span> : null}
       </div>

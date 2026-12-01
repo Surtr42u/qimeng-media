@@ -3,7 +3,7 @@ package media.qimeng.app.core.model
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Coil 磁盘缓存 LRU 档位（C5：512MB/1GB/2GB/5GB，默认 1GB；持久化走 MB 整数） */
+/** Coil 磁盘缓存 LRU 档位（512MB/1GB/2GB/5GB，默认 2GB；持久化走 MB 整数） */
 class DiskCacheQuotaTest {
 
     @Test
@@ -15,8 +15,8 @@ class DiskCacheQuotaTest {
     }
 
     @Test
-    fun `默认档1GB`() {
-        assertEquals(DiskCacheQuota.GB1, DiskCacheQuota.DEFAULT)
+    fun `默认档2GB`() {
+        assertEquals(DiskCacheQuota.GB2, DiskCacheQuota.DEFAULT)
     }
 
     @Test

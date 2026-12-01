@@ -32,6 +32,9 @@
 | thumb_queue_depth（Gauge） | 待生成缩略图队列深度 |
 | thumb_work（Gauge，state） | admitted：持引用的不同表示；waiting：等待执行闸的单表示体；running：持执行闸体。admitted 含集合尚未释放的已完成尺寸引用，不能直接相减推导排队数 |
 | thumb_work_events_total（Counter，result） | merged/rejected/failed；合并包括集合/尺寸层；拒绝为预算满，failed 为单资产准备或生成错误（服务取消不计）。标签不含资产或路径 |
+| thumb_orphan_reconcile_runs_total{mode,result}（Counter） | 缩略图孤儿对账执行次数（mode=dry_run\|cleanup，result=ok\|error；标签不含路径或资产 ID） |
+| thumb_orphan_reconcile_deleted_files_total / thumb_orphan_reconcile_deleted_bytes_total（Counter） | 缩略图孤儿对账累计回收的文件数与字节数 |
+| thumb_orphan_last_estimated_files / thumb_orphan_last_estimated_bytes（Gauge） | 最近一次缩略图孤儿对账/只读估算发现的孤儿文件数与总字节数 |
 | trash_items / trash_bytes（Gauge） | 回收站条目数与占用 |
 | backup_last_success_timestamp（Gauge） | 最近一次成功备份快照的完成时刻（Unix 秒；0=进程内尚无成功快照，2026-09-19 任务Q 批B 起） |
 
@@ -51,6 +54,7 @@
 | library_files{type} | mediawrite 单 worker，HTTP/扫描/库事件只标脏 | 启动立即查询、变更有界合并（见下） |
 | thumb_queue_depth | thumbnail/pool.go Submit 入队/work 取任务 | 队列每变化一次 |
 | thumb_work / thumb_work_events_total | thumbnail/budget.go、generate.go、detached.go | 表示引用变化、等闸/持闸变化及合并/拒绝/活动期失败；不把正常关停计failed |
+| thumb_orphan_reconcile_* / thumb_orphan_last_estimated_* | thumbnailwarmup/orphan.go | 每次只读估算（EstimateOrphans）或安全清理（ReconcileOrphans / 后台周期对账）完成或失败时 |
 | trash_items / trash_bytes | mediawrite `RefreshTrashMetrics` | 变更点推送刷新（见下） |
 | backup_last_success_timestamp | backup 包 `OnSuccess` 回调（main 装配期接 `sysmon.Default.SetBackupLastSuccess`，backup 包自身不感知 sysmon） | 每次快照成功后 |
 
@@ -89,7 +93,7 @@
 - 等级：默认 info；`QIMENG_LOG_LEVEL=debug` 排障；循环内禁止逐条日志（旧项目"50 次记 1 条采样"经验保留）。
 - 后台轮询和事件触发的整库扫描完成日志包含 `libraryId/scanned/elapsedMs/added/updated/moved/removed`；耗时不含等待跨库后台扫描名额的时间。四个变更计数全零时为 debug，有变化时为 info；错误仍为 warn/error，不能从控制台不再刷空扫推断扫描已停止。`scan_duration_seconds` 的“上次成功全量扫描”口径保持，新增日志提供分库证据，不新增带库 ID 标签的指标序列。
 
-缩略图回填仅在有实际投递时记录 Info：`candidates` 为本轮分页检查资产数、`submitted` 为成功投递数、`full` 区分全量和局部范围、`elapsedMs` 为整轮耗时（含队列背压，不等于全部生成完成）。局部 candidates 不作为覆盖进度分母；空轮不记 Info，查询或投递失败记 Warn，保留范围待办按变更合并间隔重试；停机取消/池关闭不作为业务故障：生成侧按服务根context区分失败，即使ffmpeg仅返回signal killed也不递增failed；工作池在根取消后仅记Debug停机信息，panic仍保留Error。队列指标继续沿用既有出口。
+缩略图回填仅在有实际投递时记录 Info：`candidates` 为本轮分页检查资产数、`submitted` 为成功投递数、`full` 区分全量和局部范围、`elapsedMs` 为整轮耗时（含队列背压，不等于全部生成完成）。局部 candidates 不作为覆盖进度分母；空轮不记 Info，查询或投递失败记 Warn，保留范围待办按变更合并间隔重试；停机取消/池关闭不作为业务故障：生成侧按服务根context区分失败，即使ffmpeg仅返回signal killed也不递增failed；工作池在根取消后仅记Debug停机信息，panic仍保留Error。队列指标继续沿用既有出口。全量回填成功完成后按 1 小时冷却周期触发缩略图孤儿对账，有待回收孤儿或实际清理时记录 Info（字段仅含计数/字节/耗时，不含路径或资产 ID），无孤儿时记 Debug，失败记 Warn 并待下轮重试。
 
 ## 健康检查
 

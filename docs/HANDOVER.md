@@ -2,9 +2,26 @@
 
 > 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-01。
 
-## 0.0 2026-12-01 Phase 1 大瘦身、本地恢复 CLI 与研究代理出口（PR #71，源码交付待合入/未装机）
+## 0.0 2026-12-01 Phase 2 缩略图单档 1024px、异常容器容错、孤儿对账与双端优化（PR #74，17/17 全绿待合入/未装机）
 
-按 [原地重构总控流程书](REFACTOR_RUNBOOK.md) 完成 Phase 1（分支 `refactor/phase-1-slimdown` → PR #71，代码基线 SHA `04bfd02d`，数据库 schema 仍 `0026`，历史迁移 `0001`–`0026` 零改动）：
+按 [原地重构总控流程书](REFACTOR_RUNBOOK.md) 完成 Phase 2（分支 `refactor/phase-2-thumb-v5` → PR #74，代码基线 SHA `8b7ed5d8`，数据库 schema 仍 `0026`，历史迁移 `0001`–`0026` 与 `api/openapi.yaml` 零改动）：
+
+- **`P2-1` 单档 `1024px` 缩略图（策略 `v5`）、低并发预热与容器头探测**（`595f21e7` / `c016f8c5` / `8b7ed5d8`，`D-05`）：策略段升 `v4 → v5`，全库唯一生成 `1024px` WebP（`webpQuality=85`，缺 `libwebp` 降级 JPEG）；过渡期（Phase 2a）`size=sm|md|lg` 及缺省全映射至 `1024px` 且列表/详情统一签发完全一致的规范 URL（`thumbUrl == thumbUrlMd`），老包 `VideoStage` 零闪烁兼容且 Android 缓存不重复；新增 `thumbnail.warmup_concurrency` / `QIMENG_THUMBNAIL_WARMUP_CONCURRENCY`（默认 `2`，上限 `16`）解耦后台预热并发；ffprobe/ffmpeg 前对常规文件做 4 KiB `os.OpenInRoot` 只读魔数探测（识别 EBML/ISO BMFF 视频/FLV/AVI/Ogg/ASF/MPEG-TS，排除 `heic`/`avif`/`jp2`/`jpx`/`jpm`/`jxl`/`webp` 静图），仅当真实容器与扩展名不符时显式传 `-f <demuxer>` 并修复 Matroska `DURATION` 解析与负零时长防御。
+- **`P2-2` 缩略图全量孤儿缓存对账清理**（`b228b32a` / `b472f362`）：严格通过 `os.OpenRoot(dataDir/thumbs)` 限定在缓存根内（拒符号链接/越界深度，零触碰媒体原件、永不按数量上限驱逐有效缓存），配合 256 游标全库有效资产校验、`Generator` 在途生成租约避让与 5 分钟宽限窗（`DefaultOrphanMinAge`）安全回收旧版 `v1–v4`/旧分片/孤儿临时件，支持 `EstimateOrphans` 只读估算、全回填后 1 小时冷却周期自动清理与 `thumb_orphan_*` 指标。
+- **`P2-3` Web / Android 消费核查与收口**（`6c059db0`）：Web 移除设置页冗余「缩略图清晰度」档位切换（`ThumbSizePills`、`lib/thumb-size`、`use-thumb-size` 及 6 处 `applyThumbSize` 包装）；Android 修复 `QimengMediaGrid` 邻位滚动预取传 `Size.ORIGINAL` 的内存膨胀问题，改为显式 `memoryCachePolicy(CachePolicy.DISABLED)` 仅做磁盘预热，并将默认 `DiskCacheQuota` 由 `1GB` 提升至 `2GB`（保留用户已持久化配置与 4 档选项）。
+
+云端门禁实证（代码 SHA `8b7ed5d8` 全部 **17/17** 通过）：
+
+- [ci.yml `46593315729`](https://github.com/Surtr42u/qimeng-media/actions/runs/46593315729)（全 7 作业绿灯：`openapi` / `server` `-race` 7m36s / `server-windows-filing` 2m9s / `web` 2m0s / `sdk-chain` 50s / `android` 4m38s / `desktop` 1m13s）
+- [docs.yml `46593315793`](https://github.com/Surtr42u/qimeng-media/actions/runs/46593315793)（2/2 绿灯：`docs` / `audit-windows`）
+- [security.yml `46593315694`](https://github.com/Surtr42u/qimeng-media/actions/runs/46593315694)（7/7 绿灯：`privacy` / `go` / `npm web` / `npm desktop` / `cargo` / `glib-regression` / `dependency-review`）
+- [ai-api-pilot.yml `46593315772`](https://github.com/Surtr42u/qimeng-media/actions/runs/46593315772)（1/1 绿灯）
+
+**验证与部署边界**：本节仅为分支/PR 源码与云端 CI 交付——**PR #74 尚未合并至 `master`、未在日常 8420 PC 或真机安装、未向 8420 写入任何测试数据、未触碰雷电模拟器（`emulator-5554`）**；真实大库 `v4→v5` 迁移回收与双端实机缩略图观感待合入发包后按需验收。Phase 2b 协议正式删除 `size` / `thumbUrlMd` 留待双端新包稳定后执行；下一阶段（Phase 3 `P3-1`/`P3-2`）详见 [REFACTOR_RUNBOOK.md](REFACTOR_RUNBOOK.md)。
+
+## 0.1 2026-12-01 Phase 1 大瘦身、本地恢复 CLI 与研究代理出口（PR #71 已合入 master / 未装机）
+
+按 [原地重构总控流程书](REFACTOR_RUNBOOK.md) 完成 Phase 1（分支 `refactor/phase-1-slimdown` → PR #71 已合入 `master@4ed24a08`；随后 PR #73 `986938c9` 已合入 `master@b0023e8b` 修复 `web` 的 `react-router`/`cross-spawn`/`glob` npm audit 告警使 `security.yml` 恢复 7/7 全绿；数据库 schema 仍 `0026`，历史迁移 `0001`–`0026` 零改动）：
 
 - **`P1-1` 本地恢复 CLI 与原子热备**（`681b5f20`，`D-03`）：新增 `qimeng-server restore-snapshot` 离线恢复子命令（支持 `--dry-run`、`--remap-root` 跨机路径重映射、`.sha256` 与 `PRAGMA integrity_check` 校验、旧库保护备份与清理 `-wal/-shm`）；在线热备升级为写 `.tmp` → `PRAGMA integrity_check` → 写 `.sha256` → 原子转正，轮转联动清理 `.sha256`。
 - **`P1-2` 协议裁减与服务端瘦身**（`da013bab` / `7618b2d0` / `023fa341`，`D-01`/`D-02`）：OpenAPI 裁减并移除 `deviceapply`、`portablebackup`、`localsync`、`syncchannel` 四包及对应查询；`aiauth` 对存量已退役 `device.apply` scope 做显式降级忽略并打 Warn（防旧凭据 fail-closed 阻断）；`maintenance` 按 `D-02` 冻结保留至 Phase 5 终审；保留本地热备、《作者总表.txt》镜像/导入导出、外挂字幕与历史表数据。
@@ -19,9 +36,9 @@
 - [ci.yml `46456996843`](https://github.com/Surtr42u/qimeng-media/actions/runs/46456996843)（全 7 作业绿灯：`openapi`/`server`/`server-windows-filing`/`web`/`sdk-chain`/`android`/`desktop`）
 - [security.yml `46456996890`](https://github.com/Surtr42u/qimeng-media/actions/runs/46456996890)（全 6 作业绿灯）
 - [ai-api-pilot.yml `46456997063`](https://github.com/Surtr42u/qimeng-media/actions/runs/46456997063)（Go + stdio MCP 真实闭环绿灯）
-- `docs.yml` 待本次 `P1-6` 收尾文档提交推送后转绿以达成 PR #71 全部 17/17 门禁绿灯。
+- `docs.yml`（随 PR #71 文档收口转绿后已随 `4ed24a08` 合并入 `master`）。
 
-**验证与部署边界**：本节仅为分支/PR 源码与云端 CI 交付——**尚未合并至 `master`、未在日常 8420 PC 或真机安装、未向 8420 写入任何测试数据、未触碰雷电模拟器（`emulator-5554`）**；真实 FlClash 代理外部研究查询与纯客户端轻量 APK 真机实跑待合入发包后按需验收。日常 PC / 真机现装旧运行包记录仍以 `§0.2` 为准；下一阶段（Phase 2 `P2-1` 单档 `1024px` 缩略图与异常视频容器头探测）详见 [REFACTOR_RUNBOOK.md](REFACTOR_RUNBOOK.md)。
+**验证与部署边界**：Phase 1 PR #71（`4ed24a08`）与 Web 安全修复 PR #73（`b0023e8b`）均已合并至 `master`——**仍未在日常 8420 PC 或真机安装、未向 8420 写入任何测试数据、未触碰雷电模拟器（`emulator-5554`）**；真实 FlClash 代理外部研究查询与纯客户端轻量 APK 真机实跑待发包后按需验收。日常 PC / 真机现装旧运行包记录仍以 `§0.2` 为准；当前 Phase 2 交付见 `§0.0`。
 
 ## 0. 2026-11-14 后续优化与合并（本轮执行记录）
 

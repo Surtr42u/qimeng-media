@@ -37,9 +37,11 @@ const frameTimeout = 60 * time.Second
 type Generator struct {
 	dataDir string
 	logger  *slog.Logger
-	// longSide 是网格默认档（md）的生成像素：来自 config.Thumbnail.LongSide，
-	// <=0 时回落 SizeGrid（档位像素单一来源见 cachekey.go 的 Size 常量）。
+	// longSide 是单档缩略图的生效长边像素：来自 config.Thumbnail.LongSide，
+	// <=0 时回落 SizeDefault（1024px，单一来源见 cachekey.go）。
 	longSide int
+	// warmupConcurrency 是后台预热工作池的生效并发上限（默认 DefaultWarmupConcurrency=2）。
+	warmupConcurrency int
 	// ffmpegBin/ffprobeBin 是实际执行的外部二进制路径：构造时经 resolveBin
 	// 从 Options.FFmpegPath/FFprobePath 解析（显式配置优先，空回退裸命令名
 	// DefaultFFmpegBin/DefaultFFprobeBin 走 PATH 自动发现）。解析只发生在这
@@ -50,8 +52,8 @@ type Generator struct {
 	// ffmpeg 做一次编码器探测决定（见 stillformat.go；libwebp 缺失降级 jpeg
 	// 是内嵌形态的正常档）。进程生命周期内固定，缓存扩展名与 HTTP 侧同源。
 	stillFormat StillFormat
-	// pool 是本编排器自建的工作池（workers 来自 config.Thumbnail.Workers，
-	// <=0 按 CPU 核数，见 NewWorkerPool）。后台回填经 Submit 提交，前台走 EnsureDetached；
+	// pool 是本编排器自建的后台预热工作池（并发数由 resolveWarmupConcurrency 决定，
+	// 默认 2 路机械盘友好，不再跟随 CPU 核数）。后台回填经 Submit 提交，前台走 EnsureDetached；
 	// 应用停机路径必须调用 Close 优雅收池。
 	pool *WorkerPool
 	// detached 是懒生成端点的「单飞+后台续生」组（detached.go，2026-09-15 批）：
@@ -73,46 +75,68 @@ type Generator struct {
 // 但以基础类型解耦：thumbnail 是业务模块，不反向依赖 config 包
 // （依赖方向 httpapi→业务模块→store，ARCHITECTURE §5；config 由组装层读取后传入）。
 type Options struct {
-	// Workers 工作池大小；<=0 按 CPU 核数（NewWorkerPool 语义）。
+	// Workers 历史工作池并发配置（向后兼容别名，优先级低于 WarmupConcurrency）。
 	Workers int
-	// LongSide 网格默认档（md）像素；<=0 回落 SizeGrid（512）。
+	// WarmupConcurrency 后台预热工作池并发上限（<=0 时回退 Workers，再回落
+	// DefaultWarmupConcurrency=2；上限 MaxWarmupConcurrency=16）。
+	WarmupConcurrency int
+	// LongSide 单档缩略图长边像素；<=0 回落 SizeDefault（1024）。
 	LongSide int
 	// FFmpegPath/FFprobePath 是外部二进制路径（来自 config.Thumbnail 同名
-	// 配置）；空 = 回退裸命令名走 PATH 自动发现（缺省行为零变化，M6 单机
-	// 形态靠显式路径指向 App 打包的二进制，见 DefaultFFmpegBin 注释）。
+	// 配置）；空 = 回退裸命令名走 PATH 自动发现（缺省行为零变化）。
 	FFmpegPath  string
 	FFprobePath string
 }
 
+// resolveWarmupConcurrency 按 WarmupConcurrency > Workers > DefaultWarmupConcurrency
+// 决定后台预热并发，并收敛在 [1, MaxWarmupConcurrency]。
+func resolveWarmupConcurrency(opts Options) int {
+	n := opts.WarmupConcurrency
+	if n <= 0 {
+		n = opts.Workers
+	}
+	if n <= 0 {
+		return DefaultWarmupConcurrency
+	}
+	if n > MaxWarmupConcurrency {
+		return MaxWarmupConcurrency
+	}
+	return n
+}
+
 // NewGenerator 创建编排器。dataDir 是服务端数据根目录
 // （缩略图落在 dataDir/thumbs 下，见 ThumbPath；绝不写媒体库目录）。
-// opts.LongSide<=0 时回落 SizeGrid（默认 512，维持既有档位行为）；
-// opts.FFmpegPath/FFprobePath 空时回退裸命令名走 PATH 自动发现（维持既有
-// 行为），显式配置则原样进 exec（单点解析，见 Generator.ffmpegBin 注释）；
-// opts.Workers<=0 时按 CPU 核数建池。返回的 Generator 持有一个常驻工作池，
-// 停机时调用方必须 Close 等任务排空。
+// opts.LongSide<=0 时回落 SizeDefault（默认 1024，D-05 单档策略）；
+// opts.FFmpegPath/FFprobePath 空时回退裸命令名走 PATH 自动发现，
+// 显式配置则原样进 exec；后台预热并发默认 DefaultWarmupConcurrency（2）。
+// 返回的 Generator 持有一个常驻工作池，停机时调用方必须 Close 等任务排空。
 func NewGenerator(dataDir string, logger *slog.Logger, opts Options) *Generator {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	if opts.LongSide <= 0 {
-		opts.LongSide = int(SizeGrid)
+		opts.LongSide = int(SizeDefault)
 	}
+	warmupConcurrency := resolveWarmupConcurrency(opts)
 	g := &Generator{
-		dataDir:    dataDir,
-		logger:     logger,
-		longSide:   opts.LongSide,
-		ffmpegBin:  resolveBin(opts.FFmpegPath, DefaultFFmpegBin),
-		ffprobeBin: resolveBin(opts.FFprobePath, DefaultFFprobeBin),
-		detached:   newDetachedGroup(),
-		generating: newDetachedGroup(),
-		slots:      genSlots,
+		dataDir:           dataDir,
+		logger:            logger,
+		longSide:          opts.LongSide,
+		warmupConcurrency: warmupConcurrency,
+		ffmpegBin:         resolveBin(opts.FFmpegPath, DefaultFFmpegBin),
+		ffprobeBin:        resolveBin(opts.FFprobePath, DefaultFFprobeBin),
+		detached:          newDetachedGroup(),
+		generating:        newDetachedGroup(),
+		slots:             genSlots,
 	}
 	g.stillFormat = probeStillFormat(g.ffmpegBin, logger)
 	g.initLifecycle()
-	g.pool = NewWorkerPool(g.life, opts.Workers, 0, g.handle, logger)
+	g.pool = NewWorkerPool(g.life, warmupConcurrency, 0, g.handle, logger)
 	return g
 }
+
+// WarmupConcurrency 返回生效的后台预热工作池并发上限。
+func (g *Generator) WarmupConcurrency() int { return g.warmupConcurrency }
 
 // StillFormat 返回生效的静图缩略图输出格式（含扩展名/编码参数的消费出口）：
 // httpapi 分发侧用它拼 ThumbPath 的扩展名与 ServeContent 的文件名。
@@ -138,7 +162,8 @@ func (g *Generator) Submit(t Task) error {
 		}
 		return fmt.Errorf("%w: %w", ErrSourceUnavailable, err)
 	}
-	keys := g.missingRepresentations(t.AssetID, version, t.Sizes)
+	sizes := g.normalizeSizes(t.Sizes)
+	keys := g.missingRepresentations(t.AssetID, version, sizes)
 	if len(keys) == 0 {
 		return nil
 	}
@@ -148,8 +173,8 @@ func (g *Generator) Submit(t Task) error {
 	}
 	t.reservation = lease
 	t.version = version
-	// 调用方可复用自己的切片，排队数据必须自有。
-	t.Sizes = append([]Size(nil), t.Sizes...)
+	// 调用方可复用自己的切片，排队数据必须自有且已完成单档去重归一。
+	t.Sizes = sizes
 	if err := g.pool.Submit(t); err != nil {
 		lease.release()
 		return err
@@ -166,9 +191,20 @@ func (g *Generator) Close() {
 	}
 }
 
-// GridLongSide 返回网格默认档（md）当前生效的像素：LongSide 配置的接线出口，
-// HTTP 侧把 openapi size=md 换算成它，保证请求缓存键与生成尺寸一致。
-func (g *Generator) GridLongSide() int { return g.longSide }
+// GridLongSide 返回当前生效的单档像素（历史方法名保留，与 CanonicalSize 同源）。
+func (g *Generator) GridLongSide() int { return int(g.CanonicalSize()) }
+
+// normalizeSize 把任意请求档位（sm/md/lg）统一归一至唯一单档像素（D-05）。
+func (g *Generator) normalizeSize(_ Size) Size { return g.CanonicalSize() }
+
+// normalizeSizes 归一并去重尺寸集合：无论调用方传入 [sm]/[md]/[lg] 或三者组合，
+// 统一收敛为单元素规范尺寸切片，确保单飞、预算与落盘仅占 1 份。
+func (g *Generator) normalizeSizes(sizes []Size) []Size {
+	if len(sizes) == 0 {
+		return nil
+	}
+	return []Size{g.CanonicalSize()}
+}
 
 // Ensure 幂等保证资产在 sizes 每个尺寸下的缩略图存在（已存在直接跳过——
 // 键即内容身份（含策略版本段，见 cachekey.go），存在即有效）。
@@ -190,7 +226,7 @@ func (g *Generator) ensure(ctx context.Context, assetID, srcPath string, kind Ki
 }
 
 func (g *Generator) ensureVersion(ctx context.Context, assetID, srcPath string, kind Kind, sizes []Size, version string, foreground bool) error {
-	for _, size := range sizes {
+	for _, size := range g.normalizeSizes(sizes) {
 		if err := g.ensureOne(ctx, assetID, srcPath, kind, size, version, foreground); err != nil {
 			return fmt.Errorf("生成 %s 的 %d 缩略图: %w", assetID, int(size), err)
 		}
@@ -198,15 +234,11 @@ func (g *Generator) ensureVersion(ctx context.Context, assetID, srcPath string, 
 	return nil
 }
 
-// thumbDst 返回某资产某尺寸的缩略图落盘路径（ensureOne 生成侧与懒生成
-// 快路径的存在性检查共用，EnsureDetached）。网格默认档（md）的像素由
-// LongSide 配置决定（<=0 已在构造时回落 SizeGrid）：size 常量只是档位占位，
-// 生成与缓存键都用换算后的像素，保证"调整配置像素 = 新键 = 新文件"的缓存
-// 语义成立（cachekey.go 注释）。
+// thumbDst 返回某资产缩略图的唯一落盘路径（ensureOne 生成侧与懒生成快路径共用）。
+// v5 单档策略下，所有传入 size 统一归一至 CanonicalSize()（默认 1024px），
+// 保证调整配置像素 = 新键 = 新文件，且 sm/md/lg 全部命中同一物理缓存。
 func (g *Generator) thumbDst(assetID string, size Size, versions ...string) string {
-	if size == SizeGrid {
-		size = Size(g.longSide)
-	}
+	size = g.normalizeSize(size)
 	if len(versions) > 0 {
 		return g.VersionedPath(assetID, size, versions[0])
 	}
@@ -214,15 +246,9 @@ func (g *Generator) thumbDst(assetID string, size Size, versions ...string) stri
 }
 
 func (g *Generator) ensureOne(ctx context.Context, assetID, srcPath string, kind Kind, size Size, version string, foreground bool) error {
-	// 档位归一化必须在取 dst 与缩放前完成：md 档（SizeGrid）的像素由
-	// LongSide 配置决定（构造时 <=0 已回落 SizeGrid）。此前只有 thumbDst
-	// 的缓存键做了换算、scaleStill 仍用 512 占位值——long_side≠512 时
-	// 预热路径产出"512px 内容配换算后像素的键"，配置静默失效（2026-09-20
-	// 全库审查 F1 根修：懒生成路径由调用方换算传入故从未显现，默认配置
-	// 下两值相等也不显现）。
-	if size == SizeGrid {
-		size = Size(g.longSide)
-	}
+	// 档位归一化必须在取 dst 与缩放前完成：v5 单档下所有档位统一为 CanonicalSize()
+	// （默认 1024px），保证缓存键与实际输出像素严格一致。
+	size = g.normalizeSize(size)
 	dst := g.thumbDst(assetID, size, version)
 	g.initLifecycle()
 	if _, err := os.Stat(dst); err == nil {

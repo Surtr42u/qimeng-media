@@ -52,11 +52,14 @@ func (s *Server) signedMediaURL(path string) string {
 	return path + "?exp=" + strconv.FormatInt(exp, 10) + "&sig=" + sig
 }
 
+// canonicalThumbQuerySize 是 Phase 2a 单档 1024px 下服务端统一签发的 size 查询值
+// （沿用 OpenAPI 默认枚举值 md，不改协议）：列表网格、排行榜与详情的 thumbUrl / thumbUrlMd
+// 全部下发完全相同的 URL，确保浏览器与 Android Coil 跨页 100% 复用同一份缓存且老包零闪烁。
+const canonicalThumbQuerySize = "md"
+
 // thumbURL 生成缩略图签名直链（size 作为普通查询参数附在签名之后）。
-//
-// size 档位（openapi sm/md/lg）到像素的换算见 thumbSize；档位像素的
-// 单一来源是 thumbnail 包的 Size 常量（cachekey.go），md 档像素由
-// Thumbnail 配置 LongSide 决定（未配置回落 SizeGrid）。
+// 过渡期（D-05 Phase 2a）服务端统一以 canonicalThumbQuerySize 下发；客户端即使传
+// sm/md/lg 或省略 size，服务端也在 thumbSize 归一化层映射到同一 1024px 单档缓存。
 func (s *Server) thumbURL(assetID, size string, content ...string) string {
 	url := s.signedMediaURL(mediaPathThumb+assetID) + "&size=" + size
 	if len(content) > 0 {
@@ -65,18 +68,11 @@ func (s *Server) thumbURL(assetID, size string, content ...string) string {
 	return url
 }
 
-// thumbSize 把 openapi size 枚举映射到 thumbnail.Size：
-// sm→SizeSmall、lg→SizePreview；md（默认档）→ Generator.GridLongSide()
-// （LongSide 配置的接线出口，保证请求缓存键与生成尺寸一致）。
-func (s *Server) thumbSize(size gen.GetMediaThumbAssetIdParamsSize) thumbnail.Size {
-	switch size {
-	case gen.Sm:
-		return thumbnail.SizeSmall
-	case gen.Lg:
-		return thumbnail.SizePreview
-	default:
-		return thumbnail.Size(s.thumbs.GridLongSide()) // md（默认档）
-	}
+// thumbSize 把 openapi size 枚举（sm/md/lg 或缺省）全部归一到唯一规范尺寸
+// （Generator.CanonicalSize()，默认 1024px，D-05 Phase 2a）：确保同一资产无论请求
+// 哪个历史档位都命中同一份磁盘缓存、同一单飞组与同一格表示预算。
+func (s *Server) thumbSize(_ gen.GetMediaThumbAssetIdParamsSize) thumbnail.Size {
+	return s.thumbs.CanonicalSize()
 }
 
 // parseStoreTime 解析库内时间戳文本；失败返回零值（脏数据不炸接口）。

@@ -142,20 +142,88 @@ func TestDetachedGenerationStillRemovesChangedSourceVersion(t *testing.T) {
 }
 
 func TestStoredCoverageUsesOnlyExactRepresentation(t *testing.T) {
-	g := bareGenerator(t, int(SizeSmall))
+	g := bareGenerator(t, int(SizeDefault))
 	const mtime = "2026-10-25T00:00:00.000Z"
 	version := g.RepresentationVersion(42, mtime)
-	writeTestFile(t, g.thumbDst("asset", SizeGrid, version), "cache")
-	if !g.HasStoredThumbnail("asset", SizeGrid, 42, mtime) {
-		t.Fatal("未命中元数据表示")
+	writeTestFile(t, g.thumbDst("asset", SizeDefault, version), "cache")
+	// v5 单档归一：sm/md/lg/default 指向同一规范表示，均应命中。
+	for _, size := range []Size{SizeSmall, SizeGrid, SizePreview, SizeDefault} {
+		if !g.HasStoredThumbnail("asset", size, 42, mtime) {
+			t.Fatalf("档位 %d 未命中单档规范表示", size)
+		}
 	}
-	if g.HasStoredThumbnail("asset", SizeGrid, 43, mtime) {
+	if g.HasStoredThumbnail("asset", SizeDefault, 43, mtime) {
 		t.Fatal("旧版本被计入覆盖")
 	}
-	if g.HasStoredThumbnail("asset", SizePreview, 42, mtime) {
-		t.Fatal("其他档被计入覆盖")
-	}
-	if g.HasStoredThumbnail("other", SizeGrid, 42, mtime) {
+	if g.HasStoredThumbnail("other", SizeDefault, 42, mtime) {
 		t.Fatal("孤儿被计入覆盖")
 	}
+	// 非规范像素的散落旧文件（如仅存在 512px 文件而无 1024px 文件）不得计入覆盖。
+	stray := filepath.Join(g.dataDir, thumbsDirName, CacheKey("stray", 0), CacheKey("stray", SizeGrid, version)+g.stillFormat.Ext())
+	writeTestFile(t, stray, "legacy-512")
+	if g.HasStoredThumbnail("stray", SizeDefault, 42, mtime) {
+		t.Fatal("非规范像素文件被误计入覆盖")
+	}
+}
+
+func TestSingleTierSizesShareBudgetAndSingleflight(t *testing.T) {
+	slots := newSemaphore(1)
+	slots.acquire(context.Background())
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			slots.release()
+		}
+	})
+	g := bareGenerator(t, int(SizeDefault))
+	g.slots = slots
+	src := filepath.Join(t.TempDir(), "source.bin")
+	writeTestFile(t, src, "source")
+	version, err := g.sourceVersion(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := g.thumbDst("asset", SizeDefault, version)
+
+	if keys := g.missingRepresentations("asset", version, g.normalizeSizes([]Size{SizeSmall, SizeGrid, SizePreview})); len(keys) != 1 || keys[0] != dst {
+		t.Fatalf("sm/md/lg 组合归一后应仅产生 1 个缺图键 %s，得到 %v", dst, keys)
+	}
+	// 同时发起 sm / md / lg 及组合集合请求，必须共享同一份预算（仅占 1 格）与同一单飞条目。
+	requests := [][]Size{
+		{SizeSmall},
+		{SizeGrid},
+		{SizePreview},
+		{SizeSmall, SizeGrid, SizePreview},
+	}
+	done := make(chan error, len(requests))
+	for _, sizes := range requests {
+		go func(sz []Size) {
+			done <- g.EnsureDetached(context.Background(), "asset", src, "invalid", sz)
+		}(sizes)
+	}
+	waitGenerating(t, g, dst)
+	g.budget.mu.Lock()
+	refsCount := len(g.budget.refs)
+	g.budget.mu.Unlock()
+	if refsCount != 1 {
+		t.Fatalf("sm/md/lg 同资产并发请求应只占 1 格预算，实际占 %d 格", refsCount)
+	}
+	g.detached.mu.Lock()
+	detachedTerms := len(g.detached.terms)
+	g.detached.mu.Unlock()
+	if detachedTerms != 1 {
+		t.Fatalf("sm/md/lg 同资产并发请求应合并为 1 个外层单飞，实际 %d 个", detachedTerms)
+	}
+
+	writeTestFile(t, dst, "single-tier-cache")
+	slots.release()
+	released = true
+	for range requests {
+		if err := <-done; err != nil {
+			t.Fatalf("共享单档生成失败: %v", err)
+		}
+	}
+	g.Close()
+	waitGroupIdle(t, g.detached)
+	waitGroupIdle(t, g.generating)
 }

@@ -118,7 +118,7 @@ func buildSummary(s *Server, assetID, fileName, mediaType string, sizeBytes int6
 	src := displaySource(source)
 	fav := isFavorite
 	like := int(likeCount)
-	thumb := s.thumbURL(assetID, "md", s.thumbs.RepresentationVersion(sizeBytes, mtime))
+	thumb := s.thumbURL(assetID, canonicalThumbQuerySize, s.thumbs.RepresentationVersion(sizeBytes, mtime))
 	return gen.AssetSummary{
 		Id:         &id,
 		FileName:   &fileName,

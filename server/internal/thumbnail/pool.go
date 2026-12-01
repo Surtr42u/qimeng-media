@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"runtime"
 	"runtime/debug"
 	"sync"
 
@@ -15,6 +14,16 @@ import (
 // 提交突发，又不至于让排队任务无界累积（每个任务只是结构体，真正的大头是执行中
 // 的 ffmpeg 进程）；满载时的行为由 Submit 的丢弃语义兜住。
 const defaultQueueSize = 256
+
+const (
+	// DefaultWarmupConcurrency 是后台预热工作池的默认并发数（单位：worker 数）。
+	// 从 runtime.NumCPU() 解耦为机械盘友好的低并发默认值（D-05）：避免高核数主机
+	// 在后台批量预热时同时拉起 8~16 个 ffmpeg 随机读盘把机械盘 IO 打满。
+	DefaultWarmupConcurrency = 2
+	// MaxWarmupConcurrency 是后台预热并发的硬上限（单位：worker 数），防止误配导致
+	// 外部 ffmpeg 进程无界扇出。
+	MaxWarmupConcurrency = 16
+)
 
 // 工作池错误。
 var (
@@ -56,14 +65,13 @@ type WorkerPool struct {
 	closed bool
 }
 
-// NewWorkerPool 启动 worker 池。workers<=0 时按 CPU 核数（把并发上限交给
-// 运行环境决定，避免在未知 NAS 硬件上写死并发数导致过载）；queueSize<=0 用
-// defaultQueueSize；logger 为 nil 用 slog.Default()。
+// NewWorkerPool 启动 worker 池。workers<=0 时使用 DefaultWarmupConcurrency（2，机械盘友好）；
+// queueSize<=0 用 defaultQueueSize；logger 为 nil 用 slog.Default()。
 // handle 在 worker 内串行执行，返回错误只记日志不中断池：单个坏文件
 // 不该拖垮整批扫描（是否重试由 handle 内部决定，池只负责调度）。
 func NewWorkerPool(ctx context.Context, workers, queueSize int, handle func(context.Context, Task) error, logger *slog.Logger) *WorkerPool {
 	if workers <= 0 {
-		workers = runtime.NumCPU()
+		workers = DefaultWarmupConcurrency
 	}
 	if queueSize <= 0 {
 		queueSize = defaultQueueSize

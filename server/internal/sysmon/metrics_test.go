@@ -43,6 +43,8 @@ func TestBusinessMetricsGatherText(t *testing.T) {
 	m.SetLibraryFiles(FileImage, 7)
 	m.SetLibraryFiles(FileVideo, 3)
 	m.SetThumbQueueDepth(9)
+	m.ObserveThumbOrphanReconcile(false, 12, 24576, 10, 20480)
+	m.IncThumbOrphanReconcileError(true)
 	m.SetTrashItems(4)
 	m.SetTrashBytes(8192)
 
@@ -64,6 +66,12 @@ func TestBusinessMetricsGatherText(t *testing.T) {
 		`type="image"`,
 		`type="video"`,
 		"thumb_queue_depth 9",
+		`thumb_orphan_reconcile_runs_total{mode="cleanup",result="ok"} 1`,
+		`thumb_orphan_reconcile_runs_total{mode="dry_run",result="error"} 1`,
+		"thumb_orphan_reconcile_deleted_files_total 10",
+		"thumb_orphan_reconcile_deleted_bytes_total 20480",
+		"thumb_orphan_last_estimated_files 12",
+		"thumb_orphan_last_estimated_bytes 24576",
 		"trash_items 4",
 		"trash_bytes 8192",
 	}
@@ -105,7 +113,10 @@ func TestRegistryIsolation(t *testing.T) {
 	ours := []string{
 		"http_requests_total", "http_request_duration_seconds", "media_bytes_total",
 		"upload_total", "upload_bytes_total", "sse_connections", "scan_duration_seconds",
-		"library_files", "thumb_queue_depth", "trash_items", "trash_bytes",
+		"library_files", "thumb_queue_depth", "thumb_orphan_reconcile_runs_total",
+		"thumb_orphan_reconcile_deleted_files_total", "thumb_orphan_reconcile_deleted_bytes_total",
+		"thumb_orphan_last_estimated_files", "thumb_orphan_last_estimated_bytes",
+		"trash_items", "trash_bytes",
 	}
 	mfs, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {

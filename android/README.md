@@ -54,7 +54,7 @@ preferredTextLanguage（默认选中）；`BiliPlayerView` 给 PlayerView 自带
 
 ## 缩略图表示版本与单池缓存
 
-稳定键继续只剥 exp/sig，保留 size/v。预取 revision 快照携带 thumbnailVersion，DataStore 与上次完成 revision 同次写入；策略指纹变化或旧记录无指纹时重拉，避免策略升级后错误跳过。磁盘缓存按 `D-04` 收口为唯一目录 `image_cache_nas`，启动时自动静默清理已退役的 `image_cache_local`。
+稳定键继续只剥 exp/sig，保留 size/v。预取 revision 快照携带 thumbnailVersion，DataStore 与上次完成 revision 同次写入；策略指纹变化或旧记录无指纹时重拉，避免策略升级后错误跳过。磁盘缓存按 `D-04` 收口为唯一目录 `image_cache_nas`，启动时自动静默清理已退役的 `image_cache_local`；Phase 2（`P2-3`）配合服务端单档 `1024px` 缩略图将默认磁盘缓存上限 `DiskCacheQuota.DEFAULT` 由 `1GB` 调整为 `2GB`（保留 `512MB/1GB/2GB/5GB` 与已有用户持久化配置不被覆盖），并将 `QimengMediaGrid` 邻位滚动预取收口为仅磁盘预热（显式 `memoryCachePolicy(CachePolicy.DISABLED)`，移除 `Size.ORIGINAL` 防全尺寸位图挤占内存缓存及与网格下采样键错配）。
 
 数据页“浏览回顾”仅显示名称入口，点击后进入StatsDetailMode.REVIEW，按所选7/30天或全部窗口经core:data→生成SDK加载独立报告；主页面不预取回顾。报告呈现首次/再次浏览、兴趣份额变化和24小时活跃时段，公式保留在服务端；失败明确重试，零记录与无可比时段分别说明。旧发现接口映射仅为已安装客户端兼容保留，新数据页不再请求或展示候选。现有播放器桥增全屏右上退出入口、暂停保留控制栏和鼠标底边唤醒；不新增AndroidView桥，实机验证边界仍单列。
 回顾详情优先呈现参考图式浏览时长卡：窗口标题/大号时长、顶部小时刻度、24列蓝黄绿类型堆叠和底部图片/视频/动图图例，点柱形读精确小时。兴趣变化采用无图形、无图标的简洁卡片，按服务端changePoints正负分为更多关注/较少关注，组内保持返回顺序，空组不显示。每卡默认显示名称、作者/标签和份额增减，通过详情/收起独立展开上期/本期份额、浏览次数及百分点，并提供读屏展开状态。沿用中性主题、圆角卡面及轻描边，不改公式或另选榜单。统计由服务端返回，主页仍仅标题入口。

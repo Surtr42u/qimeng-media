@@ -29,13 +29,14 @@
    - **Migration 只增不改（ADR-0011）**：`0001`–`0026` 严禁修改或删除；所有变更从 `0027` 起连续编号只增。
    - **隐私零泄露**：口令、令牌、密钥、设备序列号、真实内网地址、含本机用户名的绝对路径**禁止入库、禁止写入文档/测试/日志**。
 
-### 1.1 主/子代理分工与模型约定（已启用 `/swarm` 团队模式）
+### 1.1 主/子代理分工与模型约定（已启用 `/swarm` 团队模式，按需分级 + 长周期复用）
 
 | 角色 | 职责范围 | 工作区模式 | 模型策略 |
 |---|---|---|---|
 | **主代理（Coordinator）** | 项目理解、维护本流程书与 Swarm Overview、拆解派发任务卡、审阅回执、组织合入与汇报放行（**不亲自下场写业务代码**） | 主工作区 | Gemini 4 Neon（超高思考强度） |
-| **执行 Worker（写代码）** | 按单张任务卡（Work Package）精准修改指定模块、编写单测、同步受影响权威文档与执行本地静态检查（**严格控制同时活跃执行/审查 Worker 总数 ≤ 2 个，分批执行，防止撞限额与代理连接过载**） | 并行编辑一律使用 `workspace:"share"` 隔离工作副本，完成后提交分支供合入 | **`gemini-4-neon-high`**（Gemini 4 Neon 高思考强度；额度耗尽时等待恢复或按用户要求处理） |
-| **独立审查 / 验证 Worker（`verifier`）** | 按 `AGENTS.md` Review guidelines 做只读 diff 审查、检查裁决 `D-xx` 落实情况、盯云端 GitHub Actions 验收结果 | `workspace:"inherit"`（只读，不修改业务文件） | **`gemini-4-neon-high`**（Gemini 4 Neon 高思考强度） |
+| **核心重构 Worker（`core-dev` 等）** | 按单张任务卡精准实施核心服务端/协议/架构重构、编写单测、同步受影响权威文档与执行本地静态检查（**严格控制同时活跃执行/审查 Worker 总数 ≤ 2 个，同 Worker 在缓存窗口内跨相邻子任务连续复用减少冷启动重复读仓，绝不牺牲工程质量**） | 并行编辑一律使用 `workspace:"share"` 隔离工作副本，完成后提交分支供合入 | **`gemini-4-neon-high`**（Neon 高） |
+| **轻度/运维/文档 Worker（`light-ops` 等）** | 承担安全补丁、消费端常规清理、状态核查与文档/台账收尾等轻任务（同一 Worker 在热缓存窗口内连续复用，与核心任务共用并发 ≤ 2 上限） | 仅改写时使用 `workspace:"share"`（只读核查复用现有热工作区） | **`gemini-4-hydrogen-high`**（HY 高） |
+| **独立审查 / 验证 Worker（`verifier`）** | 按 `AGENTS.md` Review guidelines 做只读 diff 审查、检查裁决 `D-xx` 落实情况、盯云端 GitHub Actions 验收结果 | `workspace:"inherit"`（只读，不修改业务文件） | **`gemini-4-neon-high`**（Neon 高） |
 | **防卡顿监控（`monitor`）** | 按内置 `swarm_monitor` 规则仅在全员停摆时唤醒对应成员 | `workspace:"inherit"` | 沿用系统默认 |
 
 ### 1.2 云端工作流矩阵（GitHub Actions）
@@ -62,12 +63,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 1 全部代码与收尾文档完成（PR #71 代码全绿，待推文档收口使 `docs.yml` 转绿并合并）** |
-| **当前活跃分支 / PR** | `refactor/phase-1-slimdown` → **PR #71**（代码基线 `04bfd02d`，含 `P1-1`–`P1-5` 全绿与 `P1-6` 收尾文档提交） |
-| **最近一次 `master` 绿灯基线** | `8f20740a`（schema `0026`）；PR #70 为 CLEAN（`fcad4c24`，已包含于 PR #71） |
-| **当前并行执行模块** | 无活跃执行 Worker（`P1-1`–`P1-5` 全部 `DONE` 且隔离工作区已清理；`P1-6` 收尾文档由 `docs-closer` 完成） |
+| **当前阶段** | **Phase 2 全部完成（PR #74 代码 `8b7ed5d8` 17/17 全部云端门禁绿灯，待用户批准合入 `master` 后开启 Phase 3）** |
+| **当前活跃分支 / PR** | `refactor/phase-2-thumb-v5` → **PR #74**（代码基线 `8b7ed5d8`，含 `P2-1`/`P2-2`/`P2-3`；收尾文档分支 `refactor/phase-2-docs-close` 待合入同批收敛） |
+| **最近一次 `master` 绿灯基线** | `b0023e8b`（schema `0026`；含 Phase 1 PR #71 `4ed24a08` 与 Web npm 安全修复 PR #73 `b0023e8b`，`security.yml` 7/7 恢复全绿） |
+| **当前并行执行模块** | 无活跃业务代码 Worker（`P2-1`–`P2-3` 代码 `DONE`，`light-ops` 负责 Phase 2 文档与台账收口） |
 | **当前已占用的最新 Migration** | `0026_device_apply_verification`（下一可用编号：`0027`） |
-| **下一跳动作 / 换班接手点** | ① 推送 `P1-6` 纯文档收尾提交并确认 PR #71 `docs.yml` 转绿（达成 17/17 全部门禁通过），合并 PR #71 至 `master`（同步可关闭已被包含的 PR #70）；② 按需触发 `build-pc.yml` / `build-apk.yml` 发包（真实 FlClash 代理与真机纯客户端 APK 验收另计）；③ 从最新 `master` 切出 `refactor/phase-2-thumb-single` 启动 Phase 2（`P2-1` 单档 `1024px` 缩略图与异常视频容器头探测，遵守 ≤2 并发节流） |
+| **下一跳动作 / 换班接手点** | ① 合并 PR #74 至 `master`（含收尾文档提交与对应 CI/文档门禁确认）；② 按需触发 `build-pc.yml` / `build-apk.yml` 发包实测（验证 1024px `v5` 单档缩放、自动孤儿对账与 Android 2GB 默认缓存）；③ 从最新 `master` 切出 `refactor/phase-3-ux-polish` 启动 Phase 3（`P3-1` 搜索分词与删库取消扫描、`P3-2` `/api/v1/instance` 与 Android 搜索栏交互）；④ 待双端新包稳定后再执行 Phase 2b 协议正式删除 `size` / `thumbUrlMd` |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -75,15 +76,15 @@
 
 | 模块 ID | 所属阶段 | 模块名称 | 前置依赖 | 可并行组 | 状态 | 分支 / PR | 已验证 SHA | 云端 CI 凭证 | 备注 / 剩余未验边界 |
 |---|---|---|---|---|---|---|---|---|---|
-| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `DONE` | PR #71 | `681b5f20` / `04bfd02d` | `ci` `46456996843`（7/7 ✓）/ `security` `46456996890` ✓ | 分支验证通过待 PR #71 合并；`verifier` 通过（`#17`），满足 `D-03`/`D-15`；8420 PC 未装机验收 |
-| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（仅 `main.go` 入口整合） | `G1-A` | `DONE` | PR #71 | `da013bab` / `023fa341` / `04bfd02d` | `codegen` `46441229034` ✓ / `ci` `46456996843` ✓ / `security` `46456996890` ✓ | 分支验证通过待 PR #71 合并；`verifier` 通过（`#21`），满足 `D-01`/`D-02` |
-| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-B` | `DONE` | PR #71 | `99234cf9` / `04bfd02d` | `ci(android)` `46456996843` ✓ / `build-apk` `46446153534` ✓ | 分支验证通过待 PR #71 合并；`verifier` 通过（`#29`），净删 13,313 行，纯客户端 APK 出包成功（`D-04`）；真机未装机 |
-| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-B` | `DONE` | PR #71 | `a35e31b2` / `04bfd02d` | `ci(web)` `46456996843` ✓ / `ai-api-pilot` `46456997063` ✓ | 分支验证通过待 PR #71 合并；`verifier` 通过（`#24`），净删 3,473 行，AI 工具层 `2.0.0`/`3.0.0`/`2026-11-30.1`（54 工具，`D-02`）；`04bfd02d` 修复 `platform.context` 别名单测 |
-| `P1-5` | Phase 1 | 研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 决策记录 | `P1-2`（避免 `config` 冲突） | `G1-C` | `DONE` | PR #71 | `f2cf2ef2` / `04bfd02d` | `ci(server/win)` `46456996843` ✓ / `security` `46456996890` ✓ / `ai-api-pilot` `46456997063` ✓ | 分支验证通过待 PR #71 合并；`verifier` 通过（`#27`），零新增依赖、fail-closed 不动 `sidecar.go`（`D-17`）；真实 FlClash 代理未装机验收 |
-| `P1-6` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步 | `P1-1..P1-5` | 串行收口 | `CI_PENDING` | PR #71 | `04bfd02d`（代码） | `ci` `46456996843` ✓ / `security` `46456996890` ✓ / `ai-api-pilot` `46456997063` ✓ / `docs` 待推送 | 已完成 `authors`/`CAPABILITY_MAP`/`HANDOVER`/`CHANGELOG`/`RUNBOOK` 收尾同步与本地 `check_docs`/`check_migrations`/`check_privacy` 校验；待推送确认 `docs.yml` 变绿 → 17/17 全绿后合并 |
-| `P2-1` | Phase 2 | 服务端缩略图单档 `1024px`（策略 `v5`、异常视频容器头探测、后台低并发、兼容映射） | Phase 1 `DONE` | `G2-A` | `TODO` | — | — | — | 过渡期 `sm/md/lg` 统一映射 `1024px`，`thumbUrl == thumbUrlMd`（见 `D-05`） |
-| `P2-2` | Phase 2 | 缩略图全量孤儿缓存对账清理（仅扫 `dataDir/thumbs/`，租约避让，零触碰原件） | `P2-1` | `G2-B` | `TODO` | — | — | — | 支持只读估算与安全清理，含并发与不删有效缓存单测 |
-| `P2-3` | Phase 2 | Web / Android 缩略图消费核查（Coil 网格下采样/缓存上限、移除双层冗余）+ Phase 2 收口 | `P2-1`, `P2-2` | 串行收口 | `TODO` | — | — | — | 确认双端兼容稳定后再评估协议正式删 `size`/`thumbUrlMd` |
+| `P1-1` | Phase 1 | 服务端本地恢复 CLI（`restore-snapshot`）+ 热备原子落盘与 `.sha256` | 无 | `G1-A` | `DONE` | `master` (PR #71) | `681b5f20` / `4ed24a08` | `ci` `46456996843`（7/7 ✓）/ `security` `46456996890` ✓ | 已合入 `master@4ed24a08`；`verifier` 通过（`#17`），满足 `D-03`/`D-15`；8420 PC 未装机验收 |
+| `P1-2` | Phase 1 | OpenAPI 协议裁减 + 服务端瘦身（去 `deviceapply`/`portablebackup`/`localsync`/`syncchannel`） | 无（仅 `main.go` 入口整合） | `G1-A` | `DONE` | `master` (PR #71) | `da013bab` / `023fa341` / `4ed24a08` | `codegen` `46441229034` ✓ / `ci` `46456996843` ✓ / `security` `46456996890` ✓ | 已合入 `master@4ed24a08`；`verifier` 通过（`#21`），满足 `D-01`/`D-02` |
+| `P1-3` | Phase 1 | Android 瘦身（去内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份）+ 轻量 APK CI | `P1-2`（协议冻结） | `G1-B` | `DONE` | `master` (PR #71) | `99234cf9` / `4ed24a08` | `ci(android)` `46456996843` ✓ / `build-apk` `46446153534` ✓ | 已合入 `master@4ed24a08`；`verifier` 通过（`#29`），净删 13,313 行，纯客户端 APK 出包成功（`D-04`）；真机未装机 |
+| `P1-4` | Phase 1 | Web 与 `tools/ai_maintenance` 退役入口清理 + 部署/Makefile 清理 | `P1-2`（协议冻结） | `G1-B` | `DONE` | `master` (PR #71) | `a35e31b2` / `4ed24a08` | `ci(web)` `46456996843` ✓ / `ai-api-pilot` `46456997063` ✓ | 已合入 `master@4ed24a08`；`verifier` 通过（`#24`），净删 3,473 行，AI 工具层 `2.0.0`/`3.0.0`/`2026-11-30.1`（54 工具，`D-02`） |
+| `P1-5` | Phase 1 | 研究 provider 网关显式代理出口支持 + 拓展优化 + ADR-0053 决策记录 | `P1-2`（避免 `config` 冲突） | `G1-C` | `DONE` | `master` (PR #71) | `f2cf2ef2` / `4ed24a08` | `ci(server/win)` `46456996843` ✓ / `security` `46456996890` ✓ / `ai-api-pilot` `46456997063` ✓ | 已合入 `master@4ed24a08`；`verifier` 通过（`#27`），零新增依赖、fail-closed 不动 `sidecar.go`（`D-17`）；真实 FlClash 代理未装机验收 |
+| `P1-6` | Phase 1 | Phase 1 云端 `codegen` + 全套 CI 验收、独立只读审查与文档同步（含 PR #73 补齐 Web 安全门禁） | `P1-1..P1-5` | 串行收口 | `DONE` | `master` (PR #71 / PR #73) | `4ed24a08` / `b0023e8b` | PR #71 全绿合入 `4ed24a08`；PR #73 (`986938c9`→`b0023e8b`) 使 `security.yml` 7/7 恢复全绿 | PR #71 已合入 `master@4ed24a08`；PR #73（`b0023e8b`）修复 `react-router`/`cross-spawn`/`glob` 告警，未向 8420 写测试数据、未触碰 `emulator-5554` |
+| `P2-1` | Phase 2 | 服务端缩略图单档 `1024px`（策略 `v5`、异常视频容器头探测、后台低并发、兼容映射） | Phase 1 `DONE` | `G2-A` | `DONE` | PR #74 | `595f21e7` / `c016f8c5` / `8b7ed5d8` | `ci` `46593315729`（7/7 ✓：`server` `-race` 7m36s、`server-windows-filing` 2m9s、`openapi`、`sdk-chain` 50s）/ `docs` `46593315793`（2/2 ✓）/ `security` `46593315694`（7/7 ✓）/ `ai-api-pilot` `46593315772`（1/1 ✓） | 17/17 全绿待 PR #74 合入；`v5` `1024px` WebP (`webpQuality=85`)、4 KiB 容器头魔数探测、`warmup_concurrency=2`、`size=sm/md/lg` 映射 `1024px` 且 `thumbUrl == thumbUrlMd`；尚未合入 `master`/未装 8420 PC |
+| `P2-2` | Phase 2 | 缩略图全量孤儿缓存对账清理（仅扫 `dataDir/thumbs/`，租约避让，零触碰原件） | `P2-1` | `G2-B` | `DONE` | PR #74 | `b228b32a` / `b472f362` / `8b7ed5d8` | `ci` `46593315729`（7/7 ✓）/ `docs` `46593315793`（2/2 ✓）/ `security` `46593315694`（7/7 ✓）/ `ai-api-pilot` `46593315772`（1/1 ✓） | 17/17 全绿待 PR #74 合入；`os.Root(dataDir/thumbs)` + 256 游标 + 租约与 5m 宽限窗避让 + `EstimateOrphans`/1h 周期清理与 `thumb_orphan_*` 指标；未在真实大库装机验收 |
+| `P2-3` | Phase 2 | Web / Android 缩略图消费核查（Coil 网格下采样/缓存上限、移除双层冗余）+ Phase 2 收口 | `P2-1`, `P2-2` | 串行收口 | `DONE` | PR #74 | `6c059db0` / `8b7ed5d8` | `ci` `46593315729`（`web` 2m0s、`android` 4m38s、`desktop` 1m13s 全 ✓）/ `docs` `46593315793`（2/2 ✓）/ `security` `46593315694`（7/7 ✓） | 17/17 全绿待 PR #74 合入；Web 去冗余清晰度档位切换、Android `QimengMediaGrid` 邻位预取改仅磁盘预热与默认 `DiskCacheQuota` 升 `2GB`；未在 8420 PC/真机安装，Phase 2b 删 `size`/`thumbUrlMd` 留待双端新包稳定后执行 |
 | `P3-1` | Phase 3 | 服务端搜索分词增强（`天使15` 命中 `天使 15`）+ 删库主动 `cancel()` 在途扫描 | Phase 2 `DONE` | `G3-A` | `TODO` | — | — | — | 收敛在 `searchtoken.Match` 纯函数，含边界反例矩阵（见 `D-06`） |
 | `P3-2` | Phase 3 | 服务端 `/api/v1/instance`（稳定 `instanceId`）+ Android 搜索输入框光标置尾与 `×` 清空 | Phase 2 `DONE` | `G3-A` | `TODO` | — | — | — | Android 输入法组词不中断 |
 | `P3-3` | Phase 3 | Android LAN ↔ Tailscale 主/备地址无感自动切换 | `P3-2` | `G3-B` | `TODO` | — | — | — | 严格白名单切换、禁 UDP 发现切登录态、蜂窝跳过私网（见 `D-07`） |

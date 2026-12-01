@@ -23,44 +23,53 @@ const defaultListen = ":8420"
 // 生产环境由 yaml 或环境变量显式指定（Docker 内为 /data）。
 const defaultDataDir = "./data"
 
-// defaultThumbnailLongSide 已并入 thumbnail 包单一来源：网格默认档像素
-// 由 thumbnail.SizeGrid 常量定义（512），config 只负责透传覆盖值；
-// LongSide 为 0 时回落 thumbnail 包默认档——档位像素绝不在此重复硬编码。
+// defaultThumbnailLongSide 已并入 thumbnail 包单一来源：v5 单档规范像素
+// 由 thumbnail.SizeDefault 常量定义（1024），config 只负责透传覆盖值；
+// LongSide 为 0 时回落 thumbnail 包单档默认像素——绝不在此重复硬编码。
 
 // DefaultTokenTTL 是签名直链默认有效期的唯一来源（docs/SECURITY.md 红线 5：6h）。
 // httpapi.DefaultTokenTTL 是它的别名（代码卫生约束：同值不双写）。
 const DefaultTokenTTL = 6 * time.Hour
 
 // DefaultThumbnailWarmupDelay 是缩略图开机回填的默认静默窗（60s）：服务端
-// 起监听后先等这么久再开跑批量回填。为什么默认不等零：单机形态（ADR-0015）
-// 服务端起监听与 App 登录几乎同时发生，ffmpeg 批量转码若立刻开跑会与首屏
-// 请求/按需缩略图抢 CPU/IO，用户感知为「登录后前几十秒整机发闷」（2026-09-18
-// 反馈）；延后回填对 NAS/PC 形态无害（回填本来就是后台渐进任务）。部署方
-// 显式配 0 可关闭等待（低配 NAS 若想尽早建满缩略图）。
+// 起监听后先等这么久再开跑批量回填。为什么默认不等零：延后回填避免启动瞬时
+// 批量转码与首屏请求争抢 CPU/IO，对 NAS/PC 形态无害（回填本来就是后台渐进任务）。
+// 部署方显式配 0 可关闭等待。
 const DefaultThumbnailWarmupDelay = time.Minute
+
+const (
+	// DefaultThumbnailWarmupConcurrency 是后台缩略图预热的默认并发上限（单位：worker 数）。
+	// 从 runtime.NumCPU() 解耦为机械盘友好的低并发默认值（D-05），避免多核主机后台
+	// 批量抽帧把机械硬盘随机 IO 打满；与 thumbnail.DefaultWarmupConcurrency 保持同值。
+	DefaultThumbnailWarmupConcurrency = 2
+	// MaxThumbnailWarmupConcurrency 是后台预热并发的硬上限（单位：worker 数），防止
+	// 误配导致外部 ffmpeg 进程无界扇出；与 thumbnail.MaxWarmupConcurrency 保持同值。
+	MaxThumbnailWarmupConcurrency = 16
+)
 
 // ThumbnailConfig 缩略图管线配置。
 type ThumbnailConfig struct {
-	// Workers 是缩略图工作池大小；0 表示按 CPU 核数自动决定（交由 runtime 决策，
-	// 避免在未知硬件上写死并发数导致过载）。
+	// Workers 是历史缩略图工作池大小配置（向后兼容别名，优先级低于 WarmupConcurrency）；
+	// 0 表示未显式覆盖。
 	Workers int `yaml:"workers"`
-	// LongSide 是缩略图最长边像素（网格默认档 md 的像素，短边按比例缩放）。
-	// 0 = 回落 thumbnail 包默认档 SizeGrid（512）；档位像素的单一来源是
+	// WarmupConcurrency 是后台预热工作池并发上限（单位：worker 数）。
+	// YAML <=0 时若历史 Workers>0 则继承之，否则回落 DefaultThumbnailWarmupConcurrency（2）；
+	// 超出 MaxThumbnailWarmupConcurrency（16）按上限收敛。
+	// 环境变量 QIMENG_THUMBNAIL_WARMUP_CONCURRENCY 须为 1–16 的正整数。
+	WarmupConcurrency int `yaml:"warmup_concurrency"`
+	// LongSide 是单档缩略图最长边像素（短边按比例缩放）。
+	// 0 = 回落 thumbnail 包单档规范像素 SizeDefault（1024）；档位像素的单一来源是
 	// server/internal/thumbnail/cachekey.go 的 Size 常量，本字段只做覆盖。
 	LongSide int `yaml:"long_side"`
-	// FFmpegPath 是 ffmpeg 可执行文件路径；空 = 裸命令名走 PATH 自动发现
-	//（缺省行为与路径配置化之前完全一致）。为什么需要显式路径：M6 单机形态
-	// （ADR-0015）服务端进手机后二进制打包在 App 的 nativeLibraryDir，进程
-	// PATH 未必可达，自动发现不可依赖；NAS/PC 形态缺省不配置即可。
+	// FFmpegPath 是 ffmpeg 可执行文件路径；空 = 裸命令名走 PATH 自动发现。
 	FFmpegPath string `yaml:"ffmpeg_path"`
 	// FFprobePath 是 ffprobe 可执行文件路径；语义同 FFmpegPath（空 = PATH
 	// 自动发现）。消费方除缩略图管线外还有扫描入库与上传的视频探测——
 	// 三处共用 Generator 装配出的同一个解析结果（见 thumbnail.Generator）。
 	FFprobePath string `yaml:"ffprobe_path"`
 	// WarmupDelay 是开机回填的启动静默窗：进程启动后先等这么久才开始批量
-	// 回填（扫描后补齐与周期兜底同样受窗约束——窗内的触发顺延到窗尾执行，
-	// 见 httpapi/thumbnail_warmup.go waitForBootQuietWindow）。0 或负 = 不
-	// 等待。时长语法与 token_ttl 同口径（yaml "60s" / env
+	// 回填（扫描后补齐与周期兜底同样受窗约束）。0 或负 = 不等待。
+	// 时长语法与 token_ttl 同口径（yaml "60s" / env
 	// QIMENG_THUMBNAIL_WARMUP_DELAY）；默认 DefaultThumbnailWarmupDelay。
 	WarmupDelay time.Duration `yaml:"warmup_delay"`
 }
@@ -365,6 +374,18 @@ func Load(path string) (*Config, error) {
 	if cfg.Scanner.PollInterval <= 0 {
 		cfg.Scanner.PollInterval = DefaultScannerPollInterval
 	}
+	// 缩略图后台预热并发兜底与收敛（D-05）：显式 warmup_concurrency 优先，
+	// 缺省兼容旧 workers 字段，再回落机械盘友好的 DefaultThumbnailWarmupConcurrency（2）。
+	if cfg.Thumbnail.WarmupConcurrency <= 0 {
+		if cfg.Thumbnail.Workers > 0 {
+			cfg.Thumbnail.WarmupConcurrency = cfg.Thumbnail.Workers
+		} else {
+			cfg.Thumbnail.WarmupConcurrency = DefaultThumbnailWarmupConcurrency
+		}
+	}
+	if cfg.Thumbnail.WarmupConcurrency > MaxThumbnailWarmupConcurrency {
+		cfg.Thumbnail.WarmupConcurrency = MaxThumbnailWarmupConcurrency
+	}
 	// 维护任务 worker 三键兜底：ticker 周期为 0 会 panic，租约 TTL <=0 会被
 	// Claim 拒绝，并发 <=0 会让 worker 永不领取；并发另设硬上限保证有界。
 	// Enabled 不兜底：false 是合法开关形态（账本端点仍可用）。
@@ -451,7 +472,7 @@ func applyBasicEnv(cfg *Config) error {
 	return nil
 }
 
-// applyThumbnailEnv 覆盖缩略图管线四键。
+// applyThumbnailEnv 覆盖缩略图管线五键。
 func applyThumbnailEnv(cfg *Config) error {
 	if v := os.Getenv("QIMENG_THUMBNAIL_WORKERS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -459,6 +480,13 @@ func applyThumbnailEnv(cfg *Config) error {
 			return fmt.Errorf("环境变量 QIMENG_THUMBNAIL_WORKERS=%q 不是合法整数: %w", v, err)
 		}
 		cfg.Thumbnail.Workers = n
+	}
+	if v := os.Getenv("QIMENG_THUMBNAIL_WARMUP_CONCURRENCY"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > MaxThumbnailWarmupConcurrency {
+			return fmt.Errorf("环境变量 QIMENG_THUMBNAIL_WARMUP_CONCURRENCY=%q 须为 1–%d 的正整数", v, MaxThumbnailWarmupConcurrency)
+		}
+		cfg.Thumbnail.WarmupConcurrency = n
 	}
 	// 二进制路径是纯字符串（无非法值可判）：与 QIMENG_DB_PATH 同款直覆盖语义，
 	// 空值等于未设置、保留默认空（默认空 = PATH 自动发现，行为零变化）。
