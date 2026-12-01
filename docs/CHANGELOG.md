@@ -1,3 +1,16 @@
+## refactor(all): Phase 1 原地重构大瘦身、本地恢复 CLI 与研究网关显式代理（2026-12-01 第七百四十四笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + 高思考强度 Swarm 执行与独立审查团队：backup-cli / server-slim / android-slim / web-ai-slim / research-proxy / ci-fix / docs-closer / verifier）
+
+- 交付范围（PR #71，分支 `refactor/phase-1-slimdown`，相对基线 `802a14ba..04bfd02d` 删 31,220 行、增 4,835 行，净减约 2.6 万行；schema 仍 `0026`，迁移 `0001`–`0026` 零改动）：
+  - `P1-1`（`681b5f20`，`D-03`）：新增 `qimeng-server restore-snapshot` 离线恢复子命令（`--dry-run`/`--remap-root`/`.sha256`+`PRAGMA integrity_check`/旧库保护备份）；在线热备升级为写 `.tmp` → 完整性校验 → 写 `.sha256` → 原子转正与轮转联动清理。
+  - `P1-2`（`da013bab` / `7618b2d0` / `023fa341`，`D-01`/`D-02`）：裁减 OpenAPI 退役跨端端点，移除 `deviceapply`/`portablebackup`/`localsync`/`syncchannel` 四包与对应查询；`aiauth` 对存量 `device.apply` scope 做降级忽略防 fail-closed 阻断；`maintenance` 冻结保留至 Phase 5 终审；云端 `codegen` 回收 `api/sdk.lock` 与 `sqlc` 生成物；保留本地热备、《作者总表.txt》镜像/导入导出、外挂字幕与历史表个人数据。
+  - `P1-3`（`99234cf9`，`D-04`）：Android 瘦身为纯客户端（移除内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份，保留单池 `image_cache_nas` 并安全清理废弃 `image_cache_local`）；`build-apk.yml` 移除 `libqimeng.so`/arm64 ffmpeg 打包。
+  - `P1-4`（`a35e31b2` / `04bfd02d`，`D-02`）：Web 移除退役跨端入口；AI 工具层升至 `2.0.0` / 契约 `3.0.0` / 规则 `2026-11-30.1`（54 工具，去跨端/ADB/内嵌分支）；`04bfd02d` 修正 `test_ai_platform_20261110.py` 的 `platform.context` 别名单测。
+  - `P1-5`（`f2cf2ef2`，`D-17`）：研究 provider 网关新增显式代理出口 `research.provider_proxy` / `QIMENG_RESEARCH_PROVIDER_PROXY`（默认空行为不变，配置后规避 FlClash TUN fake-IP 拦截；强制 HTTPS-only、域名白名单、禁重定向、超时、响应体上限、凭据脱敏与代理不可达 fail-closed 禁静默直连，未动 `sidecar.go`）。
+- 云端验证（代码 SHA `04bfd02d` 及前置生成/出包）：`codegen.yml` `46441229034`、`build-apk.yml` `46446153534`（纯客户端 APK）、`ci.yml` `46456996843`（全 7 作业绿灯）、`security.yml` `46456996890`（全 6 作业绿灯）、`ai-api-pilot.yml` `46456997063` 全部通过；本笔纯文档收尾已过本地 `check_docs.py --base origin/master`、`check_migrations.py --base origin/master` 与 `check_privacy.py --mode staged`，`docs.yml` 待推送后转绿。
+- 同步文档与限制：本笔同步 `docs/api/authors.md`、`docs/CAPABILITY_MAP.md`、`docs/HANDOVER.md`、`docs/REFACTOR_RUNBOOK.md` 并归档第七百一十四笔至 `docs/history/CHANGELOG-20261108.md`（前序提交已同步 `RESTORE`/API/架构/安全/各端 README/`ADR-0053`/`AI_PLATFORM_TASKBOOK`）。当前仍在 PR #71 分支，未合并 `master`、未部署 8420 PC 或真机、未向 8420 写测试数据、未触碰雷电模拟器；真实 FlClash 代理外部查询与纯客户端 APK 真机实跑待合入发包后验收。
+
 ## feat(tools): 固化 Twitter/X 媒体归档技能副本（2026-11-30 第七百四十三笔）
 
 执行 AI：ZCode 主代理（opencode-go-chat/deepseek-v4.1-flash，负责技能固化、路径清洗与推送）
@@ -280,13 +293,6 @@
 - PR #44（外部 AI 接入平台、维护执行面、Android Worker 源码）与 PR #45（作者 TXT 作品行硬约束、研究工具包）合并入 master；唯一文档冲突 `docs/domain/migration.md` 按两代备份口径 + `authorProfileConflict=replace` 解析。
 - 合并后本轮增量见第七百一十六～七百二十一笔；现装仍为 796d813f，新代码未构建安装，合并后云端 CI 待跑。
 
-## fix(app): 设备领取本地前置与 claimed 恢复收尾、worker 测试 lint 修复（2026-11-08 第七百一十四笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理；android-client 只读复核与实现）
-
-- Android 设备领取复核（task-19）后修复：新增 DeviceApplyPreconditions，claim 前校验登录会话→维护根→所有文件访问，缺项只记录本机提示并结束、任务保持 pending（不再消耗成 failed 终态），授权后可「立即应用」重试；Remote 增 listByStatus，Runner 同查 pending+claimed（claimed 未过期按 claim 幂等继续/对账，终态跳过），Policy 按过期时间筛选；设置页令牌只显示已配置/替换清除，不回填明文 state；docs/api/device、android/README、docs/android-background-execution 修正未登录不领取、claimed 恢复、本机单机模式无令牌创建通道等口径；补 Preconditions/Policy JVM 测试。
-- 修复 CI run 42389606438 服务端 lint 失败：worker_test.go:671 `||` 两侧相同表达式 SA4000，改为先赋值再判断，语义不变（ad5cf3da）。
-- 验证：go test 定向 lint 用例通过；Android 复核/编译由子代理与 CI 复验；未跑全量、未真机/安装。
 # CHANGELOG - 变更历史
 
 本文件只保留最近 30 笔；更早条目按 [历史索引](history/INDEX.md) 查询。历史条目正文及署名不改写，当前状态看 HANDOVER/能力地图与现行规范。

@@ -8,7 +8,7 @@
 
 `GET/PUT /authors/{authorId}/profile` 为普通/COS作者提供独立附属档案，不改变作者ID、显示名、TXT来源或作品关联。首次未配置档案返回revision=0；删除后同ID重建返回空字段及保留的更高版本，不能以revision是否0判断有无资料。PUT显式提交当前revision，过期版本409且不覆盖新资料；状态区分empty/candidate/verified，verified需HTTPS主页与非空有效证据链接。研究结果须以candidate写入供审阅，同名不等于同人。
 
-档案新增可选 `remark`（特殊情况备注，≤500 字，缺省为空）：**仅用于特殊情况**——作者已退圈、X/Patreon 等官方账号全部删除、身份证据只能来自 Wayback 等存档；常规作者留空。写入省略或 null 时保留已有值（兼容未升级客户端），显式空字符串清空；该字段随 v2 备份 `profileJson` 原样同步。
+档案新增可选 `remark`（特殊情况备注，≤500 字，缺省为空）：**仅用于特殊情况**——作者已退圈、X/Patreon 等官方账号全部删除、身份证据只能来自 Wayback 等存档；常规作者留空。写入省略或 null 时保留已有值（兼容未升级客户端），显式空字符串清空（随服务端 SQLite 热备完整持久化；原跨端 v2 JSON 备份通道已于 Phase 1 退役）。
 
 | 字段 | 上限 | 使用规则 |
 |---|---|---|
@@ -18,19 +18,17 @@
 
 autoRefresh默认关闭，开启需verified与明确主页；main每小时检查一次，每作者至少24小时检查间隔，串行遍历、全局最多2次外部读取。trackUpdates默认关闭，开启需verified及明确RSS/Atom feedUrl，返回最多30个去重公开条目；无订阅源的平台不能仅凭开关产生动态，不自动下载媒体。关闭追踪时清空已显示条目。手动刷新只访问已保存地址。外部请求边界见[安全专题](../SECURITY.md#作者公开资料出站访问)。
 
-头像通过认证`GET /authors/{authorId}/profile/avatar`读取保存图片或来源地址，无任意URL参数；响应`Cache-Control: no-store`，避免修改头像后复用旧HTTP缓存，类型只接受PNG/JPEG/GIF/WebP，失败502或无头像404。客户端不得把源avatarUrl直接嵌入页面产生跨站请求。v2备份可选profileJson保存档案，导入默认只填本端空档案并关闭维护；显式 `authorProfileConflict=replace` 时以备份整份覆盖，见[备份专题](../domain/migration.md#作者公开档案)。
-
-v2备份还可携带离线头像图片；认证头像接口优先读本地持久图片，缺图时才读取保存来源。普通档案JSON不含图片正文，改换或清空头像来源会清除旧图。已有档案可按来源一致条件补图，具体预算与保留语义见上述备份专题。
+头像通过认证`GET /authors/{authorId}/profile/avatar`读取保存图片或来源地址，无任意URL参数；响应`Cache-Control: no-store`，避免修改头像后复用旧HTTP缓存，类型只接受PNG/JPEG/GIF/WebP，失败502或无头像404。客户端不得把源avatarUrl直接嵌入页面产生跨站请求。认证头像接口优先读服务端本地持久图片，缺图时才读取保存来源；普通档案JSON不含图片正文，改换或清空头像来源会清除旧图。原跨端 v2 备份（`profileJson`/离线头像传输）已于 Phase 1 退役，历史字段语义见[备份专题](../domain/migration.md#作者公开档案)。
 
 ### 作者核心与TXT
 
-TXT 导入/保护/移除/统一重建事务在 authorimport，手动、备份与本机同步入口共用；HTTP 只校验参数、映射领域结果和冲突载荷，协议字段不变。
+TXT 导入/保护/移除/统一重建事务在 authorimport（原便携备份与本机同步入口已于 Phase 1 退役，现仅由手动 HTTP 通道调用并写 `store.OriginTXT`）；HTTP 只校验参数、映射领域结果和冲突载荷，协议字段不变。
 
 端点：GET /authors、**GET /authors/query、POST /authors、PUT/DELETE /authors/{id}、POST /authors/merge**、**GET /authors/suggest、GET/PUT /authors/source-vocabulary、GET/PUT /authors/{id}/sources**、POST/GET/DELETE /authors/import-txt、**GET /authors/import-txt/export**、POST /authors/import-txt/rebuild、**GET/PUT /authors/mirror**、PUT /authors/{id}/follow
 
 `GET /authors/query` 是 AI/轻量查重使用的有界查询，保持既有 `GET /authors` 全量响应不变。`q`（最多200字符）trim 后对显示名或 ID 做 literal 子串匹配；ASCII 字母大小写不敏感，非 ASCII 大小写敏感。结果按显示名、ID 的 SQLite BINARY 升序，ID 作为同名稳定次序；`limit` 缺省 20、范围 1..100。`cursor` 传上页 `nextCursor` 继续 keyset 分页，且绑定上次查询的 q，换 q 返回 400；响应为 `{items:[{id,displayName,type}],nextCursor}`，游标为空值表示到底。响应不包含计数、关注态、记录时间等列表附加字段。
 
-作者 TXT 手动导入沿用普通 JSON 请求 **1 MiB** 上限（`httpapi.maxJSONBody`），不是同步通道或便携备份上限；限制包含 filename/content/conflictResolution 的整个 UTF-8 JSON 及转义开销。Android 在数据层先校验文件名/声明大小，再按原始字节上限+1 截止并核对实际 SDK 序列化大小；Web 读前检查 File 大小、出网前核对 JSON 字节。超限不提交片段，失败可重选。保留各端既有 UTF-8 解码策略，不增加编码支持；服务端拒绝仍为最后防线。本项澄清已有上限，不新增协议字段/schema 或限制。
+作者 TXT 手动导入沿用普通 JSON 请求 **1 MiB** 上限（`httpapi.maxJSONBody`；原同步通道与跨端便携备份已于 Phase 1 退役）；限制包含 filename/content/conflictResolution 的整个 UTF-8 JSON 及转义开销。Android 在数据层先校验文件名/声明大小，再按原始字节上限+1 截止并核对实际 SDK 序列化大小；Web 读前检查 File 大小、出网前核对 JSON 字节。超限不提交片段，失败可重选。保留各端既有 UTF-8 解码策略，不增加编码支持；服务端拒绝仍为最后防线。本项澄清已有上限，不新增协议字段/schema 或限制。
 
 常规/COS 双体系（type 区分）；
 TXT 三格式自动识别统一重建（GET=已导入片段列表〔**2026-09-25 起条目带 `importedAt`**（RFC3339，旧数据零值=最旧）〕、DELETE=移除片段并从剩余片段重建〔204/404〕，第五笔（历史档）新增——旧版数据管理「TXT导入作者」卡数据源；
@@ -86,7 +84,7 @@ SECURITY.md「作者总表镜像」）；
 
 ## 详情面关联溯源 `origin`/`createdAtMillis`
 
-（2026-10-02，ADR-0032 独立提案落地）：`GET /assets/{id}`（及同响应模型的 `PUT /assets/{id}/authors` 200、上传 201）的 `tags`/`authors` 条目由 Tag/Author 扩展为 `AssetDetailTag`/`AssetDetailAuthor`（allOf 叠加，既有字段不动）——新增可空 `origin`（ADR-0032 受控词表 client/txt/import/local-sync/scanner/legacy，与备份导出 LegacyMediaTagRef/LegacyAuthorMediaRef.origin 同名同义）+ 可空 `createdAtMillis`（关联成立毫秒）；
+（2026-10-02，ADR-0032 独立提案落地）：`GET /assets/{id}`（及同响应模型的 `PUT /assets/{id}/authors` 200、上传 201）的 `tags`/`authors` 条目由 Tag/Author 扩展为 `AssetDetailTag`/`AssetDetailAuthor`（allOf 叠加，既有字段不动）——新增可空 `origin`（ADR-0032 受控词表 client/txt/import/local-sync/scanner/legacy，单源见 `server/internal/store/provenance.go`；其中 `import`/`local-sync` 为 Phase 1 退役通道的历史留存值）+ 可空 `createdAtMillis`（关联成立毫秒）；
 null/缺省=不可考（存量行 NULL/epoch 哨兵如实记不可考，绝不落 1970 字面量）。**纯透传、口径零变化**（DOMAIN_RULES §10 裁决语义不涉读取面）；
 `characters` 不携带溯源（扫描器派生、origin 恒 scanner，且 AssetSummary 内为 string[] 共享列表面）。详情条目专属视图——标签池 `GET /tags` 与作者列表 `GET /authors` 仍返回原 Tag/Author 不带溯源。Web 详情页作者/标签区呈现来历小字（如「客户端 · 10-1 12:30」，不可考不显示），Android 端消费留待 ui/app-redesign 合并后批次
 
@@ -112,7 +110,7 @@ App 上传单文件 201 后客户端依次调 `PUT /assets/{id}/authors`（autho
 来源建议唯一数据源=通用来源词表（服务端手动维护小清单，个人片段来源区词表退出建议场景）；
 来源仅记录永不参与匹配，与资产出处分区（SourceMatcher/custom_sources）互不相干（DOMAIN_RULES §6）。**重导入保护**：同文件名重导入新内容缺登记条目→缺省 409 二选一（keep 自动并回/remove 明示移除，见「作者」行）；
 保护范围=上传写入条目 + 2026-10-11 起编辑写入的作品行（见上「kv 上传条目修剪与登记」）。**镜像**：GET/PUT /authors/mirror 配置本地 txt 绝对路径，服务端→本地单向投影、临时文件+rename 原子写、尽力而为（失败仅告警绝不阻塞核心操作，SECURITY.md「作者总表镜像」；
-挂点含资产作者/来源编辑保存后、TXT 导入落库后、片段删除后、镜像配置保存后、备份导入的 TXT 片段段后、本机同步通道 TXT 导入后）。**改名/移动/物理删除的 TXT 回写（2026-11-08 起）**：服务端在文件与库行变更的同一事务内把作品行由旧文件名替换为新文件名（物理删除时移除）；旧「已知缺口①」已消除，重建不再依赖残留行兜底；
+挂点含资产作者/来源编辑保存后、TXT 导入落库后、作者改名/合并/删除后、片段删除后、镜像配置保存后；原便携备份导入与本机同步通道挂点已于 Phase 1 退役）。**改名/移动/物理删除的 TXT 回写（2026-11-08 起）**：服务端在文件与库行变更的同一事务内把作品行由旧文件名替换为新文件名（物理删除时移除）；旧「已知缺口①」已消除，重建不再依赖残留行兜底；
 同片段跨块同名作者 RemoveWorks 只清首遇块（与解析器身份口径一致）
 
 ## 作者加入顺序与记录时间
@@ -123,7 +121,7 @@ App 上传单文件 201 后客户端依次调 `PUT /assets/{id}/authors`（autho
 
 ### 合成作者总表镜像
 
-GET/PUT authors/mirror增加mode字段。master按现存常规作者、全部TXT片段及实际资产关联生成单一总表，fragment使用指定片段原文。新统一目录使用master，不要求事先存在某个固定片段。v2导出data.authorMasterTxt与其他段共用只读快照，导入以原始片段和作者/资产关联为准。
+GET/PUT authors/mirror增加mode字段。master按现存常规作者、全部TXT片段及实际资产关联生成单一总表，fragment使用指定片段原文。统一维护目录使用master，不要求事先存在某个固定片段（原跨端 v2 JSON 备份导出已于 Phase 1 退役；服务端灾备与跨机迁移统一走 SQLite 热备快照与 `qimeng-server restore-snapshot`，见[恢复指南](../RESTORE.md)）。
 
 ### 作者总表镜像的两代分代目录（2026-11-07）
 
