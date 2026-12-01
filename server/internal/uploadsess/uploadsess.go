@@ -240,16 +240,21 @@ func (m *Manager) Append(id string, offset int64, r io.Reader) (Snapshot, error)
 		}
 		return Snapshot{}, fmt.Errorf("保存分片哈希状态失败: %w", err)
 	}
+	dst := io.Writer(f)
+	if s.hasher != nil {
+		dst = io.MultiWriter(f, s.hasher)
+	}
 	// LimitReader(chunkCap+1)：多读 1 字节只为探测"源里还有更多"——超出
 	// chunkCap 时按 chunkCap 形态区分两种协议语义（单片超限 413 / 累计超
 	// 声明 size 400），多读的那 1 字节永不落盘。
-	n, err := io.Copy(io.MultiWriter(f, s.hasher), io.LimitReader(r, chunkCap+1))
+	n, err := io.Copy(dst, io.LimitReader(r, chunkCap+1))
 	if err != nil {
 		restoreHashState(s.hasher, savedHash, m.logger, s.id)
 		// 读流中断或写盘失败（含磁盘满）：会话保留可重试（ADR-0028），
-		// 本片半途字节回滚，不留残余。
+		// 本片半途字节回滚，不留残余；若截断回滚失败则放弃内联哈希，交后台补算。
 		if terr := f.Truncate(s.offset); terr != nil {
-			m.logger.Warn("分片写入失败后回滚截断失败", "id", s.id, "err", terr)
+			s.hasher = nil
+			m.logger.Warn("分片写入失败后回滚截断失败（降级由后台补算哈希）", "id", s.id, "err", terr)
 		}
 		if cerr := f.Close(); cerr != nil {
 			m.logger.Warn("关闭分片临时文件失败", "id", s.id, "err", cerr)
@@ -259,14 +264,16 @@ func (m *Manager) Append(id string, offset int64, r io.Reader) (Snapshot, error)
 	if cerr := f.Close(); cerr != nil {
 		restoreHashState(s.hasher, savedHash, m.logger, s.id)
 		if terr := os.Truncate(s.tempPath, s.offset); terr != nil {
-			m.logger.Warn("分片关闭失败后回滚截断失败", "id", s.id, "err", terr)
+			s.hasher = nil
+			m.logger.Warn("分片关闭失败后回滚截断失败（降级由后台补算哈希）", "id", s.id, "err", terr)
 		}
 		return Snapshot{}, fmt.Errorf("关闭分片临时文件失败: %w", err)
 	}
 	if n > chunkCap {
 		restoreHashState(s.hasher, savedHash, m.logger, s.id)
 		if terr := os.Truncate(s.tempPath, s.offset); terr != nil {
-			m.logger.Warn("超限分片回滚截断失败", "id", s.id, "err", terr)
+			s.hasher = nil
+			m.logger.Warn("超限分片回滚截断失败（降级由后台补算哈希）", "id", s.id, "err", terr)
 		}
 		if remaining >= MaxChunkBytes {
 			return Snapshot{}, ErrChunkTooLarge

@@ -235,3 +235,50 @@ func TestRateLimitedReaderRespectsContextCancel(t *testing.T) {
 		t.Fatalf("取消后 Read 应返回 context.Canceled, got %v", err)
 	}
 }
+
+func TestRateLimitedReaderPreservesRateUnderWindowsTimerGranularity(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	start := clk.Now()
+
+	// 模拟 Windows ~15ms 时钟滴答超睡 + pauseCheck 每次微秒级真实探测耗时。
+	const tick = 15 * time.Millisecond
+	const totalBytes = 8 << 20 // 8 MiB
+	const rateBytes = 50 << 20 // 50 MiB/s
+	data := bytes.Repeat([]byte("w"), totalBytes)
+
+	reader := newRateLimitedReaderWithHooks(
+		context.Background(),
+		bytes.NewReader(data),
+		rateBytes,
+		DefaultLimiterChunkBytes,
+		func(ctx context.Context) error {
+			clk.Advance(500 * time.Nanosecond)
+			return ctx.Err()
+		},
+		clk.Now,
+		func(ctx context.Context, d time.Duration) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// 向上对齐到 15ms 系统时钟滴答。
+			actual := ((d + tick - 1) / tick) * tick
+			if actual < tick {
+				actual = tick
+			}
+			clk.Advance(actual)
+			return nil
+		},
+	)
+
+	buf := make([]byte, DefaultLimiterChunkBytes)
+	n, err := io.CopyBuffer(io.Discard, reader, buf)
+	if err != nil || n != totalBytes {
+		t.Fatalf("CopyBuffer 异常: n=%d err=%v", n, err)
+	}
+	// 8 MiB @ 50 MiB/s，初始 burst=4 MiB，剩余 4 MiB 理论需 80ms；
+	// 即使每次 sleep 向上对齐到 15ms 滴答，保留超睡额度后总耗时仍应接近 80–120ms（绝不会锁死在 ~500ms+）。
+	elapsed := clk.Now().Sub(start)
+	if elapsed < 70*time.Millisecond || elapsed > 140*time.Millisecond {
+		t.Fatalf("Windows 滴答粒度下限速平均耗时失准: elapsed=%v, want [70ms, 140ms]", elapsed)
+	}
+}

@@ -153,14 +153,8 @@ func loadStopWords(ctx context.Context, q *db.Queries, logger *slog.Logger) []st
 // conn 未接线（nil，测试/裁剪形态）时退回逐语句 autocommit：事务化是
 // 原子性增强而非前置条件，缺连接保底旧行为，零行为破坏。
 func (s *Scanner) runAssetTx(ctx context.Context, fn func(qx *db.Queries) error) error {
-	return s.runAssetTxExec(ctx, func(_ store.SQLExecutor, qx *db.Queries) error {
-		return fn(qx)
-	})
-}
-
-func (s *Scanner) runAssetTxExec(ctx context.Context, fn func(exec store.SQLExecutor, qx *db.Queries) error) error {
 	if s.conn == nil {
-		return fn(nil, s.q)
+		return fn(s.q)
 	}
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -173,7 +167,7 @@ func (s *Scanner) runAssetTxExec(ctx context.Context, fn func(exec store.SQLExec
 			s.logger.WarnContext(ctx, "scanner: 单资产事务回滚失败", "error", err)
 		}
 	}()
-	if err := fn(tx, s.q.WithTx(tx)); err != nil {
+	if err := fn(s.q.WithTx(tx)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -194,17 +188,13 @@ func (s *Scanner) ingestNormalFile(ctx context.Context, params db.UpsertAssetPar
 	// 资产 + 角色行单事务（原先逐语句 autocommit 的中间态窗口见
 	// runAssetTx 注释）；保持单文件粒度，禁止整库一事务（扫描可取消，
 	// 大事务既不可中断回吐进度也会长时间持写锁）。
-	err := s.runAssetTxExec(ctx, func(exec store.SQLExecutor, qx *db.Queries) error {
+	// content_sha256 在 size_bytes/mtime 变化时由 UpsertAsset SQL 原子置 NULL，
+	// 相同 size+mtime 并发重入库时自动保留已有哈希。
+	err := s.runAssetTx(ctx, func(qx *db.Queries) error {
 		var err error
 		asset, err = qx.UpsertAsset(ctx, params)
 		if err != nil {
 			return fmt.Errorf("scanner: 资产入库 %s: %w", params.RelPath, err)
-		}
-		// 已知路径因 size/mtime 变化重入库时，同事务清空旧 content_sha256 待后台重算。
-		if exec != nil && asset.AssetID != params.AssetID {
-			if err := store.ClearAssetContentSHA256(ctx, exec, asset.AssetID); err != nil {
-				return fmt.Errorf("scanner: 置空变更资产哈希 %s: %w", params.RelPath, err)
-			}
 		}
 		// 角色行覆盖（先删后插）。
 		if err := qx.DeleteAssetCharacters(ctx, asset.AssetID); err != nil {
@@ -240,11 +230,6 @@ func (s *Scanner) ingestCosFile(ctx context.Context, params db.UpsertAssetParams
 	asset, err := s.q.UpsertAsset(ctx, params)
 	if err != nil {
 		return db.Asset{}, fmt.Errorf("scanner: 资产入库 %s: %w", params.RelPath, err)
-	}
-	if s.conn != nil && asset.AssetID != params.AssetID {
-		if err := store.ClearAssetContentSHA256(ctx, s.conn, asset.AssetID); err != nil {
-			return db.Asset{}, fmt.Errorf("scanner: 置空变更资产哈希 %s: %w", params.RelPath, err)
-		}
 	}
 	authorDir := firstDirSegment(rel)
 	if authorDir == "" {

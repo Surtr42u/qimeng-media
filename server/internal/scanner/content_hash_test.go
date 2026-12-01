@@ -91,3 +91,38 @@ func TestIsScanningTracksActiveScanLifecycle(t *testing.T) {
 		t.Fatal("扫描结束后 IsScanning 应恢复 false")
 	}
 }
+
+// TestIngestFilePreservesContentHashWhenSizeAndMtimeUnchanged 覆盖 P2-3 回归：
+// 若直传/分片/ingest-local 刚并发落库有效 content_sha256，扫描以相同 size+mtime
+// 重走 UpsertAsset（ON CONFLICT DO UPDATE）时必须保留已有 content_sha256。
+func TestIngestFilePreservesContentHashWhenSizeAndMtimeUnchanged(t *testing.T) {
+	env := newTestEnv(t, nil)
+	ctx := context.Background()
+
+	env.writeFile(t, "uploaded.jpg", 200)
+	if _, err := env.s.Scan(ctx, env.lib); err != nil {
+		t.Fatalf("首次扫描失败: %v", err)
+	}
+	existing := env.assetByPath(t, "uploaded.jpg")
+	wantHash := strings.Repeat("c", 64)
+	if err := store.SetAssetContentSHA256(ctx, env.conn, existing.AssetID, wantHash); err != nil {
+		t.Fatal(err)
+	}
+
+	fi, err := os.Stat(env.abs("uploaded.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟扫描快照未包含该刚上传路径，直接对同路径同 size+mtime 执行 ingestFile。
+	asset, inserted, err := env.s.ingestFile(ctx, env.lib, env.abs("uploaded.jpg"), "uploaded.jpg", MediaTypeImage, fi)
+	if err != nil {
+		t.Fatalf("同 size+mtime 重入库失败: %v", err)
+	}
+	if inserted || asset.AssetID != existing.AssetID {
+		t.Fatalf("应保持原有身份: inserted=%v got=%s want=%s", inserted, asset.AssetID, existing.AssetID)
+	}
+	got, ok, err := store.GetAssetContentSHA256(ctx, env.conn, existing.AssetID)
+	if err != nil || !ok || got != wantHash {
+		t.Fatalf("相同 size+mtime 重入库不应清空已有 content_sha256: got=%q ok=%v err=%v", got, ok, err)
+	}
+}

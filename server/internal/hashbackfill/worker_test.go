@@ -187,7 +187,7 @@ func TestWorkerYieldsToBudgetAndStopsCleanly(t *testing.T) {
 		RateMBps:          100,
 		BootDelay:         0,
 		ReconcileInterval: time.Hour,
-		ChangeDebounce:    0,
+		DisableDebounce:   true,
 	})
 	go w.Run(ctx)
 
@@ -238,5 +238,16 @@ func TestWorkerCancelsImmediatelyWhileYielding(t *testing.T) {
 	}
 	if time.Since(start) > time.Second {
 		t.Fatalf("取消响应过慢: %v", time.Since(start))
+	}
+}
+
+func TestWorkerDefaultChangeDebounceApplied(t *testing.T) {
+	w := New(Options{})
+	if w.changeDebounce != defaultChangeDebounce {
+		t.Fatalf("生产默认 ChangeDebounce 应回落 %v, got %v", defaultChangeDebounce, w.changeDebounce)
+	}
+	wOff := New(Options{DisableDebounce: true})
+	if wOff.changeDebounce != 0 {
+		t.Fatalf("显式 DisableDebounce 应为 0, got %v", wOff.changeDebounce)
 	}
 }

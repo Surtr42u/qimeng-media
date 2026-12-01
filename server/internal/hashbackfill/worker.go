@@ -36,7 +36,10 @@ type Options struct {
 	BootDelay         time.Duration
 	ReconcileInterval time.Duration
 	ChangeDebounce    time.Duration
-	Logger            *slog.Logger
+	// DisableDebounce 仅用于单测显式关闭变更防抖；生产默认保持 false，
+	// 使 ChangeDebounce 零值自动回落 defaultChangeDebounce（5s）。
+	DisableDebounce bool
+	Logger          *slog.Logger
 }
 
 // Stats 汇总单轮补算的处理计数。
@@ -69,8 +72,11 @@ func New(opts Options) *Worker {
 	if opts.ReconcileInterval <= 0 {
 		opts.ReconcileInterval = defaultReconcileInterval
 	}
-	if opts.ChangeDebounce < 0 {
-		opts.ChangeDebounce = defaultChangeDebounce
+	debounce := opts.ChangeDebounce
+	if opts.DisableDebounce {
+		debounce = 0
+	} else if debounce <= 0 {
+		debounce = defaultChangeDebounce
 	}
 	return &Worker{
 		conn:              opts.Conn,
@@ -78,7 +84,7 @@ func New(opts Options) *Worker {
 		rateBytesPerSec:   bgbudget.RateBytesPerSec(opts.RateMBps),
 		bootDelay:         opts.BootDelay,
 		reconcileInterval: opts.ReconcileInterval,
-		changeDebounce:    opts.ChangeDebounce,
+		changeDebounce:    debounce,
 		logger:            opts.Logger,
 		wake:              make(chan struct{}, 1),
 		done:              make(chan struct{}),
@@ -282,7 +288,8 @@ func (w *Worker) hashRegularInRoot(ctx context.Context, root *os.Root, relOS str
 	}
 	reader := bgbudget.NewRateLimitedReader(ctx, f, w.rateBytesPerSec, pauseCheck)
 	hasher := sha256.New()
-	written, err := io.Copy(hasher, reader)
+	buf := make([]byte, bgbudget.DefaultLimiterChunkBytes)
+	written, err := io.CopyBuffer(hasher, reader, buf)
 	if err != nil {
 		return "", false, err
 	}

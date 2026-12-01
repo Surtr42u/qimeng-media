@@ -6,9 +6,10 @@ import (
 	"time"
 )
 
-// defaultLimiterChunkBytes 限制单次底层 Read 的分块大小（256 KiB）：
+// DefaultLimiterChunkBytes 限制单次底层 Read 的分块大小（256 KiB）：
 // 既保持顺序读效率，又确保大文件计算期间每个分块都能及时响应让路信号与 ctx 取消。
-const defaultLimiterChunkBytes = 256 << 10
+// 导出供 hashbackfill 使用 io.CopyBuffer 对齐分块大小，避免 io.Copy 默认 32 KiB 频繁触发短睡。
+const DefaultLimiterChunkBytes = 256 << 10
 
 // RateBytesPerSec 将 MiB/s 速率配置收敛到 [MinHashBackfillRateMBps, MaxHashBackfillRateMBps]
 // 并换算为字节/秒；<=0 时回落 DefaultHashBackfillRateMBps。
@@ -50,7 +51,7 @@ func NewRateLimitedReader(ctx context.Context, src io.Reader, bytesPerSec int64,
 	if bytesPerSec <= 0 {
 		bytesPerSec = RateBytesPerSec(DefaultHashBackfillRateMBps)
 	}
-	return newRateLimitedReaderWithHooks(ctx, src, bytesPerSec, defaultLimiterChunkBytes, pauseCheck, time.Now, sleepContext)
+	return newRateLimitedReaderWithHooks(ctx, src, bytesPerSec, DefaultLimiterChunkBytes, pauseCheck, time.Now, sleepContext)
 }
 
 func newRateLimitedReaderWithHooks(
@@ -63,7 +64,7 @@ func newRateLimitedReaderWithHooks(
 	sleep func(context.Context, time.Duration) error,
 ) *RateLimitedReader {
 	if maxChunk <= 0 {
-		maxChunk = defaultLimiterChunkBytes
+		maxChunk = DefaultLimiterChunkBytes
 	}
 	if now == nil {
 		now = time.Now
@@ -102,12 +103,12 @@ func (r *RateLimitedReader) Read(p []byte) (int, error) {
 		if err := r.pauseCheck(r.ctx); err != nil {
 			return 0, err
 		}
-		if r.initialized && r.now().After(before) {
-			// 让路暂停期间不累计空闲令牌，防止恢复瞬间突发读满磁盘。
-			r.lastRefill = r.now()
-			if r.tokens > r.burst {
-				r.tokens = r.burst
-			}
+		after := r.now()
+		if r.initialized && after.After(before) {
+			// 仅向后平移 pauseCheck 实际耗时：
+			// - 真正让路暂停期间不累计突发令牌；
+			// - 无让路时仅平移极短探测耗时，保留两次 Read 之间 SHA-256 计算的合法时间。
+			r.lastRefill = r.lastRefill.Add(after.Sub(before))
 		}
 	}
 	if len(p) == 0 {
@@ -150,7 +151,15 @@ func (r *RateLimitedReader) consume(n int) error {
 	if err := r.sleep(r.ctx, waitDur); err != nil {
 		return err
 	}
-	r.lastRefill = r.now()
-	r.tokens = 0
+	// 按真实睡醒时间差补充令牌（上限 r.burst），不硬清零：
+	// Windows 默认 ~15.6ms 定时器粒度下 sleep 可能超睡，保留超睡额度可保证长期平均速率贴合配置。
+	afterSleep := r.now()
+	if elapsed := afterSleep.Sub(r.lastRefill); elapsed > 0 {
+		r.tokens += elapsed.Seconds() * float64(r.bytesPerSec)
+		if r.tokens > r.burst {
+			r.tokens = r.burst
+		}
+		r.lastRefill = afterSleep
+	}
 	return nil
 }

@@ -50,6 +50,8 @@ type Asset struct {
 	AudioCodec          sql.NullString
 	CosWork             sql.NullString
 	TagSetUpdatedAt     string
+	ContentSha256       sql.NullString
+	ContentVersion      int64
 }
 
 type AssetAuthor struct {
@@ -72,6 +74,17 @@ type AssetDailyStat struct {
 	ViewCount     int64
 	PlayCount     int64
 	BrowseSeconds int64
+}
+
+type AssetMerge struct {
+	MergeID            string
+	IdempotencyKey     sql.NullString
+	KeepAssetID        string
+	MergedAssetIdsJson string
+	ContentSha256      string
+	LibraryKind        string
+	ResultJson         string
+	CreatedAt          string
 }
 
 type AssetSearchText struct {
@@ -141,6 +154,19 @@ type DeviceApplyTask struct {
 type Favorite struct {
 	AssetID   string
 	CreatedAt string
+}
+
+type FileIntent struct {
+	IntentID    string
+	Kind        string
+	LibraryID   string
+	AssetID     sql.NullString
+	SourcePath  sql.NullString
+	TargetPath  string
+	StagingPath sql.NullString
+	PayloadJson sql.NullString
+	CreatedAt   string
+	UpdatedAt   string
 }
 
 type KvSetting struct {
