@@ -146,3 +146,38 @@ func TestRenameInRootCaseOnlyRejectsCrossDirAndDistinctFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestCaseOnlyTwoStepRenameRejectsHardLinkTarget 覆盖 P3-1 回归：
+// 区分大小写文件系统上若 source 与 target 为同 inode 硬链接，第一步移走 source 后 target 仍存在，
+// 必须自动回滚 source 并返回 ErrMoveTargetExists，绝不覆写硬链接目标。
+func TestCaseOnlyTwoStepRenameRejectsHardLinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "link.png")
+	dstPath := filepath.Join(dir, "LINK.png")
+	if err := os.WriteFile(srcPath, []byte("hardlink-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dstPath); err == nil {
+		// 不区分大小写文件系统上两者本身是同一目录项而非双硬链接，无需重复创建。
+		t.Skip("当前文件系统不区分大小写，跳过区分大小写硬链接碰撞回归")
+	}
+	if err := os.Link(srcPath, dstPath); err != nil {
+		t.Skipf("当前环境不支持硬链接: %v", err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer CloseRoot(root)
+
+	if err := RenameInRoot(root, "link.png", "LINK.png"); !errors.Is(err, ErrMoveTargetExists) {
+		t.Fatalf("同 inode 硬链接碰撞应返回 ErrMoveTargetExists, got %v", err)
+	}
+	if _, err := os.Lstat(srcPath); err != nil {
+		t.Fatalf("回滚后源硬链接 link.png 应保持完整: %v", err)
+	}
+	if _, err := os.Lstat(dstPath); err != nil {
+		t.Fatalf("目标硬链接 LINK.png 不应被破坏: %v", err)
+	}
+}

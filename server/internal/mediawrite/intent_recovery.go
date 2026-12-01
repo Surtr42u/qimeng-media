@@ -3,12 +3,14 @@ package mediawrite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -59,6 +61,11 @@ func (s *Service) deleteIntentBestEffort(ctx context.Context, intentID string) {
 //   - upload_publish/replace 残留暂存清隔离暂存，已落盘原件永不删除；
 //   - move 半途崩溃（磁盘已移至目标、DB 仍在源路径）经 RenameInRoot 原子回滚回原位；
 //   - ingest_local 半途崩溃（文件已落盘库内、DB 未建行）自动补齐索引并同事务清意图。
+type recoveredAssetRef struct {
+	libraryID string
+	assetID   string
+}
+
 func (s *Service) RecoverFileIntents(ctx context.Context) (IntentRecoveryReport, error) {
 	if s.conn == nil {
 		return IntentRecoveryReport{}, nil
@@ -68,34 +75,43 @@ func (s *Service) RecoverFileIntents(ctx context.Context) (IntentRecoveryReport,
 		return IntentRecoveryReport{}, fmt.Errorf("mediawrite: 查询残留文件意图: %w", err)
 	}
 	report := IntentRecoveryReport{Total: len(intents)}
+	var needEnrich []recoveredAssetRef
 	for _, intent := range intents {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
 		if err := filing.WithLibraryGate(intent.LibraryID, func() error {
-			s.recoverOneIntent(ctx, intent, &report)
+			if ref, ok := s.recoverOneIntent(ctx, intent, &report); ok {
+				needEnrich = append(needEnrich, ref)
+			}
 			return nil
 		}); err != nil {
 			return report, err
 		}
 	}
+	// 富化在库锁外执行，避免与扫描/富化事务嵌套持锁。
+	for _, ref := range needEnrich {
+		if err := s.enrichAsset(ctx, ref.libraryID, ref.assetID); err != nil {
+			s.logger.Warn("意图恢复补齐资产后富化失败（待重扫自愈）", "assetId", ref.assetID, "err", err)
+		}
+	}
 	return report, nil
 }
 
-func (s *Service) recoverOneIntent(ctx context.Context, intent store.FileIntent, report *IntentRecoveryReport) {
+func (s *Service) recoverOneIntent(ctx context.Context, intent store.FileIntent, report *IntentRecoveryReport) (recoveredAssetRef, bool) {
 	lib, err := s.q.GetLibrary(ctx, intent.LibraryID)
 	if err != nil {
 		s.logger.Warn("文件意图恢复跳过：关联媒体库不可用（保留原件与意图）",
 			"intentId", intent.IntentID, "kind", intent.Kind, "libraryId", intent.LibraryID, "err", err)
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
 	}
 	targetRel, err := filing.NormalizeRelPath(intent.TargetPath)
 	if err != nil || !filing.PathWithinRoot(lib.RootPath, filepath.Join(lib.RootPath, filepath.FromSlash(targetRel))) {
 		s.logger.Warn("文件意图恢复拦截：目标路径越界或不合法（绝不删除文件）",
 			"intentId", intent.IntentID, "kind", intent.Kind, "targetPath", intent.TargetPath)
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
 	}
 	var stagingRel string
 	if intent.StagingPath != "" {
@@ -104,7 +120,7 @@ func (s *Service) recoverOneIntent(ctx context.Context, intent store.FileIntent,
 			s.logger.Warn("文件意图恢复拦截：暂存路径越界或不合法（绝不删除文件）",
 				"intentId", intent.IntentID, "kind", intent.Kind, "stagingPath", intent.StagingPath)
 			report.Skipped++
-			return
+			return recoveredAssetRef{}, false
 		}
 	}
 	root, err := os.OpenRoot(lib.RootPath)
@@ -112,7 +128,7 @@ func (s *Service) recoverOneIntent(ctx context.Context, intent store.FileIntent,
 		s.logger.Warn("文件意图恢复跳过：无法打开库根",
 			"intentId", intent.IntentID, "libraryId", lib.ID, "err", err)
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
 	}
 	defer filing.CloseRoot(root)
 
@@ -122,11 +138,12 @@ func (s *Service) recoverOneIntent(ctx context.Context, intent store.FileIntent,
 	case store.FileIntentMove:
 		s.recoverMoveIntent(ctx, root, lib, intent, targetRel, report)
 	case store.FileIntentIngestLocal:
-		s.recoverIngestLocalIntent(ctx, root, lib, intent, targetRel, stagingRel, report)
+		return s.recoverIngestLocalIntent(ctx, root, lib, intent, targetRel, stagingRel, report)
 	default:
 		s.logger.Warn("文件意图恢复跳过：未知意图类型", "intentId", intent.IntentID, "kind", intent.Kind)
 		report.Skipped++
 	}
+	return recoveredAssetRef{}, false
 }
 
 func (s *Service) recoverPublishIntent(
@@ -223,6 +240,15 @@ func (s *Service) recoverMoveIntent(
 		return
 	}
 
+	// Windows / 不区分大小写文件系统上仅大小写改名崩溃时，srcExists 与 dstExists 均命中同一物理文件：
+	// 读取父目录真实目录项名判定磁盘处于源大小写还是目标大小写（P1-3）。
+	if srcExists && dstExists {
+		if same, caseErr := filing.IsCaseOnlySameFileInRoot(root, srcOS, dstOS); caseErr == nil && same {
+			s.recoverCaseOnlyMoveIntent(ctx, root, intent, asset, sourceRel, targetRel, srcOS, dstOS, report)
+			return
+		}
+	}
+
 	// 1) DB 已指向目标路径且目标在盘 → 事务已提交，幂等删意图。
 	if asset.RelPath == targetRel && dstExists {
 		if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr == nil {
@@ -262,6 +288,72 @@ func (s *Service) recoverMoveIntent(
 	report.Skipped++
 }
 
+func (s *Service) recoverCaseOnlyMoveIntent(
+	ctx context.Context,
+	root *os.Root,
+	intent store.FileIntent,
+	asset db.Asset,
+	sourceRel, targetRel, srcOS, dstOS string,
+	report *IntentRecoveryReport,
+) {
+	actualName, ok, err := readExactEntryNameInRoot(root, sourceRel)
+	if err != nil || !ok {
+		s.logger.Warn("大小写改名意图恢复读取真实目录项失败，保守跳过",
+			"intentId", intent.IntentID, "sourceRel", sourceRel, "err", err)
+		report.Skipped++
+		return
+	}
+	srcBase, dstBase := path.Base(sourceRel), path.Base(targetRel)
+	if asset.RelPath == targetRel && actualName == dstBase {
+		if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr == nil {
+			report.Resolved++
+		} else {
+			report.Skipped++
+		}
+		return
+	}
+	if asset.RelPath == sourceRel && actualName == srcBase {
+		if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr == nil {
+			report.Resolved++
+		} else {
+			report.Skipped++
+		}
+		return
+	}
+	if asset.RelPath == sourceRel && actualName == dstBase {
+		if err := s.renameFile(root, dstOS, srcOS); err != nil {
+			s.logger.Error("大小写改名意图启动回滚失败（保留原件与意图）",
+				"intentId", intent.IntentID, "from", targetRel, "to", sourceRel, "err", err)
+			report.Skipped++
+			return
+		}
+		if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr == nil {
+			report.RolledBack++
+		} else {
+			report.Skipped++
+		}
+		return
+	}
+	s.logger.Warn("大小写改名意图目录项与库态不匹配，保守跳过",
+		"intentId", intent.IntentID, "dbRel", asset.RelPath, "actualName", actualName)
+	report.Skipped++
+}
+
+func readExactEntryNameInRoot(root *os.Root, rel string) (string, bool, error) {
+	dir := path.Dir(rel)
+	base := path.Base(rel)
+	entries, err := fs.ReadDir(root.FS(), dir)
+	if err != nil {
+		return "", false, err
+	}
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), base) {
+			return entry.Name(), true, nil
+		}
+	}
+	return "", false, nil
+}
+
 func (s *Service) recoverIngestLocalIntent(
 	ctx context.Context,
 	root *os.Root,
@@ -269,20 +361,20 @@ func (s *Service) recoverIngestLocalIntent(
 	intent store.FileIntent,
 	targetRel, stagingRel string,
 	report *IntentRecoveryReport,
-) {
+) (recoveredAssetRef, bool) {
 	targetExists, targetSafe, err := inspectRegularInRoot(root, filepath.FromSlash(targetRel))
 	if err != nil || !targetSafe {
 		s.logger.Warn("ingest_local 意图恢复拦截：目标非普通文件或读取失败",
 			"intentId", intent.IntentID, "targetPath", targetRel, "err", err)
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
 	}
 	cleaned := false
 	if stagingRel != "" && stagingRel != targetRel {
 		ok, removed := s.cleanRegularStagingInRoot(root, intent.IntentID, filepath.FromSlash(stagingRel))
 		if !ok {
 			report.Skipped++
-			return
+			return recoveredAssetRef{}, false
 		}
 		cleaned = removed
 	}
@@ -290,35 +382,62 @@ func (s *Service) recoverIngestLocalIntent(
 	_, dbErr := s.q.GetAssetByPath(ctx, db.GetAssetByPathParams{LibraryID: lib.ID, RelPath: targetRel})
 	if dbErr != nil && !errors.Is(dbErr, sql.ErrNoRows) {
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
 	}
 	// 目标已落盘且 DB 已有行，或目标未落盘：直接清理意图。
 	if dbErr == nil || !targetExists {
 		if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr != nil {
 			report.Skipped++
-			return
+			return recoveredAssetRef{}, false
 		}
 		if !targetExists && cleaned {
 			report.CleanedStaging++
 		} else {
 			report.Resolved++
 		}
-		return
+		return recoveredAssetRef{}, false
 	}
 
-	// 目标已落盘但 DB 未入库：按落盘普通文件补齐 DB 索引并同事务删除意图，绝不丢原件。
+	// 目标已落盘但 DB 未入库：先复核预期字节数，避免把半截损坏文件盲目入库（P1-2）。
+	return s.commitRecoveredIngestLocal(ctx, root, lib, intent, targetRel, report)
+}
+
+func (s *Service) commitRecoveredIngestLocal(
+	ctx context.Context,
+	root *os.Root,
+	lib db.Library,
+	intent store.FileIntent,
+	targetRel string,
+	report *IntentRecoveryReport,
+) (recoveredAssetRef, bool) {
 	fileName := path.Base(targetRel)
 	mediaType, ok := scanner.ClassifyMedia(fileName)
 	if !ok {
 		s.logger.Warn("ingest_local 意图目标非受支持媒体扩展名，保留原件跳过",
 			"intentId", intent.IntentID, "targetPath", targetRel)
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
 	}
 	fi, err := root.Stat(filepath.FromSlash(targetRel))
 	if err != nil || !fi.Mode().IsRegular() {
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
+	}
+	if intent.PayloadJSON != "" {
+		var payload ingestLocalIntentPayload
+		if err := json.Unmarshal([]byte(intent.PayloadJSON), &payload); err != nil {
+			s.logger.Warn("ingest_local 意图载荷解析失败，保守跳过（保留原件）",
+				"intentId", intent.IntentID, "err", err)
+			report.Skipped++
+			return recoveredAssetRef{}, false
+		}
+		if payload.ExpectedSize > 0 && fi.Size() != payload.ExpectedSize {
+			s.logger.Warn("ingest_local 意图目标大小与预期不符，拒绝将残缺文件入库（保留原件与意图）",
+				"intentId", intent.IntentID, "targetPath", targetRel,
+				"actualSize", fi.Size(), "expectedSize", payload.ExpectedSize)
+			report.Skipped++
+			return recoveredAssetRef{}, false
+		}
 	}
 	now := store.FormatTimestamp(s.now())
 	params := db.UpsertAssetParams{
@@ -332,13 +451,25 @@ func (s *Service) recoverIngestLocalIntent(
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if _, err := s.persistUploadedAsset(ctx, params, nil, "", intent.IntentID, ""); err != nil {
+	if mediaType == scanner.MediaTypeVideo && s.thumbs != nil {
+		targetAbs := filepath.Join(lib.RootPath, filepath.FromSlash(targetRel))
+		if probeRes, perr := s.thumbs.ProbeVideo(ctx, targetAbs); perr != nil {
+			s.logger.Warn("ingest_local 恢复视频探测失败，元数据留空待重探", "path", targetRel, "err", perr)
+		} else if probeRes != nil {
+			params.DurationMs = sql.NullInt64{Int64: probeRes.Duration.Milliseconds(), Valid: true}
+			params.Width = sql.NullInt64{Int64: int64(probeRes.Width), Valid: true}
+			params.Height = sql.NullInt64{Int64: int64(probeRes.Height), Valid: true}
+		}
+	}
+	asset, err := s.persistUploadedAsset(ctx, params, nil, "", intent.IntentID, "")
+	if err != nil {
 		s.logger.Warn("ingest_local 意图补齐资产记录失败（保留原件与意图）",
 			"intentId", intent.IntentID, "targetPath", targetRel, "err", err)
 		report.Skipped++
-		return
+		return recoveredAssetRef{}, false
 	}
 	report.Resolved++
+	return recoveredAssetRef{libraryID: lib.ID, assetID: asset.AssetID}, true
 }
 
 func (s *Service) cleanRegularStagingInRoot(root *os.Root, intentID, stagingOS string) (ok bool, removed bool) {

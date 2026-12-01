@@ -47,37 +47,17 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 		return fail(InvalidAssetPath, "路径不合法", nil)
 	}
 	srcRel := filepath.FromSlash(row.RelPath)
-	libRoot, err := os.OpenRoot(row.RootPath)
-	if err != nil {
-		return fail(InternalFailure, "打开媒体库根", err)
-	}
-	defer filing.CloseRoot(libRoot)
-	if _, err := libRoot.Lstat(srcRel); err != nil {
-		// 库与磁盘漂移（文件已被外部移动/删除）：删除无从谈起，
-		// 404 让用户感知而不是 500——行还在库里的清理由扫描器负责。
-		return fail(MediaFileMissing, "库内文件不存在（可能已被外部移动）", nil)
-	}
 	now := s.now()
 	trashFile, metaFile, err := filing.TrashPathFor(s.cfg.DataDir, row.RelPath, now, row.AssetID)
 	if err != nil {
 		return fail(InvalidTrashPath, "资产路径不合法", nil)
 	}
-	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
-	if err := os.MkdirAll(trashRootPath, dirPerm); err != nil {
-		return fail(InternalFailure, "创建回收站根目录", err)
-	}
-	trashRoot, err := os.OpenRoot(trashRootPath)
+	libRoot, trashRoot, trashRel, err := s.openTrashMoveRoots(row.RootPath, srcRel, trashFile)
 	if err != nil {
-		return fail(InternalFailure, "打开回收站根", err)
+		return err
 	}
+	defer filing.CloseRoot(libRoot)
 	defer filing.CloseRoot(trashRoot)
-	trashRel, err := filepath.Rel(trashRootPath, trashFile)
-	if err != nil {
-		return fail(InvalidTrashPath, "回收站相对路径不合法", err)
-	}
-	if err := trashRoot.MkdirAll(filepath.Dir(trashRel), dirPerm); err != nil {
-		return fail(InternalFailure, "创建回收站目录", err)
-	}
 	if err := s.moveBetweenRoots(libRoot, srcRel, trashRoot, trashRel); err != nil {
 		// 入站半截副本发生在 meta 写入之前——列表/清扫/指标全按 *.Meta.json
 		// 遍历，留着就是永久不可见的幽灵文件，失败即清（best-effort）。
@@ -119,6 +99,40 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 	s.RefreshLibraryFileMetrics()
 	s.RefreshTrashMetrics()
 	return nil
+}
+
+// openTrashMoveRoots 打开库根与回收站根双 os.Root 句柄，检查库内源文件存在并准备回收站子目录。
+func (s *Service) openTrashMoveRoots(libRootPath, srcRel, trashFile string) (*os.Root, *os.Root, string, error) {
+	libRoot, err := os.OpenRoot(libRootPath)
+	if err != nil {
+		return nil, nil, "", fail(InternalFailure, "打开媒体库根", err)
+	}
+	if _, err := libRoot.Lstat(srcRel); err != nil {
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(MediaFileMissing, "库内文件不存在（可能已被外部移动）", nil)
+	}
+	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	if err := os.MkdirAll(trashRootPath, dirPerm); err != nil {
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InternalFailure, "创建回收站根目录", err)
+	}
+	trashRoot, err := os.OpenRoot(trashRootPath)
+	if err != nil {
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InternalFailure, "打开回收站根", err)
+	}
+	trashRel, err := filepath.Rel(trashRootPath, trashFile)
+	if err != nil {
+		filing.CloseRoot(trashRoot)
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InvalidTrashPath, "回收站相对路径不合法", err)
+	}
+	if err := trashRoot.MkdirAll(filepath.Dir(trashRel), dirPerm); err != nil {
+		filing.CloseRoot(trashRoot)
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InternalFailure, "创建回收站目录", err)
+	}
+	return libRoot, trashRoot, trashRel, nil
 }
 
 // dropTrashWorks 在回收站文件被物理删除前，用同一数据库事务清理该条目的

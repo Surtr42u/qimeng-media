@@ -90,6 +90,24 @@ func caseOnlyTwoStepRename(root *os.Root, source, target string) error {
 	if err := rootRename(root, source, tmpRel); err != nil {
 		return fmt.Errorf("%w: 大小写改名暂存: %w", ErrMoveDidNotCreateTarget, err)
 	}
+	// 第一步移走 source 后复核 target 是否仍存在：防御 Linux 同 inode 硬链接或极端并发抢名覆写。
+	if _, err := root.Lstat(target); err == nil {
+		if rbErr := rootRename(root, tmpRel, source); rbErr != nil {
+			return errors.Join(
+				ErrMoveTargetExists,
+				fmt.Errorf("大小写改名回滚原名失败（临时文件保留在 %s）: %w", tmpRel, rbErr),
+			)
+		}
+		return ErrMoveTargetExists
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		if rbErr := rootRename(root, tmpRel, source); rbErr != nil {
+			return errors.Join(
+				fmt.Errorf("大小写改名复核目标失败: %w", err),
+				fmt.Errorf("大小写改名回滚原名失败（临时文件保留在 %s）: %w", tmpRel, rbErr),
+			)
+		}
+		return fmt.Errorf("%w: 复核大小写改名目标: %w", ErrMoveDidNotCreateTarget, err)
+	}
 	if err := rootRename(root, tmpRel, target); err != nil {
 		if rbErr := rootRename(root, tmpRel, source); rbErr != nil {
 			return errors.Join(

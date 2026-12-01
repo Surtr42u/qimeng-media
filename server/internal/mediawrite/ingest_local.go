@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
@@ -67,9 +69,10 @@ type IngestLocalResult struct {
 }
 
 type ingestLocalIntentPayload struct {
-	Move      bool   `json:"move"`
-	ReadRoot  string `json:"readRoot"`
-	SourceRel string `json:"sourceRel"`
+	Move         bool   `json:"move"`
+	ReadRoot     string `json:"readRoot"`
+	SourceRel    string `json:"sourceRel"`
+	ExpectedSize int64  `json:"expectedSize"`
 }
 
 // IngestLocal 本机/局域网直接入库：双 os.Root 校验源与目标 → 写文件意图 → 移动或复制
@@ -118,16 +121,17 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 	}
 
 	payloadBytes, _ := json.Marshal(ingestLocalIntentPayload{
-		Move:      req.Move,
-		ReadRoot:  matchedRoot,
-		SourceRel: filepath.ToSlash(srcRel),
+		Move:         req.Move,
+		ReadRoot:     matchedRoot,
+		SourceRel:    filepath.ToSlash(srcRel),
+		ExpectedSize: srcInfo.Size(),
 	})
 	intent := s.newIntent(store.FileIntentIngestLocal, lib.ID, "", src, rel, "", string(payloadBytes))
 	if err := store.CreateFileIntent(ctx, s.conn, intent); err != nil {
 		return IngestLocalResult{}, fail(InternalFailure, "记录本机入库意图", err)
 	}
 
-	digest, moved, err := s.placeIngestLocalFile(ctx, lib.RootPath, readRoot, srcRel, src, libRoot, targetRelOS, target, srcInfo.Size(), req.Move)
+	digest, moved, err := s.placeIngestLocalFile(ctx, lib, dir, intent, readRoot, srcRel, src, libRoot, targetRelOS, target, srcInfo.Size(), req.Move)
 	if err != nil {
 		s.deleteIntentBestEffort(ctx, intent.IntentID)
 		return IngestLocalResult{}, err
@@ -192,7 +196,9 @@ func (s *Service) prepareIngestLocal(ctx context.Context, req IngestLocalRequest
 
 func (s *Service) placeIngestLocalFile(
 	ctx context.Context,
-	libRootPath string,
+	lib db.Library,
+	dir string,
+	intent store.FileIntent,
 	readRoot *os.Root,
 	srcRel, srcAbs string,
 	libRoot *os.Root,
@@ -216,7 +222,7 @@ func (s *Service) placeIngestLocalFile(
 				return filing.Digest{}, false, fail(InternalFailure, "计算源文件摘要", err)
 			}
 		}
-		// 同分区 rename 是原子零拷贝；跨分区（EXDEV）走下面的双 os.Root 复制+复核分支。
+		// 同分区 rename 是原子零拷贝；跨分区（EXDEV）走下面的双 os.Root 暂存复制+复核+转正分支。
 		if err := s.ingestRename(srcAbs, targetAbs); err == nil {
 			moved = true
 		} else if !filing.IsCrossDeviceError(err) {
@@ -224,16 +230,30 @@ func (s *Service) placeIngestLocalFile(
 		}
 	}
 	if !moved {
-		if err := s.checkUploadStorage(ctx, libRootPath, srcSize); err != nil {
+		if err := s.checkUploadStorage(ctx, lib.RootPath, srcSize); err != nil {
 			return filing.Digest{}, false, err
 		}
+		// 先经双 os.Root 复制并校验到同目录隐藏暂存名，校验+Sync 通过后再在库锁内转正，
+		// 杜绝复制半途崩溃把残缺文件落在最终路径上并 409 阻塞重试（P1-2）。
+		stagingRel := path.Join(dir, UploadTmpPrefix+uuid.NewString()+uploadTmpSuffix)
+		stagingRelOS := filepath.FromSlash(stagingRel)
+		if err := store.UpdateFileIntentStage(ctx, s.conn, intent.IntentID, stagingRel, intent.PayloadJSON, store.FormatTimestamp(s.now())); err != nil {
+			return filing.Digest{}, false, fail(InternalFailure, "登记本机入库暂存路径", err)
+		}
 		var err error
-		digest, err = filing.CopyFileVerifiedBetweenRoots(readRoot, srcRel, libRoot, targetRelOS)
+		digest, err = filing.CopyFileVerifiedBetweenRoots(readRoot, srcRel, libRoot, stagingRelOS)
 		if err != nil {
+			s.cleanStaging(libRoot, stagingRelOS)()
+			return filing.Digest{}, false, fail(InternalFailure, "复制源文件", err)
+		}
+		if err := filing.WithLibraryGate(lib.ID, func() error {
+			return filing.RenameInRoot(libRoot, stagingRelOS, targetRelOS)
+		}); err != nil {
+			s.cleanStaging(libRoot, stagingRelOS)()
 			if errors.Is(err, filing.ErrMoveTargetExists) {
 				return filing.Digest{}, false, ErrIngestTargetExists
 			}
-			return filing.Digest{}, false, fail(InternalFailure, "复制源文件", err)
+			return filing.Digest{}, false, fail(InternalFailure, "发布本机入库文件", err)
 		}
 	}
 	return digest, moved, nil

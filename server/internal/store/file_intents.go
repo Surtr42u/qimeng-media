@@ -132,6 +132,20 @@ ORDER BY created_at ASC, intent_id ASC`)
 	return out, nil
 }
 
+// UpdateFileIntentStage 更新进行中意图的暂存路径与附加元数据（如跨盘复制转正前登记暂存文件）。
+func UpdateFileIntentStage(ctx context.Context, exec SQLExecutor, intentID, stagingPath, payloadJSON, updatedAt string) error {
+	if exec == nil {
+		return errors.New("store: UpdateFileIntentStage 需要非空数据库连接")
+	}
+	if _, err := exec.ExecContext(ctx,
+		`UPDATE file_intents SET staging_path = ?, payload_json = ?, updated_at = ? WHERE intent_id = ?`,
+		nullableText(stagingPath), nullableText(payloadJSON), updatedAt, intentID,
+	); err != nil {
+		return fmt.Errorf("store: 更新 file_intent(%s): %w", intentID, err)
+	}
+	return nil
+}
+
 // DeleteFileIntent 删除指定意图记录（成功提交同事务调用或失败/恢复清理时调用）。
 func DeleteFileIntent(ctx context.Context, exec SQLExecutor, intentID string) error {
 	if exec == nil {

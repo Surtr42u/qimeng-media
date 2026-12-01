@@ -122,6 +122,9 @@ func CopyFileVerifiedBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.R
 	if err == nil && written != info.Size() {
 		err = fmt.Errorf("复制字节数 %d 与源大小 %d 不符", written, info.Size())
 	}
+	if err == nil {
+		err = out.Sync()
+	}
 	closeErr := out.Close()
 	if err != nil || closeErr != nil {
 		cleanupFailedCopyInRoot(dstRoot, dstRel)
@@ -257,6 +260,11 @@ func copyFileBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 		copyErr := errors.Join(err, out.Close())
 		cleanupFailedCopyInRoot(dstRoot, dstRel)
 		return copyErr
+	}
+	if err := out.Sync(); err != nil {
+		syncErr := errors.Join(err, out.Close())
+		cleanupFailedCopyInRoot(dstRoot, dstRel)
+		return syncErr
 	}
 	if err := out.Close(); err != nil {
 		cleanupFailedCopyInRoot(dstRoot, dstRel)
