@@ -48,20 +48,25 @@ const (
 type BusinessMetrics struct {
 	registry *prometheus.Registry
 
-	httpRequests      *prometheus.CounterVec
-	httpDuration      *prometheus.HistogramVec
-	mediaBytes        *prometheus.CounterVec
-	uploads           *prometheus.CounterVec
-	uploadBytes       prometheus.Counter
-	sseConnections    prometheus.Gauge
-	scanDuration      prometheus.Gauge
-	libraryFiles      *prometheus.GaugeVec
-	thumbQueue        prometheus.Gauge
-	thumbWork         *prometheus.GaugeVec
-	thumbWorkEvents   *prometheus.CounterVec
-	trashItems        prometheus.Gauge
-	trashBytes        prometheus.Gauge
-	backupLastSuccess prometheus.Gauge
+	httpRequests        *prometheus.CounterVec
+	httpDuration        *prometheus.HistogramVec
+	mediaBytes          *prometheus.CounterVec
+	uploads             *prometheus.CounterVec
+	uploadBytes         prometheus.Counter
+	sseConnections      prometheus.Gauge
+	scanDuration        prometheus.Gauge
+	libraryFiles        *prometheus.GaugeVec
+	thumbQueue          prometheus.Gauge
+	thumbWork           *prometheus.GaugeVec
+	thumbWorkEvents     *prometheus.CounterVec
+	thumbOrphanRuns     *prometheus.CounterVec
+	thumbOrphanDelFiles prometheus.Counter
+	thumbOrphanDelBytes prometheus.Counter
+	thumbOrphanEstFiles prometheus.Gauge
+	thumbOrphanEstBytes prometheus.Gauge
+	trashItems          prometheus.Gauge
+	trashBytes          prometheus.Gauge
+	backupLastSuccess   prometheus.Gauge
 }
 
 // Default 是进程级默认实例，供 httpapi 接线 /metrics 时使用；
@@ -123,6 +128,26 @@ func NewBusinessMetrics() *BusinessMetrics {
 		}),
 		thumbWork:       f.NewGaugeVec(prometheus.GaugeOpts{Name: "thumb_work", Help: "缩略图工作量：admitted 不同表示引用、waiting 等闸体、running 持闸体"}, []string{"state"}),
 		thumbWorkEvents: f.NewCounterVec(prometheus.CounterOpts{Name: "thumb_work_events_total", Help: "缩略图合并、拒绝及生成失败次数"}, []string{"result"}),
+		thumbOrphanRuns: f.NewCounterVec(prometheus.CounterOpts{
+			Name: "thumb_orphan_reconcile_runs_total",
+			Help: "缩略图孤儿对账执行次数（按 dry_run/cleanup 与 ok/error 分维）",
+		}, []string{"mode", "result"}),
+		thumbOrphanDelFiles: f.NewCounter(prometheus.CounterOpts{
+			Name: "thumb_orphan_reconcile_deleted_files_total",
+			Help: "缩略图孤儿对账累计回收的文件数",
+		}),
+		thumbOrphanDelBytes: f.NewCounter(prometheus.CounterOpts{
+			Name: "thumb_orphan_reconcile_deleted_bytes_total",
+			Help: "缩略图孤儿对账累计回收的字节数",
+		}),
+		thumbOrphanEstFiles: f.NewGauge(prometheus.GaugeOpts{
+			Name: "thumb_orphan_last_estimated_files",
+			Help: "最近一次缩略图孤儿对账/估算发现的孤儿文件数",
+		}),
+		thumbOrphanEstBytes: f.NewGauge(prometheus.GaugeOpts{
+			Name: "thumb_orphan_last_estimated_bytes",
+			Help: "最近一次缩略图孤儿对账/估算发现的孤儿总字节数",
+		}),
 
 		trashItems: f.NewGauge(prometheus.GaugeOpts{
 			Name: "trash_items",
@@ -224,4 +249,30 @@ func (m *BusinessMetrics) AddThumbWork(state string, delta int) {
 // IncThumbWork 的 result 仅使用 merged/rejected/failed。
 func (m *BusinessMetrics) IncThumbWork(result string) {
 	m.thumbWorkEvents.WithLabelValues(result).Inc()
+}
+
+// ObserveThumbOrphanReconcile 记录一次缩略图孤儿对账/估算结果（低基数，禁止资产或路径标签）。
+func (m *BusinessMetrics) ObserveThumbOrphanReconcile(dryRun bool, orphanFiles, orphanBytes, deletedFiles, deletedBytes int64) {
+	mode := "cleanup"
+	if dryRun {
+		mode = "dry_run"
+	}
+	m.thumbOrphanRuns.WithLabelValues(mode, "ok").Inc()
+	m.thumbOrphanEstFiles.Set(float64(orphanFiles))
+	m.thumbOrphanEstBytes.Set(float64(orphanBytes))
+	if deletedFiles > 0 {
+		m.thumbOrphanDelFiles.Add(float64(deletedFiles))
+	}
+	if deletedBytes > 0 {
+		m.thumbOrphanDelBytes.Add(float64(deletedBytes))
+	}
+}
+
+// IncThumbOrphanReconcileError 记录一次缩略图孤儿对账失败。
+func (m *BusinessMetrics) IncThumbOrphanReconcileError(dryRun bool) {
+	mode := "cleanup"
+	if dryRun {
+		mode = "dry_run"
+	}
+	m.thumbOrphanRuns.WithLabelValues(mode, "error").Inc()
 }

@@ -147,6 +147,20 @@ func (dg *detachedGroup) stop() {
 	}
 }
 
+// snapshotKeys 返回当前进行中的单飞键快照，供孤儿对账复核在途生成目标。
+func (dg *detachedGroup) snapshotKeys() []string {
+	dg.mu.Lock()
+	defer dg.mu.Unlock()
+	if len(dg.terms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(dg.terms))
+	for key := range dg.terms {
+		out = append(out, key)
+	}
+	return out
+}
+
 // EnsureDetached 是懒生成端点（httpapi GetMediaThumbAssetId）的入口：
 // 缓存命中直接返回；未命中经 detachedGroup 单飞合并后在后台续生。
 // 等待语义与旧同步 Ensure 兼容——客户端活着且生成完成时返回 nil，

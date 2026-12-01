@@ -113,3 +113,17 @@ func (b *representationBudget) close() {
 		b.changed = make(chan struct{})
 	}
 }
+
+// snapshotKeys 返回当前所有持有表示租约的目标绝对路径快照，供孤儿对账避让在途生成。
+func (b *representationBudget) snapshotKeys() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.refs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(b.refs))
+	for key := range b.refs {
+		out = append(out, key)
+	}
+	return out
+}

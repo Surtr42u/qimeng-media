@@ -17,4 +17,5 @@
 //   - stillformat.go 静图输出格式自适应（libwebp 缺失时 mjpeg 降级）
 //   - pool.go       工作池（机械盘友好低并发默认值、带界队列、非阻塞提交、优雅关闭）
 //   - generate.go   按媒体类型（图片/动图/视频）编排生成，幂等与单档归一
+//   - reconcile.go  全量孤儿缓存对账估算与安全清理（os.Root 限定 thumbs/、租约与宽限窗双避让）
 package thumbnail

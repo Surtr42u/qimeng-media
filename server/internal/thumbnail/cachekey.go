@@ -83,6 +83,14 @@ func (g *Generator) VersionedPath(assetID string, size Size, version string) str
 	return filepath.Join(g.dataDir, thumbsDirName, CacheKey(assetID, 0), key+g.stillFormat.Ext())
 }
 
+// StoredRelPath 返回扫描元数据对应的当前规范缩略图在 dataDir/thumbs/ 下的 POSIX 相对路径
+// （形如 "<assetHash>/<fileKey><ext>"），供全量孤儿对账构造有效缓存集合。
+func (g *Generator) StoredRelPath(assetID string, sizeBytes int64, mtime string) string {
+	version := g.RepresentationVersion(sizeBytes, mtime)
+	key := CacheKey(assetID, g.CanonicalSize(), version)
+	return CacheKey(assetID, 0) + "/" + key + g.stillFormat.Ext()
+}
+
 // ThumbPath 返回缓存键对应的文件路径：dataDir/thumbs/{key[:2]}/{key}{ext}。
 // ext 由调用方按生效的静图格式传入（StillFormat.Ext()，webp/.webp 与
 // jpeg/.jpg 两档，格式裁决见 stillformat.go）；磁盘扩展名 = 输出封装格式 =
