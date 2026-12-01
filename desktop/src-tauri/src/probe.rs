@@ -73,6 +73,9 @@ pub async fn probe_instance(normalized_base: &str) -> Result<String, String> {
     let url = build_instance_probe_url(normalized_base)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        // 显式禁用系统/环境变量代理（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）：局域网/Tailscale 探活与
+        // 回环单测均应直连目标服务端，避免被宿主代理劫持导致误超时或误连
+        .no_proxy()
         .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS))
         .build()
         .map_err(|e| format!("初始化探活客户端失败：{e}"))?;

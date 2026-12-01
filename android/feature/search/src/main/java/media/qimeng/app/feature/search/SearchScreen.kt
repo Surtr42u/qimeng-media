@@ -234,8 +234,10 @@ private fun SearchTopBar(
             QimengCapsuleTextField(
                 value = textFieldValue,
                 onValueChange = { incoming ->
+                    // 与本地前态比对而非旧参数 query：防止同帧连续增删（如 a→ab→a）漏派发第二次变更
+                    val previousText = textFieldValue.text
                     textFieldValue = incoming
-                    if (incoming.text != query) {
+                    if (incoming.text != previousText) {
                         onQueryChange(incoming.text)
                     }
                 },
