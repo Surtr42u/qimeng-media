@@ -11,17 +11,17 @@ import (
 // 列表网格与详情预览各自命中、互不失效。
 type Size int
 
-// 预设档位。为什么以像素值而非语义名（"grid"等）进键：像素值是缩略图的真实身份，
-// 调整档位像素 = 新键 = 新文件（旧文件自然成为孤儿，交给对账清理）；若用语义名，
-// 改像素会让同名键被新内容覆盖，HTTP ETag 的 immutable 语义反而变复杂。
-// 本表是缩略图档位像素的单一来源：api/openapi.yaml /media/thumb size 枚举
-// （sm/md/lg）与 gen 枚举 Sm/Md/Lg 一一对应本表，任何改动双同步。
-// SizeGrid 是网格默认档（md）的回落像素：Generator 构造时 Options.LongSide<=0
-// 落到它，配置覆盖后的生效像素经 Generator.GridLongSide() 读取。
+// 预设档位与单档规范像素（D-05 Phase 2a）。
+// 为什么仍以像素值进缓存键：像素值是缩略图的真实身份，调整配置像素 = 新键 = 新文件
+// （旧文件自然成为孤儿，交给对账清理），HTTP ETag 的 immutable 语义保持简洁。
+// 自策略 v5 起全库统一生成唯一 1024px 单档（SizeDefault）；SizeSmall/SizeGrid/SizePreview
+// 保留为历史档位常量用于旧布局清理与过渡期兼容映射——Generator 会在归一化层把所有
+// 请求档位映射到 CanonicalSize()（默认 SizeDefault=1024），不重复落盘或占用多份预算。
 const (
-	SizeSmall   Size = 256  // 小网格档（openapi size=sm）
-	SizeGrid    Size = 512  // 列表网格默认档（openapi size=md；LongSide 未配置时的回落值）
-	SizePreview Size = 1024 // 详情大图档（openapi size=lg）
+	SizeSmall   Size = 256  // 历史小网格档（openapi size=sm，v5 起归一化至 SizeDefault）
+	SizeGrid    Size = 512  // 历史网格档（openapi size=md，v5 起归一化至 SizeDefault）
+	SizePreview Size = 1024 // 历史大图档（openapi size=lg，v5 起与 SizeDefault 一致）
+	SizeDefault Size = 1024 // v5 单档规范像素（LongSide 未配置时的唯一落盘像素）
 )
 
 // thumbsDirName 是 dataDir 下缩略图缓存根目录名。
@@ -29,18 +29,17 @@ const thumbsDirName = "thumbs"
 
 // cacheKeyStrategyVersion 是缩略图内容策略版本段：参与缓存键哈希输入。
 // 为什么需要它（DOMAIN_RULES §11："抽帧位置策略变更后旧缩略图缓存必须
-// 失效重建"）：2026-08-29 抽帧策略对齐 §11（内嵌封面优先→35% 代表帧→
-// 黑/白扩散序列），抽帧产物内容已变，旧键（裸 assetId:size）下的缓存文件
-// 全是新策略的过期产物；键内嵌版本 = 升级即换键 = 旧文件自然变孤儿
-// （交给对账清理，符合"永不因数量上限删除有效缓存"），无需启动时全量删除。
+// 失效重建"）：键内嵌版本 = 升级即换键 = 旧文件自然变孤儿（交给对账清理，
+// 符合"永不因数量上限删除有效缓存"），无需启动时全量删除。
 // 契约：任何改变抽帧/缩放产物内容的策略变更（阈值、候选序列、封面优先级、
-// WebP 质量等）都必须再升版本段并同步 cachekey_test 的黄金向量。
-// 版本沿革：v2（2026-08-29 抽帧策略）→ v3（2026-10-01 静图 EXIF 方向显式
-// 转正，§11「静图方向」）——v2 键下的缩略图未按方向旋转（且方向是否正确
-// 取决于部署 ffmpeg 的隐式行为），必须全量失效重建；→ v4（2026-10-04 静图
-// 降级档 mjpeg 质量 jpegQuality 4→2，stillformat.go）——同键产物内容已变，
-// 旧键缓存必须失效重建（用户拍板接受全库重抽一次性代价）。
-const cacheKeyStrategyVersion = "v4"
+// WebP 质量、单档像素策略等）都必须再升版本段并同步 cachekey_test 的黄金向量。
+// 版本沿革：
+//   - v2（2026-08-29 抽帧策略：内嵌封面优先→35% 代表帧→黑白扩散）
+//   - v3（2026-10-01 静图 EXIF 方向显式转正，§11「静图方向」）
+//   - v4（2026-10-04 静图降级档 mjpeg 质量 jpegQuality 4→2、webpQuality 80→90）
+//   - v5（2026-12-01 D-05 单档 1024px 统一生成 + WebP 质量 85 平衡清晰度与单档体积，
+//     sm/md/lg 统一归一至单档缓存与单飞预算）
+const cacheKeyStrategyVersion = "v5"
 
 // CacheKey 计算缩略图缓存键：SHA-256(策略 + ":" + assetID + ":" + size [+ ":" + 表示版本]) 的
 // hex 编码（DOMAIN_RULES §11，ADR-0040）。生产路径恒传表示版本，缺省仅用于旧布局清理。
@@ -58,19 +57,38 @@ func CacheKey(assetID string, size Size, version ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// CanonicalSize 返回当前 Generator 生效的唯一缩略图长边像素（默认 SizeDefault=1024px；
+// 若显式配置了 Options.LongSide>0 则使用配置值）。所有历史档位（sm/md/lg）都归一至此尺寸。
+func (g *Generator) CanonicalSize() Size {
+	if g.longSide > 0 {
+		return Size(g.longSide)
+	}
+	return SizeDefault
+}
+
 // RepresentationVersion 与扫描器 size+mtime 变更检测同口径，包含策略、
 // 输出格式和配置像素；不是原件字节哈希，相同 size/mtime 的外部篡改不在检测范围。
 func (g *Generator) RepresentationVersion(sizeBytes int64, mtime string) string {
-	return CacheKey(strconv.FormatInt(sizeBytes, 10)+":"+mtime+":"+g.stillFormat.Ext(), Size(g.longSide))
+	return CacheKey(strconv.FormatInt(sizeBytes, 10)+":"+mtime+":"+g.stillFormat.Ext(), g.CanonicalSize())
 }
 
 // PolicyVersion 供预取变更检测；策略/格式/配置升级即改变。
 func (g *Generator) PolicyVersion() string { return g.RepresentationVersion(0, "") }
 
 // VersionedPath 按资产分目录，删除资产能清理所有内容版本而无需全站遍历。
+// 传入的 size 统一归一至 CanonicalSize()，保证 sm/md/lg 落在同一物理文件。
 func (g *Generator) VersionedPath(assetID string, size Size, version string) string {
-	key := CacheKey(assetID, size, version)
+	canonical := g.normalizeSize(size)
+	key := CacheKey(assetID, canonical, version)
 	return filepath.Join(g.dataDir, thumbsDirName, CacheKey(assetID, 0), key+g.stillFormat.Ext())
+}
+
+// StoredRelPath 返回扫描元数据对应的当前规范缩略图在 dataDir/thumbs/ 下的 POSIX 相对路径
+// （形如 "<assetHash>/<fileKey><ext>"），供全量孤儿对账构造有效缓存集合。
+func (g *Generator) StoredRelPath(assetID string, sizeBytes int64, mtime string) string {
+	version := g.RepresentationVersion(sizeBytes, mtime)
+	key := CacheKey(assetID, g.CanonicalSize(), version)
+	return CacheKey(assetID, 0) + "/" + key + g.stillFormat.Ext()
 }
 
 // ThumbPath 返回缓存键对应的文件路径：dataDir/thumbs/{key[:2]}/{key}{ext}。

@@ -873,13 +873,26 @@ func TestAssetDetail(t *testing.T) {
 	if d.OrigUrl == nil || !strings.HasPrefix(*d.OrigUrl, "/media/orig/"+a.id+"?exp=") {
 		t.Fatalf("origUrl 不符：%v", d.OrigUrl)
 	}
-	if d.ThumbUrl == nil || !strings.Contains(*d.ThumbUrl, "size=lg") {
-		t.Fatalf("thumbUrl 应为大图档：%v", d.ThumbUrl)
+	// Phase 2a 单档 1024px 兼容（D-05）：列表 thumbUrl、详情 thumbUrl 与 thumbUrlMd
+	// 必须完全一致（老包 VideoStage.kt 按 thumbUrl != thumbUrlMd 控制二次切换，
+	// 且移动端 SignedMediaCacheKeys 保留 size= 参数，同链避免重复缓存两份）。
+	if d.ThumbUrl == nil || !strings.Contains(*d.ThumbUrl, "size=md") || !strings.Contains(*d.ThumbUrl, "&v=") {
+		t.Fatalf("thumbUrl 不符合单档规范形态：%v", d.ThumbUrl)
 	}
-	// thumbUrlMd（2026-09-18 协议新增）：详情同时下发 md 档直链，客户端海报
-	// 先 md 秒出、lg 就绪后换上（md 为回填预生成档，首开不等现场生成）
-	if d.ThumbUrlMd == nil || !strings.Contains(*d.ThumbUrlMd, "size=md") {
-		t.Fatalf("thumbUrlMd 应为网格档：%v", d.ThumbUrlMd)
+	if d.ThumbUrlMd == nil || *d.ThumbUrlMd != *d.ThumbUrl {
+		t.Fatalf("thumbUrlMd 必须与 thumbUrl 完全相同：%v vs %v", d.ThumbUrlMd, d.ThumbUrl)
+	}
+	listResp := env.do(t, "GET", "/api/v1/assets?limit=10", "")
+	var listPage gen.AssetPage
+	if err := decodeBody(listResp, &listPage); err != nil {
+		t.Fatalf("解析列表失败: %v", err)
+	}
+	for _, it := range deref(listPage.Items) {
+		if it.Id != nil && it.Id.String() == a.id {
+			if it.ThumbUrl == nil || *it.ThumbUrl != *d.ThumbUrl {
+				t.Fatalf("列表 thumbUrl 必须与详情完全一致：%v vs %v", it.ThumbUrl, d.ThumbUrl)
+			}
+		}
 	}
 	if d.RelPath == nil || *d.RelPath != "a.jpg" || d.Directory == nil || *d.Directory != "" {
 		t.Fatalf("路径字段不符：%v %v", d.RelPath, d.Directory)
@@ -1021,6 +1034,31 @@ func TestMediaThumbGenerated(t *testing.T) {
 	closeBody(resp)
 	if resp.StatusCode != http.StatusNotModified {
 		t.Fatalf("If-None-Match 期望 304，得到 %d", resp.StatusCode)
+	}
+
+	// Phase 2a 单档 1024px 兼容映射（D-05）：sm/md/lg 及缺省 size 必须命中同一份磁盘缓存与相同 ETag。
+	for _, sizeParam := range []string{"size=sm", "size=lg", ""} {
+		altURL := strings.Replace(*detail.ThumbUrl, "&size=md", "", 1)
+		if sizeParam != "" {
+			altURL += "&" + sizeParam
+		}
+		altResp, err := http.Get(env.ts.URL + altURL)
+		if err != nil {
+			t.Fatalf("请求 %q 失败: %v", sizeParam, err)
+		}
+		altBody := readAll(t, altResp)
+		if altResp.StatusCode != http.StatusOK {
+			t.Fatalf("请求 %q 期望 200，得到 %d", sizeParam, altResp.StatusCode)
+		}
+		if altResp.Header.Get("ETag") != etag {
+			t.Fatalf("请求 %q 的 ETag=%q 与主档 %q 不同（未归一到同一缓存）", sizeParam, altResp.Header.Get("ETag"), etag)
+		}
+		if !bytes.Equal(altBody, img) {
+			t.Fatalf("请求 %q 的缩略图字节与主档不一致", sizeParam)
+		}
+	}
+	if n, err := env.s.thumbs.CountOnDisk(); err != nil || n != 1 {
+		t.Fatalf("sm/md/lg 全访问后磁盘应只存在 1 份单档缩略图，实际 %d (err=%v)", n, err)
 	}
 }
 

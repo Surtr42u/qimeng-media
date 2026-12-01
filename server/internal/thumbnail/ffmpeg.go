@@ -11,16 +11,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // webpQuality 是 libwebp 有损质量参数（0-100，ffmpeg 默认 75）。
-// 为什么定 90：2026-10-04 用户拍板从 80 提到 90——真机/网页实测 80 在详情
-// 大图档有可感知的压缩痕迹，90 的体积增幅（约五~七成，仍几十 KB 级）换
-// 主观清晰度值得；95+ 体积暴涨收益递减不取。旧口径「80=体积与质量的常用
-// 折中」随之作废。产物内容已变，缓存键版本段随本次改动升 v4（同批还有
-// mjpeg 降级档 jpegQuality 4→2，见 stillformat.go / cachekey.go 版本沿革）。
-const webpQuality = 90
+// 为什么在 v5 单档 1024px 下定 85（D-05 理性取舍）：
+//   - 2026-10-04 v4 在 512px/1024px 双档下把质量从 80 提到 90，原因是 80 在详情大图档
+//     有可感知的块状/振铃压缩痕迹；
+//   - v5 合并为唯一 1024px 单档后，列表网格首屏与 Tailscale 远程浏览也会全量拉取 1024px
+//     （像素面积是原 512px 网格的 4 倍）；实测 libwebp 85 在 1024px 上已跨过 80 的压缩
+//     痕迹门槛、主观清晰度与 90 接近，而体积较 90 下降约 25%–35%，显著缓解手机端网格
+//     流量与 Coil 磁盘缓存压力。策略随本批升级至 v5（见 cachekey.go）。
+const webpQuality = 85
 
 // stderrTailLen 是截进错误信息的 stderr 尾部长度上限（字节）。
 const stderrTailLen = 512
@@ -148,10 +151,12 @@ func formatSeconds(d time.Duration) string {
 // ffmpeg 定位到目标点前关键帧再解码丢弃至精确目标；-frames:v 1 只编码一帧。
 // 二进制路径用 Generator 构造时解析的 g.ffmpegBin（显式配置优先/缺省裸命令名）。
 func (g *Generator) extractFrame(ctx context.Context, video string, at time.Duration, dst string) error {
+	formatArgs := inputFormatArgs(video)
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
 		args := []string{"-y", "-ss", formatSeconds(at)}
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
+		args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
 		args = append(args, "-i", video, "-frames:v", "1", tmp)
 		return run(ctx, g.ffmpegBin, &out, args...)
 	})
@@ -179,10 +184,12 @@ func (g *Generator) extractAttachedPic(ctx context.Context, src string, streamIn
 	if streamIndex < 0 {
 		return fmt.Errorf("内嵌封面流索引非法: %d", streamIndex)
 	}
+	formatArgs := inputFormatArgs(src)
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
 		args := []string{"-y"}
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
+		args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
 		args = append(args, "-i", src, "-map", "0:"+strconv.Itoa(streamIndex),
 			"-frames:v", "1", tmp)
 		return run(ctx, g.ffmpegBin, &out, args...)
@@ -244,11 +251,12 @@ func (g *Generator) scaleStill(ctx context.Context, src string, orientation exif
 // "内嵌封面优先"的探测基础（0=普通流，1=封面流）。
 type ffprobeJSON struct {
 	Streams []struct {
-		CodecType   string `json:"codec_type"`
-		CodecName   string `json:"codec_name"`
-		Width       int    `json:"width"`
-		Height      int    `json:"height"`
-		Duration    string `json:"duration"`
+		CodecType   string            `json:"codec_type"`
+		CodecName   string            `json:"codec_name"`
+		Width       int               `json:"width"`
+		Height      int               `json:"height"`
+		Duration    string            `json:"duration"`
+		Tags        map[string]string `json:"tags"`
 		Disposition struct {
 			AttachedPic int `json:"attached_pic"`
 		} `json:"disposition"`
@@ -269,6 +277,32 @@ func parseDurationField(s string) float64 {
 		return 0
 	}
 	return v
+}
+
+// parseTagDuration 解析 Matroska/WebM 等容器在 stream.tags 中以 "HH:MM:SS.nnnnnnnnn"
+// 形式携带的 DURATION 标签（仅在 format.duration 与 stream.duration 均缺失时兜底）。
+func parseTagDuration(tags map[string]string) float64 {
+	var raw string
+	for k, v := range tags {
+		if strings.EqualFold(k, "duration") {
+			raw = strings.TrimSpace(v)
+			break
+		}
+	}
+	if raw == "" {
+		return 0
+	}
+	parts := strings.Split(raw, ":")
+	if len(parts) != 3 {
+		return parseDurationField(raw)
+	}
+	hours, errH := strconv.ParseFloat(parts[0], 64)
+	mins, errM := strconv.ParseFloat(parts[1], 64)
+	secs, errS := strconv.ParseFloat(parts[2], 64)
+	if errH != nil || errM != nil || errS != nil || hours < 0 || mins < 0 || secs < 0 {
+		return 0
+	}
+	return hours*3600 + mins*60 + secs
 }
 
 // ProbeResult 视频元数据探测结果。
@@ -328,7 +362,8 @@ func probeVideo(ctx context.Context, ffprobeBin, path string) (*ProbeResult, err
 		"-show_format",
 		"-show_streams",
 	}
-	args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在输入路径前
+	args = append(args, inputProtocolArgs()...)   // 输入侧协议白名单，须在输入路径前
+	args = append(args, inputFormatArgs(path)...) // 真实容器与扩展名不符时显式指定 demuxer
 	args = append(args, path)
 	if err := run(ctx, ffprobeBin, &out, args...); err != nil {
 		return nil, err
@@ -363,6 +398,9 @@ func probeVideo(ctx context.Context, ffprobeBin, path string) (*ProbeResult, err
 		dur := parseDurationField(probe.Format.Duration)
 		if dur == 0 {
 			dur = parseDurationField(vs.Duration)
+		}
+		if dur == 0 {
+			dur = parseTagDuration(vs.Tags)
 		}
 		return &ProbeResult{
 			Duration:          secondsToDuration(dur),

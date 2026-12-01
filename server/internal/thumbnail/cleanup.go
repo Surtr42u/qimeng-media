@@ -34,9 +34,9 @@ func (g *Generator) DeleteAssetThumbs(assetID string) {
 	if err := os.RemoveAll(filepath.Join(g.dataDir, thumbsDirName, CacheKey(assetID, 0))); err != nil {
 		g.logger.Warn("清理版本缩略图失败", "assetId", assetID, "err", err)
 	}
-	sizes := []Size{SizeSmall, SizePreview, Size(g.GridLongSide())}
-	if Size(g.GridLongSide()) != SizeGrid {
-		sizes = append(sizes, SizeGrid) // long_side 改配前/后的两个 md 键都清
+	sizes := []Size{SizeSmall, SizeGrid, SizePreview}
+	if cur := g.CanonicalSize(); cur != SizeSmall && cur != SizeGrid && cur != SizePreview {
+		sizes = append(sizes, cur) // long_side 自定义覆盖时同步清理对应旧布局键
 	}
 	for _, size := range sizes {
 		key := CacheKey(assetID, size)

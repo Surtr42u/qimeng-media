@@ -36,7 +36,10 @@ func TestLoadDefaults(t *testing.T) {
 		t.Errorf("默认 LogLevel = %q, 期望 %q", cfg.LogLevel, "info")
 	}
 	if cfg.Thumbnail.LongSide != 0 {
-		t.Errorf("默认 Thumbnail.LongSide = %d, 期望 0（0=回落 thumbnail 包默认档 SizeGrid，档位像素单一来源不在 config）", cfg.Thumbnail.LongSide)
+		t.Errorf("默认 Thumbnail.LongSide = %d, 期望 0（0=回落 thumbnail 包单档规范像素 SizeDefault=1024）", cfg.Thumbnail.LongSide)
+	}
+	if cfg.Thumbnail.WarmupConcurrency != DefaultThumbnailWarmupConcurrency {
+		t.Errorf("默认 Thumbnail.WarmupConcurrency = %d, 期望 %d", cfg.Thumbnail.WarmupConcurrency, DefaultThumbnailWarmupConcurrency)
 	}
 }
 
@@ -154,6 +157,57 @@ func TestLoadInvalidEnvWorkers(t *testing.T) {
 	t.Setenv("QIMENG_THUMBNAIL_WORKERS", "不是数字")
 	if _, err := Load(""); err == nil {
 		t.Fatal("QIMENG_THUMBNAIL_WORKERS 非法时应返回错误, 实际为 nil")
+	}
+}
+
+// TestLoadThumbnailWarmupConcurrency 锁定后台预热并发配置（D-05）：
+// 默认机械盘友好值 2、YAML 覆盖与超上限收敛、旧 workers 兼容继承、
+// env 覆盖优先级以及越界/非整数环境变量拒绝。
+func TestLoadThumbnailWarmupConcurrency(t *testing.T) {
+	path := writeYAML(t, "thumbnail:\n  warmup_concurrency: 4\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load 报错: %v", err)
+	}
+	if cfg.Thumbnail.WarmupConcurrency != 4 {
+		t.Fatalf("YAML warmup_concurrency = %d，期望 4", cfg.Thumbnail.WarmupConcurrency)
+	}
+
+	// YAML 超上限自动收敛。
+	highPath := writeYAML(t, "thumbnail:\n  warmup_concurrency: 99\n")
+	cfg, err = Load(highPath)
+	if err != nil {
+		t.Fatalf("Load 报错: %v", err)
+	}
+	if cfg.Thumbnail.WarmupConcurrency != MaxThumbnailWarmupConcurrency {
+		t.Fatalf("超上限未收敛：got %d，期望 %d", cfg.Thumbnail.WarmupConcurrency, MaxThumbnailWarmupConcurrency)
+	}
+
+	// 仅配旧 workers 时兼容继承；两者同配时 warmup_concurrency 优先。
+	legacyPath := writeYAML(t, "thumbnail:\n  workers: 3\n")
+	cfg, err = Load(legacyPath)
+	if err != nil || cfg.Thumbnail.WarmupConcurrency != 3 {
+		t.Fatalf("兼容继承旧 workers 失败：got=%d err=%v", cfg.Thumbnail.WarmupConcurrency, err)
+	}
+	bothPath := writeYAML(t, "thumbnail:\n  workers: 5\n  warmup_concurrency: 1\n")
+	cfg, err = Load(bothPath)
+	if err != nil || cfg.Thumbnail.WarmupConcurrency != 1 {
+		t.Fatalf("warmup_concurrency 应优先于 workers：got=%d err=%v", cfg.Thumbnail.WarmupConcurrency, err)
+	}
+
+	// env 覆盖 YAML。
+	t.Setenv("QIMENG_THUMBNAIL_WARMUP_CONCURRENCY", "5")
+	cfg, err = Load(path)
+	if err != nil || cfg.Thumbnail.WarmupConcurrency != 5 {
+		t.Fatalf("env 覆盖失败：got=%d err=%v", cfg.Thumbnail.WarmupConcurrency, err)
+	}
+
+	// 非法/越界 env 必须报错拒绝。
+	for _, bad := range []string{"0", "-1", "17", "abc"} {
+		t.Setenv("QIMENG_THUMBNAIL_WARMUP_CONCURRENCY", bad)
+		if _, err := Load(""); err == nil {
+			t.Errorf("QIMENG_THUMBNAIL_WARMUP_CONCURRENCY=%q 应报错", bad)
+		}
 	}
 }
 

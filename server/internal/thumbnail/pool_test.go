@@ -89,3 +89,60 @@ func TestWorkerPoolQueueFullDrops(t *testing.T) {
 		t.Fatalf("期望 1、2 号任务完成、3 号被丢弃（完成 2 个），实际完成 %d", got)
 	}
 }
+
+// TestWorkerPoolDefaultLowConcurrency 验证 workers<=0 解耦自 runtime.NumCPU()，
+// 默认按机械盘友好的 DefaultWarmupConcurrency（2）限流，避免高核数主机打满磁盘 IO。
+func TestWorkerPoolDefaultLowConcurrency(t *testing.T) {
+	var cur, peak atomic.Int64
+	entered := make(chan struct{}, 8)
+	release := make(chan struct{})
+	pool := NewWorkerPool(context.Background(), 0, 16, func(_ context.Context, _ Task) error {
+		n := cur.Add(1)
+		for {
+			old := peak.Load()
+			if n <= old || peak.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		entered <- struct{}{}
+		<-release
+		cur.Add(-1)
+		return nil
+	}, nil)
+	for i := 0; i < 8; i++ {
+		if err := pool.Submit(Task{AssetID: "bg"}); err != nil {
+			t.Fatalf("提交任务 %d 失败: %v", i, err)
+		}
+	}
+	// 等满 DefaultWarmupConcurrency 个 worker 进入阻塞，再短暂观测确认不再扩增。
+	for i := 0; i < DefaultWarmupConcurrency; i++ {
+		<-entered
+	}
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+	pool.Close()
+	if got := peak.Load(); got != DefaultWarmupConcurrency {
+		t.Fatalf("默认后台预热并发峰值 = %d，期望 %d（不得跟随 CPU 核数）", got, DefaultWarmupConcurrency)
+	}
+}
+
+// TestResolveWarmupConcurrency 锁定后台并发配置的优先级与边界收敛。
+func TestResolveWarmupConcurrency(t *testing.T) {
+	cases := []struct {
+		name string
+		opts Options
+		want int
+	}{
+		{"默认机械盘友好值", Options{}, DefaultWarmupConcurrency},
+		{"负数回落默认", Options{WarmupConcurrency: -2, Workers: -1}, DefaultWarmupConcurrency},
+		{"兼容旧Workers", Options{Workers: 4}, 4},
+		{"WarmupConcurrency优先于Workers", Options{Workers: 6, WarmupConcurrency: 1}, 1},
+		{"超上限收敛", Options{WarmupConcurrency: 99}, MaxWarmupConcurrency},
+		{"旧Workers超上限同样收敛", Options{Workers: 64}, MaxWarmupConcurrency},
+	}
+	for _, tc := range cases {
+		if got := resolveWarmupConcurrency(tc.opts); got != tc.want {
+			t.Errorf("%s: resolveWarmupConcurrency(%+v) = %d，期望 %d", tc.name, tc.opts, got, tc.want)
+		}
+	}
+}
