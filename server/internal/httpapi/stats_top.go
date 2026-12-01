@@ -105,7 +105,7 @@ func (s *Server) GetApiV1StatsMostViewed(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		mt := gen.MediaType(mediaType)
-		thumb := s.thumbURL(assetID, "md", s.thumbs.RepresentationVersion(sizeBytes, mtime))
+		thumb := s.thumbURL(assetID, canonicalThumbQuerySize, s.thumbs.RepresentationVersion(sizeBytes, mtime))
 		items = append(items, gen.MostViewedItem{
 			AssetId: id, FileName: fileName,
 			MediaType: mt, ThumbUrl: &thumb, Value: int(value),

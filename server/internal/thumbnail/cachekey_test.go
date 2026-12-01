@@ -42,18 +42,18 @@ func TestCacheKeyDiffers(t *testing.T) {
 // TestCacheKeyGolden 黄金向量回归锁定：键是磁盘缓存与 HTTP 缓存头的公共名字，
 // 算法（版本段/拼接格式/哈希）意外变更 = 全库缩略图一夜变孤儿，必须在这里
 // 当场失败。
-// 期望值由 sha256("v4:a:512") / sha256("v4:a:1024") / sha256("v4:b:512")
-// 独立计算得出（2026-10-04 随静图降级档 mjpeg 质量 4→2 升 "v4" 版本段——
-// 升级即换键，v3 旧缓存全部自然失效重建，见 cachekey.go 版本段注释）。
+// 期望值由 sha256("v5:a:512") / sha256("v5:a:1024") / sha256("v5:b:1024")
+// 独立计算得出（2026-12-01 随 D-05 单档 1024px 与 WebP 质量 85 升 "v5" 版本段——
+// 升级即换键，v4 旧缓存全部自然失效重建，见 cachekey.go 版本段注释）。
 func TestCacheKeyGolden(t *testing.T) {
 	cases := []struct {
 		assetID string
 		size    Size
 		want    string
 	}{
-		{"a", SizeGrid, "f17a7105eb5be5d05f73edc2c06b95a771c44e84a59d3ebc85874d1b33fcaea9"},
-		{"a", SizePreview, "01d0b4f779dde6b8472f51cec41493cdc2e3d757be3e31cf3cd54bd4f72c71fd"},
-		{"b", SizeGrid, "48c265e18d5713b1e12d86c48160e969f38c4abf8cccac3a40d4de247338b03c"},
+		{"a", SizeGrid, "5f0c4455839d7ca7506c74df6b539879f4945f411416e8880a860c632c0dff4b"},
+		{"a", SizeDefault, "f47a51f26c6a8c206e5b302d8cf6333abd06fee2fee76e3379773047138262ec"},
+		{"b", SizeDefault, "e55715de380624564e15f836d9f194e276aa363f799b8e052c1c5dfbfbabbaee"},
 	}
 	for _, tc := range cases {
 		if got := CacheKey(tc.assetID, tc.size); got != tc.want {
@@ -64,21 +64,43 @@ func TestCacheKeyGolden(t *testing.T) {
 }
 
 // TestCacheKeyStrategyVersionDiffers 锁定版本段语义：同资产同尺寸在当前版本
-// 段（v4）与紧邻上一代（v3，降级档质量提升前的策略）及最初的裸键（无版本段）
-// 下的键必须互不相同——策略升级 = 换键 = 旧缓存全部失效重建（DOMAIN_RULES
-// §11"抽帧位置策略变更后旧缩略图缓存必须失效重建"）。策略再升版时此处随
-// 实现同步滚动：把 "v4" 行换新值、上一行值改成旧当前值。
+// 段（v5）与紧邻上一代（v4）及最初的裸键（无版本段）下的键必须互不相同——
+// 策略升级 = 换键 = 旧缓存全部失效重建（DOMAIN_RULES §11）。
 func TestCacheKeyStrategyVersionDiffers(t *testing.T) {
-	if got := CacheKey("a", SizeGrid); got != cacheKeyGolden("v4:a:512") {
+	if got := CacheKey("a", SizeDefault); got != cacheKeyGolden("v5:a:1024") {
 		t.Fatalf("版本段参与哈希失效：got %s", got)
 	}
-	previous := cacheKeyGolden("v3:a:512") // 上一代版本段（v3，降级档质量提升前）
-	if CacheKey("a", SizeGrid) == previous {
-		t.Fatal("与上一代版本段键相同：策略升级后 v3 旧缓存不会失效")
+	previous := cacheKeyGolden("v4:a:1024") // 上一代版本段（v4，单档 1024px 策略前）
+	if CacheKey("a", SizeDefault) == previous {
+		t.Fatal("与上一代版本段键相同：策略升级后 v4 旧缓存不会失效")
 	}
-	legacy := cacheKeyGolden("a:512") // 最初的无版本段裸键
-	if CacheKey("a", SizeGrid) == legacy {
+	legacy := cacheKeyGolden("a:1024") // 最初的无版本段裸键
+	if CacheKey("a", SizeDefault) == legacy {
 		t.Fatal("与无版本段裸键相同：版本段未生效")
+	}
+}
+
+// TestCanonicalSizeAndSingleTierPathMapping 锁定 v5 单档归一化契约（D-05）：
+// 默认规范像素为 SizeDefault(1024)；sm/md/lg 映射到同一物理路径与表示版本。
+func TestCanonicalSizeAndSingleTierPathMapping(t *testing.T) {
+	g := bareGenerator(t, 0)
+	if g.CanonicalSize() != SizeDefault || g.GridLongSide() != int(SizeDefault) {
+		t.Fatalf("默认规范尺寸应为 %d，得到 canonical=%d grid=%d", SizeDefault, g.CanonicalSize(), g.GridLongSide())
+	}
+	v := g.RepresentationVersion(123, "2026-12-01T00:00:00.000Z")
+	pSmall := g.VersionedPath("asset-1", SizeSmall, v)
+	pGrid := g.VersionedPath("asset-1", SizeGrid, v)
+	pPreview := g.VersionedPath("asset-1", SizePreview, v)
+	pDefault := g.VersionedPath("asset-1", SizeDefault, v)
+	if pSmall != pDefault || pGrid != pDefault || pPreview != pDefault {
+		t.Fatalf("sm/md/lg 必须归一到同一缓存路径:\nsm=%s\nmd=%s\nlg=%s\ndefault=%s", pSmall, pGrid, pPreview, pDefault)
+	}
+	custom := bareGenerator(t, 768)
+	if custom.CanonicalSize() != 768 {
+		t.Fatalf("显式 LongSide 覆盖失效: got %d", custom.CanonicalSize())
+	}
+	if custom.RepresentationVersion(123, "2026-12-01T00:00:00.000Z") == v {
+		t.Fatal("修改 LongSide 后表示版本必须变化")
 	}
 }
 

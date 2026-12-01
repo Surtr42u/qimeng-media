@@ -183,15 +183,15 @@ func main() {
 	// 系统监控采集器尽早创建：startedAt 即进程启动近似时刻，CPU/网络
 	// 的差分基线也从这里起算（见 sysmon.NewCollector 注释）。
 	sysCollector := sysmon.NewCollector()
-	// 缩略图配置接线：Workers/LongSide 在此从 config 传入 Generator（内部建池），
-	// 档位像素单一来源在 thumbnail 包（LongSide<=0 回落 SizeGrid）。
-	// FFmpegPath/FFprobePath 空时 Generator 内部回退裸命令名走 PATH 自动发现
-	// （缺省行为零变化）；M6 单机形态用配置指向 App 打包的二进制（ADR-0015）。
+	// 缩略图配置接线：WarmupConcurrency（默认 2，机械盘友好）/LongSide（<=0 回落
+	// SizeDefault=1024）在此从 config 传入 Generator（内部建池）。
+	// FFmpegPath/FFprobePath 空时 Generator 内部回退裸命令名走 PATH 自动发现。
 	thumbs := thumbnail.NewGenerator(cfg.DataDir, logger, thumbnail.Options{
-		Workers:     cfg.Thumbnail.Workers,
-		LongSide:    cfg.Thumbnail.LongSide,
-		FFmpegPath:  cfg.Thumbnail.FFmpegPath,
-		FFprobePath: cfg.Thumbnail.FFprobePath,
+		Workers:           cfg.Thumbnail.Workers,
+		WarmupConcurrency: cfg.Thumbnail.WarmupConcurrency,
+		LongSide:          cfg.Thumbnail.LongSide,
+		FFmpegPath:        cfg.Thumbnail.FFmpegPath,
+		FFprobePath:       cfg.Thumbnail.FFprobePath,
 	})
 
 	// ffmpeg/ffprobe 启动期自检（告警不阻断）：缺失=既定降级形态，提前到部署

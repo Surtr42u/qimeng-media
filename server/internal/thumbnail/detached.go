@@ -159,7 +159,8 @@ func (g *Generator) EnsureDetached(ctx context.Context, assetID, srcPath string,
 		return err
 	}
 	g.initLifecycle()
-	keys := g.missingRepresentations(assetID, version, sizes)
+	normalized := g.normalizeSizes(sizes)
+	keys := g.missingRepresentations(assetID, version, normalized)
 	if len(keys) == 0 {
 		return nil
 	}
@@ -170,7 +171,7 @@ func (g *Generator) EnsureDetached(ctx context.Context, assetID, srcPath string,
 	if err != nil {
 		return err
 	}
-	return g.detached.doOwned(fmt.Sprintf("%s|%s|%v", assetID, version, sizes), admission, true, lease, func(<-chan struct{}) error {
-		return g.ensureVersion(g.life, assetID, srcPath, kind, sizes, version, true)
+	return g.detached.doOwned(fmt.Sprintf("%s|%s|%v", assetID, version, normalized), admission, true, lease, func(<-chan struct{}) error {
+		return g.ensureVersion(g.life, assetID, srcPath, kind, normalized, version, true)
 	})
 }

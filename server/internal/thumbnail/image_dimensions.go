@@ -65,11 +65,15 @@ func (g *Generator) ReadImageDimensions(ctx context.Context, root, rel string, s
 		}
 	case errors.Is(err, image.ErrFormat):
 		// 复用已有后台优先准入，不能在缩略图预算外额外堆叠外部进程。
-		if !genSlots.acquirePriority(ctx, nil) {
+		slots := g.slots
+		if slots == nil {
+			slots = genSlots
+		}
+		if !slots.acquirePriority(ctx, nil) {
 			return 0, 0, ctx.Err()
 		}
 		probe, probeErr := g.ProbeVideo(ctx, src)
-		genSlots.release()
+		slots.release()
 		if probeErr != nil {
 			return 0, 0, probeErr
 		}

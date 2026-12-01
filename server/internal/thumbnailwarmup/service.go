@@ -276,7 +276,7 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 				}
 			}
 			// 命中只触碰缓存，不逐个 Stat 原件或检查祖先目录。
-			if s.thumbs.HasStoredThumbnail(r.AssetID, thumbnail.SizeGrid, r.SizeBytes, r.Mtime) {
+			if s.thumbs.HasStoredThumbnail(r.AssetID, thumbnail.SizeDefault, r.SizeBytes, r.Mtime) {
 				snap.Covered++
 				continue
 			}
@@ -287,7 +287,7 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 			if !filing.PathWithinRoot(r.RootPath, src) {
 				continue
 			}
-			task := thumbnail.Task{AssetID: r.AssetID, SourcePath: src, Kind: thumbnail.Kind(r.MediaType), Sizes: []thumbnail.Size{thumbnail.SizeGrid}}
+			task := thumbnail.Task{AssetID: r.AssetID, SourcePath: src, Kind: thumbnail.Kind(r.MediaType), Sizes: []thumbnail.Size{thumbnail.SizeDefault}}
 			if err := s.submit(ctx, task); err != nil {
 				if errors.Is(err, thumbnail.ErrSourceUnavailable) {
 					// 删除/离线挂载等单资产失败不阻塞后续健康资产；周期全量仍会重试。
