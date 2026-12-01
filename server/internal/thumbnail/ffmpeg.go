@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -289,17 +290,29 @@ func parseTagDuration(tags map[string]string) float64 {
 			break
 		}
 	}
-	if raw == "" {
+	if raw == "" || strings.HasPrefix(raw, "-") {
 		return 0
 	}
 	parts := strings.Split(raw, ":")
 	if len(parts) != 3 {
-		return parseDurationField(raw)
+		v := parseDurationField(raw)
+		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0
+		}
+		return v
+	}
+	for _, p := range parts {
+		if strings.HasPrefix(strings.TrimSpace(p), "-") {
+			return 0
+		}
 	}
 	hours, errH := strconv.ParseFloat(parts[0], 64)
 	mins, errM := strconv.ParseFloat(parts[1], 64)
 	secs, errS := strconv.ParseFloat(parts[2], 64)
-	if errH != nil || errM != nil || errS != nil || hours < 0 || mins < 0 || secs < 0 {
+	if errH != nil || errM != nil || errS != nil ||
+		hours < 0 || mins < 0 || secs < 0 ||
+		math.IsNaN(hours) || math.IsNaN(mins) || math.IsNaN(secs) ||
+		math.IsInf(hours, 0) || math.IsInf(mins, 0) || math.IsInf(secs, 0) {
 		return 0
 	}
 	return hours*3600 + mins*60 + secs
