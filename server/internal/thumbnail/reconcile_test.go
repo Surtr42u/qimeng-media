@@ -275,3 +275,34 @@ func TestReconcileOrphansIgnoresSymlinksOutsideRoot(t *testing.T) {
 		t.Fatalf("拒绝符号链接根后外部文件受损: %v", err)
 	}
 }
+
+func TestReconcileOrphansRespectsMaxDepth(t *testing.T) {
+	g := bareGenerator(t, int(SizeDefault))
+	now := time.Now()
+	old := now.Add(-30 * time.Minute)
+	thumbsDir := filepath.Join(g.dataDir, thumbsDirName)
+
+	// 超出 reconcileMaxDepth(2) 的异常深层目录（d1/d2/d3/deep.webp）必须跳过并完整保留，
+	// 而同目录下的合法 1 层孤儿文件仍被正常清理。
+	deepFile := filepath.Join(thumbsDir, "d1", "d2", "d3", "deep.webp")
+	shallowOrphan := filepath.Join(thumbsDir, "ab", "shallow.webp")
+	plantDatedFile(t, deepFile, "unexpected-deep", old)
+	plantDatedFile(t, shallowOrphan, "shallow-orphan", old)
+
+	report, err := g.ReconcileOrphans(context.Background(), map[string]struct{}{}, ReconcileOptions{
+		DryRun:     false,
+		SnapshotAt: now,
+	})
+	if err != nil {
+		t.Fatalf("超深目录保护对账失败: %v", err)
+	}
+	if report.DeletedFiles != 1 || report.EmptyDirsRemoved != 1 {
+		t.Fatalf("期望仅删 1 个浅层孤儿与 1 个浅层空目录，实际: %+v", report)
+	}
+	if _, err := os.Stat(deepFile); err != nil {
+		t.Fatalf("超深目录内文件被误删: %v", err)
+	}
+	if _, err := os.Stat(shallowOrphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("浅层孤儿未被清理: %v", err)
+	}
+}

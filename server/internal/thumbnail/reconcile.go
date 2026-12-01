@@ -21,6 +21,11 @@ const (
 	DefaultOrphanMinAge = 5 * time.Minute
 	// reconcileDirBatchSize 限制单次 ReadDir 条目数，防止历史大目录一次读爆内存。
 	reconcileDirBatchSize = 256
+	// reconcileMaxDepth 是 thumbs/ 下允许递归下钻的最大目录深度（单位：层数）：
+	// 受管缩略图布局仅有 0 层（历史扁平）与 1 层（<2hex>/<file>、<64hex>/<file>），
+	// 上限 2 为历史兼容留 1 层余量；超过此深度的异常嵌套子树不继续下钻并视作保留项，
+	// 保证遍历严格有界且绝不误删非预期深层目录内的文件。
+	reconcileMaxDepth = 2
 )
 
 // ReconcileOptions 控制全量孤儿缩略图缓存对账行为。
@@ -66,6 +71,7 @@ func (g *Generator) ReconcileOrphans(ctx context.Context, validRelPaths map[stri
 	if err := ctx.Err(); err != nil {
 		return ReconcileReport{}, err
 	}
+	g.initLifecycle()
 	thumbsDir := filepath.Clean(filepath.Join(g.dataDir, thumbsDirName))
 	fi, err := os.Lstat(thumbsDir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -87,7 +93,7 @@ func (g *Generator) ReconcileOrphans(ctx context.Context, validRelPaths map[stri
 	}()
 
 	state := newReconcileState(thumbsDir, validRelPaths, opts)
-	if _, _, err := g.reconcileDir(ctx, root, "", state); err != nil {
+	if _, _, err := g.reconcileDir(ctx, root, "", 0, state); err != nil {
 		return state.report, err
 	}
 	return state.report, nil
@@ -126,7 +132,7 @@ func newReconcileState(thumbsRoot string, validRelPaths map[string]struct{}, opt
 	}
 }
 
-func (g *Generator) reconcileDir(ctx context.Context, root *os.Root, relDir string, state *reconcileState) (keptEntries int, removedFiles int, err error) {
+func (g *Generator) reconcileDir(ctx context.Context, root *os.Root, relDir string, depth int, state *reconcileState) (keptEntries int, removedFiles int, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -145,7 +151,7 @@ func (g *Generator) reconcileDir(ctx context.Context, root *os.Root, relDir stri
 		if relDir != "" {
 			relSlash = relDir + "/" + name
 		}
-		kept, removed, err := g.reconcileEntry(ctx, root, relDir, name, relSlash, state)
+		kept, removed, err := g.reconcileEntry(ctx, root, relDir, name, relSlash, depth, state)
 		if err != nil {
 			return keptEntries, removedFiles, err
 		}
@@ -155,7 +161,7 @@ func (g *Generator) reconcileDir(ctx context.Context, root *os.Root, relDir stri
 	return keptEntries, removedFiles, nil
 }
 
-func (g *Generator) reconcileEntry(ctx context.Context, root *os.Root, relDir, name, relSlash string, state *reconcileState) (kept int, removed int, err error) {
+func (g *Generator) reconcileEntry(ctx context.Context, root *os.Root, relDir, name, relSlash string, depth int, state *reconcileState) (kept int, removed int, err error) {
 	info, err := root.Lstat(relSlash)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, 0, nil
@@ -169,7 +175,7 @@ func (g *Generator) reconcileEntry(ctx context.Context, root *os.Root, relDir, n
 		return 1, 0, nil
 	}
 	if info.IsDir() {
-		return g.reconcileSubdir(ctx, root, relSlash, info, state)
+		return g.reconcileSubdir(ctx, root, relSlash, depth, info, state)
 	}
 	if !info.Mode().IsRegular() {
 		return 1, 0, nil
@@ -177,8 +183,12 @@ func (g *Generator) reconcileEntry(ctx context.Context, root *os.Root, relDir, n
 	return g.reconcileFile(root, relDir, name, relSlash, info, state)
 }
 
-func (g *Generator) reconcileSubdir(ctx context.Context, root *os.Root, relSlash string, info fs.FileInfo, state *reconcileState) (int, int, error) {
-	subKept, subRemoved, err := g.reconcileDir(ctx, root, relSlash, state)
+func (g *Generator) reconcileSubdir(ctx context.Context, root *os.Root, relSlash string, depth int, info fs.FileInfo, state *reconcileState) (int, int, error) {
+	if depth >= reconcileMaxDepth {
+		g.log().Warn("跳过超出深度上限的缩略图子目录（有界遍历保护）", "maxDepth", reconcileMaxDepth)
+		return 1, 0, nil
+	}
+	subKept, subRemoved, err := g.reconcileDir(ctx, root, relSlash, depth+1, state)
 	if err != nil {
 		return 1, 0, err
 	}
