@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -81,23 +80,7 @@ type scanProgressPayload struct {
 // 做成类型是为了测试注入替身（计数/阻塞/失败注入），生产默认用真 ffprobe。
 type ProbeFunc func(ctx context.Context, path string) (*thumbnail.ProbeResult, error)
 
-// libraryGate 单库的并发闸门（ ARCHITECTURE §5「扫描器独立后台任务」的
-// 落地件）。两个入口共用一把互斥锁，但对全量扫描提供 CAS 非阻塞入口：
-//
-//   - Scan（全量）：busy.CAS(idle→scanning) 抢不到立刻 ErrAlreadyScanning
-//     （防重入是任务规格：同一库扫描进行中再触发必须立刻返回，不能排队——
-//     轮询 ticker 与 Watch 触发若排队会积压出一串无用扫描）；
-//   - updateKnownFile（Watch 增量单文件）：TryLock 失败即转入可取消的整库
-//     对账；不让监听关闭/换根阻塞在手动扫描持有的 Mutex 上（watch_update.go）。
-//
-// 二者互斥的根因：移动合并依赖"扫描周期差集"的完整视野，增量 upsert 与
-// 全量扫描并发写库会让差集计算看到中间态（如合并中途的新旧双记录）。
-type libraryGate struct {
-	busy atomic.Bool // 全量扫描非阻塞入口
-	mu   sync.Mutex  // 全量扫描与增量处理的互斥（含等待语义）
-}
-
-// Scanner 媒体库扫描器（包注释见 doc.go）。
+// Scanner 媒体库扫描器（包注释见 doc.go；单库并发闸门与取消句柄见 cancel.go）。
 //
 // 零值不可用，经 New 构造。Scan/Watch/StartBackground 可对同一实例并发调用；
 // Scanner 按库隔离闸门，多库扫描互不阻塞。
@@ -198,28 +181,6 @@ func (s *Scanner) SetConn(conn *sql.DB) {
 	s.conn = conn
 }
 
-// gate 取（或建）某库的闸门。sync.Map 而非锁+map：Scan 是热路径上的
-// 只读访问，LoadOrStore 无锁快路径。
-func (s *Scanner) gate(libraryID string) *libraryGate {
-	v, _ := s.gates.LoadOrStore(libraryID, &libraryGate{})
-	return v.(*libraryGate)
-}
-
-// beginScan 全量扫描的非阻塞入口：抢不到返回 false（→ ErrAlreadyScanning）。
-func (g *libraryGate) beginScan() bool {
-	if !g.busy.CompareAndSwap(false, true) {
-		return false
-	}
-	g.mu.Lock()
-	return true
-}
-
-// endScan 释放闸门（必须与成功 beginScan 配对，defer 调用）。
-func (g *libraryGate) endScan() {
-	g.mu.Unlock()
-	g.busy.Store(false)
-}
-
 // Scan 对单个库做一次全量扫描：遍历 → 变更检测入库 → 差集 → 移动合并/清理。
 // 全流程概览（各步细节在对应函数注释）：
 //
@@ -243,6 +204,12 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 		return ScanResult{}, fmt.Errorf("库 %s(%s): %w", lib.Name, lib.ID, ErrAlreadyScanning)
 	}
 	defer g.endScan()
+	ctx, cancel := context.WithCancel(ctx)
+	cancelGen := g.setScanCancel(cancel)
+	defer func() {
+		g.clearScanCancel(cancelGen)
+		cancel()
+	}()
 	release, err := s.admission.acquire(ctx, s.scanWorkerLimit)
 	if err != nil {
 		return ScanResult{}, err
@@ -360,6 +327,9 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 
 		asset, inserted, err := s.ingestFile(ctx, lib, p, rel, mediaType, info)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			// 单文件入库失败（探测除外）不应中止整库扫描：记录后继续。
 			s.logger.Error("scanner: 入库失败，跳过", "path", p, "err", err)
 			partialErr = errors.Join(partialErr, err)
@@ -465,6 +435,9 @@ func (s *Scanner) ingestFile(ctx context.Context, lib db.Library, absPath, rel, 
 		probeRes, err := s.probe(ctx, absPath)
 		switch {
 		case err != nil:
+			if ctx.Err() != nil {
+				return db.Asset{}, false, ctx.Err()
+			}
 			s.logger.Warn("scanner: 视频元数据探测失败，元数据留空待重探",
 				"path", rel, "err", err)
 		case probeRes != nil:
@@ -485,6 +458,9 @@ func (s *Scanner) ingestFile(ctx context.Context, lib db.Library, absPath, rel, 
 	// 视频探测在锁外；提交前重新核对磁盘，避免探测期间移动/删除后写回旧路径。
 	var asset db.Asset
 	err := filing.WithLibraryGate(lib.ID, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		reserved, err := filing.PendingRestorePaths(s.dataDir, lib.ID)
 		if err != nil {
 			return err

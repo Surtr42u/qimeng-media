@@ -12,8 +12,11 @@
 //     ASCII 数字；紧跟在 ( （ [ 【 之后的数字视为组图页码，裸数字不命中；
 //   - 括号页码 token（(2)/（2）/[2]/【2】）按组图页码命中，正文括号全角/
 //     半角混用不丢命中（组图页语义，旧项目命名约定的「名 (页号)」）；
-//   - 非数字 token 保持旧子串语义：ASCII 大小写折叠，不做 LIKE 通配魔法
-//     （%/_ 仍是字面量），多词 AND 由调用方在 SQL 侧组合。
+//   - 非数字 token 先按旧子串语义（ASCII 大小写折叠，无 LIKE 通配魔法）；
+//     原词未命中且形如「prefix + 尾部数字」（prefix 不以开括号结尾）时，
+//     若 prefix 含非 ASCII 字符，或纯 ASCII 长度 >= 2、含字母且原词不在
+//     常见技术词黑名单内，则降级按 Match(text, prefix) && 独立数字段匹配
+//     （Phase 3 D-06，兼容「天使15」命中「天使 15」且不误命中「天使 150」）。
 package searchtoken
 
 import (
@@ -73,6 +76,30 @@ func asText(value driver.Value) (string, bool) {
 	}
 }
 
+// minASCIISplitPrefixLen 是纯 ASCII 前缀允许拆出尾部数字的最小字节长度（D-06）。
+const minASCIISplitPrefixLen = 2
+
+// techTokenBlacklist 常见技术词黑名单（小写）：纯 ASCII 且以数字结尾的
+// 编解码/容器/字符集词不按「前缀 + 裸数字」降级拆分，防止 MP4/H264/AV1/
+// VP9/UTF8 等技术词在原词未命中时误命中无关文本（Phase 3 D-06）。
+var techTokenBlacklist = map[string]struct{}{
+	"mp4":    {},
+	"mp3":    {},
+	"h264":   {},
+	"h265":   {},
+	"x264":   {},
+	"x265":   {},
+	"av1":    {},
+	"vp8":    {},
+	"vp9":    {},
+	"m4a":    {},
+	"m4v":    {},
+	"utf8":   {},
+	"utf16":  {},
+	"sha256": {},
+	"md5":    {},
+}
+
 // Match 判定单个关键词 token 是否命中搜索文本。
 //
 // 纯函数、不依赖 SQL；SQL 函数与单元测试共用这一份实现。
@@ -84,13 +111,62 @@ func Match(text, token string) bool {
 	// 保证字节偏移仍与原文一致（数字/括号判定按字节边界走）。
 	hay := asciiLower(text)
 	hayToken := asciiLower(token)
+	return matchLower(hay, hayToken)
+}
+
+func matchLower(hay, hayToken string) bool {
 	if digits, ok := pageTokenDigits(hayToken); ok {
 		return matchPageNumber(hay, digits)
 	}
 	if isASCIIDigits(hayToken) {
 		return matchBareNumber(hay, hayToken)
 	}
-	return strings.Contains(hay, hayToken)
+	if strings.Contains(hay, hayToken) {
+		return true
+	}
+	if prefix, digits, ok := splitTrailingDigits(hayToken); ok && canSplitTrailingDigits(hayToken, prefix) {
+		return matchLower(hay, prefix) && matchBareNumber(hay, digits)
+	}
+	return false
+}
+
+// splitTrailingDigits 把「非空前缀 + 尾部连续 ASCII 数字」拆分出来。
+// prefix 以开括号（( （ [ 【）结尾时不拆，避免把未闭合页码误当普通尾数。
+func splitTrailingDigits(token string) (prefix, digits string, ok bool) {
+	splitAt := len(token)
+	for splitAt > 0 && isASCIIDigitByte(token[splitAt-1]) {
+		splitAt--
+	}
+	if splitAt == 0 || splitAt == len(token) {
+		return "", "", false
+	}
+	prefix = token[:splitAt]
+	lastRune, _ := utf8.DecodeLastRuneInString(prefix)
+	if isOpeningBracket(lastRune) {
+		return "", "", false
+	}
+	return prefix, token[splitAt:], true
+}
+
+// canSplitTrailingDigits 校验拆分条件（Phase 3 D-06）：
+//  1. prefix 含至少 1 个非 ASCII 字符（CJK/假名等，如 天使15/凛15/朱诺19）；或
+//  2. prefix 为纯 ASCII、长度 >= 2、至少含 1 个字母且原词不在技术词黑名单。
+func canSplitTrailingDigits(hayToken, prefix string) bool {
+	hasLetter := false
+	for i := 0; i < len(prefix); i++ {
+		b := prefix[i]
+		if b >= utf8.RuneSelf {
+			return true
+		}
+		if b >= 'a' && b <= 'z' {
+			hasLetter = true
+		}
+	}
+	if len(prefix) < minASCIISplitPrefixLen || !hasLetter {
+		return false
+	}
+	_, blocked := techTokenBlacklist[hayToken]
+	return !blocked
 }
 
 // matchBareNumber 匹配独立数字段；紧跟开括号的数字是组图页码，裸数字不命中。

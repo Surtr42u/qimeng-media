@@ -1391,6 +1391,23 @@ paths:
       responses:
         "200": { description: ready }
         "503": { description: 未就绪 }
+  /api/v1/instance:
+    get:
+      operationId: getInstance
+      summary: 服务实例身份与版本（免鉴权只读）
+      description: |
+        免鉴权只读端点，供客户端在保存服务器地址或主/备地址切换前核对目标
+        实例身份与版本，防止跨实例复用凭据或缓存（Phase 3 D-07）。
+        响应仅返回持久化在 kv_settings.instance_id 的不可预测随机 instanceId
+        （服务重启后保持不变）与发布版本 version，严禁暴露内网 IP、文件路径、
+        库名或其他敏感信息；响应头固定 Cache-Control: no-store。
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InstanceInfo" }
   /metrics:
     get:
       summary: Prometheus 指标（管理权限）
@@ -3174,6 +3191,18 @@ components:
       properties:
         totalAssets: { type: integer, description: 启用库资产总数（分母，与预热回填候选同口径） }
         thumbsOnDisk: { type: integer, description: 已有 md 预生成档缩略图的资产数（分子，2026-10-04 起；与预热候选同口径逐资产判定，孤儿文件不进分子） }
+
+    InstanceInfo:
+      type: object
+      description: 匿名只读服务实例身份（GET /api/v1/instance）；严禁扩展内网地址、文件路径、库名等敏感信息
+      required: [instanceId, version]
+      properties:
+        instanceId:
+          type: string
+          description: 服务端首次初始化后持久化在 kv_settings.instance_id 的不可预测随机标识（UUID v4），服务重启后保持不变
+        version:
+          type: string
+          description: 服务端发布版本与提交身份显示串（与 /api/v1/system/status 及 SSE hello 同源）
 
     SystemStatus:
       type: object

@@ -287,6 +287,10 @@ func (a realScannerAdapter) RecomputeEnrichment(ctx context.Context, libraryID s
 	return a.sc.RecomputeEnrichment(ctx, libraryID)
 }
 
+func (a realScannerAdapter) CancelLibraryScan(libraryID string) {
+	a.sc.CancelLibraryScan(libraryID)
+}
+
 // newRealScannerEnv 建一个装配真实 scanner 的环境（上传富化测试用：
 // SourceMatcher 内置检索表与 COS 作者目录映射必须走生产实现——fakeScanner
 // 的富化空实现锁不住"上传落库后富化被真正触发"的契约）。kind 为库类型

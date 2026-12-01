@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"qimeng-media/server/internal/aiauth"
@@ -17,6 +18,7 @@ import (
 	"qimeng-media/server/internal/authoredit"
 	"qimeng-media/server/internal/authorimport"
 	"qimeng-media/server/internal/backup"
+	"qimeng-media/server/internal/buildinfo"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
 	"qimeng-media/server/internal/events"
@@ -27,6 +29,7 @@ import (
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/sourcematcher"
+	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/sysmon"
 	"qimeng-media/server/internal/thumbnail"
@@ -63,6 +66,9 @@ type Scanner interface {
 	// RecomputeEnrichment 对单库全部资产重算富化（自定义出处变更后的
 	// 存量传导）：库内资产 size+mtime 未变时全量扫描只跳过，必须显式重算。
 	RecomputeEnrichment(ctx context.Context, libraryID string) error
+	// CancelLibraryScan 主动取消指定库的在途扫描（删库或停用库时调用）。
+	// 契约：线程安全、幂等、立即返回不阻塞 HTTP 请求，不影响其他正常库。
+	CancelLibraryScan(libraryID string)
 }
 
 // ErrScannerUnavailable 表示扫描器尚未装配（M1 占位实现返回它）。
@@ -96,6 +102,8 @@ func (noScanner) UpdateStopWords(context.Context, []string) error {
 func (noScanner) RecomputeEnrichment(context.Context, string) error {
 	return ErrScannerUnavailable
 }
+
+func (noScanner) CancelLibraryScan(string) {}
 
 // DefaultTokenTTL 是签名媒体直链的默认有效期（6h，docs/SECURITY.md 红线 5），
 // 唯一来源在 config.DefaultTokenTTL——此处仅导出别名供 Deps 消费方引用。
@@ -252,6 +260,9 @@ type Server struct {
 	// txt 为跨入口共用作者导入服务。
 	txt         *authorimport.Service
 	thumbWarmup *thumbnailwarmup.Service
+	// instanceID 与 version 服务 GET /api/v1/instance（启动期一次性落库并缓存，无每次请求 DB 读）。
+	instanceID string
+	version    string
 }
 
 // New 组装 HTTP 服务。返回 *Server；main 用 Handler() 拿到带完整
@@ -410,6 +421,17 @@ func New(deps Deps) (*Server, error) {
 	// 带着未知状态对外提供"跳过同步"的依据。
 	if err := rev.EnsureBaseline(context.Background()); err != nil {
 		return nil, err
+	}
+	// 服务实例身份持久化引导（GET /api/v1/instance，Phase 3 D-07）：首次生成
+	// 随机 UUID v4 存入 kv_settings.instance_id，后续重启恒定返回同一标识。
+	instanceID, err := store.EnsureInstanceID(context.Background(), deps.Conn)
+	if err != nil {
+		return nil, err
+	}
+	s.instanceID = instanceID
+	s.version = strings.TrimSpace(deps.Version)
+	if s.version == "" {
+		s.version = buildinfo.Current().Display()
 	}
 	// 推荐流缓存失效主通道（2026-09-18 性能批二段）：订阅 library.changed——
 	// watch 增量事件/手动扫描完成/上传入库/回收站/标签/整理/库开关全部经此

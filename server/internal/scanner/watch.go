@@ -227,7 +227,7 @@ func (w *watcher) process(ctx context.Context, batches <-chan watchBatch) error 
 				}
 			}
 			if full {
-				if err := w.scan(ctx); err != nil && ctx.Err() == nil {
+				if err := w.scan(ctx); err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 					w.logger.Warn("scanner: 增量对账失败（轮询兜底）", "err", err)
 				}
 			}

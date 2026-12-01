@@ -87,11 +87,12 @@ func (t *topRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case p == "/healthz" || p == "/readyz" ||
 		p == "/api/v1/healthz" || p == "/api/v1/readyz" ||
+		p == "/api/v1/instance" ||
 		p == "/" || p == "/index.html" ||
 		p == "/_debug" || strings.HasPrefix(p, "/_debug/"):
-		// 探针与页面：放行。免鉴权清单以 api/openapi.yaml 的 security: []
-		// 元数据为准（/api/v1/healthz、/api/v1/readyz 均标 security: []），
-		// 本处与协议保持同步；根路径 /healthz /readyz 是运维探针别名
+		// 探针、实例身份与页面：放行。免鉴权清单以 api/openapi.yaml 的 security: []
+		// 元数据为准（/api/v1/healthz、/api/v1/readyz、/api/v1/instance 均标
+		// security: []），本处与协议保持同步；根路径 /healthz /readyz 是运维探针别名
 		// （docker/k8s 惯例，New() 里挂 mux，与 /api/v1 版共用同一 handler），
 		// 不属于协议面。页面（验收页 / 与 /index.html、固定调试挂载点
 		// /_debug/、SPA 模式下的入口）是静态 HTML 不走协议（页面内数据
