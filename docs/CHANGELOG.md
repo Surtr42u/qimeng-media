@@ -1,3 +1,15 @@
+## refactor(all): Phase 4 内容 SHA-256 指纹、文件安全机制、原件无损替换与同指纹重复体检合并（2026-12-02 第七百四十八笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度主控）+ Gemini 4 Neon (High) / Gemini 4 Hydrogen (High)
+
+- 交付范围（PR #77，分支 `refactor/phase-4-hash-safety`，基于 `master@0a6e0e9c` 到代码 HEAD `8758299c`，共 112 files changed, +12301 / -427；历史迁移 `0001`–`0026` 零改动）：
+  - `P4-1`（`6f8ab17d` / `bd2475d4`，`D-08`/`D-09`）：新增 Migration `0027_asset_content_hash`（`content_sha256`、`content_version`、`file_intents`、`asset_merges`）；实现 `internal/bgbudget` 后台 I/O 三级让路调度器（P0 前台请求零阻塞、P1 缩略图预热退让、P2 存量 SHA-256 严格单并发 + 流式读限速 `QIMENG_HASH_BACKFILL_MBPS`）；打通直传/分片/扫描与 `ingest-local` 按 `size_bytes` 预检快路径（无撞大小毫秒级 rename、撞大小同步计算 SHA-256）。
+  - `P4-2`（`cdab4992` / `843e19d4`，`D-10`）：实现 `file_intents` 进行中物理操作崩溃恢复与同事务清理（零双状态源），补齐跨根双 `os.Root` 句柄与 `fsync`、移动死锁修复与暂存清理，以及 Windows 仅大小写改名可恢复两步改名保护。
+  - `P4-3`（`c8d6660b` / `8f9c72f7`）：升级扫描 `reconcile` 按内容 SHA-256 跨目录搬家/改名/mtime 变化保身份；直传/分片/ingest-local 三通道补齐 `duplicatePolicy`（`allow`/`skip`/`reject`，返 `duplicateMatches` / `409 DUPLICATE_ASSET`）；新增乐观锁 `content_version` 无损替换端点 `POST /api/v1/assets/{assetId}/replace`（旧原件安全移入回收站，核对字幕与作者 TXT）。
+  - `P4-4`（`a19ec74f` / `60d544f7` / `ccaafe1d` / `8f9c72f7` / `8758299c`，`D-11`）：新增 `GET /api/v1/duplicates` 与 `POST /api/v1/duplicates/merge`（强制同 `library.kind` 隔离、幂等键防重放冲突、按 ADR-0059 例外归并 `view_events` 并重算 `asset_daily_stats`、同步作者 TXT、不冲突外挂字幕随动迁移、副本入回收站），新增 [ADR-0059](adr/0059-同指纹重复合并与浏览事件归并例外.md)；Web 新增 `/app/maintenance/duplicates`「重复文件体检页」（常规/COS 严格隔离、混合组仅允许同类型子集、二次确认告知回收站边界与结构化回执/warnings 展示）；移除 `DuplicatePolicy` schema 冗余 `default: allow` 解决 Android Kotlin 生成枚举编译失败并同步 `api/sdk.lock`。
+- 云端验证（代码 SHA `8758299c` 全部 **17/17** 绿灯通过）：`codegen.yml` `46702457330`（及前置 `46696911646`，已更新 `api/sdk.lock` 与 `store/db/`）、`ci.yml` `46703317922`（7/7：`openapi` / `server` `-race` / `server-windows-filing` / `web` / `sdk-chain` / `android` / `desktop`）、`docs.yml` `46703312388`（2/2）、`security.yml` `46703312419`（7/7）、`ai-api-pilot.yml` `46703312296`（1/1）。
+- 同步文档与边界：前序与本收尾提交已同步 `api/openapi.yaml`、`docs/adr/0059-*.md`、`docs/api/`、`docs/domain/`、`docs/SECURITY.md`、`docs/GUIDE_UI.md`、`server/README.md`、`web/README.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`，并将第七百一十八笔归档至 `docs/history/CHANGELOG-20261108.md`（维持最近 30 笔）。当前 PR #77（及 PR #76）尚未合并至 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`。
+
 ## refactor(all): Phase 3 快赢体验批——搜索尾数分词、删库取消扫描、匿名实例接口、Android 搜索/切网与桌面壳增强（2026-12-01 第七百四十七笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + HY 高/Neon 高分级复用与跨阶段换血 Swarm 团队：p3-server / p3-ui-desktop / p3-android-net / p3-verifier）
@@ -294,14 +306,6 @@
 - manifest 新增可选 `expectedState`（assets/authors/assetAuthorRefs/tags/assetTagRefs/viewEvents，非负整数；未知键/负数 400）；回传结果时服务端读库内绝对计数逐键比较，并核对 `deviceLocalHashes` 与登记段摘要（少报/不符记 `hashVerified=false`，不改变回传状态码）。
 - 结果新增 `authoritativeState`/`expectedStateMatches`/`expectedStateDiff`/`hashVerified`；migration `0026_device_apply_verification` 只增 nullable `verification_json`，`result_json` 仍是幂等重放比较基准，相同结果重放不重算、不产生 409，旧行保持 NULL。
 - 文档：`docs/api/device.md`、OpenAPI/SDK 由同批提交维护。验证：deviceapply/httpapi 定向测试（临时 SQLite、合成包）。未安装、未真机、未向真实库回传。
-
-## feat(server): 维护任务外部执行器受控通道与 worker 恢复修复（2026-11-08 第七百一十八笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理：合并/Go 权限/执行器/设备核验/集成；子代理：AI 工具平台、Android、文档）
-
-- 新增 `POST /api/v1/maintenance/executor/claim`（无任务 204）与 `jobs/{id}/heartbeat|steps|artifacts|complete` 五个端点，scope `maintenance.execute`；服务端每次领取生成 fencing `leaseToken`（30–1800 秒，默认 120），暂停/取消/终态/租约过期/重领后旧 token 一律 409 `LEASE_LOST`，步骤/工件在租约事务内校验后写。
-- claim 返回**完整** `completedSteps`（步骤详情仍限 50 条）；worker 恢复按完整已完成/跳过步骤名跳过，修复 >50 步任务重跑已完成步骤的副作用。
-- 文档：`docs/api/maintenance.md` 与 OpenAPI/SDK 同批。验证：maintenance/httpapi 定向 `go test`。未跑全量/race/云端 CI，未接真实外部执行器或 NAS。
 
 # CHANGELOG - 变更历史
 

@@ -1,8 +1,27 @@
 # HANDOVER - 当前工作交接
 
-> 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-01。
+> 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-02。
 
-## 0.0 2026-12-01 Phase 3 快赢体验批（PR #75，17/17 一次全绿待合入/未装机）
+## 0.0a 2026-12-02 Phase 4 内容 SHA-256 指纹、文件安全机制、原件无损替换与重复体检（PR #77，17/17 绿灯待审批合并）
+
+按 [原地重构总控流程书](REFACTOR_RUNBOOK.md) 完成 Phase 4（分支 `refactor/phase-4-hash-safety` → **PR #77**，基于 `master@0a6e0e9c` 到代码基线 SHA `8758299c`，数据库 schema 升级至 `0027_asset_content_hash`，历史迁移 `0001`–`0026` 零改动；另有 **PR #76** 子代理治理与文档清查同获 17/17 绿灯待审批合并）：
+
+- **`P4-1` Migration `0027` + `bgbudget` 后台 I/O 三级让路调度器 + 三路 SHA-256**（`6f8ab17d` / `bd2475d4` / `8758299c`，`D-08`/`D-09`）：新增 `content_sha256`、`content_version`、`file_intents`、`asset_merges`；建立 `internal/bgbudget` 三级让路调度器（P0 前台请求零阻塞、P1 缩略图预热避让、P2 存量 SHA-256 严格单并发 + 流式读限速 `QIMENG_HASH_BACKFILL_MBPS`）；打通直传/分片/扫描与 `ingest-local` 按 `size_bytes` 预检快路径（无撞大小毫秒 rename、撞大小同步计算 SHA-256）。
+- **`P4-2` 显式文件意图恢复 + 双 `os.Root` + Windows 大小写改名保护**（`cdab4992` / `843e19d4`，`D-10`）：`file_intents` 仅记录进行中物理操作并在同事务删除（零双状态源），启动时执行崩溃恢复；跨根操作补齐双 `os.Root` 句柄与 `fsync`，Windows 仅大小写改名走同卷可恢复两步改名。
+- **`P4-3` 扫描按哈希保身份 + 上传/入库防重 + 原件无损替换**（`c8d6660b` / `8f9c72f7`）：`reconcile` 升级支持跨目录搬家 + 改名 + mtime 变化场景按内容哈希保身份；三通道（直传/分片/ingest-local）支持 `duplicatePolicy`（`allow`/`skip`/`reject`，命中返 `duplicateMatches` / `409 DUPLICATE_ASSET`）；新增乐观锁 `content_version` 无损替换端点 `POST /api/v1/assets/{assetId}/replace`（旧原件安全移入回收站，核对字幕/TXT）。
+- **`P4-4` 同指纹重复体检、事务合并（ADR-0059）与 Web 体检页**（`a19ec74f` / `60d544f7` / `ccaafe1d` / `8f9c72f7`，`D-11`）：新增 `GET /api/v1/duplicates` 与 `POST /api/v1/duplicates/merge`（强制同 `library.kind` 隔离、幂等键保护、`view_events` 受控归并例外并重算 `asset_daily_stats`、同步作者 TXT、不冲突外挂字幕随动迁移、副本入回收站）；新增 [ADR-0059](adr/0059-同指纹重复合并与浏览事件归并例外.md)；Web 端新增 `/app/maintenance/duplicates`「重复文件体检页」（常规/COS 严格隔离、混合组同类型子集勾选、二次确认告知回收站边界与结构化回执/warnings 展示）。
+
+云端门禁实证（PR #77 代码 SHA `8758299c` 全部 **17/17** 绿灯通过）：
+
+- [codegen.yml `46702457330`](https://github.com/Surtr42u/qimeng-media/actions/runs/46702457330)（及前置 [`46696911646`](https://github.com/Surtr42u/qimeng-media/actions/runs/46696911646)，产物已回收更新 `api/sdk.lock` 与 `store/db/`）
+- [ci.yml `46703317922`](https://github.com/Surtr42u/qimeng-media/actions/runs/46703317922)（全 7 作业绿灯：`openapi` / `server` `-race` / `server-windows-filing` / `web` / `sdk-chain` / `android` / `desktop`）
+- [docs.yml `46703312388`](https://github.com/Surtr42u/qimeng-media/actions/runs/46703312388)（2/2 绿灯：`docs` / `audit-windows`）
+- [security.yml `46703312419`](https://github.com/Surtr42u/qimeng-media/actions/runs/46703312419)（7/7 绿灯）
+- [ai-api-pilot.yml `46703312296`](https://github.com/Surtr42u/qimeng-media/actions/runs/46703312296)（1/1 绿灯）
+
+**验证与部署边界**：本节仅为分支/PR 源码与云端 CI 交付——**PR #77 与 PR #76 尚未合并至 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写入任何测试数据、未触碰雷电模拟器（`emulator-5554`）**；真实大库低优 SHA-256 补算、原件无损替换与 Web 重复文件体检合并流程待合入发包后按需验收。下一跳为待用户审批合并 PR #77（及 PR #76）至 `master` 后启动 Phase 5（`P5-1` Migration `0028` 出处/角色真相化），详见 [REFACTOR_RUNBOOK.md](REFACTOR_RUNBOOK.md)。
+
+## 0.0 2026-12-01 Phase 3 快赢体验批（PR #75，已合入 master@0a6e0e9c / 未装机）
 
 按 [原地重构总控流程书](REFACTOR_RUNBOOK.md) 完成 Phase 3（分支 `refactor/phase-3-ux-polish` → PR #75，基于 `master@b8f2479b` 到代码基线 SHA `e76bf2b7`，数据库 schema 仍 `0026`，历史迁移 `0001`–`0026` 零改动）：
 
