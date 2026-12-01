@@ -1,7 +1,7 @@
 package media.qimeng.app.core.model
 
 /**
- * Coil 磁盘缓存 LRU 档位（C5 拍板：512MB/1GB/2GB/5GB，默认 1GB）。
+ * Coil 磁盘缓存 LRU 档位（512MB/1GB/2GB/5GB；Phase 2 起默认 2GB 以适配 1024px 单档缩略图体积）。
  * bytes 是 Coil `DiskCache.Builder().maxSizeBytes()` 的入参；label 是设置页行文案。
  */
 enum class DiskCacheQuota(
@@ -15,8 +15,8 @@ enum class DiskCacheQuota(
     ;
 
     companion object {
-        /** 默认档 1GB（C5 拍板；未持久化过或持久化值非法时回落） */
-        val DEFAULT: DiskCacheQuota = GB1
+        /** 默认档 2GB（适配 1024px 缩略图；未持久化过或持久化值非法时回落，已有用户选择不受影响） */
+        val DEFAULT: DiskCacheQuota = GB2
 
         /** 持久化只存 MB 整数（DataStore int 键），读回时映射；未知值回落默认档 */
         fun fromMb(megabytes: Int): DiskCacheQuota =

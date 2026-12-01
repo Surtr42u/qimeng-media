@@ -47,13 +47,11 @@ import javax.inject.Singleton
  * 优先于装配位置的字面口径（Handover 报告已注明该取舍）。
  *
  * 磁盘缓存行为拍板（C5）：
- * - LRU 档位 512MB/1GB/2GB/5GB（默认 1GB），字节值来自 [DiskCachePrefsRepository]（DataStore 持久化）；
+ * - LRU 档位 512MB/1GB/2GB/5GB（Phase 2 起默认 2GB 以适配 1024px 单档缩略图），字节值来自 [DiskCachePrefsRepository]（DataStore 持久化）；
  * - **档位变更重启生效**：运行中重建 ImageLoader 官方不支持（SingletonImageLoader.setSafe
  *   语义 = 不可覆盖已创建实例）——重启生效是官方安全路径，设置页 UI 注明；
- * - **批S5（2026-09-19 用户拍板）按连接来源分池**：缩略图缓存 = 手机 App 侧缓存，分
- *   「服务器（NAS）池/本地端池」两个物理目录（[SplitDiskCache] 按键路由），互不共享
- *   （两端库内容不同，共享会串图）；NAS 池容量 = 档位字节（保持现值不回退），本地池
- *   = 档位一半（本地端=手机内嵌服务端，库内容远小于 NAS 全库，半档足用，[LOCAL_POOL_QUOTA_DIVISOR]）；
+ * - **单池磁盘缓存（D-04）**：移动端纯客户端直连单中心服务端，缩略图磁盘缓存收口为唯一物理目录
+ *   `image_cache_nas`（上限由上述档位字节决定），启动时迁移旧 `image_cache` 并清理废弃的 `image_cache_local`；
  * - GIF 原件直链**进**磁盘缓存（C5 拍板：网络缓存不损动画语义——落盘的是原始 GIF 字节，
  *   解码仍由 GIF 解码器逐帧动画）。**任务U10-5（2026-09-14 用户拍板）调整**：详情页
  *   原件请求改为 request 级 `diskCachePolicy(DISABLED)`（GIF 原件含在内，即看即取不落盘，
