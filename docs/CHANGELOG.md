@@ -1,3 +1,24 @@
+## refactor(all): Phase 2 缩略图单档 1024px、异常容器容错、孤儿对账与双端优化（2026-12-01 第七百四十六笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + HY 高/Neon 高分级复用 Swarm 团队：core-dev / light-ops / verifier）
+
+- 交付范围（PR #74，分支 `refactor/phase-2-thumb-v5`，基于 `master@b0023e8b` 到代码 HEAD `8b7ed5d8`，共 54 files changed, +2197 / -442；未改 `api/openapi.yaml`、`server/migrations/` 与 `qimeng-data/`）：
+  - `P2-1`（`595f21e7` / `c016f8c5` / `8b7ed5d8`，`D-05`）：缩略图策略升 `v4 → v5`，全库唯一生成 `1024px` WebP（`webpQuality=85`，缺 `libwebp` 降级 JPEG）；过渡期（Phase 2a）`size=sm|md|lg` 及缺省均映射 `1024px` 且列表/详情统一签发完全一致的规范 URL（`thumbUrl == thumbUrlMd`），老包 `VideoStage` 零闪烁兼容且 Android 磁盘缓存不重复；新增 `thumbnail.warmup_concurrency` / `QIMENG_THUMBNAIL_WARMUP_CONCURRENCY`（默认 `2`，上限 `16`）解耦后台预热并发；视频探测/抽帧前对常规文件做 4 KiB `os.OpenInRoot` 只读魔数探测，覆盖 EBML/ISO BMFF 视频（显式排除 `heic`/`avif`/`jp2`/`jpx`/`jpm`/`jxl`/`webp` 静图）/FLV/AVI/Ogg/ASF/MPEG-TS，错配时传白名单 `-f <demuxer>` 并修复 Matroska `DURATION` 解析与负零时长边界。
+  - `P2-2`（`b228b32a` / `b472f362`）：新增 `os.Root(dataDir/thumbs)` 限定全量孤儿缓存对账（拒绝符号链接与超限深度、零触碰媒体原件、永不按数量上限驱逐有效缓存），结合 256 游标全库校验、`Generator` 租约避让与 5 分钟宽限窗（`DefaultOrphanMinAge`）安全清理历史 `v1–v4`/旧分片/孤儿临时件，支持 `EstimateOrphans` 只读估算、全回填后 1 小时冷却周期自动对账与 `thumb_orphan_*` 指标。
+  - `P2-3`（`6c059db0`）：Web 移除设置页冗余「缩略图清晰度」档位切换（`ThumbSizePills`、`lib/thumb-size`、`use-thumb-size` 与 6 处 `applyThumbSize` 包装）；Android `QimengMediaGrid` 邻位滚动预取移除 `Size.ORIGINAL` 并改为 `memoryCachePolicy(CachePolicy.DISABLED)` 仅做磁盘预热，默认 `DiskCacheQuota` 由 `1GB` 提升至 `2GB`（保留已有持久化配置与 4 档选项）。
+- 云端验证（代码 SHA `8b7ed5d8` 全部 **17/17** 通过）：`ci.yml` `46593315729`（7/7：`openapi`/`server` `-race` 7m36s/`server-windows-filing` 2m9s/`web` 2m0s/`sdk-chain` 50s/`android` 4m38s/`desktop` 1m13s）、`docs.yml` `46593315793`（2/2）、`security.yml` `46593315694`（7/7）、`ai-api-pilot.yml` `46593315772`（1/1）。
+- 同步文档与边界：前序提交已同步 `docs/domain/thumbnails.md`、`docs/api/browse.md`、`docs/OBSERVABILITY.md`、`server/README.md`、`web/README.md`、`android/README.md`、`docs/GUIDE_UI.md`；本收尾提交同步 `docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md` 与历史归档。当前 PR #74 尚未合并 `master`、未在 8420 PC 或真机安装、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`；Phase 2b 协议正式删除 `size`/`thumbUrlMd` 留待双端新包稳定后执行。
+
+## fix(web): 修复 Web npm audit 安全告警并恢复 security.yml 全绿（2026-12-01 第七百四十五笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + HY 高 Worker light-ops 实施）
+
+- 背景与修复（PR #73，分支 `chore/fix-web-npm-audit-20261201` `986938c9`，已合入 `master@b0023e8b`）：
+  - `react-router`：`^8.3.1` 升级至 `^8.5.3`（锁 `8.5.3`，新增 `@remix-run/route-pattern@0.22.1`），修复 GHSA-2rq8-3rm6-2w8f（High）、GHSA-qhgm-jj2j-75wj（High）、GHSA-mjj8-rxh9-q8f5（Moderate）。
+  - `overrides."cross-spawn"`：新增 `"7.1.2"`（`7.0.6 → 7.1.2`），修复 `@hey-api/openapi-ts` → `@hey-api/shared` 传递链的 Critical GHSA-ghv9-86vm-4v8m（不执行 `npm audit fix --force`，保持 `@hey-api/openapi-ts` `0.99.0` 与 `vite-plugin-pwa` `^2.0.0` 不降级）。
+  - `overrides."glob"`：`"14.0.4"` 补丁升级至 `"14.0.7"`，清零 Moderate GHSA-qxr8-q827-836c。
+- 验证与边界：合入后 `master@b0023e8b` 使 `security.yml` 恢复 7/7 全绿（`npm audit --audit-level=high` 与全量 `npm audit` 均为 0 漏洞）；仅更新 `web/package.json`、`web/package-lock.json` 与 `web/README.md`，未改动业务代码、未在 8420 PC 装包。
+
 ## refactor(all): Phase 1 原地重构大瘦身、本地恢复 CLI 与研究网关显式代理（2026-12-01 第七百四十四笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + 高思考强度 Swarm 执行与独立审查团队：backup-cli / server-slim / android-slim / web-ai-slim / research-proxy / ci-fix / docs-closer / verifier）
@@ -277,21 +298,6 @@
 - 每客户端默认 600 次/分、突发 120；`QIMENG_AI_RATE_LIMIT_PER_MINUTE`/`QIMENG_AI_RATE_LIMIT_BURST` 可调，0 关闭。超限 429 `RATE_LIMITED` + `Retry-After`；限流在 scope 检查之前，写请求照常记审计。
 - 限流为进程内单实例实现（空闲桶 10 分钟回收）；重启清零，多实例共享配额未实现。
 - 验证：aiauth/httpapi 定向测试；未安装、未做真实客户端压测。
-
-## feat(server): AI 客户端 HTTP 管理、审计查询与写 scope 扩展（2026-11-08 第七百一十六笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理：合并/Go 权限/执行器/设备核验/集成；子代理：AI 工具平台、Android、文档）
-
-- 新增 scope `asset.write`/`asset.upload`/`asset.delete`/`tag.write`/`source.write`/`library.write`/`trash.restore`/`maintenance.execute`；method+path 映射扩展到上传、标签、来源、库、回收站与执行器端点，未映射写请求仍默认 deny。
-- 新增 `GET/POST /api/v1/ai-clients`、`DELETE /api/v1/ai-clients/{id}`、`POST /{id}/rotate` 与 `GET /api/v1/ai-audit`：仅管理员会话可用，AI token 即使带 admin scope 也返回 403 `FORBIDDEN_SCOPE`；明文 token 只在创建/轮换响应出现一次，审计按客户端/动作/目标/结果/请求 ID 记录；撤销/轮换经 5 秒缓存生效。
-- 文档：OpenAPI/SDK/`api/sdk.lock`、`docs/AI_PLATFORM_API_GAPS`、SECURITY 由同批提交维护。验证：aiauth/httpapi 定向 `go test`。未安装、未跑全量/CI、未接真实 AI 客户端；Web 管理 UI 未做。
-
-## merge: 合并 PR #44 外部 AI 平台与 PR #45 作者 TXT 硬约束（2026-11-08 第七百一十五笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理：合并/Go 权限/执行器/设备核验/集成；子代理：AI 工具平台、Android、文档）
-
-- PR #44（外部 AI 接入平台、维护执行面、Android Worker 源码）与 PR #45（作者 TXT 作品行硬约束、研究工具包）合并入 master；唯一文档冲突 `docs/domain/migration.md` 按两代备份口径 + `authorProfileConflict=replace` 解析。
-- 合并后本轮增量见第七百一十六～七百二十一笔；现装仍为 796d813f，新代码未构建安装，合并后云端 CI 待跑。
 
 # CHANGELOG - 变更历史
 
