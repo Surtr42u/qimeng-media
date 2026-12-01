@@ -299,7 +299,13 @@ fun QimengMediaGrid(
                     batch.map { url ->
                         async {
                             gridThumbnailPrefetchPermits.withPermit {
-                                imageLoader.execute(ImageRequest.Builder(context).data(url).size(Size.ORIGINAL).build())
+                                // 仅做磁盘预热（对齐 ThumbnailPrefetcher）：不传 Size.ORIGINAL 避免 1024px 位图撑爆内存缓存
+                                imageLoader.execute(
+                                    ImageRequest.Builder(context)
+                                        .data(url)
+                                        .memoryCachePolicy(CachePolicy.DISABLED)
+                                        .build(),
+                                )
                             }
                         }
                     }.awaitAll()
