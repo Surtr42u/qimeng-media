@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"qimeng-media/server/internal/filing"
+	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/sysmon"
 )
@@ -97,20 +98,29 @@ func (s *Service) direct(ctx context.Context, input DirectUpload, receipt *db.Sa
 			return db.Asset{}, fail(InternalFailure, "保留源修改时间", err)
 		}
 	}
-	var finalName, targetRel string
+	var finalName, targetRel, intentID string
 	err = filing.WithLibraryGate(lib.ID, func() error {
 		finalName = filing.ResolveConflict(name, func(n string) bool { _, err := os.Stat(filepath.Join(base, n)); return err == nil })
 		targetRel = path.Join(dir, finalName)
 		if !filing.PathWithinRoot(lib.RootPath, filepath.Join(lib.RootPath, filepath.FromSlash(targetRel))) {
 			return ErrTargetEscape
 		}
-		return root.Rename(tmpRel, filepath.FromSlash(targetRel))
+		intent := s.newIntent(store.FileIntentUploadPublish, lib.ID, "", "", targetRel, filepath.ToSlash(tmpRel), "")
+		if err := store.CreateFileIntent(ctx, s.conn, intent); err != nil {
+			return err
+		}
+		intentID = intent.IntentID
+		if err := root.Rename(tmpRel, filepath.FromSlash(targetRel)); err != nil {
+			s.deleteIntentBestEffort(ctx, intentID)
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		sysmon.Default.IncUpload(sysmon.UploadFail)
 		return db.Asset{}, fail(InternalFailure, "落盘上传文件", err)
 	}
-	asset, err := s.ingestPlaced(ctx, lib.ID, filepath.Join(lib.RootPath, filepath.FromSlash(targetRel)), targetRel, finalName, mediaType, receipt, true, contentSHA256)
+	asset, err := s.ingestPlaced(ctx, lib.ID, filepath.Join(lib.RootPath, filepath.FromSlash(targetRel)), targetRel, finalName, mediaType, receipt, true, contentSHA256, intentID, "")
 	if err != nil {
 		return db.Asset{}, fail(InternalFailure, "入库上传资产", err)
 	}

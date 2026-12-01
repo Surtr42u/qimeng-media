@@ -46,7 +46,13 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 		s.logger.Error("资产相对路径越界，删除已拦截", "assetId", row.AssetID)
 		return fail(InvalidAssetPath, "路径不合法", nil)
 	}
-	if _, err := os.Stat(src); err != nil {
+	srcRel := filepath.FromSlash(row.RelPath)
+	libRoot, err := os.OpenRoot(row.RootPath)
+	if err != nil {
+		return fail(InternalFailure, "打开媒体库根", err)
+	}
+	defer filing.CloseRoot(libRoot)
+	if _, err := libRoot.Lstat(srcRel); err != nil {
 		// 库与磁盘漂移（文件已被外部移动/删除）：删除无从谈起，
 		// 404 让用户感知而不是 500——行还在库里的清理由扫描器负责。
 		return fail(MediaFileMissing, "库内文件不存在（可能已被外部移动）", nil)
@@ -56,14 +62,27 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 	if err != nil {
 		return fail(InvalidTrashPath, "资产路径不合法", nil)
 	}
-	if err := os.MkdirAll(filepath.Dir(trashFile), dirPerm); err != nil {
+	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	if err := os.MkdirAll(trashRootPath, dirPerm); err != nil {
+		return fail(InternalFailure, "创建回收站根目录", err)
+	}
+	trashRoot, err := os.OpenRoot(trashRootPath)
+	if err != nil {
+		return fail(InternalFailure, "打开回收站根", err)
+	}
+	defer filing.CloseRoot(trashRoot)
+	trashRel, err := filepath.Rel(trashRootPath, trashFile)
+	if err != nil {
+		return fail(InvalidTrashPath, "回收站相对路径不合法", err)
+	}
+	if err := trashRoot.MkdirAll(filepath.Dir(trashRel), dirPerm); err != nil {
 		return fail(InternalFailure, "创建回收站目录", err)
 	}
-	if err := s.moveFile(src, trashFile); err != nil {
+	if err := s.moveBetweenRoots(libRoot, srcRel, trashRoot, trashRel); err != nil {
 		// 入站半截副本发生在 meta 写入之前——列表/清扫/指标全按 *.Meta.json
 		// 遍历，留着就是永久不可见的幽灵文件，失败即清（best-effort）。
 		if !errors.Is(err, filing.ErrMoveTargetExists) && !errors.Is(err, filing.ErrMoveDidNotCreateTarget) {
-			s.CleanupMoveResidue(src, trashFile)
+			s.cleanupMoveResidueBetweenRoots(libRoot, srcRel, trashRoot, trashRel)
 		}
 		return fail(InternalFailure, "移入回收站", err)
 	}
@@ -77,12 +96,12 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 	if err := writeTrashMeta(metaFile, meta); err != nil {
 		// meta 是回收站真相源，写失败必须回滚文件移动，否则产生
 		// "有文件无 meta"的不可恢复条目。
-		if rbErr := s.moveFile(trashFile, src); rbErr != nil {
+		if rbErr := s.moveBetweenRoots(trashRoot, trashRel, libRoot, srcRel); rbErr != nil {
 			// 回滚目标的半截副本清掉（best-effort）：它落在库内原路径上，
 			// 残留会被扫描器注册成坏资产。trashFile 本体（完整副本、无 meta）
 			// 故意保留——回滚失败时它是唯一完好副本，宁留勿删。
 			if !errors.Is(rbErr, filing.ErrMoveTargetExists) && !errors.Is(rbErr, filing.ErrMoveDidNotCreateTarget) {
-				s.CleanupMoveResidue(trashFile, src)
+				s.cleanupMoveResidueBetweenRoots(trashRoot, trashRel, libRoot, srcRel)
 			}
 			s.logger.Error("回收站 meta 写入失败且回滚移动失败（需恢复核对）",
 				"err", err, "rollbackErr", rbErr, "trashFile", trashFile)

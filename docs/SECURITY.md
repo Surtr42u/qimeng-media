@@ -190,6 +190,10 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 - 同卷归档优先**无覆盖改名**（存在性检查 + `File.renameTo`，瞬时且绝不复制）；跨卷才走受控复制（唯一 `.part` 临时名 + 无覆盖发布 + 失败只清本次临时文件）。**不用 `Files.getFileStore` 判定卷**：Android 上它恒抛 `SecurityException`（AOSP SELinux 策略），吞异常后会把每次归档静默退化成整文件复制（2026-10-15 审查缺陷，见 ADR-0038）；也**不把跨卷交给 `Files.move`**——libcore 会自行 copy+删源，绕开受控路径。
 - 对 `content://` 归档，目标先写入 `.part` 再改名；目标同名且内容不同则使用冲突序号，绝不覆盖。发现同内容目标时保留目标；由于通用 SAF URI 无法可靠判定是否与目标是同一物理文件，不尝试删除该 URI，避免把归档本体一并删除（代价是可能保留重复源文件）。
 - 服务端跨卷搬移在调用 `os.Rename` 前拒绝已存在目标，复制回退通过 `O_EXCL` 独占创建目标；回收站清理逻辑识别目标冲突后不把既有目标当作本次半截副本清理。复制失败后的残留清理仍使用保守的文件大小判定。
+- **跨根双 `os.Root` 句柄与显式文件意图恢复（Phase 4 D-10）**：
+  - 所有跨根文件操作（`ingest-local` 读根 → 库根、回收站移入库根 → 回收站根、回收站恢复回收站根 → 库根）均对源根与目标根分别打开独立 `os.Root` 句柄（`filing.CopyFileVerifiedBetweenRoots` / `filing.MoveFileBetweenRoots` / `filing.RemovePartialCopyBetweenRoots`），双端强制校验普通文件（拒绝符号链接逃逸）与防覆写保护，同时保留同卷 `os.Rename` 原子性。
+  - `file_intents` 表仅记录进行中（in-flight）的物理操作（`upload_publish` / `move` / `replace` / `ingest_local`），成功提交同事务 `DELETE`（常态为空表），与已完成态 `upload_receipts` 及回收站 `TrashMeta.RestorePath` 严格零双状态源；进程重启时在扫描器与 HTTP 启动前经 `mediawrite.RecoverFileIntents` 按库锁与 `os.Root` 幂等收敛残留暂存/半途崩溃态，遇越界路径或符号链接一律拦截跳过并保留原件，绝不误删。
+  - **Windows / 不区分大小写文件系统仅大小写改名保护**：`filing.RenameInRoot` 与 `mediawrite.MoveAsset` 仅在同目录且经 `os.SameFile` 确认为同一物理文件时走可恢复两步改名（`source -> .qimeng-case-rename-<uuid>.tmp -> target`，第二步失败自动回滚回原名）；跨目录或指向不同物理文件仍严格返回 `ErrMoveTargetExists` 拒绝覆盖。
 - **边界说明**：标准跨平台 `os.Rename` 的目标预检查与重命名之间并非所有操作系统都提供原子 no-replace 语义。应用内通过文件/库操作协调缩小竞争窗口，跨卷 copy 使用 `O_EXCL` 二次保护；但对同一文件系统上由外部进程在检查后并发创建目标的极小竞态，不宣称已完全消除。涉及真实双挂载点的部署仍应做端到端验证。
 
 ## 本机同步通道（ADR-0030，Phase 1 已退役）

@@ -269,6 +269,16 @@ func main() {
 	revisionService := libraryrevision.NewService(queries, logger, time.Now)
 	writeService := mediawrite.New(mediawrite.Options{Conn: conn, Queries: queries, Bus: bus,
 		Config: cfg, Thumbs: thumbs, Logger: logger, Now: time.Now, Enrich: scan.EnrichAsset, Revision: revisionService})
+	// 启动崩溃意图恢复（Phase 4 D-10）：在扫描器与 HTTP 服务启动前同步收敛残留 in-flight
+	// file_intents，常态为空表零开销；失败记告警并保留原件，不阻断服务启动。
+	if report, err := writeService.RecoverFileIntents(context.Background()); err != nil {
+		logger.Warn("启动恢复未完成文件意图失败（不影响启动，残留原件保留）", "error", err)
+	} else if report.Total > 0 {
+		logger.Info("启动恢复未完成文件意图完成",
+			"total", report.Total, "resolved", report.Resolved,
+			"cleanedStaging", report.CleanedStaging,
+			"rolledBack", report.RolledBack, "skipped", report.Skipped)
+	}
 	txtService := authorimport.New(conn, queries, time.Now, logger)
 	// 作者编辑三服务显式装配（ADR-0019：DI 在 main）：attach/mirror 是无外部
 	// 依赖的低层原语宿主，authorEdit 在单事务内组合它们承接作者编辑类用例

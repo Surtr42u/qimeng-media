@@ -92,20 +92,26 @@ func (s *Service) commitMove(ctx context.Context, row db.GetAssetWithLibraryRow,
 		return fail(InternalFailure, "打开媒体库", err)
 	}
 	defer filing.CloseRoot(root)
-	if err := s.checkMoveTarget(ctx, root, row.LibraryID, newRel); err != nil {
+	if err := s.checkMoveTarget(ctx, root, row.LibraryID, row.AssetID, row.RelPath, newRel); err != nil {
 		return err
 	}
 	if err := root.MkdirAll(filepath.FromSlash(path.Dir(newRel)), dirPerm); err != nil {
 		return fail(InternalFailure, "创建目标目录", err)
 	}
+	intent := s.newIntent(store.FileIntentMove, row.LibraryID, row.AssetID, row.RelPath, newRel, "", "")
+	if err := store.CreateFileIntent(ctx, s.conn, intent); err != nil {
+		return fail(InternalFailure, "记录移动意图", err)
+	}
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
+		s.deleteIntentBestEffort(ctx, intent.IntentID)
 		return fail(InternalFailure, "开始移动资料事务", err)
 	}
 	defer s.rollback(tx, "移动文件及作者TXT")
 	qtx := s.q.WithTx(tx)
 	sourceRel, targetRel := filepath.FromSlash(row.RelPath), filepath.FromSlash(newRel)
 	if err := s.renameFile(root, sourceRel, targetRel); err != nil {
+		s.deleteIntentBestEffort(ctx, intent.IntentID)
 		if errors.Is(err, filing.ErrMoveTargetExists) {
 			return fail(MoveFileConflict, "目标位置已有同名文件", err)
 		}
@@ -122,26 +128,40 @@ func (s *Service) commitMove(ctx context.Context, row db.GetAssetWithLibraryRow,
 			ctx, qtx, s.now(), row.AssetID, path.Base(row.RelPath), name)
 	}
 	if updateErr == nil {
+		updateErr = store.DeleteFileIntent(ctx, tx, intent.IntentID)
+	}
+	if updateErr == nil {
 		updateErr = tx.Commit()
 	}
 	if updateErr != nil {
 		if rollbackErr := s.renameFile(root, targetRel, sourceRel); rollbackErr != nil {
-			s.logger.Error("更新移动资料失败且文件回滚失败（原件保留）", "err", updateErr, "rollbackErr", rollbackErr, "assetId", row.AssetID)
+			// 回滚文件也失败时保留 file_intents 记录，供进程重启恢复接手。
+			s.logger.Error("更新移动资料失败且文件回滚失败（原件与意图保留）", "err", updateErr, "rollbackErr", rollbackErr, "assetId", row.AssetID)
 			return fail(InternalFailure, "更新移动资料并回滚", errors.Join(updateErr, fmt.Errorf("回滚移动: %w", rollbackErr)))
 		}
+		s.deleteIntentBestEffort(ctx, intent.IntentID)
 		return fail(InternalFailure, "更新移动资料", updateErr)
 	}
 	return nil
 }
 
-func (s *Service) checkMoveTarget(ctx context.Context, root *os.Root, libraryID, rel string) error {
-	if _, err := root.Lstat(filepath.FromSlash(rel)); err == nil {
-		return fail(MoveFileConflict, "目标位置已有同名文件", nil)
+func (s *Service) checkMoveTarget(ctx context.Context, root *os.Root, libraryID, assetID, sourceRel, targetRel string) error {
+	targetOS := filepath.FromSlash(targetRel)
+	if _, err := root.Lstat(targetOS); err == nil {
+		sameFile, caseErr := filing.IsCaseOnlySameFileInRoot(root, filepath.FromSlash(sourceRel), targetOS)
+		if caseErr != nil {
+			return fail(InternalFailure, "检查大小写改名目标", caseErr)
+		}
+		if !sameFile {
+			return fail(MoveFileConflict, "目标位置已有同名文件", nil)
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fail(InternalFailure, "检查移动目标", err)
 	}
-	if _, err := s.q.GetAssetByPath(ctx, db.GetAssetByPathParams{LibraryID: libraryID, RelPath: rel}); err == nil {
-		return fail(MoveRecordConflict, "目标位置已被占用", nil)
+	if existing, err := s.q.GetAssetByPath(ctx, db.GetAssetByPathParams{LibraryID: libraryID, RelPath: targetRel}); err == nil {
+		if existing.AssetID != assetID {
+			return fail(MoveRecordConflict, "目标位置已被占用", nil)
+		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fail(InternalFailure, "检查目标资产占用", err)
 	}

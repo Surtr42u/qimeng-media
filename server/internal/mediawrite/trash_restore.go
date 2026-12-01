@@ -147,12 +147,20 @@ func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *Trash
 	if err := root.MkdirAll(filepath.FromSlash(path.Dir(targetRel)), dirPerm); err != nil {
 		return fmt.Errorf("创建恢复目录: %w", err)
 	}
-	// 意图必须先落盘。源缺失的重试只接受与意图指纹一致的目标，绝不重新改名。
-	if _, err := os.Stat(e.File); err == nil {
-		fi, err := os.Stat(e.File)
-		if err != nil {
-			return err
-		}
+	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	trashRoot, err := os.OpenRoot(trashRootPath)
+	if err != nil {
+		return fmt.Errorf("打开回收站根: %w", err)
+	}
+	defer filing.CloseRoot(trashRoot)
+	trashRel, err := filepath.Rel(trashRootPath, e.File)
+	if err != nil {
+		return ErrRestoreEscaped
+	}
+	targetRelOS := filepath.FromSlash(targetRel)
+	// 意图必须先落盘（沿用 TrashMeta.RestorePath 单一状态源，不写 file_intents）。
+	// 源缺失的重试只接受与意图指纹一致的目标，绝不重新改名。
+	if fi, err := trashRoot.Lstat(trashRel); err == nil {
 		e.Meta.RestorePath = targetRel
 		e.Meta.RestoreSize = fi.Size()
 		e.Meta.RestoreMtime = fi.ModTime()
@@ -160,16 +168,16 @@ func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *Trash
 		if err := writeTrashMeta(e.MetaFile, e.Meta); err != nil {
 			return err
 		}
-		if err := s.moveFile(e.File, target); err != nil {
+		if err := s.moveBetweenRoots(trashRoot, trashRel, root, targetRelOS); err != nil {
 			if !errors.Is(err, filing.ErrMoveTargetExists) && !errors.Is(err, filing.ErrMoveDidNotCreateTarget) {
-				s.CleanupMoveResidue(e.File, target)
+				s.cleanupMoveResidueBetweenRoots(trashRoot, trashRel, root, targetRelOS)
 			}
 			return err
 		}
 	} else if !pending || !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	fi, err := os.Stat(target)
+	fi, err := root.Stat(targetRelOS)
 	if err != nil {
 		return err
 	}

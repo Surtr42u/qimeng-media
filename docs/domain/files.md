@@ -19,6 +19,12 @@
   - **日常扫描变更置空**：未变文件仍走 `size+mtime` 快路径零读盘；当扫描/增量更新检测到已知路径的 `size` 或 `mtime` 变化而更新资产行时，自动将 `content_sha256` 置为 `NULL` 交后台重算。
   - **存量后台单并发限速补算（`hashbackfill`）**：按 `asset_id` 游标分批（≤256/批）扫描启用库中缺失 `content_sha256` 的资产，经 `os.OpenRoot` 打开并拒绝符号链接与非普通文件；接入 `bgbudget` P2 优先级与 `RateLimitedReader`（默认 50 MiB/s，可配 `hash_backfill.rate_mbps` / `QIMENG_HASH_BACKFILL_MBPS`，范围 1–500），检测到扫描进行中、缩略图忙碌或前台 10s 内活跃即暂停让路；写回前复核同一常规文件与 `size+mtime`，SQL 采用条件更新（匹配库根/路径/size/mtime/updated_at 且当前哈希仍为空）严防覆盖并发修改。
 
+### 显式文件意图恢复、双 `os.Root` 跨根与仅大小写改名保护（Phase 4 D-10）
+
+- **零双状态源边界**：`file_intents` 仅追踪进行中（in-flight）的物理文件写入（`upload_publish`、`move`、`replace`、`ingest_local`），成功提交时在资产写事务内同事务 `DELETE`（常态为空表）；已完成态 7 天去重仍归 `upload_receipts`，回收站恢复仍以 `TrashMeta.RestorePath` 为唯一真相源，三者互不重叠。
+- **启动崩溃恢复（`mediawrite.RecoverFileIntents`）**：在扫描调度与 HTTP 监听启动前同步枚举残留 `file_intents`，按库锁与 `os.Root` 幂等收敛：① 目标已落盘且 DB 已有记录 → 清理残留暂存并删意图；② `upload_publish`/`replace` 暂存残留且目标未落盘 → 清理隔离暂存并删意图，若目标已落盘未入库则保留原件不删；③ `move` 半途崩溃（目标已落盘、DB 仍在源路径）→ `RenameInRoot` 安全回滚回原位；④ `ingest_local` 半途崩溃（目标已落盘、DB 无行）→ 校验合法普通文件后补齐索引并同事务删意图；⑤ 路径越界、库不可用或符号链接 → 记录告警并跳过，绝不误删原件。
+- **双 `os.Root` 跨根与 Windows 仅大小写改名**：`ingest-local`（读根→库根）与回收站移入/恢复（库根↔回收站根）均经双 `os.Root` 句柄执行端点校验、防符号链接与防覆写保护（保留同卷 `os.Rename` 原子性）；同目录仅文件名大小写变更（如 `abc.png` → `ABC.png`）在 `os.SameFile` 确认同一物理文件时走可恢复两步改名（`.qimeng-case-rename-*.tmp` 中转，第二步失败自动回滚回原名），跨目录或不同物理文件仍严格拒绝覆盖。
+
 监听注册后先对账一次；库列表变化由后台主管同步，监听失败重试，轮询始终独立兜底。网络挂载可能静默漏事件，不能按“监听注册成功”自动延长周期。默认周期、配置和资源边界见 [服务端扫描说明](../../server/README.md#媒体库后台扫描)。未变化媒体不会重跑视频探测，也不会因为空扫重建缩略图；无变更不广播 library.changed。
 
 全轮扫描快照只保留身份/路径/size/mtime/updated_at，移动候选仍按旧 created_at/asset_id tie-break；差集短提交点重新读取完整实时行，部分失败仍禁止差集删除。只缩小投影，不截候选或改成未变文件逐项 SQL；SQL 源与云端 sqlc 输出同批交付。

@@ -10,6 +10,7 @@ import (
 
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/scanner"
+	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/sysmon"
 	"qimeng-media/server/internal/uploadsess"
@@ -143,7 +144,7 @@ func (s *Service) CompleteUploadSession(ctx context.Context, id string) (db.Asse
 	if err := s.checkUploadStorage(ctx, lib.RootPath, 0); err != nil {
 		return db.Asset{}, err
 	}
-	name, rel, absolute, err := s.PlaceSealed(lib, seal)
+	name, rel, absolute, intentID, err := s.placeSealedWithIntent(ctx, lib, seal, true)
 	if err != nil {
 		if errors.Is(err, ErrSealedSizeMismatch) {
 			sysmon.Default.IncUpload(sysmon.UploadFail)
@@ -151,7 +152,11 @@ func (s *Service) CompleteUploadSession(ctx context.Context, id string) (db.Asse
 		return db.Asset{}, fail(InternalFailure, "落盘分片成品文件", err)
 	}
 	receipt := &db.SaveUploadReceiptParams{UploadID: id, RequestHash: seal.RequestHash}
-	asset, err := s.ingestPlaced(ctx, lib.ID, absolute, rel, name, mediaType, receipt, true, seal.ContentSHA256)
+	clearKind := ""
+	if intentID == "" {
+		clearKind = store.FileIntentUploadPublish
+	}
+	asset, err := s.ingestPlaced(ctx, lib.ID, absolute, rel, name, mediaType, receipt, true, seal.ContentSHA256, intentID, clearKind)
 	if err != nil {
 		return db.Asset{}, fail(InternalFailure, "入库上传资产", err)
 	}
