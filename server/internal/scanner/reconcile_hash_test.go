@@ -60,7 +60,7 @@ func TestReconcileHashPreservesIdentityAcrossRenameAndMtimeChange(t *testing.T) 
 		t.Fatalf("写入原资产哈希失败: %v", err)
 	}
 	// 挂载收藏记录验证搬家后关联不丢失。
-	if err := env.q.AddFavorite(ctx, db.AddFavoriteParams{AssetID: orig.AssetID, CreatedAt: store.FormatTimestamp(t1)}); err != nil {
+	if _, err := env.q.AddFavorite(ctx, db.AddFavoriteParams{AssetID: orig.AssetID, CreatedAt: store.FormatTimestamp(t1)}); err != nil {
 		t.Fatalf("写入收藏失败: %v", err)
 	}
 

@@ -45,8 +45,8 @@ export function DuplicateMergeReceipt({
           <div>
             <strong><AlertTriangle aria-hidden="true" /> 合并提示与冲突警告（未覆盖冲突文件）</strong>
             <ul>
-              {summary.warnings.map((warning) => (
-                <li key={warning}>{warning}</li>
+              {summary.warnings.map((warning, idx) => (
+                <li key={`${warning}-${idx}`}>{warning}</li>
               ))}
             </ul>
           </div>

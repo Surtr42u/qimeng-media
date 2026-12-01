@@ -162,8 +162,8 @@ export function DuplicateAssetRow({
             <Subtitles aria-hidden="true" />
             {item.subtitleCount > 0 ? `外挂字幕 ${item.subtitleCount} 轨` : '无外挂字幕'}
           </span>
-          {item.subtitleLanguages.map((lang) => (
-            <span className="dup-meta-chip" key={lang}>{lang}</span>
+          {item.subtitleLanguages.map((lang, idx) => (
+            <span className="dup-meta-chip" key={`${lang}-${idx}`}>{lang}</span>
           ))}
         </div>
       </div>

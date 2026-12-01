@@ -2436,7 +2436,6 @@ components:
       type: string
       enum: [allow, skip, reject]
       x-enum-varnames: [DuplicatePolicyAllow, DuplicatePolicySkip, DuplicatePolicyReject]
-      default: allow
       description: |
         同内容指纹（size_bytes + content_sha256）重复处置策略（Phase 4 P4-3b）：
         allow（默认，100% 向后兼容）= 照常落盘入库，命中重复时响应附 duplicateMatches；
