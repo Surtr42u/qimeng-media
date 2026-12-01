@@ -58,7 +58,7 @@ go test ./internal/store/db -run 'TestHotAggregates|TestCandidateAggregate' -ben
 
 ### 跨库浏览记录兜底重映射（ADR-0037，2026-10-11）
 
-本地优先队列的浏览事件可能被投递到**与产生时不同的服务器**（App「本机模式→NAS/PC」切换后同步）：事件的 assetId 属于源库、目标库不存在。处置口径（实时上报通道，即 `POST /events/view`）：
+本地优先队列的浏览事件可能被投递到**与产生时不同的服务器**（历史跨实例同步或切换服务端实例后）：事件的 assetId 属于源库、目标库不存在（原 Android 内嵌单机模式已于 Phase 1 退役，但实时上报通道 `POST /events/view` 的兜底重映射语义继续有效）。处置口径如下：
 
 - **assetId 命中本库** → 原路径：事件记入该资产、正常计统计，202 响应 `outcome=ok`（即使请求携带 fileName 也不重映射——不误配）。
 - **assetId 未命中且携带 fileName** → 按文件名匹配本库资产：**唯一命中**，或（多命中时）经 relPath **精确等值**消歧后唯一 → 事件记入该资产、正常物化计统计（跨库合并）、202 响应 `outcome=remapped`。
@@ -66,4 +66,4 @@ go test ./internal/store/db -run 'TestHotAggregates|TestCandidateAggregate' -ben
 - **与 §10 备份导入匹配的差异**：导入通道同名多命中取**最早入库行**宽松兜底（legacy 批量通道的历史约束）；实时通道**从严——歧义不猜、宁少勿错**（误配会把甲文件的浏览计到乙文件，污染推荐输入，少计优于误配）。
 - **会话去重、幂等键口径不因重映射改变**：去重键 = **重映射后的目标资产**（同会话同 target 的第二发被会话去重挡下，回复 ok、不双计）；clientEventId 幂等命中同样回复 ok。响应 outcome 只透出处置结果、不落库。
 
-内嵌服务启动时由Android系统时区注入QIMENG_TIMEZONE，Go在启动数据库及后台任务前将time.Local设为该IANA时区，避免Android运行时默认UTC导致每日统计错位。PC/NAS可用time_zone或同名环境变量显式设置，缺省沿宿主本地时区；非法时区阻止启动。切换时区后的日物化统计通过现有v2导入从原事件重建。
+PC/NAS 服务端可通过配置 `time_zone` 或环境变量 `QIMENG_TIMEZONE` 显式设置 IANA 时区，Go 在启动数据库及后台任务前将 `time.Local` 设为该时区，缺省沿宿主本地时区；非法时区阻止启动（原 Android 内嵌服务启动时区注入与跨端 v2 导入通道均已随 Phase 1 退役）。

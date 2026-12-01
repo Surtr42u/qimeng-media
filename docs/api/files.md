@@ -79,13 +79,11 @@ Web 队列存储故障可见并能重试本地 IO，不因此重发上传或改 
 
 会话数/声明总字节预算包含孤儿分片实际占用，超额 429 UPLOAD_CAPACITY；目录或余量不可用 507 STORAGE_UNAVAILABLE。配置项和默认值见 [服务端入口](../../server/README.md#上传与存储预算)。预检不预留操作系统磁盘，也不证明目录可写；外部占盘与跨卷预置的 IO 失败仍按原失败重试路径处理。完成凭据不因 DELETE 放弃会话被清除，放弃不能撤销已经提交的媒体。
 
-## 上传整理（本机同步）
+## 上传整理（本机同步，Phase 1 已退役）
 
-端点：**GET /local-sync/status、POST /local-sync/trigger**
+> **退役说明（2026-11-30，Phase 1 `P1-2`）**：`GET /local-sync/status`、`POST /local-sync/trigger`、`localsync`/`syncchannel` 包及 `QIMENG_LOCAL_SYNC_*` 配置已于 Phase 1 整体移除，不再提供 30s 目录轮询同步通道与 Web「服务器目录自动导入」入口。当前同机/局域网大文件批量入库统一走上文 **`POST /api/v1/libraries/{libraryId}/ingest-local`**（见 ADR-0030 退役注记与 [SECURITY](../SECURITY.md#本机同步通道adr-0030phase-1-已退役)）。下方保留历史接口说明供排查旧文档对照。
 
-本机文件夹自动同步通道（ADR-0030，2026-10-01 新增，路径计数 70→72）：通道状态只读（含 counts{waitingStable,failed,ignored} 与 recentSynced 最近 20）与手动触发一轮扫描（202 异步不等待完成，结果经 status 查询；
-未启用 409 code=LOCAL_SYNC_DISABLED）；
-通道由 `QIMENG_LOCAL_SYNC_ROOT` 配置启用（空=关），语义见「关键机制」本机自动同步通道
+原端点（已移除）：`GET /local-sync/status`、`POST /local-sync/trigger`（原 ADR-0030 本机文件夹自动同步通道）。
 
 ## 回收站
 
@@ -95,9 +93,9 @@ Web 队列存储故障可见并能重试本地 IO，不因此重发上传或改 
 
 恢复（冲突自动重命名）/单个物理删除/清空（均二次确认场景）
 
-## 本机自动同步通道
+## 本机自动同步通道（历史留档，已退役）
 
-syncchannel 持有轮询/观测/状态快照、媒体搬移与 TXT 归档，authorimport 复用同一 TXT 事务；HTTP 仅触发和协议映射。
+> 原 `syncchannel` 与 `localsync` 已于 Phase 1 `P1-2` 移除；`assets`/`authors` 既有历史行中的 `origin='local-sync'` 溯源标记原样保留只读展示。以下为退役前历史规格留档。
 
 （2026-10-01，ADR-0030）：服务端轮询监测本地同步根目录（`QIMENG_LOCAL_SYNC_ROOT`，空=关），结构 = `<同步根>/<库名>/媒体…`（直接子文件夹名=库名，媒体**递归**入库、子目录相对路径映射库内子目录，成功后源文件 move 入库根=从同步源消失）+ `<同步根>/*.txt`（根级 TXT 走 importTxt 统一重建，成功后移 `<同步根>/.synced/` 内部归档目录——点前缀，扫描与同步均不处理，同名只留最新，按 ADR-0030 的 2026-10-11 用户修订）。**语义要点**：库名匹配 = sanitize（trim + `\/:*?"<>|` 九字符→`_`，锚点 App 归档 `InboxFileStore.sanitizeLibraryDirName`）后与库 name 精确比对（大小写敏感），0 命中/多命中/库停用/COS 库=失败原地保留绝不猜；
 稳定门槛 = 文件 mtime 年龄≥stable_age 且跨轮 size/mtime 不变才处理（防半截拷贝）；

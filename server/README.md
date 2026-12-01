@@ -31,7 +31,7 @@
 筛选。旧 `/authors` 数组接口仍服务既有客户端。协议与语义见[作者专题](../docs/api/authors.md)，
 生成来源与实际验证状态见 HANDOVER；查询代码依旧由固定版本sqlc云端生成。
 
-作者离线头像随附属档案持久化，普通资料JSON排除图片正文；v2作者段可传输已下载图片，并为来源相同的既有档案补图。认证头像接口优先读本地图，头像来源变更同时清图。预算、幂等和旧备份兼容见[迁移专题](../docs/domain/migration.md#作者公开档案)。
+作者离线头像随附属档案持久化，普通资料JSON排除图片正文；认证头像接口优先读本地图，头像来源变更同时清图。历史跨端 v2 备份兼容口径与已退役端点说明见[迁移专题](../docs/domain/migration.md#作者公开档案)。
 
 作者公开档案由`internal/creatorprofile`承接，HTTP只适配协议、main显式装配与取消收齐维护任务。复用kv_settings独立JSON键，0021删除资料、0022推进独立持久版本墓碑，避免删除后同ID重建的迟到写入；无既有索引变化。刷新只产生待审候选，RSS/Atom才可追踪动态；认证头像代理和请求预算见[安全专题](../docs/SECURITY.md#作者公开资料出站访问)，协议/备份见[作者API](../docs/api/authors.md#作者公开档案与维护)。HTML解析采用[官方HTML5 tokenizer](https://pkg.go.dev/golang.org/x/net@v0.59.0/html)，沿用依赖图版本v0.59.0，不升级crypto/sys；不以XML或自造正则解析网页。公开页不等于平台API，不承诺受限资料可读。
 
@@ -175,7 +175,7 @@ netsh interface ipv4 show excludedportrange protocol=tcp
 Get-Service winnat
 ```
 
-确认没有 WSL/Docker/Hyper-V 负载时，可在管理员 PowerShell 临时执行 `Stop-Service winnat -Force`，启动后端后再执行 `Start-Service winnat`。停止 `winnat` 会短暂中断 WSL2/Docker 的 NAT 网络；有活跃容器或发行版时脚本不会自动停止它。也可以设置 `QIMENG_LISTEN=:18420`（或 `127.0.0.1:18430` 仅本机）改用其他端口，预检会自动检查该端口；**所有启动入口均不自动打开浏览器**，就绪探测仍按 8420，使用其他端口时请自行访问对应地址或直接运行 `qimeng-server.exe`。
+确认没有 WSL/Docker/Hyper-V 负载时，可在管理员 PowerShell 临时执行 `Stop-Service winnat -Force`，启动后端后再执行 `Start-Service winnat`。停止 `winnat` 会短暂中断 WSL2/Docker 的 NAT 网络；有活跃容器或发行版时脚本不会自动停止它。也可以设置 `QIMENG_LISTEN=:18420`（或 `127.0.0.1:18420` 仅本机）改用其他端口，预检会自动检查该端口；**所有启动入口均不自动打开浏览器**，就绪探测仍按 8420，使用其他端口时请自行访问对应地址或直接运行 `qimeng-server.exe`。
 
 ## 规模与所有权审查
 
@@ -183,7 +183,7 @@ Q04便携备份业务已下沉，Q08将Server的安全/鉴权请求管线移到m
 
 ## 局域网发现
 
-原生PC/NAS服务监听`:端口`或`0.0.0.0:端口`时，独立`landiscovery`在UDP 18421回应同网段客户端。回包只含随机请求标记与当前HTTP端口；IP由收到回包的来源地址确定，不缓存启动时网卡列表，Wi-Fi/网线换址后重新查找即可。服务无需定时向全网广播；App发起有界查询，主机单播回应。发现未启动或停止会记录警告，手填HTTP登录仍可用。指定网卡、IPv6-only及回环内嵌监听不开放发现；多实例共享18421时仅能有一台回应，其余需手填。
+原生PC/NAS服务监听`:端口`或`0.0.0.0:端口`时，独立`landiscovery`在UDP 18421回应同网段客户端。回包只含随机请求标记与当前HTTP端口；IP由收到回包的来源地址确定，不缓存启动时网卡列表，Wi-Fi/网线换址后重新查找即可。服务无需定时向全网广播；App发起有界查询，主机单播回应。发现未启动或停止会记录警告，手填HTTP登录仍可用。指定网卡、IPv6-only及纯回环监听不开放发现；多实例共享18421时仅能有一台回应，其余需手填。
 
 线格式是地址引导协议，不属于HTTP业务API：请求为ASCII `QIMENG_DISCOVER_V1:<32位小写十六进制随机nonce>`，尾补空格到96字节；回应为`QIMENG_SERVER_V1:<原nonce>:<HTTP端口>`，端口1–65535。Go、Android `LanDiscoveryProtocol`及[AI发现工具](../tools/discover_lan.py)必须同批核对。请求严格限长，回应小于请求，来源仅私网/链路本地/回环，进程最多20次回应/秒，无来源表增长；客户端最多32候选，每历史地址300ms（最多5个），广播3秒、每秒一次，100ms检查取消。候选未经认证，不证明原实例身份，不能据此自动迁移token或上传目标。
 
@@ -199,7 +199,7 @@ Q04便携备份业务已下沉，Q08将Server的安全/鉴权请求管线移到m
 
 作者关联与TXT作品行保持可重建一致性。v2导入常规作者关联后，在同一作者事务中用实际匹配资产的当前文件名补入TXT并保护条目；不修改既有来源和关联成立时间。媒体改名在文件回滚保护下，事务提交路径属性及作者作品行，提交后刷新镜像。旧作品行可能仍供其他同名资产使用，保留并追加当前文件名。对应回归覆盖改名后的TXT与关联溯源、备份恢复后重新匹配不丢作者。
 
-内嵌服务启动时由Android系统时区注入QIMENG_TIMEZONE，Go在启动数据库及后台任务前将time.Local设为该IANA时区，避免Android运行时默认UTC导致每日统计错位。PC/NAS可用time_zone或同名环境变量显式设置，缺省沿宿主本地时区；非法时区阻止启动。切换时区后的日物化统计通过现有v2导入从原事件重建。
+PC/NAS 服务端可通过 YAML `time_zone` 或 `QIMENG_TIMEZONE` 环境变量显式设置 IANA 时区，Go 在启动数据库及后台任务前将 `time.Local` 设为该时区，缺省沿宿主本地时区；非法时区阻止启动（原 Android 内嵌服务启动时区注入与跨端 v2 导入通道均已随 Phase 1 退役；日统计与事件口径见[统计专题](../docs/domain/statistics.md)）。
 
 ## 离线快照恢复子命令（restore-snapshot）
 

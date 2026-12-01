@@ -1,5 +1,8 @@
 # 启梦媒体库 · Termux 单机形态部署指南（M6 形态 A）
 
+> [!NOTE]
+> **现状说明（Phase 1 收口后）**：当前主线已收口为 PC/NAS 单中心服务端 + Android 纯客户端（[REFACTOR_RUNBOOK](../../docs/REFACTOR_RUNBOOK.md)），`Makefile` 已于 Phase 1 `P1-3` 移除 `make server-android-arm64`。本文档保留作为 Termux 可选部署参考；如需自行交叉编译 android/arm64 服务端二进制，请在 `server/` 下使用 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build`。
+
 把 Go 服务端跑进手机里的 Termux，App 通过 `http://127.0.0.1:18430` 访问本机服务端——
 不依赖 PC / NAS，整台手机就是一台媒体库。
 

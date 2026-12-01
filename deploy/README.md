@@ -76,22 +76,20 @@ docker pull docker.m.daocloud.io/library/debian:bookworm-slim
 | 变量 | 说明 |
 |---|---|
 | `QIMENG_AUTH_DEV_MODE` | 免密直进开关。**仅限内网测试，生产必须保持关闭（默认）** |
-| `QIMENG_UPLOAD_MAX_BYTES` | 单文件上传上限（字节，默认 2GB） |
-| `QIMENG_THUMBNAIL_WORKERS` | 缩略图并发（默认按 CPU 核数） |
+| `QIMENG_UPLOAD_MAX_BYTES` | **已退役（仅格式校验兼容）**：单文件业务大小上限已取消，环境变量仍校验正整数格式但不拦截单文件大小；空间与分片总预算走 `QIMENG_UPLOAD_MAX_TEMP_BYTES` / `MIN_FREE_BYTES` |
+| `QIMENG_THUMBNAIL_WARMUP_CONCURRENCY` | 缩略图后台预热并发（默认 `2`，机械盘友好，范围 `1–16`；`QIMENG_THUMBNAIL_WORKERS` 仅兼容旧配） |
 | `QIMENG_ALLOWED_LIBRARY_ROOTS` | 库注册白名单（镜像基线为 `/media`） |
+| `QIMENG_INGEST_LOCAL_ROOTS` | 本机直接入库（`ingest-local`）允许作为源的绝对目录列表（逗号/分号分隔；默认空=拒绝；原 `QIMENG_LOCAL_SYNC_*` 已于 Phase 1 退役） |
 | `QIMENG_TRASH_RETENTION_DAYS` | 回收站保留天数（默认 30；到期自动物理清除） |
 | `QIMENG_TRASH_SWEEP_INTERVAL` | 回收站到期巡检间隔（默认 1h） |
 | `QIMENG_TRUSTED_HOSTS` | 允许的 Host 域名白名单（默认只放行 IP 直连与 localhost；用域名/魔法 DNS 访问时配置） |
-| `QIMENG_LOCAL_SYNC_ROOT` | 本机文件夹自动同步通道的同步根（**空=关，默认关闭**）；直接子文件夹名=库名自动匹配入库，成功源文件移走、失败原地保留（ADR-0030） |
-| `QIMENG_LOCAL_SYNC_INTERVAL` | 同步根轮询周期（默认 30s；想立即同步走维护页「立即同步」或 POST /local-sync/trigger） |
-| `QIMENG_LOCAL_SYNC_STABLE_AGE` | 文件稳定门槛（默认 60s）：mtime 年龄≥门槛且跨轮 size/mtime 不变才处理，防半截拷贝入库 |
-| `QIMENG_BACKUP_ENABLED` / `QIMENG_BACKUP_INTERVAL` / `QIMENG_BACKUP_RETENTION` | 备份调度（compose 注释亦引用此族）：库文件热备快照 开关（默认 true）/ 间隔（默认 24h）/ 轮转保留份数（默认 7 份）。**2026-10-03 起：Web 维护页保存过调度参数后（kv 覆盖），这三键即不再生效**（优先级 kv>env>yaml>默认，热生效免重启；详见 GUIDE_API 备份节） |
+| `QIMENG_BACKUP_ENABLED` / `QIMENG_BACKUP_INTERVAL` / `QIMENG_BACKUP_RETENTION` | 备份调度（compose 注释亦引用此族）：库文件热备快照 开关（默认 true）/ 间隔（默认 24h）/ 轮转保留份数（默认 7 份）。通过 `PUT /api/v1/backups/schedule` 保存过调度参数后（kv 覆盖），这三键即不再生效（优先级 kv>env>yaml>默认，热生效免重启；Web 调度卡已撤下，详见 [备份专题](../docs/api/backup.md)） |
 
 ## 安全红线（部署时逐条自查）
 
 - 不在公网暴露端口：8420 只在内网/隧道（Tailscale）可达；
 - `auth_dev_mode` 生产必须关闭；
-- 媒体库与数据目录分离，数据目录有自动备份（默认 24h 快照 × 7 份，见维护页）；
+- 媒体库与数据目录分离，数据目录有自动备份（默认 24h 快照 × 7 份，可通过 `/api/v1/backups` 查询）；
 - 删除语义 = 回收站；物理删除是维护页里的独立显式操作。
 
 ## 可选权限加固

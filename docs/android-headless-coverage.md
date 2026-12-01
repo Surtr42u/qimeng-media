@@ -1,5 +1,8 @@
 # Android 前台能力与无头执行覆盖
 
+> [!NOTE]
+> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-08 历史对照表。Phase 1（`P1-2`–`P1-4`）已**退役并移除** Android 内嵌 Go 服务、设备结果包 Worker 与 `/device/apply-tasks*`、`/export|import/qimeng-backup`、`backup.export` / `device.apply.*` 及两代备份维护根。Android 现行纯客户端架构与 AI 工具现状请见 [android/README.md](../android/README.md)、[tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+
 > 维护日期：2026-11-08。说明 Android 各业务操作在前台、Go API、AI 工具与后台 Worker 四条通道上的覆盖情况；协议以 [api/openapi.yaml](../api/openapi.yaml) 为准，设备结果包细节见 [设备 API](api/device.md)，维护账本见 [维护 API](api/maintenance.md)，AI 工具见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)。
 
 ## 1. 结论

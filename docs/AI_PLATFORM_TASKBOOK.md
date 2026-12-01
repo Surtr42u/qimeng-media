@@ -1,5 +1,8 @@
 # 绮梦影库 · 外部 AI 接入平台与维护系统统一任务书 V2
 
+> [!NOTE]
+> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-07 平台基线任务书（仍保留通用工具分层、受控写入与 `ADR-0056` 约束）。Phase 1（`P1-2`–`P1-4`，`D-01`/`D-02`/`D-04`）已**收口为单中心服务端 + 纯客户端**并**退役移除**下文提及的 Android 内嵌 Go 服务端、`server/internal/deviceapply/`、`/api/v1/device/apply-tasks*`、`/api/v1/import|export/qimeng-backup`、`device.apply.*` 与 `backup.export`；`tools/ai_maintenance/` 现为版本 `2.0.0` / 契约 `3.0.0` / 规则 `2026-11-30.1`（54 工具），`maintenance` 冻结保留至 Phase 5 终审。当前执行与演进请见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)（`D-02`/`D-16`、`P5-3`/`P5-4`）与 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)。
+
 > 2026-11-14 后续专项交接：[AI平台优化与合并执行任务书](AI_PLATFORM_OPTIMIZATION_MERGE_TASKBOOK.md)。接手AI按S0–S6及M1–M5完成优化、验收与最终合并；本次仅编制任务书，尚未执行这些待办或合并PR60。总平台边界仍以本文件及ADR0056为准。
 
 > 状态：现行执行任务书（2026-11-07 纳入仓库）。
