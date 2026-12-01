@@ -1,6 +1,14 @@
 # CHANGELOG 历史归档：2026-11-08
 
-> 第七百零五～七百一十六笔，完整原文迁入；现行状态见 HANDOVER。
+> 第七百零五～七百一十七笔，完整原文迁入；现行状态见 HANDOVER。
+
+## feat(server): AI 客户端按客户端令牌桶限流（2026-11-08 第七百一十七笔）
+
+执行 AI：DeepSeek V4.1 Flash（主代理：合并/Go 权限/执行器/设备核验/集成；子代理：AI 工具平台、Android、文档）
+
+- 每客户端默认 600 次/分、突发 120；`QIMENG_AI_RATE_LIMIT_PER_MINUTE`/`QIMENG_AI_RATE_LIMIT_BURST` 可调，0 关闭。超限 429 `RATE_LIMITED` + `Retry-After`；限流在 scope 检查之前，写请求照常记审计。
+- 限流为进程内单实例实现（空闲桶 10 分钟回收）；重启清零，多实例共享配额未实现。
+- 验证：aiauth/httpapi 定向测试；未安装、未做真实客户端压测。
 
 ## feat(server): AI 客户端 HTTP 管理、审计查询与写 scope 扩展（2026-11-08 第七百一十六笔）
 

@@ -1,3 +1,15 @@
+## refactor(all): Phase 3 快赢体验批——搜索尾数分词、删库取消扫描、匿名实例接口、Android 搜索/切网与桌面壳增强（2026-12-01 第七百四十七笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + HY 高/Neon 高分级复用与跨阶段换血 Swarm 团队：p3-server / p3-ui-desktop / p3-android-net / p3-verifier）
+
+- 交付范围（PR #75，分支 `refactor/phase-3-ux-polish`，基于 `master@b8f2479b` 到代码 HEAD `e76bf2b7`，共 74 files changed, +4886 / -264；历史迁移 `0001`–`0026` 零改动）：
+  - `P3-1`（`6cc1b6e3`，`D-06`）：`searchtoken.Match` 新增原词优先后的尾数分词回落（`天使15` → `天使 15`/`朱诺19`/`DVA34`，`2B`/`MP4`/`H264`/`(15)` 零回归，`matchBareNumber` 防 `天使15` 误命中 `天使 150`，列表/总数/6 路 facets 同口径）；`scanner/cancel.go` 实现 `CancelLibraryScan`，删库/禁用时非阻塞主动取消目标库在途扫描与监听。
+  - `P3-2`（`6cc1b6e3` / `733f8e36` / `74215652` / `40826f88`）：OpenAPI 新增匿名只读 `GET /api/v1/instance`（复用 `kv_settings.instance_id` 并发幂等持久化 + `Cache-Control: no-store` + `hostCheck` 守卫，云端 `codegen` 更新 `api/sdk.lock` 至 `733f8e36`）；Android `QimengCapsuleTextField` 新增 `TextFieldValue` 重载（保留 `String` 签名零破坏兼容），`SearchScreen` 手打保留 IME `composition` 与中间光标（与本地前态比对防同帧连击回写），点选词丸置尾清组词，非空右侧展示 `×` 清空按钮并保持焦点与键盘。
+  - `P3-3`（`66adf6f5` / `3c6384f3`，`D-07`）：Android LAN ↔ Tailscale 主/备地址无感自动切换——严格限 `{primary, fallback}` 白名单（`LanServerDiscovery` 绝不介入已登录会话），蜂窝网络自动跳过私网主地址；切网前经独立 `@AnonymousProbeClient`（禁重定向、8 KiB 上限）先匿名核验 `GET /api/v1/instance` `instanceId` 与 `boundInstanceId` 一致，再 `POST /api/v1/auth/verify` 校验凭据并原子切网，401/403 永不触发切服，支持同实例上传续传与 SSE 重连。
+  - `P3-4`（`0ee571d1` / `40826f88`）：Tauri 2 桌面壳 `save_server_url` 改异步并在落盘/改状态前于 Rust 侧向 `<normalized>/api/v1/instance` 发起匿名探活（`reqwest` `.no_proxy()`、5s 超时、禁重定向、≤64 KiB、校验 HTTP 200 与非空 `instanceId`，不放宽 CSP/CORS）；`navigation_allowed` 升级为完整 origin `(scheme, host, port_or_known_default)` 判定并同步覆盖主窗与 `on_new_window` 受管子窗；切服自动关闭旧服子窗口。
+- 云端验证（代码 SHA `e76bf2b7` 首轮全部 **17/17** 一次全绿）：`codegen.yml` `46599921711`（`api/sdk.lock` → `733f8e36`）、`ci.yml` `46636112964`（7/7：`openapi`/`server` `-race` 11m24s/`server-windows-filing` 1m44s/`web` 2m30s/`sdk-chain` 1m12s/`android` 4m52s/`desktop` 2m45s）、`docs.yml` `46636112983`（2/2）、`security.yml` `46636112948`（7/7）、`ai-api-pilot.yml` `46636113153`（1/1）。
+- 同步文档与边界：前序提交已同步 `docs/domain/filtering.md`、`docs/api/browse.md`、`docs/api/auth-system.md`、`docs/GUIDE_UI.md`、`docs/SECURITY.md`、`server/README.md`、`android/README.md`、`desktop/README.md`；本收尾提交同步 `docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`，并将第七百一十七笔归档至 `docs/history/CHANGELOG-20261108.md`（维持最近 30 笔）。当前 PR #75 尚未合并 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`；真机搜索 IME、蜂窝↔Wi-Fi Tailscale 切网、外挂字幕与桌面壳实跑待发包后验收。
+
 ## refactor(all): Phase 2 缩略图单档 1024px、异常容器容错、孤儿对账与双端优化（2026-12-01 第七百四十六笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + HY 高/Neon 高分级复用 Swarm 团队：core-dev / light-ops / verifier）
@@ -290,14 +302,6 @@
 - 新增 `POST /api/v1/maintenance/executor/claim`（无任务 204）与 `jobs/{id}/heartbeat|steps|artifacts|complete` 五个端点，scope `maintenance.execute`；服务端每次领取生成 fencing `leaseToken`（30–1800 秒，默认 120），暂停/取消/终态/租约过期/重领后旧 token 一律 409 `LEASE_LOST`，步骤/工件在租约事务内校验后写。
 - claim 返回**完整** `completedSteps`（步骤详情仍限 50 条）；worker 恢复按完整已完成/跳过步骤名跳过，修复 >50 步任务重跑已完成步骤的副作用。
 - 文档：`docs/api/maintenance.md` 与 OpenAPI/SDK 同批。验证：maintenance/httpapi 定向 `go test`。未跑全量/race/云端 CI，未接真实外部执行器或 NAS。
-
-## feat(server): AI 客户端按客户端令牌桶限流（2026-11-08 第七百一十七笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理：合并/Go 权限/执行器/设备核验/集成；子代理：AI 工具平台、Android、文档）
-
-- 每客户端默认 600 次/分、突发 120；`QIMENG_AI_RATE_LIMIT_PER_MINUTE`/`QIMENG_AI_RATE_LIMIT_BURST` 可调，0 关闭。超限 429 `RATE_LIMITED` + `Retry-After`；限流在 scope 检查之前，写请求照常记审计。
-- 限流为进程内单实例实现（空闲桶 10 分钟回收）；重启清零，多实例共享配额未实现。
-- 验证：aiauth/httpapi 定向测试；未安装、未做真实客户端压测。
 
 # CHANGELOG - 变更历史
 
