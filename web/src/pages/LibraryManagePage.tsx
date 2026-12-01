@@ -1,7 +1,7 @@
 import { Link } from 'react-router'
-import { ArchiveRestore, BookOpen, Database, FolderOpen, Tags, Upload, Users } from 'lucide-react'
+import { ArchiveRestore, BookOpen, CopyCheck, Database, FolderOpen, Tags, Upload, Users } from 'lucide-react'
 import { ManagePageHeader } from '@/components/manage/ManagePageHeader'
-import { MAINTENANCE_FILES_BROWSER_PATH, MAINTENANCE_FILES_VOCAB_EDIT_PATH, MAINTENANCE_FILES_VOCABULARY_PATH, MAINTENANCE_LIBRARIES_PATH, MAINTENANCE_UPLOAD_PATH } from '@/lib/route-keys'
+import { MAINTENANCE_DUPLICATES_PATH, MAINTENANCE_FILES_BROWSER_PATH, MAINTENANCE_FILES_VOCAB_EDIT_PATH, MAINTENANCE_FILES_VOCABULARY_PATH, MAINTENANCE_LIBRARIES_PATH, MAINTENANCE_UPLOAD_PATH } from '@/lib/route-keys'
 
 /** 按用户任务组织入口；日常入库优先，词表/迁移仍走原有页面与协议。 */
 const GROUPS = [
@@ -17,6 +17,7 @@ const GROUPS = [
   ] },
   { title: '迁移与恢复', note: '低频操作单独放置，先核对范围再执行', entries: [
     { title: '作者资料与归档', sub: '一个目录管理作者TXT导入与上传原件归档', to: '/app/maintenance/files/backup', Icon: ArchiveRestore },
+    { title: '重复文件体检', sub: '按内容指纹分组检视，同库类型安全合并并移入回收站', to: MAINTENANCE_DUPLICATES_PATH, Icon: CopyCheck },
     { title: '回收站', sub: '找回误删文件；彻底删除在此独立确认', to: '/app/maintenance/trash', Icon: ArchiveRestore },
   ] },
 ] as const

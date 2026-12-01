@@ -65,12 +65,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 3 全部完成（PR #75 代码 `e76bf2b7` 17/17 全部云端门禁一次全绿，待用户批准合入 `master` 后开启 Phase 4）** |
-| **当前活跃分支 / PR** | `refactor/phase-3-ux-polish` → **PR #75**（代码基线 `e76bf2b7`，含 `P3-1`–`P3-4`；收尾文档分支 `refactor/phase-3-docs-close` 待合入同批收敛） |
-| **最近一次 `master` 绿灯基线** | `b8f2479b`（schema `0026`；含 Phase 2 PR #74 `b8f2479b` 与 Phase 1 PR #71 `4ed24a08`、Web 安全修复 PR #73 `b0023e8b`） |
-| **当前并行执行模块** | 无活跃业务代码 Worker（`P3-1`–`P3-4` 代码 `DONE`，`p3-ui-desktop` 负责 Phase 3 文档与台账收口） |
-| **当前已占用的最新 Migration** | `0026_device_apply_verification`（下一可用编号：`0027`） |
-| **下一跳动作 / 换班接手点** | ① 合并 PR #75 至 `master`（含收尾文档提交与对应 CI/文档门禁确认）；② 按需触发 `build-pc.yml` / `build-apk.yml` 发包实测（验证 `天使15` 分词、删库取消扫描、Android 搜索框 IME/`×` 清空、LAN↔Tailscale 主备切网、Tauri 2 桌面壳探活/守卫与外挂字幕）；③ 从最新 `master` 切出 `refactor/phase-4-hash-safety` 启动 Phase 4（`P4-1` Migration `0027` + 后台 I/O 调度器 + 三路 SHA-256）；④ 待双端新包稳定后再执行 Phase 2b 协议正式删除 `size` / `thumbUrlMd` |
+| **当前阶段** | **Phases 1–4 及 PR #76（子代理规范与全仓文档清查，`8f5b6020`）已全部收口并随 PR #77 合入 `master`；本周额度告罄，待新会话冷启动 Phase 5（`P5-1`）** |
+| **当前活跃分支 / PR** | `refactor/phase-4-hash-safety` → **PR #77**（已合并 `origin/master@8f5b6020` 并完成跨会话交接终稿；代码基线 `8758299c` 与终稿 `0c7b1753` 均 17/17 云端全绿） |
+| **最近一次 `master` 绿灯基线** | `8f5b6020`（已含 PR #76 子代理治理与文档清查、Phase 3 PR #75 `0a6e0e9c`、Phase 2 PR #74 `b8f2479b`、Web 安全修复 PR #73 `b0023e8b`、Phase 1 PR #71 `4ed24a08`；待合入 PR #77 含 schema `0027`） |
+| **当前并行执行模块** | 无活跃业务代码 Worker（`P4-1`–`P4-5` 全部 `DONE`，`p4-handover` 负责收口交接；所有子代理已落盘退役） |
+| **当前已占用的最新 Migration** | `0027_asset_content_hash`（PR #77 新增；下一可用编号：`0028`） |
+| **下一跳动作 / 换班接手点** | 本周额度告罄，**下次新会话待周额度恢复后直接基于最新 `master` 冷启动 Phase 5（`P5-1` Migration `0028` 出处/角色真相化）**；按需触发 `build-pc.yml` / `build-apk.yml` 发包验收 Phase 1–4 现场能力；待双端新包稳定后再执行 Phase 2b 协议正式删除 `size` / `thumbUrlMd` |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -92,11 +92,11 @@
 | `P3-3` | Phase 3 | Android LAN ↔ Tailscale 主/备地址无感自动切换 | `P3-2` | `G3-B` | `DONE` | PR #75 | `66adf6f5` / `3c6384f3` / `e76bf2b7` | `ci` `46636112964`（`android` 4m52s ✓）/ `docs` `46636112983` ✓ / `security` `46636112948` ✓ | 分支 17/17 一次全绿待 PR #75 合入；严格主/备白名单、禁 UDP 发现切登录态、蜂窝跳过私网、先匿名验 `/api/v1/instance` 再 `POST /api/v1/auth/verify`（`D-07`）；未装真机（未触碰 `emulator-5554`），蜂窝↔Wi-Fi Tailscale 实网切网待发包验收 |
 | `P3-4` | Phase 3 | Tauri 2 桌面壳轻量增强（保存前 `/api/v1/instance` 探活 + 完整 origin 守卫 + 切服关子窗） | `P3-2` | `G3-B` | `DONE` | PR #75 | `0ee571d1` / `40826f88` / `e76bf2b7` | `ci` `46636112964`（`desktop` 2m45s ✓）/ `docs` `46636112983` ✓ / `security` `46636112948`（`cargo` / `dependency-review` ✓） | 分支 17/17 一次全绿待 PR #75 合入；Rust 侧 `.no_proxy()` 匿名探活（5s/禁重定向/≤64 KiB）、`navigation_allowed` 完整 origin 与 `on_new_window` 守卫、切服关闭旧子窗；Windows 桌面壳实跑待发包后验收 |
 | `P3-5` | Phase 3 | Phase 3 云端全套 CI（含 Windows/Android/Desktop）与外挂字幕回归核查、收口汇报 | `P3-1..P3-4` | 串行收口 | `DONE` | PR #75 | `e76bf2b7` | `codegen` `46599921711` ✓ / `ci` `46636112964`（7/7 ✓）/ `docs` `46636112983`（2/2 ✓）/ `security` `46636112948`（7/7 ✓）/ `ai-api-pilot` `46636113153`（1/1 ✓） | 首轮 **17/17** 一次全绿待合入 `master`；未装机 8420 PC/Android 真机/Windows 桌面壳，未向 8420 写测试数据、未触碰 `emulator-5554`，真机搜索 IME/蜂窝↔Wi-Fi Tailscale 切网/外挂字幕/桌面壳实跑待发包后验收；汇报并请示放行 Phase 4 |
-| `P4-1` | Phase 4 | Migration `0027`（`content_sha256`、`content_version`、`file_intents`、`asset_merges`）+ 后台 I/O 三级让路调度器 | Phase 3 `DONE` | `G4-A` | `TODO` | — | — | — | 含存量后台低速单并发补算 Worker 与 `ingest-local` 大小快路径（见 `D-08`、`D-09`） |
-| `P4-2` | Phase 4 | 显式文件意图恢复 + 双 `os.Root` 补齐 + Windows 仅大小写改名保护 | `P4-1` | `G4-B` | `TODO` | — | — | — | 不与 `upload_receipts` / `TrashMeta` 形成双状态源（见 `D-10`） |
-| `P4-3` | Phase 4 | 扫描按哈希保身份（`reconcile` 升级）+ 上传/入库防重 + 原件无损替换端点 | `P4-2` | `G4-C` | `TODO` | — | — | — | 强校验 `content_version`，旧原件入回收站，核对字幕/TXT |
-| `P4-4` | Phase 4 | 同指纹重复体检只读接口 + 事务合并端点（含 `view_events` ADR 例外、字幕提示与回收站）+ Web 体检页 | `P4-2`, `P4-3` | `G4-D` | `TODO` | — | — | — | 强制同 `library.kind` 合并，重算 `asset_daily_stats`（见 `D-11`） |
-| `P4-5` | Phase 4 | Phase 4 云端 Linux race + Windows 原生文件 CI + 独立只读审查 + 收口汇报 | `P4-1..P4-4` | 串行收口 | `TODO` | — | — | — | 汇报并请示放行 Phase 5 |
+| `P4-1` | Phase 4 | Migration `0027`（`content_sha256`、`content_version`、`file_intents`、`asset_merges`）+ 后台 I/O 三级让路调度器 | Phase 3 `DONE` | `G4-A` | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `6f8ab17d` / `bd2475d4` / `8758299c` | `codegen` `46644369367` / `46702457330` ✓ / `ci` `46703317922` ✓ / `docs` `46703312388` ✓ / `security` `46703312419` ✓ / `ai-api-pilot` `46703312296` ✓ | 17/17 云端全绿待合入；含存量后台低速单并发补算 Worker 与 `ingest-local` 大小快路径（`D-08`/`D-09`）；8420 PC 未装机 |
+| `P4-2` | Phase 4 | 显式文件意图恢复 + 双 `os.Root` 补齐 + Windows 仅大小写改名保护 | `P4-1` | `G4-B` | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `cdab4992` / `843e19d4` / `8758299c` | `ci` `46703317922`（`server` `-race` + `server-windows-filing` ✓）/ `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 17/17 云端全绿待合入；常态空表仅崩溃恢复，移动死锁/暂存清理/大小写两步恢复/fsync 已加固（`D-10`） |
+| `P4-3` | Phase 4 | 扫描按哈希保身份（`reconcile` 升级）+ 上传/入库防重 + 原件无损替换端点 | `P4-2` | `G4-C` | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `c8d6660b` / `8f9c72f7` / `8758299c` | `codegen` `46696911646` / `46702457330` ✓ / `ci` `46703317922` ✓ / `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 17/17 云端全绿待合入；搬家改名哈希保身份、三通道 `duplicatePolicy`、乐观锁 `content_version` 无损替换（旧原件入回收站） |
+| `P4-4` | Phase 4 | 同指纹重复体检只读接口 + 事务合并端点（含 `view_events` ADR 例外、字幕提示与回收站）+ Web 体检页 | `P4-2`, `P4-3` | `G4-D` | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `a19ec74f` / `60d544f7` / `ccaafe1d` / `8f9c72f7` / `8758299c` | `codegen` `46696911646` / `46702457330` ✓ / `ci` `46703317922`（`web` + `sdk-chain` + `android` + `server` ✓）/ `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 17/17 云端全绿待合入；ADR-0059、强制同 `library.kind` 合并、重算 `asset_daily_stats`、Web `/maintenance/duplicates` 体检页（`D-11`） |
+| `P4-5` | Phase 4 | Phase 4 云端 Linux race + Windows 原生文件 CI + 独立只读审查 + 收口汇报 | `P4-1..P4-4` | 串行收口 | `DONE` | `refactor/phase-4-hash-safety` (PR #77) | `8758299c` / `0c7b1753` | 代码基线 `8758299c` 与终稿 `0c7b1753` 均 17/17 云端 CI 全绿：`ci.yml` `46706514709`（7/7 ✓）/ `docs.yml` `46706514763`（2/2 ✓）/ `security.yml` `46706514732`（7/7 ✓）/ `ai-api-pilot.yml` `46706514997`（1/1 ✓）/ `codegen.yml` `46702457330` ✓ | PR #77 已合并 `origin/master@8f5b6020` 并完成跨会话交接终稿；Phases 1–4 全部收口，待新会话冷启动 Phase 5（未装机 8420 PC / 真机） |
 | `P5-1` | Phase 5 | Migration `0028`：出处/角色真相化（`source_origin` + `asset_characters.source_name` 复合主键与 FTS 触发器） | Phase 4 `DONE` | `G5-A` | `TODO` | — | — | — | 非空 `source_name DEFAULT ''`，带 EXPLAIN 计划断言（见 `D-12`） |
 | `P5-2` | Phase 5 | 显式标注 API、重扫防覆盖、词表降级为“兜底+别名归一”、Web/Android 跨出处同名消歧胶囊 | `P5-1` | `G5-B` | `TODO` | — | — | — | 仅同名跨多出处时加后缀消歧 |
 | `P5-3` | Phase 5 | **AI API 专项优化**：Go 服务端 AI 端点/错误契约/最小 scope/硬约束精简升级 + `maintenance` 去留终审 | `P5-2` | `G5-C` | `TODO` | — | — | — | 见 `D-02`、`D-16` |

@@ -27,7 +27,7 @@ func (q *Queries) AssetExists(ctx context.Context, assetID string) (int64, error
 }
 
 const getAsset = `-- name: GetAsset :one
-SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at FROM assets WHERE asset_id = ?
+SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at, content_sha256, content_version FROM assets WHERE asset_id = ?
 `
 
 func (q *Queries) GetAsset(ctx context.Context, assetID string) (Asset, error) {
@@ -52,13 +52,15 @@ func (q *Queries) GetAsset(ctx context.Context, assetID string) (Asset, error) {
 		&i.AudioCodec,
 		&i.CosWork,
 		&i.TagSetUpdatedAt,
+		&i.ContentSha256,
+		&i.ContentVersion,
 	)
 	return i, err
 }
 
 const getAssetByPath = `-- name: GetAssetByPath :one
 
-SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at FROM assets WHERE library_id = ? AND rel_path = ?
+SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at, content_sha256, content_version FROM assets WHERE library_id = ? AND rel_path = ?
 `
 
 type GetAssetByPathParams struct {
@@ -91,6 +93,8 @@ func (q *Queries) GetAssetByPath(ctx context.Context, arg GetAssetByPathParams) 
 		&i.AudioCodec,
 		&i.CosWork,
 		&i.TagSetUpdatedAt,
+		&i.ContentSha256,
+		&i.ContentVersion,
 	)
 	return i, err
 }
@@ -137,7 +141,7 @@ func (q *Queries) ListAssetIDsByFileName(ctx context.Context, fileName string) (
 }
 
 const listAssetsAfterCursor = `-- name: ListAssetsAfterCursor :many
-SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at FROM assets
+SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at, content_sha256, content_version FROM assets
 WHERE created_at < ? OR (created_at = ? AND asset_id < ?)
 ORDER BY created_at DESC, asset_id DESC
 LIMIT ?
@@ -183,6 +187,8 @@ func (q *Queries) ListAssetsAfterCursor(ctx context.Context, arg ListAssetsAfter
 			&i.AudioCodec,
 			&i.CosWork,
 			&i.TagSetUpdatedAt,
+			&i.ContentSha256,
+			&i.ContentVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -199,7 +205,7 @@ func (q *Queries) ListAssetsAfterCursor(ctx context.Context, arg ListAssetsAfter
 
 const listAssetsFirstPage = `-- name: ListAssetsFirstPage :many
 
-SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at FROM assets
+SELECT asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at, content_sha256, content_version FROM assets
 ORDER BY created_at DESC, asset_id DESC
 LIMIT ?
 `
@@ -240,6 +246,8 @@ func (q *Queries) ListAssetsFirstPage(ctx context.Context, limit int64) ([]Asset
 			&i.AudioCodec,
 			&i.CosWork,
 			&i.TagSetUpdatedAt,
+			&i.ContentSha256,
+			&i.ContentVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -583,8 +591,12 @@ ON CONFLICT (library_id, rel_path) DO UPDATE SET
     audio_codec  = excluded.audio_codec,
     source       = excluded.source,
     cos_work     = excluded.cos_work,
+    content_sha256 = CASE
+        WHEN assets.size_bytes != excluded.size_bytes OR assets.mtime != excluded.mtime THEN NULL
+        ELSE assets.content_sha256
+    END,
     updated_at   = excluded.updated_at
-RETURNING asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at
+RETURNING asset_id, library_id, rel_path, file_name, media_type, size_bytes, mtime, duration_ms, width, height, source, created_at, updated_at, last_position_seconds, video_codec, audio_codec, cos_work, tag_set_updated_at, content_sha256, content_version
 `
 
 type UpsertAssetParams struct {
@@ -662,6 +674,8 @@ func (q *Queries) UpsertAsset(ctx context.Context, arg UpsertAssetParams) (Asset
 		&i.AudioCodec,
 		&i.CosWork,
 		&i.TagSetUpdatedAt,
+		&i.ContentSha256,
+		&i.ContentVersion,
 	)
 	return i, err
 }

@@ -41,6 +41,7 @@ const LibraryRegistryPage = lazy(() => import('@/pages/LibraryRegistryPage'))
 const AuthorTxtImportPage = lazy(() => import('@/pages/AuthorTxtImportPage'))
 const BackupImportExportPage = lazy(() => import('@/pages/BackupImportExportPage'))
 const TrashPage = lazy(() => import('@/pages/TrashPage'))
+const DuplicatesPage = lazy(() => import('@/pages/DuplicatesPage'))
 
 export const router = createBrowserRouter([
   // 根路径直达首页（应用主入口；路由串走 HOME_PATH 常量，F2 字面量收敛）
@@ -106,6 +107,7 @@ export const router = createBrowserRouter([
               { path: 'maintenance/files/authors-txt', element: <Suspense fallback={null}><AuthorTxtImportPage /></Suspense> },
               { path: 'maintenance/files/backup', element: <Suspense fallback={null}><BackupImportExportPage /></Suspense> },
               { path: 'maintenance/trash', element: <Suspense fallback={null}><TrashPage /></Suspense> },
+              { path: 'maintenance/duplicates', element: <Suspense fallback={null}><DuplicatesPage /></Suspense> },
               // 未注册路径兜底（E/F卷审查·P3 清偿）：F1 只修了 /app/collection 深链，
               // 任意其他未注册路径（旧书签/手误）仍整树无匹配白屏且 ErrorBoundary
               // 兜不住（路由不匹配不抛异常）；catch-all 静默回首页（SPA 无 404 页需求）

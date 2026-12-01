@@ -55,6 +55,7 @@ type Service struct {
 	uploads        *uploadsess.Manager
 	revision       *libraryrevision.Service
 	moveFile       func(string, string) error
+	customMoveFile bool
 	ingestRename   func(string, string) error
 	libraryMetrics *libraryMetricsRefresher
 	renameFile     func(*os.Root, string, string) error
@@ -70,6 +71,7 @@ func New(opts Options) *Service {
 	if opts.Revision == nil {
 		opts.Revision = libraryrevision.NewService(opts.Queries, opts.Logger, opts.Now)
 	}
+	customMove := opts.MoveFile != nil
 	if opts.MoveFile == nil {
 		opts.MoveFile = filing.MoveFile
 	}
@@ -84,7 +86,7 @@ func New(opts Options) *Service {
 	service := &Service{conn: opts.Conn, q: opts.Queries, bus: opts.Bus, cfg: opts.Config,
 		thumbs: opts.Thumbs, logger: opts.Logger, now: opts.Now, enrich: opts.Enrich,
 		uploads: manager, revision: opts.Revision,
-		moveFile: opts.MoveFile, ingestRename: opts.IngestRename, renameFile: opts.RenameFile}
+		moveFile: opts.MoveFile, customMoveFile: customMove, ingestRename: opts.IngestRename, renameFile: opts.RenameFile}
 	service.libraryMetrics = newLibraryMetricsRefresher(service.refreshLibraryFileMetrics, opts.Logger)
 	return service
 }
@@ -145,5 +147,24 @@ func (s *Service) refreshLibraryFileMetrics(ctx context.Context) error {
 func (s *Service) CleanupMoveResidue(src, dst string) {
 	if err := filing.RemovePartialCopy(src, dst); err != nil {
 		s.logger.Warn("MoveFile 失败后清理目标端半截文件失败（可能残留）", "src", src, "dst", dst, "err", err)
+	}
+}
+
+// moveBetweenRoots 在双 os.Root 安全约束下执行跨根移动；生产默认走 filing.MoveFileBetweenRoots，
+// 测试注入 Options.MoveFile 时保留前置双根预检并委托注入钩子以覆盖失败注入场景。
+func (s *Service) moveBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string) error {
+	if !s.customMoveFile {
+		return filing.MoveFileBetweenRoots(srcRoot, srcRel, dstRoot, dstRel, nil)
+	}
+	srcAbs, dstAbs, err := filing.ValidateCrossRootMoveEndpoints(srcRoot, srcRel, dstRoot, dstRel)
+	if err != nil {
+		return err
+	}
+	return s.moveFile(srcAbs, dstAbs)
+}
+
+func (s *Service) cleanupMoveResidueBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string) {
+	if err := filing.RemovePartialCopyBetweenRoots(srcRoot, srcRel, dstRoot, dstRel); err != nil {
+		s.logger.Warn("双根移动失败后清理目标端半截文件失败（可能残留）", "src", srcRel, "dst", dstRel, "err", err)
 	}
 }

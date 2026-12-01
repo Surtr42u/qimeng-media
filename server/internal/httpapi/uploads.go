@@ -29,7 +29,19 @@ func (s *Server) PostApiV1Uploads(w http.ResponseWriter, r *http.Request) {
 	if req.UploadId != nil {
 		id = req.UploadId.String()
 	}
-	snapshot, err := s.writes.CreateUploadSession(r.Context(), mediawrite.SessionUpload{LibraryID: req.LibraryId, Filename: req.FileName, Directory: dir, Size: req.Size, UploadID: id, SourceMtime: req.SourceMtime})
+	var dupPolicy mediawrite.DuplicatePolicy
+	if req.DuplicatePolicy != nil {
+		dupPolicy = mediawrite.DuplicatePolicy(*req.DuplicatePolicy)
+	}
+	snapshot, err := s.writes.CreateUploadSession(r.Context(), mediawrite.SessionUpload{
+		LibraryID:       req.LibraryId,
+		Filename:        req.FileName,
+		Directory:       dir,
+		Size:            req.Size,
+		UploadID:        id,
+		SourceMtime:     req.SourceMtime,
+		DuplicatePolicy: dupPolicy,
+	})
 	if err != nil {
 		s.writeUploadServiceError(w, err)
 		return
@@ -85,13 +97,21 @@ func (s *Server) PatchApiV1UploadsId(w http.ResponseWriter, r *http.Request, id 
 }
 
 // PostApiV1UploadsIdComplete 仅调用编排并装配签名响应。
-func (s *Server) PostApiV1UploadsIdComplete(w http.ResponseWriter, r *http.Request, id gen.UploadId) {
-	asset, err := s.writes.CompleteUploadSession(r.Context(), id.String())
+func (s *Server) PostApiV1UploadsIdComplete(w http.ResponseWriter, r *http.Request, id gen.UploadId, params gen.PostApiV1UploadsIdCompleteParams) {
+	var dupPolicy mediawrite.DuplicatePolicy
+	if params.DuplicatePolicy != nil {
+		dupPolicy = mediawrite.DuplicatePolicy(*params.DuplicatePolicy)
+	}
+	res, err := s.writes.CompleteUploadSessionWithResult(r.Context(), id.String(), dupPolicy)
 	if err != nil {
 		s.writeUploadServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.assembleUploadDetail(asset))
+	status := http.StatusCreated
+	if res.DuplicateSkipped {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, s.assembleUploadResultDetail(res))
 }
 
 // DeleteApiV1UploadsId 放弃会话：删临时文件与会话，不入库、不产生任何资产。

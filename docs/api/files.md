@@ -107,3 +107,29 @@ TXT 恒 keep（无人值守绝不 remove）、仅 UTF-8（剥 BOM）、10MB 护�
 ## 文件操作失败重试
 
 恢复返回500时保留回收站meta及已确定落点，可用同一trashId重试，原ID提交后才移除条目。续传complete入库失败时会话保留已发布路径及分片源，重试同一会话不会再生成改名副本；封存后PATCH返回既有400，客户端应继续重试complete或明确放弃。未完成会话仍在服务端重启后失效；已提交凭据按上节七天重放。路径包含静态符号链接/junction时拒绝写入；根目录及其祖先是链接时需注册真实路径。部署与外部换链边界见SECURITY。
+
+## 结构化防重与原件无损替换（Phase 4 P4-3）
+
+### 三通道结构化防重（`duplicatePolicy`）
+
+直传（`POST /api/v1/assets/upload` query）、分片创建与完成（`POST /api/v1/uploads` body / `POST /api/v1/uploads/{id}/complete` query，complete 可覆盖创建时策略）与本机直接入库（`POST /api/v1/libraries/{libraryId}/ingest-local` body）均支持可选参数 `duplicatePolicy`（枚举 `allow` / `skip` / `reject`，**缺省 `allow`**，保持对旧客户端 100% 向后兼容）：
+
+- **`allow`（默认）**：照常落盘入库返回 `201`；若命中启用库内同内容指纹（`size_bytes + content_sha256`）资产，响应通过 `duplicateMatches: DuplicateAssetSummary[]`（`assetId`/`libraryId`/`libraryKind`/`path`/`sizeBytes`/`contentSha256`）提示已有资产摘要。
+- **`skip`**：命中同指纹时不落盘、不新建资产、清理上传暂存/会话（`ingest-local` 无论 `move` 为 `true`/`false` 均不删源且 `sourceKept=true`），返回 `200` 及 `duplicateSkipped=true`、`duplicateMatches`（`ingest-local` 同时返回 `status=duplicate_skipped`）。
+- **`reject`**：命中同指纹时不落盘、不入库（`ingest-local` 不删源），返回 `409 Conflict`、`code=DUPLICATE_ASSET` 及 `details.duplicates`。
+- `ingest-local` 严格遵守 D-09 快路径：未撞 `size_bytes` 直接毫秒级 `rename` 不读全文件，仅撞 `size_bytes` 时计算源 SHA-256 并按 `duplicatePolicy` 执行精确防重。
+
+### 原件无损替换（`POST /api/v1/assets/{assetId}/replace`）
+
+- `AssetDetail` 新增可选字段 `contentSha256`（64 位小写 hex 或 `null`）与 `contentVersion`（正整数乐观锁版本号，初始 1，每次替换成功单调递增）。
+- 请求体为 `multipart/form-data`：必填 `file`（流式接收，沿用扩展名白名单 + 魔数嗅探 + 磁盘余量检查，不设单文件大小业务上限）与 `expectedContentVersion`，可选 `filename`（缺省沿用原文件名，仅允许换名/换扩展名，禁止路径分隔符）。
+- 鉴权：管理员会话，或持有既有 `asset.upload` scope 的 AI 客户端。
+- 执行语义：强校验 `assets.content_version == expectedContentVersion`（不符返回 `409 CONTENT_VERSION_CONFLICT`）；经 `file_intents`（`kind=replace`）与双 `os.Root` 先将旧原件移入回收站（绝不静默销毁），再原子转正新原件并同事务更新资产元数据、递增 `content_version`、清理 `file_intents`；提交后失效旧缩略图缓存并发布 `library.changed`。
+- 路径/扩展名变化联动：文件名变化时同事务同步作者 TXT 作品行，提交后安全迁移同茎不冲突的外挂字幕；冲突或异常字幕在响应 `warnings` 中明确提示，绝不覆盖或静默丢失。
+- 响应 `200 ReplaceAssetResult` 返回 `assetId`、`path`、`fileName`、`mediaType`、`sizeBytes`、`contentSha256`、`contentVersion`、`previousTrashId`、`warnings`。
+- 回收站恢复替换旧版本（`previousTrashId`）：因原 `assetId` 仍存活，恢复时自动为旧版本分配独立新 `assetId` 并按同名冲突改名规则落回库内，不触碰活资产的统计与作者 TXT。
+
+## 同指纹重复体检与事务合并（Phase 4 D-11 / ADR-0059）
+
+- **`GET /api/v1/duplicates`**（`listDuplicateGroups`，支持 `limit` 1–200、`offset`、`libraryId`、`kind`）：按启用库非空 `content_sha256`（组内 ≥ 2 条）返回重复分组及总组数/可释放字节数；每条成员附库名/库类型/路径/大小/版本/标签数/作者名/点赞收藏/浏览统计与外挂字幕数量及语言列表；跨 `normal`/`cos` 组标记 `crossKind=true`，仅组内存在 ≥ 2 条同 `library.kind` 资产时 `mergeable=true`。AI 客户端持 `read` scope 可只读核查。
+- **`POST /api/v1/duplicates/merge`**（`mergeDuplicateAssets`，仅管理员会话）：请求体 `{keepAssetId, mergeAssetIds, idempotencyKey?}`（亦支持 `Idempotency-Key` 请求头兜底）。强制所有资产属启用库、哈希非空且一致、且同属相同 `library.kind`（跨 kind 返回 `409 CROSS_LIBRARY_KIND_MERGE_FORBIDDEN`，哈希缺失或不一致返回 `409 CONTENT_HASH_MISMATCH`，幂等键参数不一致返回 `409 IDEMPOTENCY_CONFLICT`）；同键重放返回 `200` 且 `replayed=true`。单写事务内并集全部关联、按 [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md) 归并 `view_events` 并重算 `asset_daily_stats`、同步作者 TXT、写不可篡改 `asset_merges` 审计；副本原件必经双 `os.Root` 移入回收站，同茎不冲突外挂字幕随动迁移（冲突写入 `warnings`）。

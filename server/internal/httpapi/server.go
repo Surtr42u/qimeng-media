@@ -18,6 +18,7 @@ import (
 	"qimeng-media/server/internal/authoredit"
 	"qimeng-media/server/internal/authorimport"
 	"qimeng-media/server/internal/backup"
+	"qimeng-media/server/internal/bgbudget"
 	"qimeng-media/server/internal/buildinfo"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
@@ -200,6 +201,9 @@ type Deps struct {
 	// New 用同源 Conn/Queries/Now/Logger 构造并加载缺省实例——缺省即生产
 	// 形态（表由 migration 0025 建立），不创建第二套凭据状态。
 	AIAuth *aiauth.Service
+	// BgBudget 进程内后台 I/O 让路调度器（Phase 4 D-08）：前台媒体/浏览接口无锁
+	// 刷新 P0 活跃时间并透传给缩略图预热服务；nil 时跳过（隔离测试零影响）。
+	BgBudget *bgbudget.Budget
 }
 
 // Server 实现 gen.ServerInterface，并持有跨 handler 共享的状态。
@@ -260,6 +264,7 @@ type Server struct {
 	// txt 为跨入口共用作者导入服务。
 	txt         *authorimport.Service
 	thumbWarmup *thumbnailwarmup.Service
+	bgBudget    *bgbudget.Budget
 	// instanceID 与 version 服务 GET /api/v1/instance（启动期一次性落库并缓存，无每次请求 DB 读）。
 	instanceID string
 	version    string
@@ -353,7 +358,9 @@ func New(deps Deps) (*Server, error) {
 	if s.creatorProfiles == nil {
 		s.creatorProfiles = creatorprofile.New(deps.Conn, deps.Queries, now, logger)
 	}
+	s.bgBudget = deps.BgBudget
 	s.thumbWarmup = thumbnailwarmup.New(s.q, s.thumbs, logger, s.startedAt.Add(s.cfg.Thumbnail.WarmupDelay), s.bus)
+	s.thumbWarmup.SetBudget(deps.BgBudget)
 	if s.writes == nil {
 		s.writes = mediawrite.New(mediawrite.Options{Conn: deps.Conn, Queries: deps.Queries,
 			Bus: deps.Bus, Config: deps.Cfg, Thumbs: deps.Thumbs, Logger: logger, Now: now,
@@ -538,6 +545,13 @@ func New(deps Deps) (*Server, error) {
 
 // Handler 返回完整路由与鉴权链的 http.Handler。
 func (s *Server) Handler() http.Handler { return s.handler }
+
+// touchForeground 无锁记录 P0 前台活跃时间（D-08）；未装配调度器时零开销跳过。
+func (s *Server) touchForeground() {
+	if s.bgBudget != nil {
+		s.bgBudget.TouchForeground()
+	}
+}
 
 // rollbackTx 事务收尾回滚的统一口（Q6 忽略错误清理批）：Commit 之后的
 // Rollback 返回 sql.ErrTxDone，属事务已正常结束的预期 no-op，静默；真实

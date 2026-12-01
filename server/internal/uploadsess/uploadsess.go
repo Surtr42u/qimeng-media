@@ -1,8 +1,12 @@
 package uploadsess
 
 import (
+	"crypto/sha256"
+	"encoding"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"os"
@@ -72,34 +76,38 @@ type Snapshot struct {
 // 字节数。Path 供 httpapi 读文件头（魔数终检）并把文件搬进库；Dir 是创建时
 // 校验规范化后的目标子目录（空 = 库根，语义与直传 dir 参数逐字一致）。
 type SealedSession struct {
-	RequestHash string
-	SourceMtime *int64
-	ID          string
-	LibraryID   string
-	FileName    string
-	Dir         string
-	Size        int64
-	Path        string
-	PlacedRel   string // 已发布的库内落点，入库失败时 complete 继续此处，避免重复文件。
+	RequestHash     string
+	SourceMtime     *int64
+	DuplicatePolicy string
+	ID              string
+	LibraryID       string
+	FileName        string
+	Dir             string
+	Size            int64
+	Path            string
+	PlacedRel       string // 已发布的库内落点，入库失败时 complete 继续此处，避免重复文件。
+	ContentSHA256   string // 流式追加期间同步计算的 64 位小写 SHA-256（零二次读盘）。
 }
 
 // session 是单条上传会话。mu 串行化该会话的全部字节追加与终结（tus 的
 // 单会话串行语义）；Manager.mu 只护注册表 map 本身，绝不嵌套 session.mu
 // 之外的长时间持锁。
 type session struct {
-	metadata     Metadata
-	mu           sync.Mutex
-	completeMu   sync.Mutex // 仅串行化同会话 complete，不阻塞其他会话。
-	sealed       bool
-	placedRel    string
-	id           string
-	libraryID    string
-	fileName     string // 已清洗（调用方经 filing.SanitizeFilename 后传入）
-	dir          string // 已规范化（调用方经与直传同一校验后传入；空 = 库根）
-	size         int64
-	offset       int64 // 已提交的已收字节数（mu 内变更）
-	tempPath     string
-	lastActivity time.Time // 过期时钟基准（mu 内变更）
+	metadata      Metadata
+	mu            sync.Mutex
+	completeMu    sync.Mutex // 仅串行化同会话 complete，不阻塞其他会话。
+	sealed        bool
+	placedRel     string
+	id            string
+	libraryID     string
+	fileName      string // 已清洗（调用方经 filing.SanitizeFilename 后传入）
+	dir           string // 已规范化（调用方经与直传同一校验后传入；空 = 库根）
+	size          int64
+	offset        int64 // 已提交的已收字节数（mu 内变更）
+	tempPath      string
+	hasher        hash.Hash // 随 Append 顺序推进的 SHA-256；失败回滚通过 MarshalBinary 精确复原
+	contentSHA256 string
+	lastActivity  time.Time // 过期时钟基准（mu 内变更）
 }
 
 // Manager 是全部在途上传会话的持有者。now 注入时钟（测试拨动验证过期清扫，
@@ -178,6 +186,7 @@ func (m *Manager) CreateWithMetadata(libraryID, fileName, dir string, size int64
 		dir:          dir,
 		size:         size,
 		tempPath:     path,
+		hasher:       sha256.New(),
 		lastActivity: m.now(),
 	}
 	m.sessions[s.id] = s
@@ -225,15 +234,28 @@ func (m *Manager) Append(id string, offset int64, r io.Reader) (Snapshot, error)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("打开分片临时文件失败: %w", err)
 	}
+	savedHash, err := marshalHashState(s.hasher)
+	if err != nil {
+		if cerr := f.Close(); cerr != nil {
+			m.logger.Warn("关闭分片临时文件失败", "id", s.id, "err", cerr)
+		}
+		return Snapshot{}, fmt.Errorf("保存分片哈希状态失败: %w", err)
+	}
+	dst := io.Writer(f)
+	if s.hasher != nil {
+		dst = io.MultiWriter(f, s.hasher)
+	}
 	// LimitReader(chunkCap+1)：多读 1 字节只为探测"源里还有更多"——超出
 	// chunkCap 时按 chunkCap 形态区分两种协议语义（单片超限 413 / 累计超
 	// 声明 size 400），多读的那 1 字节永不落盘。
-	n, err := io.Copy(f, io.LimitReader(r, chunkCap+1))
+	n, err := io.Copy(dst, io.LimitReader(r, chunkCap+1))
 	if err != nil {
+		restoreHashState(s.hasher, savedHash, m.logger, s.id)
 		// 读流中断或写盘失败（含磁盘满）：会话保留可重试（ADR-0028），
-		// 本片半途字节回滚，不留残余。
+		// 本片半途字节回滚，不留残余；若截断回滚失败则放弃内联哈希，交后台补算。
 		if terr := f.Truncate(s.offset); terr != nil {
-			m.logger.Warn("分片写入失败后回滚截断失败", "id", s.id, "err", terr)
+			s.hasher = nil
+			m.logger.Warn("分片写入失败后回滚截断失败（降级由后台补算哈希）", "id", s.id, "err", terr)
 		}
 		if cerr := f.Close(); cerr != nil {
 			m.logger.Warn("关闭分片临时文件失败", "id", s.id, "err", cerr)
@@ -241,11 +263,18 @@ func (m *Manager) Append(id string, offset int64, r io.Reader) (Snapshot, error)
 		return Snapshot{}, fmt.Errorf("写入分片失败: %w", err)
 	}
 	if cerr := f.Close(); cerr != nil {
-		return Snapshot{}, fmt.Errorf("关闭分片临时文件失败: %w", cerr)
+		restoreHashState(s.hasher, savedHash, m.logger, s.id)
+		if terr := os.Truncate(s.tempPath, s.offset); terr != nil {
+			s.hasher = nil
+			m.logger.Warn("分片关闭失败后回滚截断失败（降级由后台补算哈希）", "id", s.id, "err", terr)
+		}
+		return Snapshot{}, fmt.Errorf("关闭分片临时文件失败: %w", err)
 	}
 	if n > chunkCap {
+		restoreHashState(s.hasher, savedHash, m.logger, s.id)
 		if terr := os.Truncate(s.tempPath, s.offset); terr != nil {
-			m.logger.Warn("超限分片回滚截断失败", "id", s.id, "err", terr)
+			s.hasher = nil
+			m.logger.Warn("超限分片回滚截断失败（降级由后台补算哈希）", "id", s.id, "err", terr)
 		}
 		if remaining >= MaxChunkBytes {
 			return Snapshot{}, ErrChunkTooLarge
@@ -306,6 +335,9 @@ func (m *Manager) Seal(id string) (SealedSession, error) {
 	}
 	if err := f.Close(); err != nil {
 		return SealedSession{}, fmt.Errorf("关闭分片临时文件失败: %w", err)
+	}
+	if s.hasher != nil {
+		s.contentSHA256 = hex.EncodeToString(s.hasher.Sum(nil))
 	}
 	s.sealed = true
 	return sealedSnapshot(s), nil
@@ -475,5 +507,35 @@ func (m *Manager) SetPlacement(id, rel string) error {
 }
 
 func sealedSnapshot(s *session) SealedSession {
-	return SealedSession{ID: s.id, LibraryID: s.libraryID, FileName: s.fileName, Dir: s.dir, Size: s.size, Path: s.tempPath, PlacedRel: s.placedRel, RequestHash: s.metadata.RequestHash, SourceMtime: s.metadata.SourceMtime}
+	return SealedSession{
+		ID: s.id, LibraryID: s.libraryID, FileName: s.fileName, Dir: s.dir,
+		Size: s.size, Path: s.tempPath, PlacedRel: s.placedRel,
+		RequestHash: s.metadata.RequestHash, SourceMtime: s.metadata.SourceMtime,
+		DuplicatePolicy: s.metadata.DuplicatePolicy,
+		ContentSHA256:   s.contentSHA256,
+	}
+}
+
+func marshalHashState(h hash.Hash) ([]byte, error) {
+	if h == nil {
+		return nil, nil
+	}
+	m, ok := h.(encoding.BinaryMarshaler)
+	if !ok {
+		return nil, nil
+	}
+	return m.MarshalBinary()
+}
+
+func restoreHashState(h hash.Hash, state []byte, logger *slog.Logger, id string) {
+	if h == nil || len(state) == 0 {
+		return
+	}
+	u, ok := h.(encoding.BinaryUnmarshaler)
+	if !ok {
+		return
+	}
+	if err := u.UnmarshalBinary(state); err != nil {
+		logger.Warn("回滚分片哈希状态失败", "id", id, "err", err)
+	}
 }

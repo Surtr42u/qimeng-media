@@ -1,6 +1,7 @@
 package mediawrite
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"qimeng-media/server/internal/filing"
+	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/uploadsess"
 )
@@ -25,12 +27,17 @@ import (
 // 放置失败清理临时副本；rename 成功后副本已不在（cleanup 报 NotExist 属正常）。
 // 返回最终落盘名、库内相对路径与绝对路径（rel = dir/最终名，供入库管线）。
 func (s *Service) PlaceSealed(lib db.Library, seal uploadsess.SealedSession) (string, string, string, error) {
+	name, rel, abs, _, err := s.placeSealedWithIntent(context.Background(), lib, seal, false)
+	return name, rel, abs, err
+}
+
+func (s *Service) placeSealedWithIntent(ctx context.Context, lib db.Library, seal uploadsess.SealedSession, trackIntent bool) (string, string, string, string, error) {
 	if seal.PlacedRel != "" {
 		target := filepath.Join(lib.RootPath, filepath.FromSlash(seal.PlacedRel))
 		if !filing.PathWithinRoot(lib.RootPath, target) {
-			return "", "", "", ErrTargetEscape
+			return "", "", "", "", ErrTargetEscape
 		}
-		return path.Base(seal.PlacedRel), seal.PlacedRel, target, nil
+		return path.Base(seal.PlacedRel), seal.PlacedRel, target, "", nil
 	}
 
 	// 目标子目录（含校验兜底）：预置与最终落点同目录才能原子 rename——
@@ -38,24 +45,25 @@ func (s *Service) PlaceSealed(lib db.Library, seal uploadsess.SealedSession) (st
 	// 且并发安全，在 stageSealedFile 内完成）。
 	baseDirAbs := filepath.Join(lib.RootPath, filepath.FromSlash(seal.Dir))
 	if !filing.PathWithinRoot(lib.RootPath, baseDirAbs) {
-		return "", "", "", ErrTargetEscape
+		return "", "", "", "", ErrTargetEscape
 	}
 	root, err := os.OpenRoot(lib.RootPath)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	defer filing.CloseRoot(root)
 	if err := root.MkdirAll(filepath.FromSlash(path.Join(".", seal.Dir)), dirPerm); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	staging, cleanup, err := s.stageSealedFile(root, seal.Dir, seal.Path)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	var (
 		finalName string
 		targetRel string
 		targetAbs string
+		intentID  string
 	)
 	gerr := filing.WithLibraryGate(lib.ID, func() error {
 		exists := func(n string) bool {
@@ -88,16 +96,24 @@ func (s *Service) PlaceSealed(lib db.Library, seal uploadsess.SealedSession) (st
 				return err
 			}
 		}
+		if trackIntent && s.conn != nil {
+			intent := s.newIntent(store.FileIntentUploadPublish, lib.ID, "", "", targetRel, filepath.ToSlash(stagingRel), "")
+			if err := store.CreateFileIntent(ctx, s.conn, intent); err != nil {
+				return err
+			}
+			intentID = intent.IntentID
+		}
 		if err := root.Rename(stagingRel, filepath.FromSlash(targetRel)); err != nil {
+			s.deleteIntentBestEffort(ctx, intentID)
 			return err
 		}
 		return s.uploads.SetPlacement(seal.ID, targetRel)
 	})
 	if gerr != nil {
 		cleanup()
-		return "", "", "", gerr
+		return "", "", "", "", gerr
 	}
-	return finalName, targetRel, targetAbs, nil
+	return finalName, targetRel, targetAbs, intentID, nil
 }
 
 // ReadUploadHead 读取文件头部 RecommendedHeadBytes 字节（complete 的魔数

@@ -22,6 +22,7 @@ var (
 type Metadata struct {
 	ID, RequestHash string
 	SourceMtime     *int64
+	DuplicatePolicy string
 }
 
 type Limits struct {

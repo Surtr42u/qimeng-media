@@ -179,6 +179,8 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 		return aiauth.ScopeAuthorWrite, "author.write", true
 	case path == "/api/v1/assets/upload" || strings.HasPrefix(path, "/api/v1/uploads"):
 		return aiauth.ScopeAssetUpload, "asset.upload", true
+	case strings.HasPrefix(path, "/api/v1/assets/") && strings.HasSuffix(path, "/replace") && method == http.MethodPost:
+		return aiauth.ScopeAssetUpload, "asset.upload", true
 	case strings.HasPrefix(path, "/api/v1/assets/") && strings.HasSuffix(path, "/authors") && method == http.MethodPut:
 		return aiauth.ScopeAssetAuthorWrite, "asset.author.write", true
 	case strings.HasPrefix(path, "/api/v1/assets/") && strings.HasSuffix(path, "/move"):

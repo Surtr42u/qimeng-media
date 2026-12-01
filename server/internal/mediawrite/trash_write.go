@@ -46,24 +46,23 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 		s.logger.Error("资产相对路径越界，删除已拦截", "assetId", row.AssetID)
 		return fail(InvalidAssetPath, "路径不合法", nil)
 	}
-	if _, err := os.Stat(src); err != nil {
-		// 库与磁盘漂移（文件已被外部移动/删除）：删除无从谈起，
-		// 404 让用户感知而不是 500——行还在库里的清理由扫描器负责。
-		return fail(MediaFileMissing, "库内文件不存在（可能已被外部移动）", nil)
-	}
+	srcRel := filepath.FromSlash(row.RelPath)
 	now := s.now()
 	trashFile, metaFile, err := filing.TrashPathFor(s.cfg.DataDir, row.RelPath, now, row.AssetID)
 	if err != nil {
 		return fail(InvalidTrashPath, "资产路径不合法", nil)
 	}
-	if err := os.MkdirAll(filepath.Dir(trashFile), dirPerm); err != nil {
-		return fail(InternalFailure, "创建回收站目录", err)
+	libRoot, trashRoot, trashRel, err := s.openTrashMoveRoots(row.RootPath, srcRel, trashFile)
+	if err != nil {
+		return err
 	}
-	if err := s.moveFile(src, trashFile); err != nil {
+	defer filing.CloseRoot(libRoot)
+	defer filing.CloseRoot(trashRoot)
+	if err := s.moveBetweenRoots(libRoot, srcRel, trashRoot, trashRel); err != nil {
 		// 入站半截副本发生在 meta 写入之前——列表/清扫/指标全按 *.Meta.json
 		// 遍历，留着就是永久不可见的幽灵文件，失败即清（best-effort）。
 		if !errors.Is(err, filing.ErrMoveTargetExists) && !errors.Is(err, filing.ErrMoveDidNotCreateTarget) {
-			s.CleanupMoveResidue(src, trashFile)
+			s.cleanupMoveResidueBetweenRoots(libRoot, srcRel, trashRoot, trashRel)
 		}
 		return fail(InternalFailure, "移入回收站", err)
 	}
@@ -77,12 +76,12 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 	if err := writeTrashMeta(metaFile, meta); err != nil {
 		// meta 是回收站真相源，写失败必须回滚文件移动，否则产生
 		// "有文件无 meta"的不可恢复条目。
-		if rbErr := s.moveFile(trashFile, src); rbErr != nil {
+		if rbErr := s.moveBetweenRoots(trashRoot, trashRel, libRoot, srcRel); rbErr != nil {
 			// 回滚目标的半截副本清掉（best-effort）：它落在库内原路径上，
 			// 残留会被扫描器注册成坏资产。trashFile 本体（完整副本、无 meta）
 			// 故意保留——回滚失败时它是唯一完好副本，宁留勿删。
 			if !errors.Is(rbErr, filing.ErrMoveTargetExists) && !errors.Is(rbErr, filing.ErrMoveDidNotCreateTarget) {
-				s.CleanupMoveResidue(trashFile, src)
+				s.cleanupMoveResidueBetweenRoots(trashRoot, trashRel, libRoot, srcRel)
 			}
 			s.logger.Error("回收站 meta 写入失败且回滚移动失败（需恢复核对）",
 				"err", err, "rollbackErr", rbErr, "trashFile", trashFile)
@@ -100,6 +99,40 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 	s.RefreshLibraryFileMetrics()
 	s.RefreshTrashMetrics()
 	return nil
+}
+
+// openTrashMoveRoots 打开库根与回收站根双 os.Root 句柄，检查库内源文件存在并准备回收站子目录。
+func (s *Service) openTrashMoveRoots(libRootPath, srcRel, trashFile string) (*os.Root, *os.Root, string, error) {
+	libRoot, err := os.OpenRoot(libRootPath)
+	if err != nil {
+		return nil, nil, "", fail(InternalFailure, "打开媒体库根", err)
+	}
+	if _, err := libRoot.Lstat(srcRel); err != nil {
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(MediaFileMissing, "库内文件不存在（可能已被外部移动）", nil)
+	}
+	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	if err := os.MkdirAll(trashRootPath, dirPerm); err != nil {
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InternalFailure, "创建回收站根目录", err)
+	}
+	trashRoot, err := os.OpenRoot(trashRootPath)
+	if err != nil {
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InternalFailure, "打开回收站根", err)
+	}
+	trashRel, err := filepath.Rel(trashRootPath, trashFile)
+	if err != nil {
+		filing.CloseRoot(trashRoot)
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InvalidTrashPath, "回收站相对路径不合法", err)
+	}
+	if err := trashRoot.MkdirAll(filepath.Dir(trashRel), dirPerm); err != nil {
+		filing.CloseRoot(trashRoot)
+		filing.CloseRoot(libRoot)
+		return nil, nil, "", fail(InternalFailure, "创建回收站目录", err)
+	}
+	return libRoot, trashRoot, trashRel, nil
 }
 
 // dropTrashWorks 在回收站文件被物理删除前，用同一数据库事务清理该条目的
@@ -147,8 +180,10 @@ func (s *Service) PurgeTrash(trashID string) error {
 		return fail(InternalFailure, "遍历回收站", err)
 	}
 	fileName := path.Base(e.Meta.OriginalPath)
-	if !hasRestorableSameName(entries, e.ID, fileName) {
+	assetStillAlive := s.isAssetAlive(context.Background(), e.Meta.AssetID)
+	if !assetStillAlive && !hasRestorableSameName(entries, e.ID, fileName) {
 		// 永久删除前先同事务清理 TXT 作品行：失败则不删文件，条目保留可重试。
+		// 原件无损替换产生的旧版本回收站条目对应的资产仍存活，不得误删活资产的作品行。
 		if err := s.dropTrashWorks(context.Background(), e.Meta.AssetID, fileName); err != nil {
 			return fail(InternalFailure, "清理作者TXT作品行", err)
 		}
@@ -161,9 +196,12 @@ func (s *Service) PurgeTrash(trashID string) error {
 		return fail(InternalFailure, "物理删除回收站条目", err)
 	}
 	// 条目永久消失：该资产缩略图缓存不再可达，联动清理（软删除→恢复
-	// 路径不清——asset_id 不变恢复后继续命中缓存，见 thumbnail/cleanup.go）。
+	// 路径不清——asset_id 不变恢复后继续命中缓存，见 thumbnail/cleanup.go；
+	// 替换旧版本对应资产仍存活时也不清除活资产缩略图）。
 	filing.InvalidateRestoreIntents(s.cfg.DataDir, e.Meta.LibraryID)
-	s.thumbs.DeleteAssetThumbs(e.Meta.AssetID)
+	if !assetStillAlive {
+		s.thumbs.DeleteAssetThumbs(e.Meta.AssetID)
+	}
 	// 物理删除不走 publishLibraryChanged（条目早已出库，不发布库变更），
 	// 修订号在此显式推进（revision.go 的 bump 链清单）。
 	s.bumpLibraryRevision()
@@ -185,6 +223,7 @@ func (s *Service) ClearTrash() error {
 	if err != nil {
 		return fail(InternalFailure, "遍历回收站", err)
 	}
+	liveAssets := make(map[string]bool, len(entries))
 	if len(entries) > 0 {
 		if s.conn == nil {
 			return fail(InternalFailure, "清空回收站", errors.New("缺少数据库连接"))
@@ -197,6 +236,13 @@ func (s *Service) ClearTrash() error {
 		qtx := s.q.WithTx(tx)
 		attacher := &authorattach.Service{Logger: s.logger}
 		for _, e := range entries {
+			if _, checked := liveAssets[e.Meta.AssetID]; !checked {
+				_, gerr := qtx.GetAsset(context.Background(), e.Meta.AssetID)
+				liveAssets[e.Meta.AssetID] = gerr == nil
+			}
+			if liveAssets[e.Meta.AssetID] {
+				continue // 原件替换产生的历史旧原件：资产仍存活，不得误删其作品行。
+			}
 			if err := attacher.DropAssetWorks(context.Background(), qtx, s.now(), e.Meta.AssetID, path.Base(e.Meta.OriginalPath)); err != nil {
 				return fail(InternalFailure, "清理作者TXT作品行", err)
 			}
@@ -216,6 +262,9 @@ func (s *Service) ClearTrash() error {
 	}
 	filing.InvalidateAllRestoreIntents(s.cfg.DataDir)
 	for _, e := range entries {
+		if liveAssets[e.Meta.AssetID] {
+			continue
+		}
 		s.thumbs.DeleteAssetThumbs(e.Meta.AssetID)
 	}
 	// 清空=全部条目物理删除：同单条物理删除，修订号显式推进。
@@ -224,4 +273,12 @@ func (s *Service) ClearTrash() error {
 	// 清空后回收站归零：gauge 显式 Set 回 0（变更点推送）。
 	s.RefreshTrashMetrics()
 	return nil
+}
+
+func (s *Service) isAssetAlive(ctx context.Context, assetID string) bool {
+	if assetID == "" || s.q == nil {
+		return false
+	}
+	_, err := s.q.GetAsset(ctx, assetID)
+	return err == nil
 }

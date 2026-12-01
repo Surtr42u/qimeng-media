@@ -30,22 +30,27 @@ func (s *Server) PostApiV1LibrariesLibraryIdIngestLocal(w http.ResponseWriter, r
 	if req.Directory != nil {
 		dir = *req.Directory
 	}
+	var dupPolicy mediawrite.DuplicatePolicy
+	if req.DuplicatePolicy != nil {
+		dupPolicy = mediawrite.DuplicatePolicy(*req.DuplicatePolicy)
+	}
 	result, err := s.writes.IngestLocal(r.Context(), mediawrite.IngestLocalRequest{
-		LibraryID:  libraryID,
-		SourcePath: req.SourcePath,
-		FileName:   req.FileName,
-		Directory:  dir,
-		Move:       move,
+		LibraryID:       libraryID,
+		SourcePath:      req.SourcePath,
+		FileName:        req.FileName,
+		Directory:       dir,
+		Move:            move,
+		DuplicatePolicy: dupPolicy,
 	})
 	if err != nil {
 		s.writeIngestLocalError(w, err)
 		return
 	}
 	status := http.StatusCreated
-	if result.Status == mediawrite.IngestLocalStatusPresent {
+	if result.Status == mediawrite.IngestLocalStatusPresent || result.Status == mediawrite.IngestLocalStatusDuplicateSkipped {
 		status = http.StatusOK
 	}
-	writeJSON(w, status, gen.IngestLocalResult{
+	payload := gen.IngestLocalResult{
 		Status:     gen.IngestLocalResultStatus(result.Status),
 		AssetId:    result.AssetID,
 		LibraryId:  result.LibraryID,
@@ -55,13 +60,31 @@ func (s *Server) PostApiV1LibrariesLibraryIdIngestLocal(w http.ResponseWriter, r
 		SizeBytes:  result.SizeBytes,
 		Sha256:     optionalString(result.SHA256),
 		SourceKept: result.SourceKept,
-	})
+	}
+	if result.DuplicateSkipped {
+		payload.DuplicateSkipped = ptr(true)
+	}
+	if len(result.DuplicateMatches) > 0 {
+		matches := duplicateAssetsToGen(result.DuplicateMatches)
+		payload.DuplicateMatches = &matches
+	}
+	writeJSON(w, status, payload)
 }
 
 // writeIngestLocalError 把本机入库的服务层错误映射为协议响应；内部路径与
 // 底层错误只进日志（SECURITY 红线 7 信息泄露）。
 func (s *Server) writeIngestLocalError(w http.ResponseWriter, err error) {
+	var dupErr *mediawrite.DuplicateAssetError
+	if errors.As(err, &dupErr) {
+		writeErrWithDetails(w, http.StatusConflict, codeDuplicateAsset, "库内已存在同内容指纹资产", map[string]any{
+			"duplicates": duplicateAssetsToGen(dupErr.Duplicates),
+		})
+		return
+	}
 	switch {
+	case errors.Is(err, mediawrite.ErrInvalidDuplicatePolicy):
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "duplicatePolicy 仅支持 allow、skip 或 reject")
+		return
 	case errors.Is(err, mediawrite.ErrIngestLocalDisabled):
 		writeErr(w, http.StatusForbidden, codePathEscape, "服务端未配置本机入库读根（ingest_local.read_roots）")
 		return

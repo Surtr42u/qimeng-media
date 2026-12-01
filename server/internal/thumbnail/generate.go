@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"qimeng-media/server/internal/bgbudget"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/sysmon"
 )
@@ -63,6 +64,7 @@ type Generator struct {
 	generating *detachedGroup
 	// 生产构造统一注入进程预算；生成全过程使用同一个实例，隔离测试可用独立预算。
 	slots     *semaphore
+	bgBudget  *bgbudget.Budget // 可选后台 I/O 让路调度器（P1 前台活跃期收敛并发至 1）
 	lifecycle sync.Once
 	life      context.Context
 	cancel    context.CancelFunc
@@ -86,6 +88,8 @@ type Options struct {
 	// 配置）；空 = 回退裸命令名走 PATH 自动发现（缺省行为零变化）。
 	FFmpegPath  string
 	FFprobePath string
+	// BgBudget 是可选后台 I/O 让路调度器（nil 时保持原有并发语义）。
+	BgBudget *bgbudget.Budget
 }
 
 // resolveWarmupConcurrency 按 WarmupConcurrency > Workers > DefaultWarmupConcurrency
@@ -128,6 +132,7 @@ func NewGenerator(dataDir string, logger *slog.Logger, opts Options) *Generator 
 		detached:          newDetachedGroup(),
 		generating:        newDetachedGroup(),
 		slots:             genSlots,
+		bgBudget:          opts.BgBudget,
 	}
 	g.stillFormat = probeStillFormat(g.ffmpegBin, logger)
 	g.initLifecycle()
@@ -142,9 +147,30 @@ func (g *Generator) WarmupConcurrency() int { return g.warmupConcurrency }
 // httpapi 分发侧用它拼 ThumbPath 的扩展名与 ServeContent 的文件名。
 func (g *Generator) StillFormat() StillFormat { return g.stillFormat }
 
+// HasPendingWork 报告当前是否存在排队中或执行中的缩略图任务，供 bgbudget P2 补算让路。
+func (g *Generator) HasPendingWork() bool {
+	if g == nil {
+		return false
+	}
+	if g.pool != nil && g.pool.PendingCount() > 0 {
+		return true
+	}
+	if g.budget != nil && g.budget.activeCount() > 0 {
+		return true
+	}
+	return false
+}
+
 // handle 标记工作池任务为后台；前台 Ensure/EnsureDetached 使用同一生成体并可提升它。
 func (g *Generator) handle(ctx context.Context, t Task) error {
 	defer t.reservation.release()
+	if g.bgBudget != nil {
+		release, err := g.bgBudget.AcquireWarmupExec(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	if t.version != "" {
 		return g.ensureVersion(ctx, t.AssetID, t.SourcePath, t.Kind, t.Sizes, t.version, false)
 	}

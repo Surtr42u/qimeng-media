@@ -188,6 +188,8 @@ func (s *Scanner) ingestNormalFile(ctx context.Context, params db.UpsertAssetPar
 	// 资产 + 角色行单事务（原先逐语句 autocommit 的中间态窗口见
 	// runAssetTx 注释）；保持单文件粒度，禁止整库一事务（扫描可取消，
 	// 大事务既不可中断回吐进度也会长时间持写锁）。
+	// content_sha256 在 size_bytes/mtime 变化时由 UpsertAsset SQL 原子置 NULL，
+	// 相同 size+mtime 并发重入库时自动保留已有哈希。
 	err := s.runAssetTx(ctx, func(qx *db.Queries) error {
 		var err error
 		asset, err = qx.UpsertAsset(ctx, params)

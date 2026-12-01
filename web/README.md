@@ -90,6 +90,13 @@ shadcn/ui 组件及 components.json 保留；将唯一被构建消费的 dist/ta
 
 维护页另有只读「维护任务中心」区块：复用生成 SDK 的任务列表/详情/取消端点（[维护任务 API](../docs/api/maintenance.md)），列表按状态筛选并沿 `nextCursor` 翻页（每页20条），详情展示类型/状态/进度/时间/最近步骤与工件元数据（不含正文与任务载荷正文），取消需二次确认；只渲染服务端字段，终态任务不提供取消入口，列表失败与空列表分开。请求集中在 `use-maintenance-jobs`，文案映射、终态/可取消判定与步骤明细截断在 `lib/maintenance-jobs`，组件不直连 SDK。
 
+## 重复文件体检（Phase 4 D-11）
+
+维护页「常用维护」与数据管理「迁移与恢复」均提供「重复文件体检」（`/app/maintenance/duplicates`）入口，通过 `useDuplicateGroups` / `useMergeDuplicateAssets`（`hooks/use-duplicates`）消费生成 SDK 的 `listDuplicateGroups` / `mergeDuplicateAssets`，纯选择/隔离/确认文案规则集中在 `lib/duplicates`，组件与页面（`DuplicatesPage`、`components/maintenance/Duplicate*`）不直连 API；资产行缩略图按视口经 `useAssetDetail` 懒取既有签名 `thumbUrl`，不手拼旧三档参数。
+
+- **跨库类型隔离**：常规库（`normal`）与 COS 库（`cos`）严格隔离。`crossKind=true` 分组展示只读隔离提示；同库类型不足 2 条（`mergeable=false`）时禁用合并按钮；混合组（如 2 常规 + 1 COS）仅允许在同类型≥2条的子集内选择主保留项并自动勾选同类型副本，异类型条目显式标为「跨类型不可合并（将保持不动）」。
+- **确认与回收站安全边界**：合并必须人工单选主保留项并通过 `ConfirmDialog` 二次确认，明确告知标签/作者/角色/点赞/收藏/时间轴标签/浏览统计守恒归并并同步作者 TXT、不冲突外挂字幕随动迁移、以及副本物理文件安全移入回收站（可从 `/app/maintenance/trash` 恢复，不直接永久删除）。请求携带稳定 `idempotencyKey`，成功后经 `invalidateLibraryContent` 刷新重复列表、资产列表、回收站与库统计缓存，并展示结构化回执与服务端 `warnings`。
+
 ## 数据管理工作区
 
 入口卡不带右上角跳转箭头，保留左侧图标及整卡链接。侧栏返回通过 `use-sidebar-back` 只消费壳内确认的历史键（最多64条），到首页后停用；直达、刷新或未知前序记录回落首页，不以全局history长度判断、不依赖Router私有state。未保存草稿仍走原路由blocker，浏览器原生后退不受该按钮约束。
