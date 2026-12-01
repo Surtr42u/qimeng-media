@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,9 +13,8 @@ import (
 	"qimeng-media/server/internal/store/db"
 )
 
-// 输入上限（管理 CLI 与库行解析共用）。设备标签上限与
-// deviceapply.MaxTargetDeviceIDRunes 同值口径（100），但两个包不做跨层
-// 常量耦合：本包只约束"绑定表能安全存下的标签长度"。
+// 输入上限（管理 CLI 与库行解析共用）：约束客户端名称与历史设备标签绑定表
+// 能安全存下的长度上限。
 const (
 	// MaxLabelRunes 是客户端标签上限（管理可读名称）。
 	MaxLabelRunes = 120
@@ -123,46 +123,54 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	return principal, ok
 }
 
-// clientFromRow 把库行解析成 Client；任何字段非法都返回错误，由调用方
-// 决定"忽略该行"（缓存加载）还是"报错暴露"（管理列表），绝不把坏配置
-// 当成有效授权。
-func clientFromRow(row db.AiClient) (Client, error) {
+// clientFromRow 把库行解析成 Client 并返回被平滑忽略的已退役 scope 列表
+// （D-01）。除"纯退役 scope 导致无剩余有效权限"外，任何字段非法都返回零值
+// Client 与错误；纯退役行会先完成其余字段校验，再连同空 Scopes 的 Client、
+// 非空 retired 与 ErrNoScopes 一并返回，便于鉴权层严格拒绝而管理面可查看/撤销。
+func clientFromRow(row db.AiClient) (Client, []string, error) {
 	scopesRaw, err := decodeStringArray(row.ScopesJson)
 	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s 的 scopes 不是 JSON 字符串数组: %w", row.ID, err)
+		return Client{}, nil, fmt.Errorf("客户端 %s 的 scopes 不是 JSON 字符串数组: %w", row.ID, err)
 	}
-	scopes, err := ParseScopes(scopesRaw)
-	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s: %w", row.ID, err)
+	scopes, retired, scopeErr := parseStoredScopes(scopesRaw)
+	if scopeErr != nil && !(errors.Is(scopeErr, ErrNoScopes) && len(retired) > 0) {
+		return Client{}, nil, fmt.Errorf("客户端 %s: %w", row.ID, scopeErr)
 	}
 	deviceIDsRaw, err := decodeStringArray(row.DeviceIdsJson)
 	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s 的 device_ids 不是 JSON 字符串数组: %w", row.ID, err)
+		return Client{}, nil, fmt.Errorf("客户端 %s 的 device_ids 不是 JSON 字符串数组: %w", row.ID, err)
 	}
 	deviceIDs, err := normalizeDeviceIDs(deviceIDsRaw)
 	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s: %w", row.ID, err)
+		return Client{}, nil, fmt.Errorf("客户端 %s: %w", row.ID, err)
 	}
 	createdAt, err := parseTimestamp(row.CreatedAt)
 	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s 的 created_at 不合法: %w", row.ID, err)
+		return Client{}, nil, fmt.Errorf("客户端 %s 的 created_at 不合法: %w", row.ID, err)
 	}
 	expiresAt, err := parseNullTimestamp(row.ExpiresAt)
 	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s 的 expires_at 不合法: %w", row.ID, err)
+		return Client{}, nil, fmt.Errorf("客户端 %s 的 expires_at 不合法: %w", row.ID, err)
 	}
 	revokedAt, err := parseNullTimestamp(row.RevokedAt)
 	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s 的 revoked_at 不合法: %w", row.ID, err)
+		return Client{}, nil, fmt.Errorf("客户端 %s 的 revoked_at 不合法: %w", row.ID, err)
 	}
 	lastUsedAt, err := parseNullTimestamp(row.LastUsedAt)
 	if err != nil {
-		return Client{}, fmt.Errorf("客户端 %s 的 last_used_at 不合法: %w", row.ID, err)
+		return Client{}, nil, fmt.Errorf("客户端 %s 的 last_used_at 不合法: %w", row.ID, err)
 	}
-	return Client{
+	if scopes == nil {
+		scopes = []Scope{}
+	}
+	client := Client{
 		ID: row.ID, Label: row.Label, Scopes: scopes, DeviceIDs: deviceIDs,
 		CreatedAt: createdAt, ExpiresAt: expiresAt, RevokedAt: revokedAt, LastUsedAt: lastUsedAt,
-	}, nil
+	}
+	if scopeErr != nil {
+		return client, retired, fmt.Errorf("客户端 %s: %w", row.ID, scopeErr)
+	}
+	return client, retired, nil
 }
 
 // decodeStringArray 解码 TEXT 列里的 JSON 字符串数组（scopes/device_ids 共用）。

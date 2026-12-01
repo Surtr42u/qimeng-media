@@ -1,3 +1,32 @@
+## refactor(all): Phase 1 原地重构大瘦身、本地恢复 CLI 与研究网关显式代理（2026-12-01 第七百四十四笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + 高思考强度 Swarm 执行与独立审查团队：backup-cli / server-slim / android-slim / web-ai-slim / research-proxy / ci-fix / docs-closer / verifier）
+
+- 交付范围（PR #71，分支 `refactor/phase-1-slimdown`，相对基线 `802a14ba..04bfd02d` 删 31,220 行、增 4,835 行，净减约 2.6 万行；schema 仍 `0026`，迁移 `0001`–`0026` 零改动）：
+  - `P1-1`（`681b5f20`，`D-03`）：新增 `qimeng-server restore-snapshot` 离线恢复子命令（`--dry-run`/`--remap-root`/`.sha256`+`PRAGMA integrity_check`/旧库保护备份）；在线热备升级为写 `.tmp` → 完整性校验 → 写 `.sha256` → 原子转正与轮转联动清理。
+  - `P1-2`（`da013bab` / `7618b2d0` / `023fa341`，`D-01`/`D-02`）：裁减 OpenAPI 退役跨端端点，移除 `deviceapply`/`portablebackup`/`localsync`/`syncchannel` 四包与对应查询；`aiauth` 对存量 `device.apply` scope 做降级忽略防 fail-closed 阻断；`maintenance` 冻结保留至 Phase 5 终审；云端 `codegen` 回收 `api/sdk.lock` 与 `sqlc` 生成物；保留本地热备、《作者总表.txt》镜像/导入导出、外挂字幕与历史表个人数据。
+  - `P1-3`（`99234cf9`，`D-04`）：Android 瘦身为纯客户端（移除内嵌 Go、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份，保留单池 `image_cache_nas` 并安全清理废弃 `image_cache_local`）；`build-apk.yml` 移除 `libqimeng.so`/arm64 ffmpeg 打包。
+  - `P1-4`（`a35e31b2` / `04bfd02d`，`D-02`）：Web 移除退役跨端入口；AI 工具层升至 `2.0.0` / 契约 `3.0.0` / 规则 `2026-11-30.1`（54 工具，去跨端/ADB/内嵌分支）；`04bfd02d` 修正 `test_ai_platform_20261110.py` 的 `platform.context` 别名单测。
+  - `P1-5`（`f2cf2ef2`，`D-17`）：研究 provider 网关新增显式代理出口 `research.provider_proxy` / `QIMENG_RESEARCH_PROVIDER_PROXY`（默认空行为不变，配置后规避 FlClash TUN fake-IP 拦截；强制 HTTPS-only、域名白名单、禁重定向、超时、响应体上限、凭据脱敏与代理不可达 fail-closed 禁静默直连，未动 `sidecar.go`）。
+- 云端验证（代码 SHA `04bfd02d` 及前置生成/出包）：`codegen.yml` `46441229034`、`build-apk.yml` `46446153534`（纯客户端 APK）、`ci.yml` `46456996843`（全 7 作业绿灯）、`security.yml` `46456996890`（全 6 作业绿灯）、`ai-api-pilot.yml` `46456997063` 全部通过；本笔纯文档收尾已过本地 `check_docs.py --base origin/master`、`check_migrations.py --base origin/master` 与 `check_privacy.py --mode staged`，`docs.yml` 待推送后转绿。
+- 同步文档与限制：本笔同步 `docs/api/authors.md`、`docs/CAPABILITY_MAP.md`、`docs/HANDOVER.md`、`docs/REFACTOR_RUNBOOK.md` 并归档第七百一十四笔至 `docs/history/CHANGELOG-20261108.md`（前序提交已同步 `RESTORE`/API/架构/安全/各端 README/`ADR-0053`/`AI_PLATFORM_TASKBOOK`）。当前仍在 PR #71 分支，未合并 `master`、未部署 8420 PC 或真机、未向 8420 写测试数据、未触碰雷电模拟器；真实 FlClash 代理外部查询与纯客户端 APK 真机实跑待合入发包后验收。
+
+## feat(tools): 固化 Twitter/X 媒体归档技能副本（2026-11-30 第七百四十三笔）
+
+执行 AI：ZCode 主代理（opencode-go-chat/deepseek-v4.1-flash，负责技能固化、路径清洗与推送）
+
+- 新增 `tools/twitter_skill/`：Twitter/X 媒体归档技能（暂存→人工筛选→入库、断点续跑、角色命名辅助、可选 ADB 同步），含脚本、参考文档、回归测试与示例注册表。
+- 隐私清洗：6 个脚本的本机绝对路径改为 `os.path.expanduser("~...")`；`VENDORED.md` 来源路径改为 `%USERPROFILE%`；`targets_registry.json` 是本机权威注册表且含绝对路径，按技能自身打包白名单排除，并加入技能目录 `.gitignore` 不入库。
+- 验证：`tools/twitter_skill` 下 `python -m unittest discover -s tests` 52 项通过；改动脚本 `py_compile` 通过；`check_privacy.py --mode worktree` 与 `--mode history --gitleaks` 均 passed；`check_docs.py` 0 错误。
+
+## docs(refactor): 新增原地重构总控流程书与进度台账（2026-11-30 第七百四十二笔）
+
+执行 AI：ZCode 主代理（opencode-go-chat/deepseek-v4.1-flash，负责文档整理与提交推送）
+
+- 新增 `docs/REFACTOR_RUNBOOK.md`：Phase 1–7 原地重构的冷启动接手协议、实时进度看板、`D-01`–`D-14` 冻结架构裁决与模块化子代理任务卡；基线 `master@8f20740a`，schema `0026`。
+- `AGENTS.md` 按需读取表与 `llms.txt` 导航新增入口；未改变既有红线与权威边界。
+- 验证：`python -X utf8 tools/check_docs.py` 0 错误。纯文档改动，未运行应用构建。
+
 ## feat(ai): MCP 工具 asset.ingest.local 本机直接入库（2026-11-28 第七百四十一笔）
 
 执行 AI：ZCode 主代理（opencode-go-chat/deepseek-v4.1-flash，负责工具实现/规则/文档与隔离实测）
@@ -263,30 +292,6 @@
 
 - PR #44（外部 AI 接入平台、维护执行面、Android Worker 源码）与 PR #45（作者 TXT 作品行硬约束、研究工具包）合并入 master；唯一文档冲突 `docs/domain/migration.md` 按两代备份口径 + `authorProfileConflict=replace` 解析。
 - 合并后本轮增量见第七百一十六～七百二十一笔；现装仍为 796d813f，新代码未构建安装，合并后云端 CI 待跑。
-
-## fix(app): 设备领取本地前置与 claimed 恢复收尾、worker 测试 lint 修复（2026-11-08 第七百一十四笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理；android-client 只读复核与实现）
-
-- Android 设备领取复核（task-19）后修复：新增 DeviceApplyPreconditions，claim 前校验登录会话→维护根→所有文件访问，缺项只记录本机提示并结束、任务保持 pending（不再消耗成 failed 终态），授权后可「立即应用」重试；Remote 增 listByStatus，Runner 同查 pending+claimed（claimed 未过期按 claim 幂等继续/对账，终态跳过），Policy 按过期时间筛选；设置页令牌只显示已配置/替换清除，不回填明文 state；docs/api/device、android/README、docs/android-background-execution 修正未登录不领取、claimed 恢复、本机单机模式无令牌创建通道等口径；补 Preconditions/Policy JVM 测试。
-- 修复 CI run 42389606438 服务端 lint 失败：worker_test.go:671 `||` 两侧相同表达式 SA4000，改为先赋值再判断，语义不变（ad5cf3da）。
-- 验证：go test 定向 lint 用例通过；Android 复核/编译由子代理与 CI 复验；未跑全量、未真机/安装。
-
-## docs(ai): 本轮收尾：9 项修复、AI 凭据 P1、Android 后台 Worker 与验证边界（2026-11-08 第七百一十三笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理）
-
-- 汇总并同步本轮交付：9 个 PR #44 Codex inline finding/用户报告问题的修复（工具层 5 项、Web 两代备份、Android 历史备份、Worker 租约、MCP 取消）、工具层按需工作流 `platform.playbook` 与 MCP 异步化、Go 侧 ADR-0057 P1 首批（AI 客户端凭据/scope/审计/设备级隔离/本地 CLI）、Android 后台设备结果包 Worker 源码。
-- 文档：taskbook 增 §4.5（按需模板/独立部署）与 §9.6（Android 后台执行与 AI 权限适配）、§13 状态与 §14 矩阵；CAPABILITY_MAP 增 AI 凭据/设备级隔离与 Android Worker 行；ADR-0057 状态与实现补充、ADR INDEX；HANDOVER §9.1/§9.3 交付与边界；新增 [独立 AI 平台部署升级边界](AI_PLATFORM_OPERATIONS.md) 与 [Android 后台执行分析](android-background-execution.md)；tools/ai_maintenance/README、docs/SECURITY、docs/AI_PLATFORM_API_GAPS、docs/api/device、android/README 随各提交同步。
-- 验证边界：本机定向通过（AI 工具 regression 12/catalog 22/MCP 11；Web vitest 24、tsc；Android JVM 34 + compileDebugKotlin、备份 28；Go build/vet + maintenance 定向；check_docs 147 文件 0 错误、check_privacy passed）；**未跑全量测试/云端 CI/真实库/真机/安装**，未合并 PR、未部署。待集中验收清单见 HANDOVER §9.2/§9.3。
-
-## fix(server): 维护 worker 租约丢失取消在途 handler、续租错误分类、Claim 失败释放租约（2026-11-08 第七百一十二笔）
-
-执行 AI：DeepSeek V4.1 Flash（子代理 go-worker2）
-
-- 依据 go-worker 对 7ce3bc79 的只读复核修复残余窗口：process 为每笔任务建 jobCtx，心跳 ErrLeaseLost/连续非租约失败/租约余量过小时 cancel，handler.Execute 改用 jobCtx；Execute 返回后按 jobCtx 判定 interrupted，不写终态、不误标 failed，已提交步骤保留、重领后重跑未完成步骤（P2-1）。
-- 步骤边界心跳非租约错误不再 failJob（warn+cancel+停止本槽，等 TTL 重领）；AdvanceStatus/settleStages 临时错误同策略（P2-2）。Claim 提交后 Get 失败时新增 ReleaseMaintenanceLease 尽力释放本次租约再返回错误（P3-3）。main 等待 worker 收敛加 shutdownTimeout，超时记录后继续关库（P3-5）。
-- 新增测试：Start+Concurrency=2+阻塞 handler+Pause/Resume 取消、瞬时心跳错误不 failed、领取后详情失败可立即重领；go build/vet/maintenance 定向测试通过。残余：取消依赖心跳发现（最长一个心跳间隔）；立即 resume 的极短窗口仍未完全消除，需后续协调/可重试语义评估；未改 API/协议/migration。
 
 # CHANGELOG - 变更历史
 

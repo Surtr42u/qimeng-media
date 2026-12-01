@@ -13,9 +13,9 @@ package store
 //   - OriginLegacy 是迁移回填专用哨兵（0016 DEFAULT），写入端永不主动写；
 //   - 备份透传值经 NormalizeOrigin 校验，非法/缺省兜底 OriginImport。
 
-// 写入通道受控词表（ADR-0032 决策 2）。协议侧备份载荷 description 双写
-// 同步：api/openapi.yaml LegacyAuthor/LegacyAuthorMediaRef/LegacyMediaTagRef
-// 的 origin 字段说明须与此词表一致，反之亦然（AI_README_FIRST 代码卫生约束 3）。
+// 写入通道受控词表（ADR-0032 决策 2）。协议侧详情视图 description 双写同步：
+// api/openapi.yaml AssetDetailTag/AssetDetailAuthor 的 origin 字段说明须与此词表
+// 一致（import / local-sync 为历史已退役通道留存值，存量行原样保留）。
 const (
 	// OriginClient：HTTP 客户端端点写入（PUT /assets/{id}/tags、
 	// PUT /assets/{id}/authors、上传挂靠）。web/app 命中同一端点，服务端
@@ -23,11 +23,9 @@ const (
 	OriginClient = "client"
 	// OriginTXT：TXT 片段统一重建（POST /authors/import-txt 手动通道）。
 	OriginTXT = "txt"
-	// OriginImport：备份导入通道（POST /import/qimeng-backup，含备份 TXT
-	// 片段段触发的重建；备份未透传来历时的兜底章）。
+	// OriginImport：历史便携备份导入通道留存值（Phase 1 已退役入口，存量行原样保留）。
 	OriginImport = "import"
-	// OriginLocalSync：本机同步通道自动导入（ADR-0030，TXT 经 importTxt
-	// 时以通道参数区分；其媒体文件入库后的关联由扫描器派生盖 OriginScanner）。
+	// OriginLocalSync：历史本机同步通道留存值（Phase 1 已退役入口，存量行原样保留）。
 	OriginLocalSync = "local-sync"
 	// OriginScanner：扫描器派生（asset_characters 全部、COS 作者关联）。
 	OriginScanner = "scanner"

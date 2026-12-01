@@ -6,9 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import media.qimeng.app.core.data.repository.VocabularyEditError
+import media.qimeng.app.core.data.repository.VocabularyEditException
 import media.qimeng.app.core.data.repository.VocabularyEditRepository
-import media.qimeng.app.core.data.repository.VocabularySyncError
-import media.qimeng.app.core.data.repository.VocabularySyncException
 import media.qimeng.app.core.model.EditableVocabulary
 import media.qimeng.app.core.model.VocabularyCharacter
 import media.qimeng.app.core.model.VocabularyGroup
@@ -113,7 +113,7 @@ class VocabularyEditViewModelTest {
     fun `加载失败映射专属文案`() = runTest {
         val (repo, vm) = newViewModel()
         repo.loadQueue.add(
-            Result.failure(VocabularySyncException(VocabularySyncError.LocalServerUnavailable)),
+            Result.failure(VocabularyEditException(VocabularyEditError.LoadFailed)),
         )
         vm.load()
         driveIdle()
@@ -211,7 +211,7 @@ class VocabularyEditViewModelTest {
         val (repo, vm) = newViewModel()
         vm.addGroup("组")
         repo.saveResult = Result.failure(
-            VocabularySyncException(VocabularySyncError.LocalApplyFailed),
+            VocabularyEditException(VocabularyEditError.SaveFailed),
         )
         vm.save()
         driveIdle()

@@ -89,12 +89,11 @@ class DataStoreServerConfigDataSourceTest {
     }
 
     @Test
-    fun `NAS history keeps five distinct successful addresses latest first across local login and restart`() = runTest {
+    fun `NAS history keeps five distinct successful addresses latest first across restart`() = runTest {
         val store = newDataStore(tmpFolder.newFolder())
         val first = DataStoreServerConfigDataSource(store, backgroundScope)
         for (n in 1..7) first.rememberLoginAddress("http://192.0.2.$n:8420")
         first.rememberLoginAddress("http://192.0.2.5:8420")
-        first.rememberLoginAddress(ServerAddress.LOCAL_MODE_PRESET)
         first.updateServerUrl("http://192.0.2.99:8420") // 未确认的预置不得进入历史
         val restarted = DataStoreServerConfigDataSource(store, backgroundScope)
         assertEquals(listOf(5, 7, 6, 4, 3).map { "http://192.0.2.$it:8420" }, restarted.rememberedNasUrls.first())
@@ -146,23 +145,18 @@ class DataStoreServerConfigDataSourceTest {
         assertEquals("http://192.0.2.10:8420", rebooted.serverUrl.first())
     }
 
-    // ---------- 登录记忆槽（任务S 批S3 服务器地址固化） ----------
+    // ---------- 登录记忆槽 ----------
 
     @Test
-    fun `登录记忆按端型分流_本机模式不覆盖NAS记忆槽`() = runTest {
+    fun `登录记忆写入不影响当前serverUrl主键`() = runTest {
         val dataSource = DataStoreServerConfigDataSource(
             dataStore = newDataStore(tmpFolder.newFolder()),
             appScope = CoroutineScope(UnconfinedTestDispatcher()),
         )
 
-        // 先后两次「成功登录」：NAS 地址 → 本机模式地址（真实顺序=先 NAS 后切本机）
         dataSource.rememberLoginAddress("http://192.0.2.10:8420")
-        dataSource.rememberLoginAddress(ServerAddress.LOCAL_MODE_PRESET)
 
-        // 各归各槽：NAS 槽不被本机模式登录覆盖（切回 NAS 免重输的核心保证）
         assertEquals("http://192.0.2.10:8420", dataSource.rememberedNasUrl.first())
-        assertEquals(ServerAddress.LOCAL_MODE_PRESET, dataSource.rememberedLocalUrl.first())
-        // 记忆写入不碰主地址键——「当前连着谁」与「记得哪些地址」是两份独立状态
         assertEquals("", dataSource.serverUrl.first())
     }
 
@@ -172,50 +166,10 @@ class DataStoreServerConfigDataSourceTest {
         val dataStore = newDataStore(dir)
         val first = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
         first.rememberLoginAddress("http://192.0.2.10:8420")
-        first.rememberLoginAddress(ServerAddress.LOCAL_MODE_PRESET)
 
-        // 同一文件新实例 = 模拟进程重启：两个记忆槽都要活过重启
         val rebooted = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
 
         assertEquals("http://192.0.2.10:8420", rebooted.rememberedNasUrl.first())
-        assertEquals(ServerAddress.LOCAL_MODE_PRESET, rebooted.rememberedLocalUrl.first())
-    }
-
-    // ---------- 内嵌 dev 共享密钥内存槽（2026-09-30 批A 防同机越权） ----------
-
-    @Test
-    fun `共享密钥纯内存槽_覆写可读且null清空`() = runTest {
-        val dataSource = DataStoreServerConfigDataSource(
-            dataStore = newDataStore(tmpFolder.newFolder()),
-            appScope = CoroutineScope(UnconfinedTestDispatcher()),
-        )
-
-        // 初始态：子进程未拉起 = null（devLogin 不带头，等价旧行为）
-        assertNull(dataSource.currentEmbeddedDevSecret())
-
-        // 每次拉起重生成并覆写（生命周期=子进程），后写覆盖前写
-        dataSource.updateEmbeddedDevSecret("secret-1")
-        assertEquals("secret-1", dataSource.currentEmbeddedDevSecret())
-        dataSource.updateEmbeddedDevSecret("secret-2")
-        assertEquals("secret-2", dataSource.currentEmbeddedDevSecret())
-
-        // null = 主动清空（防御性收口）
-        dataSource.updateEmbeddedDevSecret(null)
-        assertNull(dataSource.currentEmbeddedDevSecret())
-    }
-
-    @Test
-    fun `共享密钥内存槽不随持久化文件冷启动恢复`() = runTest {
-        val dir = tmpFolder.newFolder()
-        val dataStore = newDataStore(dir)
-        val first = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
-        first.updateEmbeddedDevSecret("transient-secret")
-
-        // 同一文件新实例 = 模拟进程重启：密钥生命周期=子进程，重启必为 null——
-        // 「密钥不落盘」是结构保证而非纪律约定（DataStore 路径上不存在这个键）
-        val rebooted = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
-
-        assertNull(rebooted.currentEmbeddedDevSecret())
     }
 }
 

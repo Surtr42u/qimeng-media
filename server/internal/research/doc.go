@@ -4,8 +4,9 @@
 // 职责边界：
 //   - provider 网关：固定矩阵（fxtwitter/pixiv/yandere/e621/wayback/steam/
 //     bing），每个 provider 只支持声明的 operation；出口统一走安全 HTTP
-//     客户端（仅 https、域名白名单、禁重定向与环境代理、DNS 解析后校验
-//     公网地址、超时与响应字节上限），不提供任意 URL 抓取面。
+//     客户端（仅 https、域名白名单、禁重定向与环境代理、超时与响应字节上限；
+//     默认直连并在拨号前校验公网地址，显式配置 provider_proxy 时仅经该代理
+//     转发且代理不可用时 fail-closed 绝不静默直连），不提供任意 URL 抓取面。
 //   - Lens：只把图片转发给本机 loopback sidecar（Bearer token），sidecar
 //     的视觉匹配卡片没有稳定外链，links 是 best-effort，可为空；status=ok
 //     不等于识别出了作者。

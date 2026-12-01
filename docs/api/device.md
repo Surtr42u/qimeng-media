@@ -1,6 +1,12 @@
-# API：设备结果包（PC→手机无前台维护）
+# API：设备结果包（PC→手机无前台维护，Phase 1 已退役）
 
-> [API 目录与全局约定](../GUIDE_API.md)。字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；本页解释结果包结构、领取/回传语义、状态机、幂等、存储与错误码。决策见 [ADR-0055](../adr/0055-手机无前台维护结果包协议.md)。
+> **退役说明（2026-11-30，Phase 1 `P1-2`）**：项目已收口为单中心 Go 服务端 + 纯客户端架构，**7 个 `/api/v1/device/apply-tasks*` 端点、`server/internal/deviceapply/` 领域包以及 `AiClientScope` 中的 `device.apply` 均已移除**。历史迁移 `0024_device_apply_tasks` / `0026_device_apply_verification` 按迁移纪律（ADR-0011）保持原样不改不删；存量 `ai_clients.scopes_json` 若残留 `"device.apply"`，由 `aiauth` 在加载时平滑剥离并记 Warn，不阻断同客户端其余有效 scope（见 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md) `D-01` 与 [SECURITY](../SECURITY.md)）。
+>
+> 当前灾备与迁移方案请见 [恢复指南](../RESTORE.md) 与 [备份快照 API](backup.md)。下文仅作历史契约归档留存（对应 [ADR-0055](../adr/0055-手机无前台维护结果包协议.md)），不再对应现行服务端实现。
+
+---
+
+> [API 目录与全局约定](../GUIDE_API.md)。字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；以下历史正文记录退役前的结果包结构、领取/回传语义、状态机、幂等、存储与错误码。
 
 设备结果包是 PC 生成、手机领取并应用的**服务端账本 + 段文件存储**：PC 把作者主表 TXT 与 v2 便携备份登记为一个包，手机按 `targetDeviceId` 领取、下载段、应用后回传结果。服务端 API 与 SDK 已交付（P4 第一刀）；Android Worker 源码已于 task-17 交付，本轮补上全量分页领取、本机设备令牌生成与最近任务卡片，但**未安装、未真机验证**。设备级授权依赖专用 AI 客户端（`device.apply` + `device_ids`），短码/二维码配对仍未实现；服务端仍不自动清理段文件。
 

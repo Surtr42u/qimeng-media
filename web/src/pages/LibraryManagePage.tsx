@@ -16,7 +16,7 @@ const GROUPS = [
     { title: '词表维护', sub: '出处组、角色别名与停用词，不是获取渠道', to: MAINTENANCE_FILES_VOCAB_EDIT_PATH, Icon: BookOpen },
   ] },
   { title: '迁移与恢复', note: '低频操作单独放置，先核对范围再执行', entries: [
-    { title: '资料备份与归档', sub: '一个目录管理作者TXT、备份与上传归档', to: '/app/maintenance/files/backup', Icon: ArchiveRestore },
+    { title: '作者资料与归档', sub: '一个目录管理作者TXT导入与上传原件归档', to: '/app/maintenance/files/backup', Icon: ArchiveRestore },
     { title: '回收站', sub: '找回误删文件；彻底删除在此独立确认', to: '/app/maintenance/trash', Icon: ArchiveRestore },
   ] },
 ] as const

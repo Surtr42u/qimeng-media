@@ -112,6 +112,11 @@ SELECT asset_id, kind, session_id, started_at, seconds
 FROM view_events
 ORDER BY id;
 
+-- Indexed asset-local scan: single-asset restoration must not scan all events.
+-- name: ListAssetViewEvents :many
+SELECT asset_id, kind, session_id, started_at, seconds FROM view_events
+WHERE asset_id = ? ORDER BY id;
+
 -- ============ Stats top-lists (protocol batch P2, 2026-09-09) ============
 -- Windowed per-asset/author/tag aggregation straight from the event
 -- stream (single source of truth, DOMAIN_RULES 5). Window semantics:

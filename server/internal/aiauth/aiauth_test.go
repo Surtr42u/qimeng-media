@@ -1,6 +1,7 @@
 package aiauth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -247,7 +248,7 @@ func TestCacheReloadsOnMissAfterTTL(t *testing.T) {
 func TestClientAndPrincipalDeviceBinding(t *testing.T) {
 	service, _, _ := newTestService(t)
 	client, _ := mustCreateClient(t, service, "device-executor",
-		[]Scope{ScopeDeviceApply}, []string{"phone-main", "phone-b"})
+		[]Scope{ScopeRead}, []string{"phone-main", "phone-b"})
 	if !client.AllowsDevice("phone-main") || !client.AllowsDevice(" phone-b ") {
 		t.Fatal("绑定设备应允许访问")
 	}
@@ -262,7 +263,7 @@ func TestClientAndPrincipalDeviceBinding(t *testing.T) {
 	if !principal.AllowsDevice("phone-main") || principal.AllowsDevice("phone-a") {
 		t.Fatal("Principal 设备匹配异常")
 	}
-	if !principal.HasScope(ScopeDeviceApply) || principal.HasScope(ScopeAdmin) {
+	if !principal.HasScope(ScopeRead) || principal.HasScope(ScopeAdmin) {
 		t.Fatal("Principal scope 匹配异常")
 	}
 }
@@ -299,16 +300,179 @@ func TestCreateClientRejectsInvalidInput(t *testing.T) {
 	ctx := context.Background()
 	past := clock.Now().Add(-time.Hour)
 	cases := map[string]CreateClientInput{
-		"empty-label":   {Label: " ", Scopes: []Scope{ScopeRead}},
-		"long-label":    {Label: strings.Repeat("标", MaxLabelRunes+1), Scopes: []Scope{ScopeRead}},
-		"empty-scopes":  {Label: "ok"},
-		"unknown-scope": {Label: "ok", Scopes: []Scope{Scope("bogus")}},
-		"bad-expires":   {Label: "ok", Scopes: []Scope{ScopeRead}, ExpiresAt: &past},
-		"empty-device":  {Label: "ok", Scopes: []Scope{ScopeDeviceApply}, DeviceIDs: []string{" "}},
+		"empty-label":            {Label: " ", Scopes: []Scope{ScopeRead}},
+		"long-label":             {Label: strings.Repeat("标", MaxLabelRunes+1), Scopes: []Scope{ScopeRead}},
+		"empty-scopes":           {Label: "ok"},
+		"unknown-scope":          {Label: "ok", Scopes: []Scope{Scope("bogus")}},
+		"retired-device-apply":   {Label: "ok", Scopes: []Scope{Scope("device.apply")}},
+		"retired-backup-restore": {Label: "ok", Scopes: []Scope{Scope("backup.restore")}},
+		"bad-expires":            {Label: "ok", Scopes: []Scope{ScopeRead}, ExpiresAt: &past},
+		"empty-device":           {Label: "ok", Scopes: []Scope{ScopeRead}, DeviceIDs: []string{" "}},
 	}
 	for name, input := range cases {
 		if _, _, err := service.CreateClient(ctx, input); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("%s 期望 ErrInvalidInput，得到 %v", name, err)
 		}
+	}
+}
+
+// TestRetiredScopeIgnoredPreservingValidScopes 锁定 D-01 升级防炸语义：
+// 存量库行若含已退役 scope（如 device.apply / backup.restore），加载时平滑
+// 剥离并打结构化 Warn，绝不让同客户端其余有效 scope 全部鉴权 401；
+// 同时新建签发入口（ParseScopes/CreateClient）仍严格拒绝已退役 scope。
+func TestRetiredScopeIgnoredPreservingValidScopes(t *testing.T) {
+	conn, err := store.Open(filepath.Join(t.TempDir(), "aiauth-d01.db"))
+	if err != nil {
+		t.Fatalf("打开临时库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := store.Migrate(conn); err != nil {
+		t.Fatalf("迁移临时库失败: %v", err)
+	}
+	q := db.New(conn)
+	ctx := context.Background()
+
+	token, err := auth.GenerateToken()
+	if err != nil {
+		t.Fatalf("生成 token 失败: %v", err)
+	}
+	if err := q.CreateAiClient(ctx, db.CreateAiClientParams{
+		ID:            "legacy-mixed-client",
+		Label:         "legacy-mixed",
+		TokenHash:     auth.TokenHash(token),
+		ScopesJson:    `["read","device.apply","author.write","backup.restore"]`,
+		DeviceIdsJson: `["phone-main"]`,
+		CreatedAt:     store.FormatTimestamp(time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC)),
+	}); err != nil {
+		t.Fatalf("写入存量客户端行失败: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	service, err := New(Options{
+		Conn:    conn,
+		Queries: q,
+		Now:     func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) },
+		Logger:  slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	})
+	if err != nil {
+		t.Fatalf("组装 aiauth 服务失败: %v", err)
+	}
+
+	client, ok := service.Authenticate(ctx, token)
+	if !ok {
+		t.Fatal("含已退役 scope 的存量客户端其余有效权限被误拒（违反 D-01）")
+	}
+	if !client.HasScope(ScopeRead) || !client.HasScope(ScopeAuthorWrite) {
+		t.Fatalf("其余有效 scope 丢失: %+v", client.Scopes)
+	}
+	if client.HasScope(Scope("device.apply")) || client.HasScope(Scope("backup.restore")) || len(client.Scopes) != 2 {
+		t.Fatalf("已退役 scope 未剥离: %+v", client.Scopes)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"level":"WARN"`) ||
+		!strings.Contains(logged, "legacy-mixed-client") ||
+		!strings.Contains(logged, "device.apply") ||
+		!strings.Contains(logged, "backup.restore") {
+		t.Fatalf("缺少结构化 Warn 告警: %s", logged)
+	}
+
+	listed, err := service.ListClients(ctx)
+	if err != nil || len(listed) != 1 || len(listed[0].Scopes) != 2 {
+		t.Fatalf("ListClients 期望返回已剥离退役 scope 的客户端: list=%+v err=%v", listed, err)
+	}
+	if _, err := ParseScopes([]string{"read", "device.apply"}); !errors.Is(err, ErrUnknownScope) {
+		t.Fatalf("签发白名单应继续拒绝已退役 scope，得到 %v", err)
+	}
+}
+
+// TestRetiredOnlyScopeClientRejected 验证纯退役 scope 旧凭据剥离后无剩余有效权限时：
+// 鉴权严格拒绝（401）且拒绝轮换，同时管理面仍可列表与撤销清理。
+func TestRetiredOnlyScopeClientRejected(t *testing.T) {
+	conn, err := store.Open(filepath.Join(t.TempDir(), "aiauth-d01-only.db"))
+	if err != nil {
+		t.Fatalf("打开临时库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := store.Migrate(conn); err != nil {
+		t.Fatalf("迁移临时库失败: %v", err)
+	}
+	q := db.New(conn)
+	ctx := context.Background()
+
+	token, err := auth.GenerateToken()
+	if err != nil {
+		t.Fatalf("生成 token 失败: %v", err)
+	}
+	if err := q.CreateAiClient(ctx, db.CreateAiClientParams{
+		ID:            "legacy-device-only",
+		Label:         "phone-device-only",
+		TokenHash:     auth.TokenHash(token),
+		ScopesJson:    `["device.apply"]`,
+		DeviceIdsJson: `["phone-main"]`,
+		CreatedAt:     store.FormatTimestamp(time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC)),
+	}); err != nil {
+		t.Fatalf("写入纯退役客户端行失败: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	service, err := New(Options{
+		Conn:    conn,
+		Queries: q,
+		Now:     func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) },
+		Logger:  slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	})
+	if err != nil {
+		t.Fatalf("组装 aiauth 服务失败: %v", err)
+	}
+	if _, ok := service.Authenticate(ctx, token); ok {
+		t.Fatal("剥离退役 scope 后已无有效权限的凭据必须拒绝鉴权")
+	}
+	if _, _, err := service.RotateClient(ctx, "legacy-device-only"); !errors.Is(err, ErrNoScopes) {
+		t.Fatalf("纯退役凭据轮换期望 ErrNoScopes，得到 %v", err)
+	}
+	if !strings.Contains(logBuf.String(), `"level":"WARN"`) || !strings.Contains(logBuf.String(), "legacy-device-only") {
+		t.Fatalf("缺少纯退役凭据的 Warn 日志: %s", logBuf.String())
+	}
+	// 管理面仍可查看并撤销，不因存在旧设备凭据把整张列表打挂。
+	clients, err := service.ListClients(ctx)
+	if err != nil || len(clients) != 1 || len(clients[0].Scopes) != 0 {
+		t.Fatalf("管理列表应允许查看纯退役凭据: clients=%+v err=%v", clients, err)
+	}
+	if err := service.RevokeClient(ctx, "legacy-device-only"); err != nil {
+		t.Fatalf("撤销纯退役凭据失败: %v", err)
+	}
+	revoked, err := service.GetClient(ctx, "legacy-device-only")
+	if err != nil || revoked.RevokedAt == nil || len(revoked.Scopes) != 0 {
+		t.Fatalf("读取已撤销纯退役凭据失败: client=%+v err=%v", revoked, err)
+	}
+}
+
+// TestRetiredAndUnknownScopeStillFailsClosed 验证混入真正未知 scope 时仍保持
+// fail-closed（不因存在退役 scope 就放宽对未知 scope 的校验）。
+func TestRetiredAndUnknownScopeStillFailsClosed(t *testing.T) {
+	service, q, _ := newTestService(t)
+	ctx := context.Background()
+	token, err := auth.GenerateToken()
+	if err != nil {
+		t.Fatalf("生成 token 失败: %v", err)
+	}
+	if err := q.CreateAiClient(ctx, db.CreateAiClientParams{
+		ID:            "mixed-unknown-client",
+		Label:         "mixed-unknown",
+		TokenHash:     auth.TokenHash(token),
+		ScopesJson:    `["read","device.apply","bogus"]`,
+		DeviceIdsJson: `[]`,
+		CreatedAt:     store.FormatTimestamp(time.Now()),
+	}); err != nil {
+		t.Fatalf("写入客户端行失败: %v", err)
+	}
+	if err := service.Reload(ctx); err != nil {
+		t.Fatalf("Reload 不应因坏行失败: %v", err)
+	}
+	if _, ok := service.Authenticate(ctx, token); ok {
+		t.Fatal("含未知 scope 的凭据必须 fail-closed 拒绝")
+	}
+	if _, err := service.ListClients(ctx); !errors.Is(err, ErrUnknownScope) {
+		t.Fatalf("管理列表应暴露未知 scope 错误，得到 %v", err)
 	}
 }

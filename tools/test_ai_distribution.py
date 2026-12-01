@@ -77,8 +77,6 @@ class DistributionTests(unittest.TestCase):
             "QIMENG_FFPROBE": str(missing / "ffprobe"),
             "QIMENG_RESEARCH_KIT_FFPROBE": str(missing / "ffprobe"),
             "QIMENG_RESEARCH_KIT_EDGE": str(missing / "browser"),
-            "QIMENG_ADB": str(missing / "adb"),
-            "QIMENG_ADB_SERIAL": "",
         })
         return env
 
@@ -284,7 +282,7 @@ class DistributionTests(unittest.TestCase):
         }
         for check_id in (
             "optional.node", "optional.ffmpeg", "optional.ffprobe",
-            "optional.browser", "optional.adb", "optional.sidecar",
+            "optional.browser", "optional.sidecar",
         ):
             self.assertIn(check_id, warnings)
         components = report["capabilities"]["research.local"]["components"]

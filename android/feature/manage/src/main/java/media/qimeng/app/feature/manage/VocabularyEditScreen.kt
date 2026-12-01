@@ -36,7 +36,7 @@ private const val STOP_WORDS_EMPTY = "没有自定义停用词（内置冻结基
 private const val STOP_WORDS_ADD = "添加停用词"
 private const val SAVE_BUTTON = "保存修改"
 private const val SAVE_BUSY = "保存中…"
-private const val LOADING_NOTE = "正在读取本机词表…"
+private const val LOADING_NOTE = "正在读取服务端词表…"
 
 /** 对话框标题（VocabularyPrompt 单输入框机制的全部文案；构建点在本屏） */
 private const val PROMPT_ADD_GROUP = "新增出处组（规范名）"
@@ -49,10 +49,9 @@ private const val PROMPT_ADD_STOP_WORD = "新增停用词（兜底提取将跳�
 
 /** 规则说明（协议语义的用户侧投影；权威口径 DOMAIN_RULES §4 / ADR-0033/0035） */
 private val RULE_LINES = listOf(
-    "· 编辑对象是本机内嵌库词表，保存后整体替换并自动后台重算",
+    "· 编辑对象是当前已连接服务端的检索词表，保存后整体替换并自动后台重算",
     "· 组规范名与内置 130 组同名 = 并入扩词条，新名 = 追加新组",
     "· 保存时服务端自动去空去重；改组名不影响既有匹配（旧名自动并入变体）",
-    "· 想把本机词条带给 NAS/电脑端：去「备份导入导出」页用「词表合并同步」，两端只增不删互不覆盖",
 )
 
 /** 16dp：内容水平内边距（备份/作者 TXT 子页同档） */
@@ -68,11 +67,10 @@ private val CardInnerPadding = 12.dp
 private val ScreenBottomSpacing = 24.dp
 
 /**
- * 词表维护页（ADR-0035，2026-10-04）：数据管理 hub「词表维护」子页，本机内嵌库检索词表
- * （自定义出处组 + 停用词）的直接编辑面。进页加载全量 → 内存编辑（出处组卡 + 停用词卡）
- * → 整体保存（PUT 显式 groups+stopWords）。无门禁（编辑对象恒为本机库，不涉远端）；
- * 有未保存修改时返回走放弃确认（系统返回与本页返回钮同口径）。视觉/交互基准 = 备份
- * 导入导出子页；业务全在 VocabularyEditViewModel / core:data Repository（铁律 7）。
+ * 词表维护页（ADR-0035）：数据管理 hub「词表维护」子页，直连当前已连接服务端的检索词表
+ * （自定义出处组 + 停用词）进行编辑。进页加载全量 → 内存编辑（出处组卡 + 停用词卡）
+ * → 整体保存（PUT 显式 groups+stopWords）。有未保存修改时返回走放弃确认（系统返回与
+ * 本页返回钮同口径）。业务全在 VocabularyEditViewModel / core:data Repository（铁律 7）。
  */
 @Composable
 fun VocabularyEditScreen(

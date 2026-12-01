@@ -1202,15 +1202,6 @@ def doctor(bundle: str | Path | None = None, *, online: bool = False,
         "工具端无法确认 Lens sidecar 运行状态；需服务端 research.enabled=true 且 sidecar 可用，"
         "缺失时 /research/lens 返回 503，不能据此判定作者/作品不存在")
 
-    adb = _detect_binary(source_env, ("QIMENG_ADB",), "adb")
-    adb_serial = str(source_env.get("QIMENG_ADB_SERIAL") or "").strip()
-    if adb["available"]:
-        add("optional.adb", "optional", "ok", "ADB_OK",
-            "adb 已找到；设备操作仍须显式 QIMENG_ADB_SERIAL（禁止默认模拟器）")
-    else:
-        add("optional.adb", "optional", "warning", "ADB_MISSING",
-            adb.get("reason", "未找到 adb") + "：设备推送/拉取不可用；查询/整理不受影响")
-
     lens_ready = (research_kit and kit_scripts["lens_batch.mjs"]
                   and bool(node_kit["available"]) and kit_major >= 24 and browser_ok)
     media_ready = (research_kit and kit_scripts["media_probe.py"]
@@ -1281,13 +1272,6 @@ def doctor(bundle: str | Path | None = None, *, online: bool = False,
             "status": "unverified",
             "reason": ("需服务端 research.enabled=true 且本机 sidecar 可用；"
                        "recipe 的 lens 能力还需 QIMENG_AI_LENS_ENABLED=1；工具端不伪装可用"),
-        },
-        "device.adb": {
-            "status": ("available" if adb["available"] and adb_serial
-                       else "partial" if adb["available"] else "unavailable"),
-            "reason": ("" if adb["available"] and adb_serial
-                       else "需要 adb 与显式 QIMENG_ADB_SERIAL" if adb["available"]
-                       else "未找到 adb"),
         },
     }
 

@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
 import coil3.ImageLoader
+import coil3.disk.DiskCache
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -27,12 +28,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import media.qimeng.app.core.data.coil.LOG_TAG
-import media.qimeng.app.core.data.coil.SplitDiskCache
 import media.qimeng.app.core.data.repository.AuthRepository
 import media.qimeng.app.core.data.repository.LibraryRevisionRepository
 import media.qimeng.app.core.data.repository.LibraryRevisionSnapshot
 import media.qimeng.app.core.data.repository.MediaRepository
-import media.qimeng.app.core.network.ServerAddress
 import media.qimeng.app.core.network.ServerReadinessProbe
 import media.qimeng.app.core.network.di.ApplicationScope
 
@@ -149,7 +148,7 @@ class ThumbnailPrefetcher @Inject constructor(
     private val readinessProbe: ServerReadinessProbe,
     @ApplicationScope private val appScope: CoroutineScope,
     /** 磁盘缓存惰性句柄（探测短路用；dagger.Lazy 保持首次用到才构建的装配拍板） */
-    private val splitDiskCache: dagger.Lazy<SplitDiskCache>,
+    private val diskCache: dagger.Lazy<DiskCache>,
 ) : ThumbnailPrefetchMonitor, ThumbnailPrefetchThrottle {
 
     private val _state = MutableStateFlow<PrefetchUiState>(PrefetchUiState.Idle)
@@ -237,7 +236,7 @@ class ThumbnailPrefetcher @Inject constructor(
                 // probe 在 SKIP 分支内创建（下方 FULL 路径的原有创建点保持不动——本轮
                 // 至多走其中一处，PrefetchDiskProbe 只是 SplitDiskCache 的无状态薄封装，
                 // 降级轮次重复实例化零成本）
-                val probe = PrefetchDiskProbe(splitDiskCache.get())
+                val probe = PrefetchDiskProbe(diskCache.get())
                 val missing = sample.count { !probe.isDiskCached(it) }
                 if (PrefetchSampleGate.shouldDowngradeToFull(sample.size, missing)) {
                     Log.w(LOG_TAG, "抽样核对 缺失 $missing/${sample.size} 达阈值，降级全量补拉")
@@ -269,7 +268,7 @@ class ThumbnailPrefetcher @Inject constructor(
             // 都算处理过）与原实现逐字一致，不做逐条人为延时。
             val processed = AtomicInteger(0)
             val diskHits = AtomicInteger(0)
-            val probe = PrefetchDiskProbe(splitDiskCache.get())
+            val probe = PrefetchDiskProbe(diskCache.get())
             coroutineScope {
                 repeat(PREFETCH_CONCURRENCY) { worker ->
                     launch {
@@ -377,25 +376,18 @@ class ThumbnailPrefetcher @Inject constructor(
     }
 
     /**
-     * 计费网络门：计费网络 + 当前地址非本机回环预设（回环=免费流量）
-     * → 状态置「等待非计费网络」并挂起，直到网络变化后复查通过才继续。
-     * （2026-09-19 批S4 后预取只有自动触发，本门恒生效——原「手动触发可绕过」
-     * 的 startManual 链路已删除。）
-     * 每次复查重读 serverUrl——等待期间用户登出会直接取消整轮，不会死等。
+     * 计费网络门：当前活跃网络计费时挂起等待网络变化后自动继续；等待期间登出会直接取消整轮。
      */
     private suspend fun awaitUsableNetworkForAutoStart() {
-        var baseUrl = authRepository.serverUrl.first()
-        while (isMeteredNonLocal(baseUrl)) {
+        while (isMeteredNetwork()) {
             _state.value = PrefetchUiState.WaitingNetwork
             awaitNetworkChange()
-            baseUrl = authRepository.serverUrl.first()
         }
     }
 
-    /** 拦截条件：当前活跃网络计费 且 服务端地址不是本机回环预设（18430 回环不耗外部流量）。 */
-    private fun isMeteredNonLocal(baseUrl: String): Boolean =
-        connectivityManager()?.isActiveNetworkMetered == true &&
-            !ServerAddress.isLocalModePreset(baseUrl)
+    /** 当前活跃网络是否为计费网络。 */
+    private fun isMeteredNetwork(): Boolean =
+        connectivityManager()?.isActiveNetworkMetered == true
 
     private fun connectivityManager(): ConnectivityManager? =
         context.getSystemService(ConnectivityManager::class.java)

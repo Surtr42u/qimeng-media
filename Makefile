@@ -78,7 +78,7 @@ export SDK_GRADLE_FILE
 #   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
-.PHONY: help sdk sdk-clean sdk-validate sdk-go sdk-ts sdk-kotlin sdk-lock app-build app-test app-lint server-run server-test server-android-arm64 server-android-amd64 server-linux-amd64 app-embedded-arm64 app-embedded-x86_64 app-embedded web-build web-dev web-test docker-build lint
+.PHONY: help sdk sdk-clean sdk-validate sdk-go sdk-ts sdk-kotlin sdk-lock app-build app-test app-lint server-run server-test server-linux-amd64 web-build web-dev web-test docker-build lint
 
 help: ## show all targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
@@ -199,47 +199,8 @@ server-run: ## run server locally (:8420; custom cfg: go run ./server/cmd/qimeng
 server-test: ## all server tests (-race runs in CI; no gcc on Windows host)
 	cd server && go test ./... -count=1
 
-# Android 服务端交叉编译（M6 单机形态，ADR-0015）。产物投放口径：
-#   arm64-v8a → 真机：Termux 形态投放 $HOME/.qimeng/bin/qimeng-server（任务T T2）；
-#               App 内嵌形态改名 libqimeng.so 进 jniLibs/arm64-v8a/（任务T T6）。
-#   x86_64    → 仅模拟器（x86_64 系统镜像）shell 域验证，deploy/emulator-verify/ 消费。
-# arm64 纯静态零 cgo（POC 实证）；amd64 是 Go 硬限制必须 cgo 外链（android/amd64
-# requires external linking），借 NDK clang 交叉链——cgo 代码量为零（net/os.user 外链），
-# modernc sqlite 仍是纯 Go，见 ../m6-poc/POC-RESULT.md 步骤②.2。
-# 默认取本机 Android SDK 下的 NDK（LOCALAPPDATA 展开为当前用户目录，不硬编码用户名；
-# 其他盘符/版本布局请显式传 ANDROID_NDK_HOME=... 覆盖）。
-ANDROID_NDK_HOME ?= $(subst \,/,$(LOCALAPPDATA))/Android/Sdk/ndk/28.2.13676358
-# 注意 windows-x86_64/.cmd 是 Windows 宿主三元组：非 Windows 宿主跑 server-android-amd64
-# 需按本机 NDK prebuilt 目录改写（arm64 target 不依赖 NDK，跨宿主无此问题）。
-NDK_X64_CLANG := $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android35-clang.cmd
-
-server-android-arm64: ## cross-compile arm64 server for Android device (build/android/arm64-v8a/qimeng-server)
-	cd server && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../build/android/arm64-v8a/qimeng-server ./cmd/qimeng
-
-server-android-amd64: ## cross-compile x86_64 server for Android emulator (build/android/x86_64/qimeng-server)
-	cd server && GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC="$(NDK_X64_CLANG)" go build -o ../build/android/x86_64/qimeng-server ./cmd/qimeng
-
 server-linux-amd64: ## cross-compile x86_64 server for NAS/Docker (build/linux/amd64/qimeng-server)
 	cd server && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o ../build/linux/amd64/qimeng-server ./cmd/qimeng
-
-# ---------- 内嵌形态三件套装配（任务U11 批次D，ADR-0015 形态 B）----------
-# jniLibs 不入 git（~57MB）；装配口径/供应链哈希/W^X 红线见 deploy/embedded/README.md。
-EMBEDDED_JNILIBS := android/app/src/main/jniLibs
-
-
-app-embedded-arm64: server-android-arm64 ## assemble embedded arm64 trio (release final; jniLibs + ffmpeg)
-	mkdir -p "$(EMBEDDED_JNILIBS)/arm64-v8a"
-	cp build/android/arm64-v8a/qimeng-server "$(EMBEDDED_JNILIBS)/arm64-v8a/libqimeng.so"
-	powershell -NoProfile -ExecutionPolicy Bypass -File deploy/embedded/fetch-ffmpeg-arm64.ps1
-
-app-embedded-x86_64: server-android-amd64 ## assemble embedded x86_64 shell (emulator verify; ffmpeg reused from arm64 via binfmt)
-	mkdir -p "$(EMBEDDED_JNILIBS)/x86_64"
-	cp build/android/x86_64/qimeng-server "$(EMBEDDED_JNILIBS)/x86_64/libqimeng.so"
-	[ -f "$(EMBEDDED_JNILIBS)/arm64-v8a/libffmpeg_cli.so" ] || $(MAKE) app-embedded-arm64
-	cp "$(EMBEDDED_JNILIBS)/arm64-v8a/libffmpeg_cli.so" "$(EMBEDDED_JNILIBS)/x86_64/libffmpeg_cli.so"
-	cp "$(EMBEDDED_JNILIBS)/arm64-v8a/libffprobe_cli.so" "$(EMBEDDED_JNILIBS)/x86_64/libffprobe_cli.so"
-
-app-embedded: app-embedded-arm64 app-embedded-x86_64 ## assemble all ABIs (local shell verify + package in one step)
 
 web-build: ## build web dist (web/dist; server SPA hosting depends on it, fallback page without it)
 	npm --prefix web run build

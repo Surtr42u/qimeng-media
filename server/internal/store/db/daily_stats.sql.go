@@ -59,6 +59,15 @@ func (q *Queries) DeleteAllAssetDailyStats(ctx context.Context) error {
 	return err
 }
 
+const deleteAssetDailyStats = `-- name: DeleteAssetDailyStats :exec
+DELETE FROM asset_daily_stats WHERE asset_id = ?
+`
+
+func (q *Queries) DeleteAssetDailyStats(ctx context.Context, assetID string) error {
+	_, err := q.db.ExecContext(ctx, deleteAssetDailyStats, assetID)
+	return err
+}
+
 const listAllAssetIDs = `-- name: ListAllAssetIDs :many
 
 SELECT asset_id FROM assets

@@ -32,19 +32,17 @@ object Routes {
     /** 覆盖页面：上传（M4-5；入口 = 系统分享接收 / 后续设置页入口，不进底栏） */
     const val UPLOAD = "upload"
 
-    /** 覆盖页面：服务器设置（U10-4：设置页「服务器」入口行 → 地址修改/本机模式/换址说明子页） */
+    /** 覆盖页面：服务器设置（地址修改与历史地址切换子页） */
     const val SERVER = "server"
 
     /**
-     * 覆盖页面：上传收件箱与归档设置（2026-09-25 暂存区重做：收件箱路径选择子页，路径
-     * 持久化后作为上传页「从收件箱导入」的扫描源；2026-09-28 归档文件夹批：子页扩归档
-     * 文件夹双设定并改由数据管理 hub 进入——路由串不变，仅入口行搬家）
+     * 覆盖页面：上传归档文件夹设置（持久化到 StagingRepository.archivePath，作为上传页按库上传与归档目录）
      */
     const val INBOX = "inbox"
 
     /**
-     * 覆盖页面：数据管理 hub（U10-6：我的页「数据管理」合并入口 → 上传文件/库管理
-     * 二级分类入口；上传页复用既有 [UPLOAD] 路由不搬家）
+     * 覆盖页面：数据管理 hub（U10-6：我的页「数据管理」合并入口 → 上传文件/库管理/归档目录/
+     * 作者 TXT 导入/词表维护/缩略图缓存 + 离线浏览事件同步）
      */
     const val DATA_MANAGE = "dataManage"
 
@@ -55,17 +53,13 @@ object Routes {
      *  对齐 Web 文件管理页 TxtAuthorImportCard） */
     const val AUTHOR_TXT_IMPORT = "authorTxtImport"
 
-    /** 覆盖页面：备份导入导出（U10-6b：数据管理 hub → 全量备份导出/qimeng_backup.json 幂等导入恢复） */
-    const val BACKUP = "backup"
-
     /** 覆盖页面：缩略图缓存（2026-09-16 用户反馈：缩略图生成进度 + 缓存上限合并页，
      *  自我的页「缓存区」退役迁入，经数据管理 hub 二级入口可达） */
     const val THUMBNAIL_CACHE = "thumbnail_cache"
 
     /**
-     * 覆盖页面：词表维护（ADR-0035，2026-10-04：数据管理 hub → 本机内嵌库词表直接编辑
-     * 子页——出处组/变体/角色/别名/停用词内存编辑 + 整体保存；协议零改动。词表合并同步
-     * 不设子页——用户拍板入口迁入备份页 VocabularyMergeSyncCard，随 ADR-0035 定稿）
+     * 覆盖页面：词表维护（ADR-0035：数据管理 hub → 直连当前服务端检索词表编辑子页——
+     * 出处组/变体/角色/别名/停用词内存编辑 + 整体保存）
      */
     const val VOCABULARY_EDIT = "vocabularyEdit"
 }

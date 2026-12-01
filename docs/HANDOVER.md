@@ -1,6 +1,27 @@
 # HANDOVER - 当前工作交接
 
-> 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-11-14。
+> 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-01。
+
+## 0.0 2026-12-01 Phase 1 大瘦身、本地恢复 CLI 与研究代理出口（PR #71，源码交付待合入/未装机）
+
+按 [原地重构总控流程书](REFACTOR_RUNBOOK.md) 完成 Phase 1（分支 `refactor/phase-1-slimdown` → PR #71，代码基线 SHA `04bfd02d`，数据库 schema 仍 `0026`，历史迁移 `0001`–`0026` 零改动）：
+
+- **`P1-1` 本地恢复 CLI 与原子热备**（`681b5f20`，`D-03`）：新增 `qimeng-server restore-snapshot` 离线恢复子命令（支持 `--dry-run`、`--remap-root` 跨机路径重映射、`.sha256` 与 `PRAGMA integrity_check` 校验、旧库保护备份与清理 `-wal/-shm`）；在线热备升级为写 `.tmp` → `PRAGMA integrity_check` → 写 `.sha256` → 原子转正，轮转联动清理 `.sha256`。
+- **`P1-2` 协议裁减与服务端瘦身**（`da013bab` / `7618b2d0` / `023fa341`，`D-01`/`D-02`）：OpenAPI 裁减并移除 `deviceapply`、`portablebackup`、`localsync`、`syncchannel` 四包及对应查询；`aiauth` 对存量已退役 `device.apply` scope 做显式降级忽略并打 Warn（防旧凭据 fail-closed 阻断）；`maintenance` 按 `D-02` 冻结保留至 Phase 5 终审；保留本地热备、《作者总表.txt》镜像/导入导出、外挂字幕与历史表数据。
+- **`P1-3` Android 纯客户端瘦身与轻量 APK**（`99234cf9`，`D-04`）：移除内嵌 Go 服务端、`DeviceApply*`、`LOCAL` 缓存池与手机端跨端备份，保留单池 `image_cache_nas` 磁盘缓存并安全清理废弃 `image_cache_local`；`build-apk.yml` 移除 `libqimeng.so` 与 arm64 ffmpeg/ffprobe 打包。
+- **`P1-4` Web 与 AI 工具层瘦身**（`a35e31b2` / `04bfd02d`，`D-02`）：Web 移除跨端 `qimeng-backup` 与 `local-sync` 管理入口；`tools/ai_maintenance/` 升级至版本 `2.0.0` / 契约 `3.0.0` / 规则 `2026-11-30.1`（54 个工具，去跨端/ADB/内嵌分支）；`04bfd02d` 修正 `test_ai_platform_20261110.py` 中 `platform.context` 别名截断单测。
+- **`P1-5` 研究 provider 网关显式代理出口**（`f2cf2ef2`，`D-17`）：新增 `research.provider_proxy` / `QIMENG_RESEARCH_PROVIDER_PROXY`（默认空行为 100% 不变，配置后规避 FlClash TUN fake-IP `198.18.0.0/15` 本地直连拦截）；继续强制 HTTPS-only、域名白名单、禁重定向、超时、响应体上限、代理凭据脱敏与代理不可达 fail-closed（绝不静默直连），未触碰 `sidecar.go`。
+
+云端门禁实证（代码 SHA `04bfd02d` 及对应产出）：
+
+- [codegen.yml `46441229034`](https://github.com/Surtr42u/qimeng-media/actions/runs/46441229034)（产物已回收至 `023fa341`：`api/sdk.lock` 与 `sqlc` 生成物）
+- [build-apk.yml `46446153534`](https://github.com/Surtr42u/qimeng-media/actions/runs/46446153534)（纯客户端轻量 APK 出包成功）
+- [ci.yml `46456996843`](https://github.com/Surtr42u/qimeng-media/actions/runs/46456996843)（全 7 作业绿灯：`openapi`/`server`/`server-windows-filing`/`web`/`sdk-chain`/`android`/`desktop`）
+- [security.yml `46456996890`](https://github.com/Surtr42u/qimeng-media/actions/runs/46456996890)（全 6 作业绿灯）
+- [ai-api-pilot.yml `46456997063`](https://github.com/Surtr42u/qimeng-media/actions/runs/46456997063)（Go + stdio MCP 真实闭环绿灯）
+- `docs.yml` 待本次 `P1-6` 收尾文档提交推送后转绿以达成 PR #71 全部 17/17 门禁绿灯。
+
+**验证与部署边界**：本节仅为分支/PR 源码与云端 CI 交付——**尚未合并至 `master`、未在日常 8420 PC 或真机安装、未向 8420 写入任何测试数据、未触碰雷电模拟器（`emulator-5554`）**；真实 FlClash 代理外部研究查询与纯客户端轻量 APK 真机实跑待合入发包后按需验收。日常 PC / 真机现装旧运行包记录仍以 `§0.2` 为准；下一阶段（Phase 2 `P2-1` 单档 `1024px` 缩略图与异常视频容器头探测）详见 [REFACTOR_RUNBOOK.md](REFACTOR_RUNBOOK.md)。
 
 ## 0. 2026-11-14 后续优化与合并（本轮执行记录）
 

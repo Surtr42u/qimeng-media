@@ -1,6 +1,6 @@
-"""运行目标能力档案：PC / Android 内嵌 / NAS 的差异只在这里声明与探测。
+"""运行目标能力档案：PC / NAS 的差异只在这里声明与探测。
 
-recipe 用 `requires` 声明能力（api/ffmpeg/ffprobe/node/adb/adbDevice/
+recipe 用 `requires` 声明能力（api/ffmpeg/ffprobe/node/
 mediaRoots/research/lens/writes），执行器在第一步之前核对；缺能力时给
 可执行的环境变量提示，而不是跑到一半才失败。
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 
-TARGETS_VERSION = "1.0.0"
+TARGETS_VERSION = "2.0.0"
 
 TARGETS = {
     "pc": {
@@ -22,22 +22,13 @@ TARGETS = {
         "defaultRequires": ("api",),
         "notes": [
             "可运行 ffmpeg/ffprobe、Node Lens sidecar 与本机研究脚本。",
-            "设备推送必须显式配置 QIMENG_ADB_SERIAL。",
-        ],
-    },
-    "android-embedded": {
-        "label": "Android 内嵌服务端（手机单机）",
-        "defaultRequires": ("api", "mediaRoots"),
-        "notes": [
-            "服务端随 App 启动，research 默认关闭；不假设外部 AI 可直接使用 dev-login。",
-            "设备领取/应用由 App 自身执行；不要在本机再启用 adb 推送同一设备。",
         ],
     },
     "nas": {
         "label": "NAS 部署（未来硬件，需另行验收）",
         "defaultRequires": ("api",),
         "notes": [
-            "不假设有 adb；手机结果包应通过服务端网络通道处理。",
+            "单中心服务端模式；移动端作为纯客户端经局域网或隧道直连。",
             "ffmpeg/Node 是否存在由部署验收决定；recipe 会先核对。",
         ],
     },
@@ -48,8 +39,6 @@ CAPABILITY_HINTS = {
     "ffmpeg": "安装 ffmpeg 或设置 QIMENG_AI_FFMPEG",
     "ffprobe": "安装 ffprobe 或设置 QIMENG_AI_FFPROBE",
     "node": "安装 Node 24+ 或设置 QIMENG_AI_NODE",
-    "adb": "安装 platform-tools 或设置 QIMENG_ADB",
-    "adbDevice": "显式设置 QIMENG_ADB_SERIAL（禁止默认模拟器）",
     "mediaRoots": "设置 QIMENG_AI_MEDIA_ROOTS 为授权的绝对路径",
     "research": "服务端 research.enabled=true，或确认使用本地 research_kit 脚本",
     "lens": "启动 Lens sidecar 并设置 QIMENG_AI_LENS_ENABLED=1（或使用 Yandex/SauceNAO）",
@@ -64,8 +53,6 @@ def _truthy(value) -> bool:
 def target_name(env=None) -> str:
     source = env if env is not None else os.environ
     value = str(source.get("QIMENG_AI_TARGET") or "pc").strip().lower()
-    if value in ("android", "app", "embedded"):
-        value = "android-embedded"
     return value if value in TARGETS else "pc"
 
 
@@ -74,7 +61,6 @@ def detect(env=None) -> dict:
     from . import media_primitives, pathguard
 
     node = str(source.get("QIMENG_AI_NODE") or "").strip() or (shutil.which("node") or "")
-    adb = str(source.get("QIMENG_ADB") or "").strip() or (shutil.which("adb") or "")
     media_roots = ()
     try:
         media_roots = pathguard.media_roots(source)
@@ -86,8 +72,6 @@ def detect(env=None) -> dict:
         "ffmpeg": bool(media_primitives.find_ffmpeg(source)),
         "ffprobe": bool(media_primitives.find_ffprobe(source)),
         "node": bool(node),
-        "adb": bool(adb),
-        "adbDevice": bool(str(source.get("QIMENG_ADB_SERIAL") or "").strip()),
         "mediaRoots": bool(media_roots),
         "research": _truthy(source.get("QIMENG_AI_RESEARCH_ENABLED")),
         "lens": _truthy(source.get("QIMENG_AI_LENS_ENABLED")),

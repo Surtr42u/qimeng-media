@@ -5,7 +5,7 @@
 - 默认上下文只返回任务卡（约 2–4KB）；执行到某步才加载该工具 Schema。
 - 每步产物写入运行目录（JSON + sha256），模型只拿到有界摘要与下一步。
 - 写入步骤必须经过 gate + `--yes`；工具自身仍保留 confirm/plan 指纹校验。
-- target（pc/android-embedded/nas）能力先核对；缺 ffmpeg/adb 等直接拒绝并给
+- target（pc/nas）能力先核对；缺 ffmpeg 等直接拒绝并给
   环境变量提示，不跑到一半才失败。
 - 新增编排 = 新增 recipes/*.json（必要时加一个原语），不改 CLI/MCP 入口。
 
@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import (device_adb, errors, execution, fileref, media_primitives,
+from . import (errors, execution, fileref, media_primitives,
                pathguard, plans, registry, safefile, schema, targets)
 
 RECIPE_SCHEMA_VERSION = 1
@@ -205,41 +205,6 @@ def _primitive_media_contact_sheet(payload: dict, ctx: "RunContext") -> dict:
                                                       env=_ctx_env(ctx))
         sheets.extend(result.get("sheets") or [])
     return {"status": "ok" if sheets else "empty", "sheets": sheets}
-
-
-def _primitive_device_info(payload: dict, ctx: "RunContext") -> dict:
-    return {"status": "ok", **device_adb.device_info(env=ctx.env)}
-
-
-def _primitive_device_push(payload: dict, ctx: "RunContext") -> dict:
-    remote_dir = payload.get("remoteDir")
-    if not isinstance(remote_dir, str) or not remote_dir.startswith("/"):
-        raise RecipeInputError("remoteDir 必须是设备上的绝对 POSIX 路径")
-    local_paths = payload.get("localPaths")
-    if local_paths is None and payload.get("localPath"):
-        local_paths = [payload["localPath"]]
-    if not isinstance(local_paths, list) or not local_paths:
-        raise RecipeInputError("localPath 或 localPaths 必填")
-    names = payload.get("names") if isinstance(payload.get("names"), list) else []
-    items = []
-    for index, value in enumerate(local_paths):
-        local = pathguard.resolve_local_path(value, env=_ctx_env(ctx), must_exist=True,
-                                             kind="localPaths", mode="read")
-        name = names[index] if index < len(names) else None
-        items.append((str(local), name))
-    return device_adb.push_many(items, remote_dir, env=_ctx_env(ctx),
-                                reuse_pushed=payload.get("reusePushed"))
-
-
-def _primitive_device_pull(payload: dict, ctx: "RunContext") -> dict:
-    remote = payload.get("remotePath")
-    if not isinstance(remote, str) or not remote.startswith("/"):
-        raise RecipeInputError("remotePath 必须是设备上的绝对 POSIX 路径")
-    # 本地落盘目标是写操作：必须落在显式写授权根内。
-    local = pathguard.resolve_local_path(payload.get("localPath"), env=_ctx_env(ctx),
-                                         must_exist=False, kind="localPath", mode="write")
-    return device_adb.pull_file(remote, str(local), env=_ctx_env(ctx),
-                                overwrite=bool(payload.get("overwrite")))
 
 
 def _primitive_file_hash(payload: dict, ctx: "RunContext") -> dict:
@@ -450,9 +415,6 @@ PRIMITIVES = {
     "media.contact_sheet": _primitive_media_contact_sheet,
     "media.transfer": _primitive_media_transfer,
     "file.hash": _primitive_file_hash,
-    "device.info": _primitive_device_info,
-    "device.push": _primitive_device_push,
-    "device.pull": _primitive_device_pull,
     "select.first": _primitive_select_first,
 }
 
@@ -506,26 +468,6 @@ PRIMITIVE_SPECS: dict[str, PrimitiveSpec] = {
     "file.hash": PrimitiveSpec(
         "file.hash", description="文件 md5/sha256/dHash64",
         permission="read", read_only=True, side_effects=False,
-    ),
-    "device.info": PrimitiveSpec(
-        "device.info", description="读取已显式指定真机的型号/Android 版本",
-        permission="read", read_only=True, side_effects=False,
-    ),
-    "device.push": PrimitiveSpec(
-        "device.push", version=device_adb.ADB_PRIMITIVE_VERSION,
-        description="逐文件 adb push 并回读字节数",
-        permission="local.device", read_only=False, side_effects=True,
-        requires_confirmation=True,
-        runtime_checks=("必须显式 QIMENG_ADB_SERIAL，拒绝默认模拟器", "本地源只读"),
-    ),
-    "device.pull": PrimitiveSpec(
-        "device.pull", version=device_adb.ADB_PRIMITIVE_VERSION,
-        description="adb pull 并回读本地字节数；默认拒绝覆盖已有目标",
-        permission="local.device", read_only=False, side_effects=True,
-        requires_confirmation=True,
-        runtime_checks=("本地目标是写授权根；目标/父级链接拒绝",
-                        "先拉临时文件、核对大小后安全发布；失败保留旧文件",
-                        "必须显式 QIMENG_ADB_SERIAL"),
     ),
     "select.first": PrimitiveSpec(
         "select.first", description="取第一个非空值（用于已有 ID / 新建 ID / 查重命中的优先级选择）",
@@ -1188,12 +1130,6 @@ def _run_step(step: dict, recipe: dict, ctx: RunContext, inputs: dict,
         # 恢复执行时允许“目标已存在且内容一致”按 alreadyPresent 跳过；默认调用不变。
         payload = dict(payload)
         payload.setdefault("allowIdenticalReuse", True)
-    if ctx.resuming and step["primitive"] == "device.push" \
-            and isinstance(previous_output, dict):
-        pushed = previous_output.get("pushed")
-        if isinstance(pushed, list) and pushed:
-            payload = dict(payload)
-            payload.setdefault("reusePushed", pushed)
     primitive = PRIMITIVES[step["primitive"]]
 
     def operation(mark_started):

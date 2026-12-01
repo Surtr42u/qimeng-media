@@ -1,9 +1,11 @@
 package research
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -146,5 +148,107 @@ func TestTargetValidation(t *testing.T) {
 		if _, err := svc.Query(context.Background(), NameBing, Query{Operation: OperationSearch, Target: target}); err != ErrInvalidTarget {
 			t.Errorf("target %q err = %v, 期望 ErrInvalidTarget", target, err)
 		}
+	}
+}
+
+// TestServiceProviderProxyStartupLogAndRedaction：验证启动装配日志仅在启用且
+// 配置显式代理时输出脱敏后的 scheme://host:port，非法代理构造期拒绝且不泄露凭据。
+func TestServiceProviderProxyStartupLogAndRedaction(t *testing.T) {
+	// 1) 非法代理即使在 Enabled=false 时也 fail-closed 拒绝，且不泄露凭据。
+	_, err := New(Options{
+		Config: config.ResearchConfig{
+			Enabled:       false,
+			ProviderProxy: "ftp://proxy-user:synthetic-secret-xyz@127.0.0.1:7890",
+		},
+		DataDir: t.TempDir(),
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err == nil {
+		t.Fatal("非法 provider_proxy 应在 Service 构造期报错")
+	}
+	if strings.Contains(err.Error(), "synthetic-secret-xyz") || strings.Contains(err.Error(), "proxy-user") {
+		t.Fatalf("构造错误泄露代理凭据: %v", err)
+	}
+
+	// 2) Enabled=true + 带凭据代理：输出结构化 Info 日志，且仅含脱敏后的 scheme://host:port。
+	var logBuf bytes.Buffer
+	svc, err := New(Options{
+		Config: config.ResearchConfig{
+			Enabled:       true,
+			ProviderProxy: "http://proxy-user:synthetic-secret-xyz@127.0.0.1:7890",
+			EvidenceDir:   t.TempDir(),
+		},
+		DataDir: t.TempDir(),
+		Logger:  slog.New(slog.NewJSONHandler(&logBuf, nil)),
+	})
+	if err != nil {
+		t.Fatalf("合法代理构造失败: %v", err)
+	}
+	if got := svc.ProviderProxyRedacted(); got != "http://127.0.0.1:7890" {
+		t.Fatalf("ProviderProxyRedacted() = %q, 期望 http://127.0.0.1:7890", got)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"egressMode":"explicit_proxy"`) || !strings.Contains(logged, `"proxy":"http://127.0.0.1:7890"`) {
+		t.Fatalf("启动日志缺少脱敏代理信息: %s", logged)
+	}
+	if strings.Contains(logged, "synthetic-secret-xyz") || strings.Contains(logged, "proxy-user") {
+		t.Fatalf("启动日志泄露代理凭据: %s", logged)
+	}
+
+	// 3) 未配置代理时维持默认直连，不额外输出显式代理日志。
+	var directBuf bytes.Buffer
+	directSvc, err := New(Options{
+		Config:  config.ResearchConfig{Enabled: true, EvidenceDir: t.TempDir()},
+		DataDir: t.TempDir(),
+		Logger:  slog.New(slog.NewJSONHandler(&directBuf, nil)),
+	})
+	if err != nil {
+		t.Fatalf("直连模式构造失败: %v", err)
+	}
+	if directSvc.ProviderProxyRedacted() != "" {
+		t.Fatalf("直连模式 ProviderProxyRedacted() = %q, 期望空串", directSvc.ProviderProxyRedacted())
+	}
+	if strings.Contains(directBuf.String(), "explicit_proxy") {
+		t.Fatalf("直连模式不应输出显式代理日志: %s", directBuf.String())
+	}
+}
+
+// TestServiceQueryProxyUnavailableLogsRedacted：代理不可达时 Query 返回
+// provider_unavailable/PROXY_UNAVAILABLE，并记录脱敏代理地址的 Warn 日志。
+func TestServiceQueryProxyUnavailableLogsRedacted(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("分配临时端口失败: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	var logBuf bytes.Buffer
+	svc, err := New(Options{
+		Config: config.ResearchConfig{
+			Enabled:       true,
+			ProviderProxy: "http://proxy-user:synthetic-secret-xyz@" + closedAddr,
+			EvidenceDir:   t.TempDir(),
+		},
+		DataDir: t.TempDir(),
+		Logger:  slog.New(slog.NewJSONHandler(&logBuf, nil)),
+	})
+	if err != nil {
+		t.Fatalf("构造研究服务失败: %v", err)
+	}
+
+	res, err := svc.Query(context.Background(), NameFxTwitter, Query{Operation: OperationAuthor, Target: "synthetic"})
+	if err != nil {
+		t.Fatalf("Query 返回协议错误 = %v, 期望 200 语义的 provider_unavailable", err)
+	}
+	if res.Status != StatusProviderUnavailable || res.Err == nil || res.Err.Code != "PROXY_UNAVAILABLE" {
+		t.Fatalf("Query 结果 = %+v, 期望 status=provider_unavailable code=PROXY_UNAVAILABLE", res)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"code":"PROXY_UNAVAILABLE"`) || !strings.Contains(logged, `"proxy":"http://`+closedAddr+`"`) {
+		t.Fatalf("运行期代理失败日志缺少结构化字段: %s", logged)
+	}
+	if strings.Contains(logged, "synthetic-secret-xyz") || strings.Contains(logged, "proxy-user") {
+		t.Fatalf("运行期日志泄露代理凭据: %s", logged)
 	}
 }

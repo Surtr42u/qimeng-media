@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "title": "作品研究：单图/视频只读反查候选作者与作品来源",
   "whenToUse": "只有一张图或一段视频、没有作者名或 profileChanges 时先做只读研究；nameHint 可选。研究阶段零业务写入，输出候选/作品来源/证据/排除/未解决条件；确认作者后才进入第二阶段，仍用原有 author.discover（其 nameHint+profileChanges 输入语义不变）完成查重、建档、档案与关联。",
-  "targets": ["pc", "nas", "android-embedded"],
+  "targets": ["pc", "nas"],
   "requires": ["api"],
   "permissions": ["research"],
   "inputs": {

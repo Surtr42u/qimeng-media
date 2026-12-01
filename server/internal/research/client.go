@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"qimeng-media/server/internal/config"
 )
 
 // 出口安全默认值（SECURITY：研究网关不提供任意 URL 抓取面）。
@@ -93,6 +95,8 @@ const (
 	FetchNetwork
 	// FetchTooLarge 响应超过字节上限。
 	FetchTooLarge
+	// FetchProxyUnavailable 显式代理不可达、CONNECT 握手失败或尝试旁路直连被拒（fail-closed）。
+	FetchProxyUnavailable
 )
 
 // FetchError 是安全客户端的分类错误；Message 不含响应正文与凭据。
@@ -115,6 +119,9 @@ func (e *FetchError) Unwrap() error {
 type ClientOptions struct {
 	// AllowedHosts 是允许访问的主机名（小写、不含端口），来自 provider 基地址。
 	AllowedHosts []string
+	// ProxyURL 可选的显式代理地址（http/https/socks5/socks5h）；空 = 直连 + 公网 IP 校验。
+	// 不读取环境变量代理；配置后目标域名交由代理远端解析，代理不可用时严格 fail-closed。
+	ProxyURL string
 	// Timeout 单次请求超时；<=0 用 defaultFetchTimeout。
 	Timeout time.Duration
 	// MaxBytes 响应字节上限；<=0 用 defaultMaxResponseBytes。
@@ -127,18 +134,22 @@ type ClientOptions struct {
 }
 
 // Client 是研究网关的唯一出口：仅 https（测试允许回环 http）、主机白名单、
-// 禁重定向与环境代理、拨号前解析并校验公网地址、超时与响应字节上限。
+// 禁重定向与环境代理、超时与响应字节上限；默认直连并在拨号前解析校验公网地址，
+// 显式配置代理时仅经配置的代理出口转发并严格 fail-closed。
 type Client struct {
-	allowed  map[string]struct{}
-	timeout  time.Duration
-	maxBytes int64
-	ua       string
-	loopback bool
-	http     *http.Client
+	allowed       map[string]struct{}
+	timeout       time.Duration
+	maxBytes      int64
+	ua            string
+	loopback      bool
+	proxyAddr     string
+	proxyRedacted string
+	http          *http.Client
 }
 
-// NewClient 构造安全客户端。
-func NewClient(opts ClientOptions) *Client {
+// NewClient 构造安全客户端。显式代理地址不合法时在构造期报错（fail-closed）；
+// 未配置代理时 100% 保持原直连 + 公网 IP 校验行为。
+func NewClient(opts ClientOptions) (*Client, error) {
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = defaultFetchTimeout
@@ -158,16 +169,9 @@ func NewClient(opts ClientOptions) *Client {
 		}
 	}
 	c := &Client{allowed: allowed, timeout: timeout, maxBytes: maxBytes, ua: ua, loopback: opts.AllowLoopback}
-	transport := &http.Transport{
-		// 禁环境代理：容器/桌面环境里的 HTTP_PROXY 会把研究流量（含
-		// sidecar 之外的平台请求）转到不受控的中间人。
-		Proxy: nil,
-		// 禁连接复用：每次请求重新解析并校验地址，避免 DNS rebinding 后
-		// 复用已建立的连接。
-		DisableKeepAlives:     true,
-		TLSHandshakeTimeout:   timeout,
-		ResponseHeaderTimeout: timeout,
-		DialContext:           c.dialContext,
+	transport, err := c.buildTransport(opts.ProxyURL)
+	if err != nil {
+		return nil, err
 	}
 	c.http = &http.Client{
 		Transport: transport,
@@ -177,7 +181,76 @@ func NewClient(opts ClientOptions) *Client {
 			return errors.New("research: 不跟随上游重定向")
 		},
 	}
-	return c
+	return c, nil
+}
+
+// ProxyRedacted 返回脱敏后的显式代理地址（scheme://host:port）；直连模式返回空串。
+func (c *Client) ProxyRedacted() string {
+	if c == nil {
+		return ""
+	}
+	return c.proxyRedacted
+}
+
+// buildTransport 按是否配置显式代理构造传输层：
+//   - 空串：沿用直连 + 拨号前公网 IP 校验（禁用环境代理）；
+//   - 非空：强校验代理 URL，仅经该代理转发并由 dialProxyContext 禁止旁路直连（fail-closed）。
+func (c *Client) buildTransport(rawProxy string) (*http.Transport, error) {
+	trimmed := strings.TrimSpace(rawProxy)
+	if trimmed == "" {
+		return &http.Transport{
+			// 禁环境代理：容器/桌面环境里的 HTTP_PROXY 会把研究流量（含
+			// sidecar 之外的平台请求）转到不受控的中间人。
+			Proxy: nil,
+			// 禁连接复用：每次请求重新解析并校验地址，避免 DNS rebinding 后
+			// 复用已建立的连接。
+			DisableKeepAlives:     true,
+			TLSHandshakeTimeout:   c.timeout,
+			ResponseHeaderTimeout: c.timeout,
+			DialContext:           c.dialContext,
+		}, nil
+	}
+	proxyURL, err := config.ParseResearchProviderProxy(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("research: 代理配置不合法: %w", err)
+	}
+	c.proxyAddr = proxyURL.Host
+	c.proxyRedacted = config.RedactResearchProxyURL(proxyURL)
+	return &http.Transport{
+		// 显式代理（http/https CONNECT、socks5/socks5h）：目标域名交由代理远端解析，
+		// 规避本机 TUN fake-IP（198.18.0.0/15）拦截；绝不读取环境代理变量。
+		Proxy:                 http.ProxyURL(proxyURL),
+		DisableKeepAlives:     true,
+		TLSHandshakeTimeout:   c.timeout,
+		ResponseHeaderTimeout: c.timeout,
+		DialContext:           c.dialProxyContext,
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+			if resp.StatusCode != http.StatusOK {
+				return &FetchError{
+					Kind:    FetchProxyUnavailable,
+					Message: fmt.Sprintf("research: 显式代理 CONNECT 失败（HTTP %d）", resp.StatusCode),
+				}
+			}
+			return nil
+		},
+	}, nil
+}
+
+// dialProxyContext 是显式代理模式的拨号器：严格校验拨号目标等于已配置的 proxyAddr，
+// 彻底杜绝任何库层或配置漂移静默回落直连（fail-closed 双保险）。
+func (c *Client) dialProxyContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if c.proxyAddr == "" || address != c.proxyAddr {
+		return nil, &FetchError{Kind: FetchProxyUnavailable, Message: "research: 代理模式禁止直连非代理地址"}
+	}
+	dialer := net.Dialer{Timeout: c.timeout}
+	conn, err := dialer.DialContext(ctx, network, c.proxyAddr)
+	if err != nil {
+		if isTimeoutErr(err) {
+			return nil, &FetchError{Kind: FetchTimeout, Message: "research: 连接显式代理超时"}
+		}
+		return nil, &FetchError{Kind: FetchProxyUnavailable, Message: "research: 显式代理不可达"}
+	}
+	return conn, nil
 }
 
 // dialContext 解析全部地址并校验公网可达后才拨号（拨已验证 IP，
@@ -273,17 +346,22 @@ func (c *Client) validateURL(raw string) (*url.URL, error) {
 	}
 }
 
+// isTimeoutErr 报告错误是否由超时或上下文取消引起。
+func isTimeoutErr(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var nerr net.Error
+	return errors.As(err, &nerr) && nerr.Timeout()
+}
+
 // classifyTransportError 把 net/http 错误收敛成 FetchError。
 func classifyTransportError(err error) error {
 	var fetcherr *FetchError
 	if errors.As(err, &fetcherr) {
 		return fetcherr
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return &FetchError{Kind: FetchTimeout, Message: "research: 上游请求超时"}
-	}
-	var nerr net.Error
-	if errors.As(err, &nerr) && nerr.Timeout() {
+	if isTimeoutErr(err) {
 		return &FetchError{Kind: FetchTimeout, Message: "research: 上游请求超时"}
 	}
 	return &FetchError{Kind: FetchNetwork, Message: "research: 上游网络请求失败"}
@@ -337,6 +415,9 @@ func unavailable(err error) ProviderResult {
 		case FetchInvalidURL:
 			code = "INVALID_UPSTREAM_URL"
 			message = "上游 URL 不合法"
+		case FetchProxyUnavailable:
+			code = "PROXY_UNAVAILABLE"
+			message = "显式代理不可用"
 		}
 	}
 	return ProviderResult{Status: StatusProviderUnavailable, Err: &ResultError{Code: code, Message: message}}

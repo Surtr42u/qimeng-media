@@ -1,7 +1,5 @@
 /**
- * 上传导入卡的上传箭头图标（BackupCard / TxtAuthorImportCard 两卡共用）。
- * 2026-09-20 全库审查抽离：同一段内联 SVG（含 style）此前在两卡逐字复制
- * 两份——代码卫生约束 6「第 2 次出现即抽共享件」。视觉零变化（逐字搬运）。
+ * 上传导入卡的上传箭头图标（供 TxtAuthorImportCard 使用）。
  */
 
 export function UploadDropIcon() {

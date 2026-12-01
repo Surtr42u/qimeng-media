@@ -17,8 +17,8 @@
 | 3 | 媒体误删 | DELETE 一律进回收站；物理删除仅在回收站内显式操作；Docker 中媒体目录挂载可写但回收站兜底 |
 | 4 | 上传滥用 | 四道校验：扩展名白名单 + MIME 嗅探（读文件头）+ 声明大小/可用空间检查 + 目标路径穿越检查。写入用临时文件 + 原子 rename |
 | 5 | 无鉴权访问 | 除健康检查与认证端点（setup/login/dev-login）外全部 API 要求 Bearer token；媒体直链用短期 HMAC 签名 URL（默认 6h 有效），禁止裸直链 |
-| 6 | 请求体滥用 | JSON body 上限 1MB（例外：便携备份导入64MB，httpapi/errors.go 的 decodeJSONWithLimit / portablebackup.ImportMaxBody，单文件全量备份随库规模增长）；分页 size 上限；SSE 连接数上限。**2026-10-17 起全部 JSON 端点强制 `Content-Type: application/json`**：跨站"简单请求"（no-cors + text/plain 等 safelisted 类型）无需 preflight 即可打内网地址，不校验则任意网页可向免鉴权 setup 投递 JSON 抢注密码；强制后跨域请求触发 preflight 被无 CORS 的服务端拒绝（合法 SDK 本就声明 JSON，零行为变化） |
-| 7 | 信息泄露 | 错误响应不含内部路径/堆栈（已实现）；访问日志脱敏（token 只记前 4 位）为规划项——访问日志本身尚未实现，见 OBSERVABILITY；/metrics 随全局 Bearer 门禁。**2026-10-17 修复一处例外**：`POST /local-sync/trigger` 的 409 不再透传含绝对路径的通道级 lastErr，固定文案 + 详情只进服务端日志 |
+| 6 | 请求体滥用 | JSON body 上限 1MB（`httpapi/errors.go` 的 `decodeJSON` / `maxJSONBody`）；分页 size 上限；SSE 连接数上限。**2026-10-17 起全部 JSON 端点强制 `Content-Type: application/json`**：跨站"简单请求"（no-cors + text/plain 等 safelisted 类型）无需 preflight 即可打内网地址，不校验则任意网页可向免鉴权 setup 投递 JSON 抢注密码；强制后跨域请求触发 preflight 被无 CORS 的服务端拒绝（合法 SDK 本就声明 JSON，零行为变化） |
+| 7 | 信息泄露 | 错误响应不含内部路径/堆栈（已实现）；访问日志脱敏（token 只记前 4 位）为规划项——访问日志本身尚未实现，见 OBSERVABILITY；/metrics 随全局 Bearer 门禁 |
 | 8 | 公网暴露 | 永不开公网端口；远程访问只走 Tailscale/WireGuard 隧道（服务端零改动） |
 
 ## 文件移动 / 回收站的跨卷安全边界（2026-10-15）
@@ -38,8 +38,8 @@
 
 ## 文件访问与恢复一致性（ADR-0039）
 
-- `PathWithinRoot` 在词法根内限制后，检查库根及所有现存父段，拒绝符号链接和 Windows junction（`Lstat` + `Readlink`）；不存在的末级路径允许后续安全创建。扫描、目录树及预热缺图投递均跳过链接；原件读取用 `os.OpenInRoot`，直传临时写入/落位、库内移动/回滚、新建目录、恢复/本机同步目标建目录使用 `os.Root` 实际操作。
-- **边界**：保留回收站/本机同步跨根 `MoveFile` 与续传跨根硬链接的同卷快路径；这些绝对路径操作及 ffmpeg 路径输入，在检查后被外部进程恶意换链时仍有 TOCTOU 窗口。本次验证静态链接拒绝，不宣称全链路消除该竞争。`os.Root` 也不隔离 bind mount 或硬链接所共享的内容；媒体根、数据根与宿主挂载由管理员控制。根目录本身及其祖先为链接的库会被拒绝，需注册真实路径。
+- `PathWithinRoot` 在词法根内限制后，检查库根及所有现存父段，拒绝符号链接和 Windows junction（`Lstat` + `Readlink`）；不存在的末级路径允许后续安全创建。扫描、目录树及预热缺图投递均跳过链接；原件读取用 `os.OpenInRoot`，直传临时写入/落位、库内移动/回滚、新建目录、恢复目标建目录使用 `os.Root` 实际操作。
+- **边界**：保留回收站跨根 `MoveFile` 与续传跨根硬链接的同卷快路径；这些绝对路径操作及 ffmpeg 路径输入，在检查后被外部进程恶意换链时仍有 TOCTOU 窗口。本次验证静态链接拒绝，不宣称全链路消除该竞争。`os.Root` 也不隔离 bind mount 或硬链接所共享的内容；媒体根、数据根与宿主挂载由管理员控制。根目录本身及其祖先为链接的库会被拒绝，需注册真实路径。
 - 移动/改名由 mediawrite 编排，库锁内重读资产身份/库/根/路径并双查目标；路径检查或占用查询不能确认时不移动。前向和回滚共用 filing.RenameInRoot（根内 Lstat 拒绝已有目标，包括悬空链接，再 Rename）。SQL 失败且回滚原路径被外部新文件占用时，保留新文件与已搬动原件并报错，禁止盲目覆盖/清理；错误响应仍为脱敏的通用 500。此额外检查仍非跨进程原子 no-replace，Lstat→Rename 竞争与进程中断/掉电窗口未消除。
 - 扫描失败不再把“不曾成功读取/入库”当成“已消失”：返回部分失败、保留本轮全部破坏性差集；已提交变更仍广播。扫描不持整库长锁，仅在单文件提交和逐条差集持库锁，视频探测留在锁外；合并的候选删除与旧身份更新为同一事务。候选按 size+mtime 分桶，避免批量改名引入平方级 SQL/Stat。
 - 文件监听接收与串行处理分离，待处理路径有界；新增/删除/改名先合并为完整扫描，禁止单事件先删旧身份。递归监听跳过链接、隐藏/系统目录和服务数据目录；部分注册失败也退出并冷却重试，不能宣称监听完整。所有后台子 goroutine 经 safego 兜底（errgroup 使用 Run 返回错误），单库监听异常交主管重试；并行轮询各子任务独立恢复panic、释放并发名额，不取消同批其他库，失败库下一轮重试。注册成功不能证明网络挂载事件可靠；配置/资源边界见 server README。
@@ -85,24 +85,17 @@
 | `library.write` | 库注册/扫描/启停/移除 |
 | `media.organize` | `POST /api/v1/assets/{id}/move` 移动/命名整理、`POST /dirs` 建目录（不删除原件） |
 | `trash.restore` | `POST /api/v1/trash/{id}/restore` 从回收站恢复（不删除/不清空） |
-| `backup.export` | 快照列表/创建/删除/导出（`/api/v1/backups*`、`GET /api/v1/export/qimeng-backup`） |
-| `backup.restore` | `POST /api/v1/import/qimeng-backup` 恢复/导入（高风险，默认不授予 AI） |
-| `maintenance.read` / `maintenance.write` | 维护任务账本读 / 创建/暂停/恢复/取消/触发本机同步 |
+| `backup.export` | 快照列表/创建/下载/删除/调度管理（`/api/v1/backups*`） |
+| `maintenance.read` / `maintenance.write` | 维护任务账本读 / 创建/暂停/恢复/取消（Phase 1 按 `D-02` 冻结保留） |
 | `maintenance.execute` | 外部执行器受控通道：领取/续租/步骤/工件/终态（受租约 fencing 约束，见下） |
-| `device.apply` | 设备结果包登记/列表/详情/领取/段下载/回传/取消（受 `device_ids` 二次约束） |
 | `admin` | 管理面保留 scope；不开放任何业务路由，AI 即使持有也不能管理凭据/读审计 |
 
+- **已退役 scope 升级兼容（2026-11-30，Phase 1 `D-01`）**：`device.apply` 与 `backup.restore` 已随设备结果包和便携备份端点退役并移出 `knownScopes` 签发白名单（新建凭据传入一律 400 拒绝）。加载存量 `ai_clients.scopes_json` 时，服务端对 `retiredScopes = {"device.apply", "backup.restore"}` 显式剥离并记结构化 `Warn`（不授予该权限，但保留同客户端其余有效 scope 正常鉴权）；若一条旧凭据剥离后已无任何剩余有效 scope，则鉴权与轮换严格拒绝，管理列表/撤销仍可正常清理。混入真正未知 scope 时维持 fail-closed 拒绝。
 - **按客户端限流**：AI 客户端请求经过进程内令牌桶（默认 600 次/分钟、突发 120；`QIMENG_AI_RATE_LIMIT_PER_MINUTE` / `QIMENG_AI_RATE_LIMIT_BURST`，0 = 关闭）。超限返回 429 `RATE_LIMITED` + `Retry-After`（整数秒）；被拒绝的探测请求同样消耗配额。限流是单实例内存实现；多实例共享限流未实现，不能把它当成跨实例配额。
 - **外部执行器租约（ADR-0058）**：`/api/v1/maintenance/executor/*` 的领取由服务端生成每次唯一的 fencing `leaseToken`（客户端不得自选）；续租/写步骤/工件/终态都必须携带该 token。暂停、取消、终态、租约过期或任务被重新领取后旧 token 一律 409 `LEASE_LOST`，旧执行器不能再续租或写任何证据。租约 30–1800 秒（默认 120）；`completedSteps` 返回账本全量已完成/跳过步骤名，执行器按名跳过副作用（详情端点的 50 条窗口不用于恢复判断）。
-- **设备级隔离（Android 后台执行适配）**：`ai_clients.device_ids` 是 JSON 设备标签数组；`device.apply` 客户端只能：
-  - 列表查询自己绑定的 `targetDevice`；
-  - 创建 manifest 时 `targetDeviceId` 必须在绑定列表内（handler 预检，越权请求不落库）；
-  - 详情/领取/段下载/回传/取消先读任务再校验 `targetDeviceId`，越权请求不改变任务状态。
-  未绑定任何设备的客户端不能使用设备端点；管理员会话不受设备级限制。设备标签仍是不透明标签（真实设备配对属于 G6，后续阶段）。Android 本机模式的设备令牌由 App 用**本机管理员会话**调用 `POST /api/v1/ai-clients` 生成（label `android-local-<device>`、scope `device.apply`、`deviceIds` 绑定），明文只落 App DataStore，不回显、不写日志；不得把会话 token 当设备 token 使用。
-- **审计**：AI 客户端的所有写请求（含被 403 拒绝的）追加一行 `ai_audit`：client_id/method/path/action/status_code/request_id/created_at；不记录请求体/响应体。action 默认是所需 scope，设备域补充操作与目标（如 `device.apply:claim:phone-main`、`device.apply:result:applied`），便于追踪哪台手机领取/回传了什么。request_id 优先取 `X-Request-Id`（有界可打印 ASCII），否则服务端随机生成。审计写失败只记错误日志、不阻断业务；管理员会话不写该表。`GET /api/v1/ai-audit` 支持 clientId/action 前缀/keyset 分页，仅管理员会话可读。
+- **审计**：AI 客户端的所有写请求（含被 403 拒绝的）追加一行 `ai_audit`：client_id/method/path/action/status_code/request_id/created_at；不记录请求体/响应体。action 默认是所需 scope。request_id 优先取 `X-Request-Id`（有界可打印 ASCII），否则服务端随机生成。审计写失败只记错误日志、不阻断业务；管理员会话不写该表。`GET /api/v1/ai-audit` 支持 clientId/action 前缀/keyset 分页，仅管理员会话可读。
 - **缓存生效窗口**：服务端内存缓存客户端最多 `DefaultCacheTTL = 5s`；本地 CLI 在另一进程改库后，撤销/轮换/新建最多约 5 秒生效。`last_used_at` 按分钟节流 best-effort 更新。鉴权缓存刷新失败按 401 处理（fail-closed），不让陈旧缓存继续放行。
-- **设备结果包权威回读**：manifest 可选 `expectedState`（绝对计数，键限定 assets/authors/assetAuthorRefs/tags/assetTagRefs/viewEvents）；回传时服务端读取库内真实计数、与期望比较，并核对手机回传的段摘要。验证快照写入独立的可空列 `verification_json`（migration 0026），不参与 `result_json` 的幂等重放比较；旧任务/旧客户端不受影响。
-- **已知边界/未实现**：无 Web 管理/审计 UI（HTTP 端点与 CLI 已有）；无多实例共享限流；高风险动作仍靠独立 scope，未加动作级确认凭据（G3）；设备身份仍是标签非认证（G6）；管理员 Bearer 仍是全权凭据，AI 工具层应使用受限客户端 token；`ai_audit` 只增、无自动裁剪/归档（容量随写请求增长，当前单机规模接受，后续可加保留策略）；真实设备/模拟器后台执行与 NAS 部署仍未验收。
+- **已知边界/未实现**：无 Web 管理/审计 UI（HTTP 端点与 CLI 已有）；无多实例共享限流；高风险动作仍靠独立 scope，未加动作级确认凭据（G3）；管理员 Bearer 仍是全权凭据，AI 工具层应使用受限客户端 token；`ai_audit` 只增、无自动裁剪/归档（容量随写请求增长，当前单机规模接受，后续可加保留策略）；NAS 部署仍未验收。`ai_clients.device_ids_json` 为历史兼容保留字段（原设备结果包端点已于 Phase 1 退役）。
 
 ### 本地 AI 执行器路径与文件引用（2026-11-10）
 
@@ -199,17 +192,9 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 - 服务端跨卷搬移在调用 `os.Rename` 前拒绝已存在目标，复制回退通过 `O_EXCL` 独占创建目标；回收站清理逻辑识别目标冲突后不把既有目标当作本次半截副本清理。复制失败后的残留清理仍使用保守的文件大小判定。
 - **边界说明**：标准跨平台 `os.Rename` 的目标预检查与重命名之间并非所有操作系统都提供原子 no-replace 语义。应用内通过文件/库操作协调缩小竞争窗口，跨卷 copy 使用 `O_EXCL` 二次保护；但对同一文件系统上由外部进程在检查后并发创建目标的极小竞态，不宣称已完全消除。涉及真实双挂载点的部署仍应做端到端验证。
 
-## 本机同步通道（ADR-0030，2026-10-01 起）
+## 本机同步通道（ADR-0030，Phase 1 已退役）
 
-同步轮询/运行态/文件与归档编排在 syncchannel，复用 mediawrite 入库/策略与 authorimport TXT 事务；HTTP 仅协议适配，不改变下列安全权限。
-
-- **配置显式启用**：`QIMENG_LOCAL_SYNC_ROOT`（yaml `local_sync.root`）非空才启用，**空 = 关（默认）**——这是唯一开关形态，不设独立 enabled 布尔（防「路径与开关互相矛盾」的误配组合）。未配置时调度不启动、`/local-sync/trigger` 恒 409 `LOCAL_SYNC_DISABLED`，零攻击面。
-- **根重叠禁令（双向含相等）**：同步根与任何已注册库根、服务端 DataDir **一方包含另一方或相等**一律拒绝——通道级错误不启动（status lastError 可见），防同步管线与扫描器/回收站/备份快照互相搬动对方管辖的文件。
-- **四道校验与 autoAccept 闸与直传同权**：媒体入库走 `filing.ValidateUpload` 同一函数（扩展名白名单/MIME 魔数嗅探/大小上限/目标路径穿越四道缺一不可），受 `upload.autoAccept`（false 时媒体暂停处理）与 接收开关/类型/空间校验同闸——自动通道不构成绕过上传管线的旁路，入库管线（含落位 size 复核）与直传完全一致。
-- **隐藏条目与符号链接不处理**：点前缀隐藏文件/目录（含 `.synced` 归档目录自身）与符号链接一律跳过计入 ignored，不给软链/伪装入口进管线的机会。
-- **子路径规范化 + 根内限制复用**：递归扫描所得子路径经 NormalizeRelPath + PathWithinRoot 校验后才映射库内子目录，同步源内的路径穿越不可能落位到库外（红线 1 同一机制）。
-- **`.synced` 为内部目录**：TXT 导入成功的归档位置 `<同步根>/.synced/`，不入库、不外显（不进资产/事件面）、同名只留最新（用户 2026-10-11 修订 ADR-0030）；替换失败保留同步源，下轮幂等重导/重归档。媒体冲突仍自动加序号，不覆盖原件。
-- **TXT 恒 keep**：作者片段导入 `conflictResolution` 恒 keep（无人值守通道绝不 remove）——重导入保护语义下永远并回缺失条目，绝不静默丢弃既有上传登记；仅 UTF-8（剥 BOM）、10MB 护栏（扫描大小与实际有界读取双重限制，防扫描后增长）。
+本机文件夹自动同步通道（`QIMENG_LOCAL_SYNC_*`、`/api/v1/local-sync/*`、`localsync`/`syncchannel` 包）已于 2026-11-30 随 Phase 1 `P1-2` 整体移除，对应攻击面归零。本机/局域网入库统一走 `ingest-local`（见上节）或 HTTP 上传通道；`assets`/`authors` 既有历史行中的 `origin='local-sync'` 溯源标记原样保留只读展示。
 
 ## 回收站（可写目录的安全补偿）
 
@@ -242,7 +227,7 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 ## 作者总表镜像（唯一例外写点，2026-09-25 起，ADR-0023）
 
 - **路径由用户显式配置**：`GET/PUT /api/v1/authors/mirror` 配置镜像目标（持久化 kv_settings `author_mirror`）；path 空=关闭（默认），非空必须是**绝对路径**（相对路径 400 INVALID_PARAM），PUT 走既有 Bearer 门禁。**能力口径（2026-10-17 审计修正）**：配置生效后，服务端确实获得「向该绝对路径原子覆写 UTF-8 文本」的能力——这是本项目服务端写「数据目录/媒体库之外」路径的唯一例外，属**认证后的高权限原语**（等价于可覆盖任意文本文件），不是"仅在数据目录内"的受限功能；因此镜像路径必须只指向本机 TXT 数据文件，**禁止指向可执行文件/启动脚本/配置文件/`authorized_keys` 等敏感目标**。无配置即无写点，配置动作本身有鉴权；token 保护等级按最高档执行（见「token 泄露应急」）。
-- **写法与故障语义**：镜像单向（服务端→本地），本地 txt 手改会被下一次服务端变更覆盖；写入=临时文件+rename 原子落盘，**尽力而为**——失败仅 slog Warn，绝不阻塞/回滚资产作者/来源编辑、TXT 导入等核心操作；未配置或目标片段不存在时跳过，路径恢复后下一次变更自动补写。刷新挂点=资产作者/来源编辑保存后（ADR-0024，上传挂靠入口已退役）/TXT 导入落库后（含 keep/remove 结果）/片段删除后/镜像配置保存后/**备份导入的 TXT 片段段后/本机同步通道 TXT 导入后**（后两处 2026-10-11 补齐，见 CHANGELOG 第五百二十五笔——此前这两条写入路径不刷镜像，桌面镜像会长期落后于片段真相）/（rebuild 不改片段不挂）。
+- **写法与故障语义**：镜像单向（服务端→本地），本地 txt 手改会被下一次服务端变更覆盖；写入=临时文件+rename 原子落盘，**尽力而为**——失败仅 slog Warn，绝不阻塞/回滚资产作者/来源编辑、TXT 导入等核心操作；未配置或目标片段不存在时跳过，路径恢复后下一次变更自动补写。刷新挂点=资产作者/来源编辑保存后（ADR-0024，上传挂靠入口已退役）/TXT 导入落库后（含 keep/remove 结果）/片段删除后/镜像配置保存后/作者公开档案保存后（rebuild 不改片段不挂）。
 
 ## 作者公开资料出站访问
 
@@ -253,6 +238,17 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 公开页/RSS每次最多1MiB、头像2MiB、15秒总超时；主页与头像共享最多2并发，维护串行且每作者至少24小时检查一次，停机取消并等待退出。HTML使用官方golang.org/x/net/html的HTML5 tokenizer提取meta候选，不执行脚本，不把og:image宣传图当头像；RSS/Atom最多30条且不解析外部实体。失败保留人工字段。认证头像代理读取已保存的本地图片或来源地址，嗅探确认PNG/JPEG/GIF/WebP并设nosniff，不转发cookie/用户令牌，不自动下载作品。研究清单与现场报告只放忽略的本地审计目录，不入库；外部研究默认仅发送公开名称/主页；用户明确授权指定作品截图反向搜图时，可将该范围截图上传到指定检索服务，并在忽略的本地证据中保存授权范围、文件摘要及检索结果。浏览记录、令牌与私有配置仍不外传。v2恢复不启用维护，须人工核实后另行开启。
 
 作者v2备份的可选离线头像仅接受标准Base64，编码长度与解码后2MiB预算、PNG/JPEG/GIF/WebP嗅探及同条档案的头像来源均在业务写入前校验。图片内嵌保存在作者附属档案，普通资料响应排除正文；认证头像接口可直接返回本地图片，缺图时沿用公开来源出站校验。既有资料仅在来源相同且缺图时补图，改换来源即清旧图；身份迁移、删除和版本冲突保护沿用同一档案事务。备份请求64MiB总预算继续适用，规则见[迁移专题](domain/migration.md#作者公开档案)。
+
+## 研究 provider 网关出站与显式代理边界（ADR-0053，2026-11-30）
+
+研究流水线默认关闭（`research.enabled=false`）；启用后 provider 网关与本机 Lens sidecar 两条链路严格分离：
+
+- **统一安全底线（直连与代理模式均强制执行）**：只允许固定 provider 矩阵内的 `https://` URL（禁止 `userinfo`、禁止非白名单主机、不提供任意 URL 抓取面）；`CheckRedirect` 恒拒重定向；20s 拨号/TLS/总超时；`io.LimitReader` 2MiB 响应体硬上限；禁用连接复用；**绝不读取系统环境代理变量**（`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`，禁止 `http.ProxyFromEnvironment`）。
+- **默认直连模式（`research.provider_proxy` 为空）**：每次请求在拨号前解析全部 IP 并校验为公网单播地址（拒绝私网、回环、链路本地及 `198.18.0.0/15` 等保留/基准网段，防 SSRF 与 DNS rebinding），随后直接拨已验证 IP。
+- **显式代理模式（`research.provider_proxy` / `QIMENG_RESEARCH_PROVIDER_PROXY` 非空）**：面向本机 TUN fake-IP（`198.18.0.0/15`）或容器经显式宿主机代理出网场景；仅接受 `http://`、`https://`（CONNECT）、`socks5://`、`socks5h://` 且含可见 ASCII 主机与显式端口（1–65535）的纯权威地址，拒绝 `path`/`query`/`fragment`/`opaque`，配置加载与客户端构造期校验失败即拒绝启动。目标域名由代理远端解析，不走本机 DNS 校验。
+- **fail-closed 防旁路直连**：代理模式下的自定义 `DialContext` 严格校验拨号目标 `addr` 等于已配置的 `proxyAddr`，非代理地址一律拒绝；代理关闭、拒绝连接、超时或 CONNECT 返回非 200 时直接失败（`status=provider_unavailable`、`code=PROXY_UNAVAILABLE`/`UPSTREAM_TIMEOUT`），**绝不静默降级直连上游**。
+- **凭据脱敏与 sidecar 隔离**：若代理 URL 携带 `user:pass@`，仅允许经环境变量或被忽略的 `*.local` 注入，不得入库；启动诊断日志、运行期告警日志与构造/传输错误统一脱敏为 `scheme://host:port`（绝不输出凭据明文）。显式代理**不影响 Lens sidecar**（`server/internal/research/sidecar.go` 独立维持 loopback `http://127.0.0.1:<port>`/`http://[::1]:<port>` + Bearer token 契约）。
+- **信托边界**：显式代理属于部署方显式配置的受信出网组件；代理自身转发到何处及目标网络的访问控制由部署方管理，服务端继续强制目标域名白名单、HTTPS 证书校验、禁重定向与响应上限。
 
 ## 依赖与供应链
 
@@ -300,7 +296,7 @@ SQLite 默认 WAL/FULL：通过连接 DSN 对每条连接设置同步，优先�
 4. 超大 body、超限分页 → 413/400
 5. 白名单外扩展名、伪造扩展名（.jpg 实为 .exe）→ 400
 6. 删除资产 → 文件出现在回收站而非消失
-7. AI 客户端：缺少 scope / 未映射写请求 → 403 `FORBIDDEN_SCOPE`；过期、撤销、轮换后的旧 token → 401；AI 写请求（含被拒绝）落 `ai_audit`，管理员请求不落；设备端点按 `device_ids` 越权 → 403 且不改变任务状态；按客户端限流超限 → 429 `RATE_LIMITED` + `Retry-After`；外部执行器租约失效 → 409 `LEASE_LOST` 且不能续租/写步骤/回传终态；AI 客户端访问凭据管理/审计端点 → 403（仅管理员会话）
+7. AI 客户端：缺少 scope / 未映射写请求 → 403 `FORBIDDEN_SCOPE`；过期、撤销、轮换后的旧 token → 401；AI 写请求（含被拒绝）落 `ai_audit`，管理员请求不落；存量凭据含已退役 scope（`device.apply`/`backup.restore`）平滑剥离并记 Warn，纯退役凭据拒绝鉴权，未知 scope 仍 fail-closed；按客户端限流超限 → 429 `RATE_LIMITED` + `Retry-After`；外部执行器租约失效 → 409 `LEASE_LOST` 且不能续租/写步骤/回传终态；AI 客户端访问凭据管理/审计端点 → 403（仅管理员会话）
 
 ## 已知安全边界（2026-09-17 全检审计记档，均为风险接受而非遗漏）
 
@@ -317,15 +313,15 @@ NAS 与手机均装 Tailscale（免费档够用），登录同一账号组成虚
 
 Web 上传队列与事件账本的 IndexedDB 封装等待事务 complete 才确认请求结果（[平台提交事件](https://developer.mozilla.org/en-US/docs/Web/API/IDBTransaction/complete_event)）；提交期 abort 继续抛错。队列将初始化/恢复/写入/终态删除故障与服务端成功事实区分，重试只重放本地 IO；旧任务终态标记仅尽力落盘，双重失败/浏览器清理仍可丢失刷新恢复依据，不能外推为媒体重复上传永远不发生或设备持久性保证。
 
-## 缓存与便携备份边界（ADR-0040）
+## 缓存与运行时资源边界（ADR-0040）
 
-便携备份服务持有领域文件DTO，不依赖HTTP响应或生成SDK；HTTP继续限制64MiB。仅接收当前v2，旧v1及未知版本在任何写入前拒绝（ADR-0050），不清理已入库历史。v2整份写前校验保留，分段失败不撤销已提交历史；已提交段通知读侧失效，未提交取消不造成功通知。媒体原件与库根配置不由备份服务写入，导出同一事务快照；不扩大备份大小、历史截断或权限边界。
+原跨端便携备份端点与 `portablebackup` 服务已于 Phase 1 `P1-2` 退役（不再暴露 64MiB 导入/导出入口），已入库历史表与事件身份原样保留。以下缩略图、推荐与上传资源预算边界继续有效：
 
 缩略图不同表示待处理预算由队列/集合/尺寸生成共用引用，至多256键；外层集合元数据单独限256；后台新增表示最多255，为新前台保留一格准入，同键加入不重复计数。前台准入等待可取消且限60s，未接纳不续生；后台满载保留 ErrQueueFull 重试。请求取消不取消已接纳生成；服务关闭停止准入并取消根 context、收齐续生体，默认最多等待60s，超期明确记录而不静默宣称结束。
 
 缩略图局部回填使用内部事件范围（不进入对外 SSE）：资产/库待办超限提升全量，信息缺失也全量，独立十分钟全量兜底保留；局部结果不冒充全库覆盖。所有范围查询仍过滤启用库，进度等待可取消且取消不缓存。缩略图回填/覆盖进度使用扫描元数据定位当前表示，只读检查缓存，尺寸已知且缩略图命中时不再逐个触碰原件或祖先目录；仅缺失图片尺寸的后台测量允许安全根内有界读头，测量前后核对同一文件及扫描版本，持久化时再以库/根/路径/版本/updated_at作条件更新，不改变源时间和身份；仅尺寸更新的内部事件标记不进入SSE载荷、不推进资产集合修订号；覆盖进度请求不触发测量或写入。缺图投递仍经 PathWithinRoot 拒绝越界/链接，实际生成和媒体出口仍读取并核对原件版本。快照不充当授权或原件真实性证明，扫描发现变化前的统计延迟与外部换链竞争边界保留；不同版本/孤儿不得计入覆盖。共用生成的原件复核与失效缓存清理在后台续生体内完成，不被等待者取消跳过。
 
-v2 备份只携带库名/库内相对路径及身份，不导出服务器绝对库根。新增元数据段仍受 64MB 鉴权 JSON 上限约束；非法 v2 在任何写入前拒绝。缩略图过期版本响应 no-store，未带版本的旧直链须重验证；版本选择不扩大媒体签名授权，路径/过期时间验签不变。表示版本依赖扫描器 size+mtime，不能证明相同大小/时间戳的恶意原件改写；内容哈希仅作为实际缩略图强验证器。
+缩略图过期版本响应 no-store，未带版本的旧直链须重验证；版本选择不扩大媒体签名授权，路径/过期时间验签不变。表示版本依赖扫描器 size+mtime，不能证明相同大小/时间戳的恶意原件改写；内容哈希仅作为实际缩略图强验证器。
 
 推荐冷算的服务级 context 与请求等待分离，不同键最多 min(2,GOMAXPROCS) 个，同键共享；候选未装载的准入等待可取消，不预注册无限量后台计算体。关停停止准入、取消 SQL 并收齐后关库；Clear 仍只阻止迟到发布，取消不缓存为业务结果。推荐启动多 seed 仅临时复用同环境输入及 seed 无关的只读准备，结构性失效后停止复用，迟到结果不得回填新一代；输入不进入常驻缓存，seed 的顺序身份不合并。推荐顺序缓存最多 32 流/100000 个 ID，先清过期项再逐个淘汰冷项，命中不延长 60 秒 TTL；单流超预算不截断候选，仅退回冷算且不清空已有流。快照页重新检查存在/启用库/媒体/COS 资格，协议响应和签名 URL 不持久缓存（ADR-0046）。Go 构建与扫描读取 go.mod 的安全补丁版本，lint 使用同工具链从固定源码构建；Web 已移除未使用的 shadcn CLI 漏洞链，安全扫描不添加忽略项。
 

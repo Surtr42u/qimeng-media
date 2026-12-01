@@ -3,160 +3,42 @@ package httpapi
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 )
 
-func portablePayload(t *testing.T, e *testEnv) gen.LegacyBackupImport {
+// queryAssetID 按文件名查首个资产 id（测试造数后的取 id 辅助）。
+func queryAssetID(t *testing.T, e *testEnv, fileName string) string {
 	t.Helper()
-	_, file := exportBackup(t, e)
-	raw, err := json.Marshal(file)
-	if err != nil {
-		t.Fatal(err)
+	var id string
+	if err := e.conn.QueryRow(`SELECT asset_id FROM assets WHERE file_name=? ORDER BY created_at LIMIT 1`, fileName).Scan(&id); err != nil {
+		t.Fatalf("查资产 %s 失败: %v", fileName, err)
 	}
-	var req gen.LegacyBackupImport
-	if err := json.Unmarshal(raw, &req); err != nil {
-		t.Fatal(err)
-	}
-	return req
+	return id
 }
 
-func requireImport(t *testing.T, e *testEnv, p gen.LegacyBackupImport, n int) {
+// countEvents 统计事件表（kind 空串 = 全部）。
+func countEvents(t *testing.T, e *testEnv, kind string) int {
 	t.Helper()
-	code, res := importBackup(t, e, p)
-	if code != http.StatusOK {
-		t.Fatalf("import=%d", code)
+	q := "SELECT COUNT(*) FROM view_events"
+	args := []any{}
+	if kind != "" {
+		q += " WHERE kind = ?"
+		args = append(args, kind)
 	}
-	assertCount(t, "eventsReplayed", res.EventsReplayed, n)
-}
-
-// 同时覆盖 UUID、legacy 内容键和无键历史；原样导回与实时补传交叉不双计。
-func TestPortableBackupConservesEventsAcrossRoundTrips(t *testing.T) {
-	a := newTestEnv(t)
-	aid := queryAssetID(t, a, "a.jpg")
-	report := gen.ViewEventReport{AssetId: uuid.MustParse(aid), Kind: gen.Open, SessionId: "roundtrip", StartedAt: a.clock.Now(), ClientEventId: uuid.New()}
-	postViewReport(t, a, report)
-	if _, err := a.q.InsertViewEventIdempotent(t.Context(), db.InsertViewEventIdempotentParams{
-		AssetID: aid, Kind: "open", SessionID: "legacy-import", StartedAt: store.FormatTimestamp(a.clock.Now()),
-		ClientEventID: sql.NullString{String: "legacy:d:" + aid + ":open:historic:0", Valid: true},
-	}); err != nil {
-		t.Fatal(err)
+	var n int
+	if err := e.conn.QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatalf("统计事件失败: %v", err)
 	}
-	if err := a.q.InsertViewEvent(t.Context(), db.InsertViewEventParams{AssetID: aid, Kind: "dwell", SessionID: "pre-key-source", StartedAt: store.FormatTimestamp(a.clock.Now()), Seconds: sql.NullInt64{Int64: 17, Valid: true}}); err != nil {
-		t.Fatal(err)
-	}
-	original := portablePayload(t, a)
-	n := len(*original.Data.ViewEvents)
-	requireImport(t, a, original, 0)
-	if countEvents(t, a, "") != n {
-		t.Fatal("A->A changed count")
-	}
-	b := newTestEnv(t)
-	bid := queryAssetID(t, b, "a.jpg")
-	report.AssetId = uuid.MustParse(bid)
-	postViewReport(t, b, report) // 实时补传先于备份
-	requireImport(t, b, original, n-1)
-	requireImport(t, b, original, 0)
-	postViewReport(t, b, report) // 备份后同事件再实时重试
-	report.ClientEventId = uuid.New()
-	report.Kind = gen.Dwell
-	report.Seconds = ptr(float64(23))
-	postViewReport(t, b, report) // B 独立新增事件
-	back := portablePayload(t, b)
-	requireImport(t, a, back, 1)
-	requireImport(t, a, back, 0)
-	if countEvents(t, a, "") != n+1 || countEvents(t, b, "") != n+1 {
-		t.Fatal("A->B->A did not conserve events")
-	}
-	// 跨端 recordKey 可变化，原始事件时间、来源、秒数和稳定身份必须完全一致。
-	byID := func(p gen.LegacyBackupImport) map[string]gen.PortableViewEvent {
-		out := map[string]gen.PortableViewEvent{}
-		for _, e := range *p.Data.ViewEvents {
-			e.RecordKey = ""
-			out[e.EventId] = e
-		}
-		return out
-	}
-	if !reflect.DeepEqual(byID(back), byID(portablePayload(t, a))) {
-		t.Fatal("event provenance drift")
-	}
-}
-
-func TestPortableBackupRejectsIncompletePayloadBeforeWrites(t *testing.T) {
-	e := newTestEnv(t)
-	p := portablePayload(t, e)
-	p.Data.ViewEvents = nil
-	if code, _ := importBackup(t, e, p); code != http.StatusBadRequest {
-		t.Fatal(code)
-	}
-	p = portablePayload(t, e)
-	f := (*p.Data.MediaFiles)[0]
-	*p.Data.MediaFiles = append(*p.Data.MediaFiles, f)
-	if code, _ := importBackup(t, e, p); code != http.StatusBadRequest {
-		t.Fatal(code)
-	}
-}
-
-func TestPortableThreeLibrariesDoNotCrossFiles(t *testing.T) {
-	src := newTestEnv(t)
-	add := func(e *testEnv, n string) string {
-		t.Helper()
-		ts := store.FormatTimestamp(e.clock.Now())
-		lib, err := e.q.CreateLibrary(t.Context(), db.CreateLibraryParams{ID: uuid.NewString(), Name: n, RootPath: t.TempDir(), Kind: "normal", CreatedAt: ts})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := uuid.NewString()
-		if _, err = e.q.UpsertAsset(t.Context(), db.UpsertAssetParams{AssetID: id, LibraryID: lib.ID, RelPath: "folder/same.jpg", FileName: "same.jpg", MediaType: "image", SizeBytes: 1, Mtime: ts, CreatedAt: ts, UpdatedAt: ts}); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	ids := []string{add(src, "one"), add(src, "two"), add(src, "three")}
-	for i, id := range ids {
-		for range i + 1 {
-			if err := src.q.InsertViewEvent(t.Context(), db.InsertViewEventParams{AssetID: id, Kind: "open", SessionID: "seed", StartedAt: store.FormatTimestamp(src.clock.Now())}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	p := portablePayload(t, src)
-	seen := map[string]bool{}
-	for _, f := range *p.Data.MediaFiles {
-		if seen[f.RecordKey] {
-			t.Fatal("duplicate recordKey")
-		}
-		seen[f.RecordKey] = true
-	}
-	dst := newTestEnv(t)
-	target := []string{add(dst, "one"), add(dst, "two"), add(dst, "three")}
-	requireImport(t, dst, p, 6)
-	for i, id := range target {
-		rows, err := dst.q.CountAssetEvents(t.Context(), id)
-		if err != nil || len(rows) != 1 || rows[0].Cnt != int64(i+1) {
-			t.Fatalf("cross-file merge: %v %v", rows, err)
-		}
-	}
-	// 无可考库名时三个同路径不可猜测。
-	for i := range *p.Data.MediaFiles {
-		(*p.Data.MediaFiles)[i].LibraryName = nil
-	}
-	empty := newTestEnv(t)
-	add(empty, "one")
-	add(empty, "two")
-	add(empty, "three")
-	requireImport(t, empty, p, 0)
+	return n
 }
 
 func TestRestoreRebuildsOnlyRetainedAssetDailyStats(t *testing.T) {

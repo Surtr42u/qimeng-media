@@ -19,7 +19,7 @@ class PrefetchRevisionGateTest {
 
     /** 两个不同的服务器标识（测试合成值：NAS 地址与本地端回环预设形态） */
     private val nasKey = "http://nas.local:8080"
-    private val localKey = "http://127.0.0.1:18430"
+    private val localKey = "http://192.0.2.20:8420"
 
     private fun record(serverKey: String, revision: Long) =
         PrefetchRevisionRecord(serverKey = serverKey, revision = revision)

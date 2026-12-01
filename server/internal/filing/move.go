@@ -48,7 +48,7 @@ var copyBody = io.Copy
 func MoveFile(src, dst string) error {
 	// 先拒绝已存在的目标，避免 Unix os.Rename 或跨卷 copy 回落覆盖用户文件。
 	// 预检查缩小冲突窗口；跨卷复制由 O_EXCL 再防一道。调用方仍应在业务层做冲突解析/并发协调。
-	if _, err := os.Lstat(dst); err == nil { // #nosec G703 -- trash/localsync 调用方已用 NormalizeRelPath/PathWithinRoot 校验落点；此层仅执行跨根移动，不能把两个根折为一个。
+	if _, err := os.Lstat(dst); err == nil { // #nosec G703 -- trash/mediawrite 调用方已用 NormalizeRelPath/PathWithinRoot 校验落点；此层仅执行跨根移动，不能把两个根折为一个。
 		return fmt.Errorf("%w: %s", ErrMoveTargetExists, dst)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: inspect destination %s: %w", ErrMoveDidNotCreateTarget, dst, err)

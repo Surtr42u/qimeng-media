@@ -64,8 +64,7 @@ func (s *Server) PostApiV1AuthorsImportTxt(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// 溯源章（ADR-0032）：手动 HTTP 导入通道（备份/本机同步各自在调用点
-	// 盖 import/local-sync，见 import.go 与 syncchannel/txt.go）。
+	// 溯源章（ADR-0032）：手动 HTTP 导入通道。
 	res, err := s.importTxt(r.Context(), body.Filename, body.Content, resolution, store.OriginTXT)
 	if err != nil {
 		var conflict *authorimport.Conflict
@@ -100,8 +99,7 @@ func buildTxtImportConflict(e *authorimport.Conflict) gen.TxtImportConflict {
 	return gen.TxtImportConflict{Filename: &filename, Authors: &authors}
 }
 
-// importTxt 映射手动TXT导入的HTTP结果；事务在authorimport。
-// 便携备份由portablebackup直接复用authorimport，不经过本协议适配。
+// importTxt 映射手动 TXT 导入的 HTTP 结果；事务在 authorimport。
 func (s *Server) importTxt(ctx context.Context, filename *string, content, resolution, origin string) (gen.TxtImportResult, error) {
 	result, err := s.txt.Import(ctx, filename, content, resolution, origin)
 	return txtResultToGen(result), err

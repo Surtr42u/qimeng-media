@@ -1,17 +1,14 @@
-# 便携备份导入导出（qimeng_backup.json）
+# 便携备份导入导出与溯源/作者总表规则（原 qimeng_backup.json 已退役）
 
 > 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
+>
+> **Phase 1 退役说明（2026-11-30，`P1-2`）**：跨端便携 JSON 备份端点 `POST /api/v1/import/qimeng-backup`、`GET /api/v1/export/qimeng-backup` 与服务端 `server/internal/portablebackup/`、`server/internal/localsync/`、`server/internal/syncchannel/` 已随架构收口为单中心服务端整体退役。当前灾备与跨机迁移统一走 **SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）+ `qimeng-server restore-snapshot` 本地恢复 CLI**（见 [恢复指南](../RESTORE.md) 与 [备份 API](../api/backup.md)）。
+>
+> **继续生效的保留规则**：① 数据库历史表与迁移 `0001`–`0026`（含 `view_events`、`portable_event_identity`）原样保留；② `assets.tag_set_updated_at` 运行时随标签变更持续更新；③ ADR-0032 关联溯源受控词表（`server/internal/store/provenance.go`，`import`/`local-sync` 为历史留存值）及详情视图 `AssetDetailTag`/`AssetDetailAuthor` 透传继续有效；④ `authorattach`《作者总表.txt》镜像、手动 TXT 导入导出与改名联动完整保留。
 
-## 10. 旧数据迁移映射（qimeng_backup.json → 新库）
+## 10. 历史跨端迁移规则（qimeng_backup.json，已退役留档）
 
-业务宿主为 `portablebackup`：独立文件 DTO，不依赖 HTTP/gen；有界 JSON 解码、状态码和附件头留在 HTTP。仅接受v2并在任何写入前拒绝其他版本；身份匹配、TXT→作者→标签→事件→点赞收藏→时间轴→关注→偏好原顺序保留。各段仍独立提交；后段失败保留已提交前段并返回原阶段错误，可幂等重试，已提交数据同步失效推荐/推进修订号并通知连接客户端，避免失败响应遮住部分提交。取消前未提交则不通知；TXT 单片段失败仍警告跳过，keep 与镜像刷新沿用 authorimport。导出全部查询绑定同一个事务快照，任何段查询失败中止，偏好缺省兼容边界不扩大。既有全量备份/64MiB限额不变，本次不是流式容器或历史截断改造。
-
-**当前便携格式v2（ADR-0040/0050）**：旧项目v1导入已退役；schemaVersion非2（包括缺失/0/1/未知值）一律写前400。旧版聚合转事件、批次快跳与取最早同名文件的路径已删除；[旧映射仅作历史](../history/LEGACY_BACKUP_V1.md)。当前导出 v2 必带 `viewEvents`（允许空数组），保留事件身份、原始会话/来源、UTC 毫秒时间、可空秒数及原日键；导入只按事件身份幂等合并，绝不再回放同份 mediaStats/dailyBrowse/history。已有 clientEventId（包括 legacy 内容键）原样保留；无键历史由 migration 0019 的旁表分配持久 portable 身份，不改历史事件原文；首次导回自身也能认出。v2 缺事件段/重复 recordKey/非法事件拒绝并且不写入。既有无键历史及legacy内容键仍由migration0019/事件身份机制原样往返，不改历史迁移或清理已有记录。已发生的重复不会被擅自删除。
-
-**v2 文件映射**：recordKey 只负责备份内关联，全份唯一；按资产 ID 排序后逐次查重，碰撞追加资产 ID 与序号。导出可选 assetId/libraryName/relPath（不含绝对根）；导入本库 assetId 命中优先，跨库按文件名→相对路径→库名逐层唯一消歧，仍歧义或多个源条目指向同一目标时全部相关条目跳过并告警，绝不套用 v1「取最早」兜底。未匹配数据按既有跳过口径，媒体仍须先行。A→A、A→B→A 与实时补传交叉按事件身份守恒；不同历史来源本来就已丢失身份的聚合记录无法逆推重合关系。
-
-
-v2的点赞/收藏段仍沿用既有载荷：点赞按最后点赞日幂等落一行，累计次数大于1无法还原逐日来源时给出警告；收藏按唯一键合并。偏好对象自身的version=1独立于备份信封schemaVersion=2，保留该元信息不代表接收v1备份。
+本节原用于 PC 与手机单机双库之间的 `qimeng_backup.json` 便携导入导出（v2，ADR-0040/0050；更早的 v1 映射见[旧映射历史](../history/LEGACY_BACKUP_V1.md)）。该通道已于 Phase 1 退役；下方记录原规则中仍与现行数据表、溯源词表及《作者总表.txt》相关的口径，供排查存量数据与理解历史字段语义。
 
 ### v2关联与载荷规则
 

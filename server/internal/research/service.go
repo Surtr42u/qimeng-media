@@ -57,11 +57,12 @@ type Service struct {
 	healthAt time.Time
 	healthOK bool
 
-	providerPerMinute int
-	lensLimits        LensLimits
+	providerPerMinute     int
+	lensLimits            LensLimits
+	providerProxyRedacted string
 }
 
-// New 装配研究服务。配置不合法（sidecar 端点/凭据）时返回 error，由 main
+// New 装配研究服务。配置不合法（sidecar 端点/凭据或显式代理地址）时返回 error，由 main
 // 在启动期拒绝启动；研究关闭时仍返回可用实例（context 可读，查询显式禁用）。
 func New(opts Options) (*Service, error) {
 	now := opts.Now
@@ -108,10 +109,20 @@ func New(opts Options) (*Service, error) {
 		dir = filepath.Join(opts.DataDir, evidenceDirName)
 	}
 	s.evidence = NewEvidenceStore(dir, now)
-	client := NewClient(ClientOptions{
+	client, err := NewClient(ClientOptions{
 		AllowedHosts:  allowedHosts(opts.Endpoints),
+		ProxyURL:      cfg.ProviderProxy,
 		AllowLoopback: opts.AllowLoopbackEndpoints,
 	})
+	if err != nil {
+		return nil, err
+	}
+	s.providerProxyRedacted = client.ProxyRedacted()
+	if cfg.Enabled && s.providerProxyRedacted != "" {
+		logger.Info("研究 provider 网关使用显式代理出口",
+			"egressMode", "explicit_proxy",
+			"proxy", s.providerProxyRedacted)
+	}
 	s.registry = newRegistry(client, opts.Endpoints)
 	s.limits = newLimits(now, cfg.ProviderPerMinute, cfg.LensPerHour, cfg.LensPerDay)
 	return s, nil
@@ -122,6 +133,14 @@ func (s *Service) Enabled() bool { return s != nil && s.enabled }
 
 // SidecarConfigured 报告是否配置了 Lens sidecar。
 func (s *Service) SidecarConfigured() bool { return s != nil && s.sidecar != nil }
+
+// ProviderProxyRedacted 返回脱敏后的 provider 显式代理地址（scheme://host:port）；直连模式为空串。
+func (s *Service) ProviderProxyRedacted() string {
+	if s == nil {
+		return ""
+	}
+	return s.providerProxyRedacted
+}
 
 // Context 返回研究能力上下文（enabled=false 时仍可用）。
 func (s *Service) Context(ctx context.Context) Context {
@@ -217,6 +236,12 @@ func (s *Service) Query(ctx context.Context, name Name, q Query) (ProviderResult
 			Err:       &ResultError{Code: "INTERNAL", Message: "研究查询失败"},
 			FetchedAt: fetchedAt,
 		}
+	} else if result.Status == StatusProviderUnavailable && result.Err != nil && result.Err.Code == "PROXY_UNAVAILABLE" {
+		s.logger.Warn("研究 provider 显式代理不可用",
+			"provider", name,
+			"operation", q.Operation,
+			"proxy", s.providerProxyRedacted,
+			"code", result.Err.Code)
 	}
 	s.recordProvider(name, q, result)
 	return result, nil

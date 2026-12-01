@@ -2,7 +2,7 @@
 
 ## 项目与当前形态
 
-绮梦影库：面向 NAS 的自托管多端媒体库。Go 模块化单体服务端、React Web/PWA、Kotlin/Compose Android、Tauri 桌面连接壳；Android 可内嵌同一服务端离线单机运行。当前使用手机单机与 PC 过渡形态，未来 NAS 硬件须另行部署验收。协议以 `api/openapi.yaml` 为准。
+绮梦影库：面向 NAS 的自托管多端媒体库。Go 模块化单体服务端、React Web/PWA、Kotlin/Compose Android（纯客户端）、Tauri 桌面连接壳。当前使用 PC 过渡形态，未来 NAS 硬件须另行部署验收。协议以 `api/openapi.yaml` 为准。
 
 ## 按需读取
 
@@ -16,6 +16,7 @@
 | 任务 | 读取入口与范围 |
 |---|---|
 | 当前形态、进行中事项、接手未完任务 | `docs/HANDOVER.md`，无需先读里程碑 |
+| 原地重构调度总控、阶段进度台账与模块化接手 | `docs/REFACTOR_RUNBOOK.md`（冷启动协议、实时看板、裁决 `D-01`–`D-14` 与 Phase 1–7 任务卡） |
 | API/SDK | `api/openapi.yaml` 对应 path/schema + `docs/GUIDE_API.md` 对应专题 |
 | 算法、筛选、统计、作者、迁移、缩略图等业务 | `docs/DOMAIN_RULES.md` 目录 → 命中专题，禁止整本默认必读 |
 | 识图/作品归属与作者核实 | `tools/IMAGE_RESEARCH.md` → `tools/AUTHOR_RESEARCH.md` |
@@ -25,7 +26,7 @@
 | 鉴权、上传、路径、文件操作、密钥/隐私 | `docs/SECURITY.md` 红线清单 + 对应机制及已知边界 |
 | 文件并发/恢复、备份/缓存一致性 | 领域专题 + SECURITY 对应节；恢复演练读 `docs/RESTORE.md`；背景按需查 ADR-0038～0042 |
 | 监控、健康检查、指标 | `docs/OBSERVABILITY.md` 对应节 |
-| 部署、内嵌打包、模拟器验收 | `deploy/README.md` / `deploy/embedded/README.md` / `deploy/emulator-verify/README.md`；Termux 读其子目录说明 |
+| 部署、模拟器验收 | `deploy/README.md` / `deploy/emulator-verify/README.md`；Termux 读其子目录说明 |
 | 新功能/能力评估 | `docs/CAPABILITY_MAP.md` 对应域 + ADR 索引相关决策 |
 | 架构缘由/历史/里程碑 | `docs/adr/INDEX.md` / `docs/history/INDEX.md` / `docs/PROJECT_PLAN.md`，仅命中时读 |
 | 文档组织/维护 | `AI_README_FIRST.md`「文档维护」；完整导航见 `llms.txt` |

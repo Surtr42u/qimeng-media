@@ -86,7 +86,7 @@ class PrefetchRevisionStoreTest {
     fun `覆盖写入取最新值`() = runBlocking {
         val store = newStore()
         store.setLastDone(recordA, sampleA)
-        val recordB = PrefetchRevisionRecord(serverKey = "http://127.0.0.1:18430", revision = 43L)
+        val recordB = PrefetchRevisionRecord(serverKey = "http://192.0.2.20:8420", revision = 43L)
         store.setLastDone(recordB, emptySet())
         assertEquals(recordB, store.lastDone())
         assertEquals(emptySet<String>(), store.storedSample())

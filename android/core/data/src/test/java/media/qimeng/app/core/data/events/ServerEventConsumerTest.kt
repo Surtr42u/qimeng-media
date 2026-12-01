@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.runTest
 import dagger.Lazy
 import media.qimeng.app.core.data.repository.AuthRepository
 import media.qimeng.app.core.data.repository.LoginResult
-import media.qimeng.app.core.network.DefaultEndpoint
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Request
@@ -59,12 +58,9 @@ class ServerEventConsumerTest {
 
         override val serverUrl: Flow<String> = serverUrlState
         override val rememberedNasUrl: Flow<String> = MutableStateFlow("")
-        override val rememberedLocalUrl: Flow<String> = MutableStateFlow("")
-        override val defaultEndpoint: Flow<DefaultEndpoint?> = MutableStateFlow(null)
         override val isLoggedIn: Flow<Boolean> = loggedInState
         override val unauthorizedEvents: Flow<Unit> = MutableSharedFlow()
 
-        override suspend fun setDefaultEndpoint(endpoint: DefaultEndpoint?) = Unit
         override suspend fun login(rawAddress: String, password: String): LoginResult = LoginResult.Success
         override suspend fun logout() = Unit
         override suspend fun logoutWithStagedUrl(url: String) = Unit

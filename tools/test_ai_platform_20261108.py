@@ -1,4 +1,4 @@
-"""2026-11-08 外部 AI 工具平台回归：备份流式导出、设备结果包、执行器控制面、研究工具与回收站/标签。
+"""2026-11-08 外部 AI 工具平台回归：执行器控制面、研究工具与回收站/标签。
 
 全部使用合成数据、临时目录与 127.0.0.1 stub；不访问 8420、不联网、不要求
 node/ffmpeg（研究工具的执行路径用假的 _execute 捕获 argv，另测超时与缺失）。
@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib import parse
 
-from ai_maintenance import (client as http_client, errors, execution, openapi,
+from ai_maintenance import (errors, execution, openapi,
                             pathguard, registry, rulepack, tools_research, versions)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,27 +132,6 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _multipart_parts(body: bytes, content_type: str) -> dict:
-    boundary = content_type.split("boundary=", 1)[1].strip().strip('"').encode()
-    parts = {}
-    for chunk in body.split(b"--" + boundary):
-        if b"\r\n\r\n" not in chunk:
-            continue
-        head, _, data = chunk.partition(b"\r\n\r\n")
-        if data.endswith(b"\r\n"):
-            data = data[:-2]
-        name = None
-        for piece in head.split(b"\r\n"):
-            if piece.startswith(b"Content-Disposition:"):
-                for token in piece.decode("utf-8", "replace").split(";"):
-                    token = token.strip()
-                    if token.startswith("name="):
-                        name = token[len("name="):].strip('"')
-        if name:
-            parts[name] = data
-    return parts
-
-
 def _trash_item(trash_id="trash-1"):
     return {"id": trash_id, "fileName": "synthetic.png",
             "originalPath": "synthetic/synthetic.png",
@@ -173,10 +152,6 @@ def _job(job_id="job-1", **extra):
 # --------------------------------------------------------------------------- #
 
 NEW_TOOL_PERMISSIONS = {
-    "backup.export": ("backup.export", False, False),
-    "device.apply.prepare": ("device.apply", True, False),
-    "device.apply.submit": ("device.apply", False, True),
-    "device.apply.status": ("device.apply", True, False),
     "maintenance.claim": ("maintenance.execute", False, False),
     "maintenance.heartbeat": ("maintenance.execute", False, False),
     "maintenance.step.record": ("maintenance.execute", False, False),
@@ -223,17 +198,17 @@ class RegistrationTest(unittest.TestCase):
         self.assertIn("research.image.pipeline", domains["research"]["tools"])
 
     def test_versions_and_rules_sections(self):
-        self.assertEqual("1.8.1", versions.PLATFORM_VERSION)
-        self.assertEqual("2.2.0", versions.TOOL_CONTRACT_VERSION)
+        self.assertEqual("2.0.0", versions.PLATFORM_VERSION)
+        self.assertEqual("3.0.0", versions.TOOL_CONTRACT_VERSION)
         rules = rulepack.load_rules(RULES)
-        self.assertEqual("2026-11-28.2", rules["rulepackVersion"])
+        self.assertEqual("2026-11-30.1", rules["rulepackVersion"])
         self.assertEqual(rules["rulesVersion"], rules["rulepackVersion"])
-        self.assertEqual("1.8.1", rules["platform"]["platformVersion"])
-        for section in ("research", "deviceApply", "maintenanceExecutor", "trash"):
+        self.assertEqual("2.0.0", rules["platform"]["platformVersion"])
+        for section in ("research", "maintenanceExecutor", "trash"):
             self.assertIn(section, rules)
         for code in ("PERMISSION_DENIED", "TOOL_DEPRECATED", "FORBIDDEN_SCOPE", "LEASE_LOST"):
             self.assertIn(code, {item["code"] for item in rules["errors"]["toolCodes"]})
-        for playbook in ("device.apply", "backup.export", "research.author.verify"):
+        for playbook in ("maintenance.jobs", "research.author.verify"):
             self.assertIn(playbook, rules["playbooks"])
         self.assertNotIn("platform.playbook.list", registry.TOOL_EXAMPLES)
 
@@ -246,9 +221,8 @@ class RegistrationTest(unittest.TestCase):
 class PermissionGatingTest(StubServerTest):
     def test_read_only_grant_rejects_new_write_permissions(self):
         config = self.config(QIMENG_AI_GRANTED_PERMISSIONS="read")
-        for tool_id in ("backup.export", "device.apply.submit", "maintenance.claim",
-                        "trash.restore", "asset.trash", "asset.tags.replace",
-                        "device.apply.prepare"):
+        for tool_id in ("maintenance.claim", "trash.restore", "asset.trash",
+                        "asset.tags.replace"):
             with self.assertRaises(errors.ToolError) as caught:
                 self.call(tool_id, {}, config=config)
             self.assertEqual("PERMISSION_DENIED", caught.exception.code, tool_id)
@@ -259,188 +233,6 @@ class PermissionGatingTest(StubServerTest):
         config = self.config(QIMENG_AI_GRANTED_PERMISSIONS="read")
         _spec, result = self.call("trash.list", {}, config=config)
         self.assertEqual(1, len(result))
-
-
-# --------------------------------------------------------------------------- #
-# backup.export：流式落盘（3MiB 超过旧 2MiB 上限）
-# --------------------------------------------------------------------------- #
-
-class BackupExportTest(StubServerTest):
-    def _payload(self):
-        return b"Q" * (3 << 20)  # 3 MiB，超过旧 2MiB JSON 响应上限
-
-    def test_streams_three_mib_to_disk_with_sha256(self):
-        payload = self._payload()
-        self.assertGreater(len(payload), http_client.MAX_RESPONSE_BYTES)
-        StubHandler.routes[("GET", "/api/v1/export/qimeng-backup")] = (200, payload)
-        with temp_dir() as directory:
-            target = directory / "backup.zip"
-            _spec, result = self.call("backup.export", {"outPath": str(target)})
-            self.assertEqual(len(payload), result["bytes"])
-            self.assertEqual(_sha256(payload), result["sha256"])
-            self.assertEqual(str(target), result["path"])
-            self.assertEqual(payload, target.read_bytes())
-            self.assertFalse([path for path in directory.iterdir()
-                              if ".part-" in path.name])
-        self.assertNotIn(TOKEN, json.dumps(result, ensure_ascii=False))
-        self.assertEqual("Bearer " + TOKEN, StubHandler.seen[0]["authorization"])
-
-    def test_refuses_overwrite_and_cleans_temp_file(self):
-        StubHandler.routes[("GET", "/api/v1/export/qimeng-backup")] = (200, b"first")
-        with temp_dir() as directory:
-            target = directory / "backup.zip"
-            self.call("backup.export", {"outPath": str(target)})
-            StubHandler.seen = []
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("backup.export", {"outPath": str(target)})
-            self.assertEqual("PRECONDITION_FAILED", caught.exception.code)
-            self.assertEqual([], StubHandler.seen)
-            _spec, result = self.call("backup.export", {"outPath": str(target),
-                                                        "overwrite": True})
-            self.assertEqual(5, result["bytes"])
-            self.assertEqual(b"first", target.read_bytes())
-
-    def test_budget_exceeded_fails_without_partial_file(self):
-        StubHandler.routes[("GET", "/api/v1/export/qimeng-backup")] = (200, b"x" * 4096)
-        with temp_dir() as directory:
-            target = directory / "backup.zip"
-            with self.assertRaises(http_client.ResponseError) as caught:
-                self.call("backup.export", {"outPath": str(target), "maxBytes": 1024})
-            self.assertEqual("response_too_large", caught.exception.kind)
-            self.assertFalse(target.exists())
-            self.assertEqual([], list(directory.iterdir()))
-
-    def test_rejects_relative_and_repo_tracked_paths(self):
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("backup.export", {"outPath": "relative/backup.zip"})
-        self.assertEqual("INVALID_INPUT", caught.exception.code)
-        inside_repo = ROOT / "tools" / "ai_maintenance" / "rules.json.bak"
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("backup.export", {"outPath": str(inside_repo)})
-        self.assertEqual("INVALID_INPUT", caught.exception.code)
-        self.assertEqual([], StubHandler.seen)
-
-
-# --------------------------------------------------------------------------- #
-# device.apply.prepare / submit / status
-# --------------------------------------------------------------------------- #
-
-class DeviceApplyTest(StubServerTest):
-    def _files(self, directory: Path):
-        master = directory / "作者总表.txt"
-        master.write_bytes("合成作者\t合成作品\n".encode("utf-8"))
-        backup = directory / "backup.json"
-        backup.write_bytes(b"v2-backup-" + b"B" * (2 << 20))
-        return master, backup
-
-    def test_prepare_is_read_only_and_builds_manifest(self):
-        with temp_dir() as directory:
-            master, backup = self._files(directory)
-            _spec, result = self.call("device.apply.prepare", {
-                "targetDeviceId": "phone-main",
-                "masterTxtPath": str(master),
-                "v2BackupPath": str(backup),
-                "ttlSeconds": 3600,
-                "expectedState": {"assets": 10, "authors": 3},
-            })
-            self.assertEqual([], StubHandler.seen)
-            plan = result["plan"]
-            manifest = plan["manifest"]
-            self.assertEqual("phone-main", manifest["targetDeviceId"])
-            self.assertEqual(1, manifest["protocolVersion"])
-            self.assertEqual(3600, manifest["ttlSeconds"])
-            self.assertEqual(["masterTxt", "v2Backup"],
-                             [segment["kind"] for segment in manifest["segments"]])
-            self.assertEqual(master.stat().st_size, manifest["segments"][0]["bytes"])
-            self.assertEqual(hashlib.sha256(master.read_bytes()).hexdigest(),
-                             manifest["segments"][0]["sha256"])
-            self.assertEqual({"assets": 10, "authors": 3}, manifest["expectedState"])
-            self.assertEqual(self.base.replace("http://", ""), plan["target"]["instance"])
-            self.assertTrue(plan["planFingerprint"])
-            self.assertTrue(plan["idempotencyKey"])
-            self.assertEqual(64, len(manifest["rulesFingerprint"]))
-
-    def test_prepare_enforces_go_limits(self):
-        with temp_dir() as directory:
-            master = directory / "too-big.txt"
-            master.write_bytes(b"x" * ((1 << 20) + 1))
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("device.apply.prepare", {"targetDeviceId": "phone-main",
-                                                   "masterTxtPath": str(master)})
-            self.assertEqual("INVALID_INPUT", caught.exception.code)
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("device.apply.prepare", {"targetDeviceId": "phone-main"})
-            self.assertEqual("INVALID_INPUT", caught.exception.code)
-
-    def test_submit_rehashes_sources_and_posts_multipart(self):
-        with temp_dir() as directory:
-            master, backup = self._files(directory)
-            _spec, prepared = self.call("device.apply.prepare", {
-                "targetDeviceId": "phone-main",
-                "masterTxtPath": str(master),
-                "v2BackupPath": str(backup),
-            })
-            plan = prepared["plan"]
-            task = {
-                "id": "task-1", "targetDeviceId": "phone-main", "status": "pending",
-                "protocolVersion": 1, "rulesFingerprint": plan["manifest"]["rulesFingerprint"],
-                "createdAt": "2026-11-08T00:00:00Z", "updatedAt": "2026-11-08T00:00:00Z",
-                "expiresAt": "2026-11-09T00:00:00Z",
-                "segments": [{"kind": segment["kind"], "bytes": segment["bytes"],
-                              "sha256": segment["sha256"]}
-                             for segment in plan["manifest"]["segments"]],
-            }
-            StubHandler.routes[("POST", "/api/v1/device/apply-tasks")] = (201, task)
-            StubHandler.routes[("GET", "/api/v1/device/apply-tasks/task-1")] = (200, task)
-            _spec, result = self.call("device.apply.submit", {"plan": plan, "confirm": True})
-            self.assertEqual("applied", result["status"])
-            self.assertEqual("task-1", result["taskId"])
-            posts = [item for item in StubHandler.seen if item["method"] == "POST"]
-            self.assertEqual(1, len(posts))
-            parts = _multipart_parts(posts[0]["body"], posts[0]["content_type"])
-            self.assertEqual(plan["manifest"], json.loads(parts["manifest"].decode("utf-8")))
-            self.assertEqual(master.read_bytes(), parts["masterTxt"])
-            self.assertEqual(backup.read_bytes(), parts["v2Backup"])
-
-    def test_submit_rejects_changed_source_after_prepare(self):
-        with temp_dir() as directory:
-            master, _backup = self._files(directory)
-            _spec, prepared = self.call("device.apply.prepare", {
-                "targetDeviceId": "phone-main", "masterTxtPath": str(master)})
-            master.write_bytes(master.read_bytes() + b"drift")
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("device.apply.submit", {"plan": prepared["plan"], "confirm": True})
-            self.assertEqual("PRECONDITION_FAILED", caught.exception.code)
-            self.assertEqual([], [item for item in StubHandler.seen if item["method"] == "POST"])
-
-    def test_submit_requires_confirmation(self):
-        with temp_dir() as directory:
-            master, _backup = self._files(directory)
-            _spec, prepared = self.call("device.apply.prepare", {
-                "targetDeviceId": "phone-main", "masterTxtPath": str(master)})
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("device.apply.submit", {"plan": prepared["plan"], "confirm": False})
-            self.assertEqual("NOT_CONFIRMED", caught.exception.code)
-
-    def test_status_list_and_detail(self):
-        summary = {"id": "task-1", "targetDeviceId": "phone-main", "status": "pending",
-                   "protocolVersion": 1, "rulesFingerprint": "0" * 64,
-                   "createdAt": "2026-11-08T00:00:00Z",
-                   "updatedAt": "2026-11-08T00:00:00Z",
-                   "expiresAt": "2026-11-09T00:00:00Z", "segmentCount": 1}
-        StubHandler.routes[("GET", "/api/v1/device/apply-tasks")] = (
-            200, {"items": [summary], "nextCursor": "cursor-2"})
-        _spec, listed = self.call("device.apply.status", {"targetDevice": "phone-main",
-                                                          "limit": 1})
-        self.assertEqual(1, len(listed["tasks"]))
-        self.assertEqual("cursor-2", listed["nextCursor"])
-        query = StubHandler.seen[0]["query"]
-        self.assertEqual(["phone-main"], query["targetDevice"])
-        self.assertEqual(["1"], query["limit"])
-        StubHandler.routes[("GET", "/api/v1/device/apply-tasks/task-1")] = (
-            200, {"id": "task-1", "status": "pending", "segments": []})
-        _spec, detail = self.call("device.apply.status", {"taskId": "task-1"})
-        self.assertEqual("task-1", detail["task"]["id"])
 
 
 # --------------------------------------------------------------------------- #

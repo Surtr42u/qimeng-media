@@ -4,7 +4,7 @@ async function setup(page: Page, initial: { scanFails?: boolean; deleteFails?: b
   const state = {
     ...initial,
     libraries: [{ id: 'active', name: '运行图库', rootPath: '/synthetic/media', enabled: true, kind: 'normal', fileCount: 2, scanState: 'idle', capabilities: { authorAttach: true } }, { id: 'disabled', name: '停用图库', rootPath: '/synthetic/disabled', enabled: false, kind: 'normal', fileCount: 0, scanState: 'idle', capabilities: { authorAttach: true } }],
-    registrations: 0, scans: 0, deletes: 0, toggles: 0, txtDeletes: 0, backupImports: 0, sourceSaves: 0,
+    registrations: 0, scans: 0, deletes: 0, toggles: 0, txtDeletes: 0, sourceSaves: 0,
     sources: ['site-a'], pendingSource: undefined as Route | undefined, pendingDirectory: undefined as Route | undefined,
     includeCos: '', cursor: '',
     uploads: [] as Array<{ libraryId: string | null; dir: string | null }>,
@@ -71,9 +71,7 @@ async function setup(page: Page, initial: { scanFails?: boolean; deleteFails?: b
       if (method === 'DELETE') { state.txtDeletes++; return route.fulfill({ status: 204 }) }
       return route.fulfill({ json: state.txtDeletes ? [] : [{ filename: 'authors.txt' }] })
     }
-    if (url.pathname === '/api/v1/import/qimeng-backup') { state.backupImports++; return route.fulfill({ json: {} }) }
     if (url.pathname === '/api/v1/trash' && state.trashUnavailable) return route.fulfill({ status: 503, json: { message: 'synthetic unavailable' } })
-    if (url.pathname === '/api/v1/local-sync/status') return route.fulfill({ json: { enabled: false, root: '', counts: {}, items: [], recentSynced: [] } })
     await route.fulfill({ json: [] })
   })
   return state
@@ -269,7 +267,7 @@ test('来源查询失败禁止空值覆盖，恢复读取后保存期间不可�
   await expect(page).toHaveURL(/\/app\/home$/)
 })
 
-test('回收站失败不是空站；TXT移除先确认；旧v1备份仍在客户端拒绝', async ({ page }) => {
+test('回收站失败不是空站；TXT移除先确认；便携备份入口已退役', async ({ page }) => {
   const state = await setup(page, { trashUnavailable: true })
   await page.goto('/app/maintenance/trash')
   await expect(page.getByText(/不能据此判断回收站为空/)).toBeVisible({ timeout: 10000 })
@@ -280,7 +278,7 @@ test('回收站失败不是空站；TXT移除先确认；旧v1备份仍在客户
   await page.getByRole('alertdialog').getByRole('button', { name: '确认移除片段', exact: true }).click()
   await expect.poll(() => state.txtDeletes).toBe(1)
   await page.goto('/app/maintenance/files/backup')
-  await page.getByLabel('选择本项目v2备份 JSON 文件', { exact: true }).setInputFiles({ name: 'old.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ format: 'qimeng_backup', schemaVersion: 1, data: {} })) })
-  await expect(page.getByText(/仅支持本项目的 v2 备份/)).toBeVisible()
-  expect(state.backupImports).toBe(0)
+  await expect(page.getByRole('button', { name: '作者TXT', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: '上传归档', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '备份恢复', exact: true })).toHaveCount(0)
 })

@@ -1,8 +1,8 @@
-name: 云端出包（内嵌 arm64 release 包）
+name: 云端出包（纯客户端轻量 release 包）
 
-# 手动 release 出包；与常规 CI 共用 make sdk 的校验/生成/指纹纪律。
-# Go 补丁版本与 CI、lint 保持一致。签名 Secret 缺失时无法保证覆盖安装。
-# 单测必须成功后才能上传候选包；正式交付仍核对同 SHA 的完整 CI/安全/文档与审查。
+# 手动 release 出包；纯客户端架构不再内嵌 Go 服务端或 ffmpeg/ffprobe。
+# 签名 Secret 缺失时无法保证覆盖安装。
+# 单测与 Release Lint 必须成功后才能上传候选包；正式交付仍核对同 SHA 的完整 CI/安全/文档与审查。
 permissions:
   contents: read
 
@@ -11,10 +11,9 @@ on:
 
 jobs:
   apk:
-    name: 内嵌 arm64 release 包（assembleRelease + 单测）
+    name: 纯客户端 release 包（assembleRelease + 单测）
     runs-on: ubuntu-latest
-    # 全链最重：三端生成 + Go 交叉编译 + ffmpeg 下载装配 + gradle assemble/单测
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
@@ -23,11 +22,9 @@ jobs:
       # JDK 21 与 ci.yml android 作业同档（AGP 9.3.1 最低 17）
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with: { distribution: temurin, java-version: 21 }
-      # 签名 keystore 还原（第五百一十九笔）：必须在任何 Gradle 任务之前——AGP 在
-      # release 构建解析 signingConfigs 时就会读 ~/.android/debug.keystore，晚于
-      # 构建步骤还原则本次包的签名已随 runner 随机生成，覆盖安装依旧失败。
-      # Secret 缺失（未配置/新 fork）时整步跳过：回落到「AGP 自行生成」的旧行为，
-      # 出包不因此中断（代价=该次包签名与真机不一致，仅能卸载后安装）。
+      # 签名 keystore 还原：必须在任何 Gradle 任务之前——AGP 在 release 构建解析
+      # signingConfigs 时即读取 ~/.android/debug.keystore。Secret 缺失时回落到 runner
+      # 临时 debug keystore（代价=与真机签名不同，仅能卸载后安装）。
       - name: 还原本机 debug keystore（云端包与真机同签名，可直接覆盖安装）
         env:
           QIMENG_DEBUG_KEYSTORE_B64: ${{ secrets.QIMENG_DEBUG_KEYSTORE_B64 }}
@@ -39,34 +36,19 @@ jobs:
           mkdir -p "$HOME/.android"
           printf '%s' "${QIMENG_DEBUG_KEYSTORE_B64}" | tr -d '\r\n' | base64 -d > "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
-          # 自检 + 留痕：指纹对得上真机已装包，才能直接 adb install -r
           keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey \
             | grep -E "SHA256:|Alias name"
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
       - run: sudo apt-get update && sudo apt-get install -y make
-      - name: 校验并生成三端 SDK 与指纹
+      - name: 校验 OpenAPI 并生成 Kotlin SDK
         run: |
-          make sdk
-          git diff --exit-code -- api/sdk.lock
-      # 内嵌形态装配链（= make server-android-arm64 + app-embedded-arm64 装配步）
-      - name: 交叉编译内嵌服务端 arm64
-        run: |
-          cd server
-          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../build/android/arm64-v8a/qimeng-server ./cmd/qimeng
-      - name: 装配 jniLibs arm64 三件套（ffmpeg 锁 commit + SHA-256）
-        run: |
-          mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          cp build/android/arm64-v8a/qimeng-server android/app/src/main/jniLibs/arm64-v8a/libqimeng.so
-          bash deploy/embedded/fetch-ffmpeg-arm64.sh
+          make openapi-lint
+          rm -rf android/sdk
+          make sdk-kotlin
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
       - name: 构建 release 包
         run: |
           cd android
           ./gradlew assembleRelease
-      # 产物完整性门禁（口径同 ci.yml android 作业）：内嵌三件套必须随包
-      - name: 断言内嵌三件套随包
-        run: bash deploy/embedded/assert-apk-embedded.sh android/app/build/outputs/apk/release/app-release.apk
       # 不再接受单测失败的安装包；原始失败证据仍由 Actions 日志保留。
       - name: 单测与 Release Lint（阻断候选包资格）
         run: |
@@ -75,6 +57,6 @@ jobs:
       - name: 上传候选包（本通道检查通过，仍须同 SHA 完整门禁）
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-release-apk-embedded
+          name: app-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           retention-days: 7

@@ -8,6 +8,7 @@
 - [AI_README_FIRST.md](AI_README_FIRST.md)：按任务读取的协作、验证和文档维护规范
 - [README.md](README.md)：产品总览与常用命令
 - [HANDOVER](docs/HANDOVER.md)：当前形态、工作事项与验证边界
+- [原地重构总控流程书](docs/REFACTOR_RUNBOOK.md)：本轮 Phase 1–7 原地重构的冷启动接手协议、实时进度总控看板、冻结架构裁决与模块化子代理任务卡
 - [外部AI接入平台统一任务书 V2](docs/AI_PLATFORM_TASKBOOK.md)：现行执行清单（R0–R8：审计、工具核心与版本、受控写入、CLI/MCP、维护 Worker、跨端与两代备份）
 - [后续优化与合并任务书](docs/AI_PLATFORM_OPTIMIZATION_MERGE_TASKBOOK.md)：纯素材研究、受控产物、可信恢复、分发与最终合并的交接执行清单
 - [AI 工具平台分发与接入](docs/AI_PLATFORM_DISTRIBUTION.md)：最小可移植 bundle、来源清单、依赖检查与仓外接入
@@ -58,7 +59,6 @@
 - [恢复与跨卷演练](docs/RESTORE.md)
 - [维护工具](tools/README.md)
 - [NAS 部署](deploy/README.md)
-- [内嵌打包](deploy/embedded/README.md)
 - [Termux](deploy/termux/README.md)
 - [模拟器验收](deploy/emulator-verify/README.md)
 

@@ -1,8 +1,8 @@
 package httpapi
 
 // 独立 AI 客户端凭据的 HTTP 集成测试：管理员会话兼容、scope 允许/拒绝、
-// 写审计（成功与拒绝都记录）、设备级绑定隔离，以及设备结果包领取/回传的
-// 审计动作标签（ADR-0057 P1）。使用临时 SQLite + 合成数据，不访问真实库。
+// 写审计（成功与拒绝都记录）与轮换/撤销（ADR-0057 P1）。使用临时 SQLite +
+// 合成数据，不访问真实库。
 
 import (
 	"context"
@@ -265,112 +265,5 @@ func TestAdminAndInvalidBearerUnchanged(t *testing.T) {
 	}
 	if status, body := env.request(t, http.MethodGet, "/api/v1/maintenance/jobs", env.adminToken, nil, "", nil); status != http.StatusOK {
 		t.Fatalf("管理员会话期望 200，得到 %d: %s", status, body)
-	}
-}
-
-func TestAIClientDeviceBindingIsolation(t *testing.T) {
-	env := newAIHTTPEnv(t)
-	// 管理员为 phone-b 登记一个结果包。
-	master := deviceApplyMaster(64)
-	form, contentType := deviceApplyForm(t, deviceApplyManifest("phone-b", master, nil), master, nil)
-	status, body := env.request(t, http.MethodPost, "/api/v1/device/apply-tasks", env.adminToken, form, contentType, nil)
-	if status != http.StatusCreated {
-		t.Fatalf("管理员登记结果包期望 201，得到 %d: %s", status, body)
-	}
-	var adminTask gen.DeviceApplyTask
-	if err := json.Unmarshal(body, &adminTask); err != nil {
-		t.Fatalf("解析设备任务失败: %v", err)
-	}
-
-	// 只绑定 phone-a 的 AI 客户端：列表按设备过滤。
-	_, phoneAToken := env.createClient(t, "phone-a-executor", []aiauth.Scope{aiauth.ScopeDeviceApply}, []string{"phone-a"})
-	if status, body := env.request(t, http.MethodGet, "/api/v1/device/apply-tasks?targetDevice=phone-a", phoneAToken, nil, "", nil); status != http.StatusOK {
-		t.Fatalf("AI 查询自己设备列表期望 200，得到 %d: %s", status, body)
-	}
-	if status, body := env.request(t, http.MethodGet, "/api/v1/device/apply-tasks?targetDevice=phone-b", phoneAToken, nil, "", nil); status != http.StatusForbidden {
-		t.Fatalf("AI 查询未绑定设备列表期望 403，得到 %d: %s", status, body)
-	}
-	taskPath := "/api/v1/device/apply-tasks/" + adminTask.Id.String()
-	if status, body := env.request(t, http.MethodGet, taskPath, phoneAToken, nil, "", nil); status != http.StatusForbidden {
-		t.Fatalf("AI 读取未绑定设备任务期望 403，得到 %d: %s", status, body)
-	}
-	if status, body := env.request(t, http.MethodPost, taskPath+"/claim", phoneAToken, nil, "", nil); status != http.StatusForbidden {
-		t.Fatalf("AI 领取未绑定设备任务期望 403，得到 %d: %s", status, body)
-	}
-	if status, body := env.request(t, http.MethodPost, taskPath+"/result", phoneAToken,
-		strings.NewReader("{\"status\":\"applied\"}"), "application/json", nil); status != http.StatusForbidden {
-		t.Fatalf("AI 回传未绑定设备任务期望 403，得到 %d: %s", status, body)
-	}
-	// 越权 claim 不得改变任务状态。
-	status, body = env.request(t, http.MethodGet, taskPath, env.adminToken, nil, "", nil)
-	if status != http.StatusOK {
-		t.Fatalf("管理员读取任务期望 200，得到 %d: %s", status, body)
-	}
-	var pendingTask gen.DeviceApplyTask
-	if err := json.Unmarshal(body, &pendingTask); err != nil || pendingTask.Status != gen.DeviceApplyStatusPending {
-		t.Fatalf("越权领取改变了任务状态: %+v err=%v", pendingTask.Status, err)
-	}
-	// AI 不能登记发往未绑定设备的结果包。
-	foreignForm, foreignContentType := deviceApplyForm(t, deviceApplyManifest("phone-b", master, nil), master, nil)
-	if status, body := env.request(t, http.MethodPost, "/api/v1/device/apply-tasks", phoneAToken, foreignForm, foreignContentType, nil); status != http.StatusForbidden {
-		t.Fatalf("AI 登记未绑定设备任务期望 403，得到 %d: %s", status, body)
-	}
-	// 未绑定任何设备的 AI 客户端不能使用设备端点。
-	_, noDeviceToken := env.createClient(t, "no-device", []aiauth.Scope{aiauth.ScopeDeviceApply}, nil)
-	if status, body := env.request(t, http.MethodGet, "/api/v1/device/apply-tasks?targetDevice=phone-a", noDeviceToken, nil, "", nil); status != http.StatusForbidden {
-		t.Fatalf("未绑定设备客户端期望 403，得到 %d: %s", status, body)
-	}
-	// 管理员不受设备级限制。
-	if status, body := env.request(t, http.MethodGet, "/api/v1/device/apply-tasks?targetDevice=phone-b", env.adminToken, nil, "", nil); status != http.StatusOK {
-		t.Fatalf("管理员查询 phone-b 期望 200，得到 %d: %s", status, body)
-	}
-}
-
-func TestAIClientDeviceApplyFlowAudit(t *testing.T) {
-	env := newAIHTTPEnv(t)
-	client, token := env.createClient(t, "phone-main-executor",
-		[]aiauth.Scope{aiauth.ScopeDeviceApply}, []string{"phone-main"})
-	master := deviceApplyMaster(32)
-	form, contentType := deviceApplyForm(t, deviceApplyManifest("phone-main", master, nil), master, nil)
-	status, body := env.request(t, http.MethodPost, "/api/v1/device/apply-tasks", token, form, contentType, nil)
-	if status != http.StatusCreated {
-		t.Fatalf("AI 登记自己设备结果包期望 201，得到 %d: %s", status, body)
-	}
-	var task gen.DeviceApplyTask
-	if err := json.Unmarshal(body, &task); err != nil {
-		t.Fatalf("解析设备任务失败: %v", err)
-	}
-	if task.TargetDeviceId != "phone-main" {
-		t.Fatalf("目标设备异常: %s", task.TargetDeviceId)
-	}
-	taskPath := "/api/v1/device/apply-tasks/" + task.Id.String()
-	if status, body := env.request(t, http.MethodPost, taskPath+"/claim", token, nil, "", nil); status != http.StatusOK {
-		t.Fatalf("AI 领取自己设备任务期望 200，得到 %d: %s", status, body)
-	}
-	if status, body := env.request(t, http.MethodPost, taskPath+"/result", token,
-		strings.NewReader("{\"status\":\"applied\"}"), "application/json", nil); status != http.StatusOK {
-		t.Fatalf("AI 回传自己设备结果期望 200，得到 %d: %s", status, body)
-	}
-
-	rows := env.audits(t, client.ID)
-	if len(rows) != 3 {
-		t.Fatalf("设备操作审计条数 = %d，期望 3: %+v", len(rows), rows)
-	}
-	// 审计按新→旧返回：result、claim、create。
-	expected := []struct {
-		action     string
-		statusCode int64
-	}{
-		{"device.apply:result:applied", int64(http.StatusOK)},
-		{"device.apply:claim:phone-main", int64(http.StatusOK)},
-		{"device.apply:create:phone-main", int64(http.StatusCreated)},
-	}
-	for i, want := range expected {
-		if rows[i].Action != want.action || rows[i].StatusCode != want.statusCode {
-			t.Fatalf("第 %d 条审计 = %+v，期望 action=%s status=%d", i, rows[i], want.action, want.statusCode)
-		}
-		if !strings.Contains(rows[i].Path, "/api/v1/device/apply-tasks") {
-			t.Fatalf("审计 path 异常: %s", rows[i].Path)
-		}
 	}
 }

@@ -15,8 +15,7 @@
 // 自增触发点（bump 链）收口在两处，见 httpapi/revision.go：
 //   - library.changed 事件订阅（覆盖扫描/watch/relink/enrich、上传、回收站
 //     移入/恢复、整理移动、库删除与开关——凡发布该事件的写入路径）；
-//   - 不发事件的写入路径显式调用（回收站物理删除/清空/到期清扫、
-//     qimeng-backup 导入）。
+//   - 不发事件的写入路径显式调用（回收站物理删除/清空/到期清扫）。
 //
 // 边界（docs/ARCHITECTURE.md §5，ADR-0010）：
 //   - 只依赖 store（kv 读写），被 httpapi 调用，禁止反向依赖 httpapi

@@ -19,12 +19,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"qimeng-media/server/internal/aiauth"
@@ -70,10 +68,9 @@ func (s *Server) bearerChain(next http.Handler) http.Handler {
 				seconds = 1
 			}
 			w.Header().Set("Retry-After", strconv.Itoa(seconds))
-			record := &aiAuditRecord{action: "rate_limited"}
 			requestID := aiRequestID(r)
 			if isAIWriteMethod(r.Method) {
-				s.writeAIAudit(r, client.ID, record.actionString(), http.StatusTooManyRequests, requestID)
+				s.writeAIAudit(r, client.ID, "rate_limited", http.StatusTooManyRequests, requestID)
 			}
 			writeErr(w, http.StatusTooManyRequests, codeRateLimited, "AI 客户端请求过于频繁，请稍后重试")
 			return
@@ -85,16 +82,14 @@ func (s *Server) bearerChain(next http.Handler) http.Handler {
 // serveAIClient 对已认证的 AI 客户端做 scope 强制与写审计。
 func (s *Server) serveAIClient(w http.ResponseWriter, r *http.Request, client aiauth.Client, next http.Handler) {
 	scope, action, mapped := requiredAIScope(r.Method, r.URL.Path)
-	record := &aiAuditRecord{action: action}
 	requestID := aiRequestID(r)
 	if !mapped {
-		record.action = "admin"
-		s.denyAIClient(w, r, client, record, requestID,
+		s.denyAIClient(w, r, client, "admin", requestID,
 			"该操作未向 AI 客户端开放，需管理员会话")
 		return
 	}
 	if !client.HasScope(scope) {
-		s.denyAIClient(w, r, client, record, requestID,
+		s.denyAIClient(w, r, client, action, requestID,
 			"AI 客户端缺少所需 scope："+string(scope))
 		return
 	}
@@ -103,7 +98,6 @@ func (s *Server) serveAIClient(w http.ResponseWriter, r *http.Request, client ai
 		Scopes: client.Scopes, DeviceIDs: client.DeviceIDs,
 	}
 	ctx := aiauth.WithPrincipal(r.Context(), principal)
-	ctx = context.WithValue(ctx, aiAuditKey{}, record)
 	// 只包写请求：GET/HEAD 可能是 SSE/大响应，不需要审计状态码捕获，也不
 	// 应该用包装 Writer 改变流式语义。
 	if !isAIWriteMethod(r.Method) {
@@ -112,14 +106,14 @@ func (s *Server) serveAIClient(w http.ResponseWriter, r *http.Request, client ai
 	}
 	recorder := &aiStatusRecorder{ResponseWriter: w}
 	next.ServeHTTP(recorder, r.WithContext(ctx))
-	s.writeAIAudit(r, client.ID, record.actionString(), recorder.statusCode(), requestID)
+	s.writeAIAudit(r, client.ID, action, recorder.statusCode(), requestID)
 }
 
 // denyAIClient 输出统一 403（FORBIDDEN_SCOPE）并补写被拒绝写请求的审计。
-func (s *Server) denyAIClient(w http.ResponseWriter, r *http.Request, client aiauth.Client, record *aiAuditRecord, requestID, message string) {
+func (s *Server) denyAIClient(w http.ResponseWriter, r *http.Request, client aiauth.Client, action, requestID, message string) {
 	writeErr(w, http.StatusForbidden, codeForbiddenScope, message)
 	if isAIWriteMethod(r.Method) {
-		s.writeAIAudit(r, client.ID, record.actionString(), http.StatusForbidden, requestID)
+		s.writeAIAudit(r, client.ID, action, http.StatusForbidden, requestID)
 	}
 }
 
@@ -144,84 +138,10 @@ func (s *Server) writeAIAudit(r *http.Request, clientID, action string, statusCo
 	}
 }
 
-// aiAuditRecord 是中间件与 handler 共享的可变审计动作：路径映射给出默认
-// action，设备等 handler 可在执行中补充目标（如 claim:<deviceId>）。
-type aiAuditRecord struct {
-	mu     sync.Mutex
-	action string
-}
-
-// append 追加动作标签（截断到审计字段上限）。
-func (a *aiAuditRecord) append(suffix string) {
-	suffix = strings.TrimSpace(suffix)
-	if suffix == "" {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	candidate := a.action + ":" + suffix
-	runes := []rune(candidate)
-	if len(runes) > aiauth.MaxAuditActionRunes {
-		candidate = string(runes[:aiauth.MaxAuditActionRunes])
-	}
-	a.action = candidate
-}
-
-func (a *aiAuditRecord) actionString() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.action
-}
-
-// aiAuditKey 是 ctx 存取审计记录的键类型。
-type aiAuditKey struct{}
-
-// annotateAIAudit 供 handler 在中间件落审计前补充动作标签；管理员请求或
-// 未挂 AI 审计时是 no-op。
-func annotateAIAudit(r *http.Request, suffix string) {
-	record, ok := r.Context().Value(aiAuditKey{}).(*aiAuditRecord)
-	if !ok || record == nil {
-		return
-	}
-	record.append(suffix)
-}
-
-// requireAIDeviceAccess 在 AI 客户端访问设备结果包时校验设备绑定；
-// 管理员会话（ctx 无 AI principal）不受设备级限制。返回 false 时已写 403。
-func (s *Server) requireAIDeviceAccess(w http.ResponseWriter, r *http.Request, targetDeviceID string) bool {
-	principal, ok := aiauth.PrincipalFromContext(r.Context())
-	if !ok {
-		return true
-	}
-	if principal.AllowsDevice(targetDeviceID) {
-		return true
-	}
-	writeErr(w, http.StatusForbidden, codeForbiddenScope,
-		"AI 客户端无权访问该设备的结果包")
-	return false
-}
-
-// requireAIDeviceManifestAccess 在创建结果包前从 manifest 只读取
-// targetDeviceId 做设备绑定预检；manifest 结构合法性仍由 deviceapply.Create
-// 判定（这里不重复实现协议校验，解析失败时放行给业务层返回标准 400）。
-func (s *Server) requireAIDeviceManifestAccess(w http.ResponseWriter, r *http.Request, manifest []byte) bool {
-	if _, ok := aiauth.PrincipalFromContext(r.Context()); !ok {
-		return true
-	}
-	var probe struct {
-		TargetDeviceID string `json:"targetDeviceId"`
-	}
-	if err := json.Unmarshal(manifest, &probe); err != nil {
-		return true
-	}
-	return s.requireAIDeviceAccess(w, r, probe.TargetDeviceID)
-}
-
 // requiredAIScope 把 method+path 映射到所需 scope（false = 未映射，AI 拒绝）。
 //
 // 映射顺序即优先级：具体域先于通用读兜底；写请求没有兜底 scope（默认拒绝，
 // 新写入面必须显式接入，避免新增端点被 AI 自动继承）。
-// 设备结果包的设备级隔离不在本函数（见 requireAIDeviceAccess）。
 func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 	read := method == http.MethodGet || method == http.MethodHead
 	switch {
@@ -244,14 +164,8 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 			return aiauth.ScopeMaintenanceRead, "maintenance.read", true
 		}
 		return aiauth.ScopeMaintenanceWrite, "maintenance.write", true
-	case strings.HasPrefix(path, "/api/v1/device/apply-tasks"):
-		return aiauth.ScopeDeviceApply, "device.apply", true
 	case strings.HasPrefix(path, "/api/v1/backups"):
 		return aiauth.ScopeBackupExport, "backup.export", true
-	case path == "/api/v1/export/qimeng-backup":
-		return aiauth.ScopeBackupExport, "backup.export", true
-	case path == "/api/v1/import/qimeng-backup":
-		return aiauth.ScopeBackupRestore, "backup.restore", true
 	case strings.HasPrefix(path, "/api/v1/research/"):
 		return aiauth.ScopeResearch, "research", true
 	case path == "/api/v1/authors/merge" && method == http.MethodPost:
@@ -312,8 +226,6 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 			return aiauth.ScopeRead, "read", true
 		}
 		return aiauth.ScopeLibraryWrite, "library.write", true
-	case path == "/api/v1/local-sync/trigger" && method == http.MethodPost:
-		return aiauth.ScopeMaintenanceWrite, "maintenance.write", true
 	case path == "/api/v1/dirs" && method == http.MethodPost:
 		return aiauth.ScopeMediaOrganize, "media.organize", true
 	}

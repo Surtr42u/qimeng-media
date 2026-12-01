@@ -44,8 +44,6 @@ const (
 	ScopeTrashRestore Scope = "trash.restore"
 	// ScopeBackupExport 允许备份导出/列表/快照管理（不含恢复）。
 	ScopeBackupExport Scope = "backup.export"
-	// ScopeBackupRestore 允许备份恢复/导入（高风险，默认不授予 AI）。
-	ScopeBackupRestore Scope = "backup.restore"
 	// ScopeMaintenanceRead 允许读取维护任务账本。
 	ScopeMaintenanceRead Scope = "maintenance.read"
 	// ScopeMaintenanceWrite 允许创建/暂停/恢复/取消维护任务。
@@ -54,9 +52,6 @@ const (
 	// heartbeat / steps / artifacts / complete）。租约 fencing 防止旧执行器
 	// 在重领后继续写入。
 	ScopeMaintenanceExecute Scope = "maintenance.execute"
-	// ScopeDeviceApply 允许参与设备结果包（无前台维护执行器）；具体可访问
-	// 哪些设备由 ai_clients.device_ids 绑定，隔离在接入层二次校验。
-	ScopeDeviceApply Scope = "device.apply"
 	// ScopeAdmin 是管理面保留 scope。本轮没有 AI 可调用的管理端点，未映射
 	// 的写请求对 AI 一律拒绝（包括持有本 scope 的客户端），避免把"预留"
 	// 变成事实上的管理员通道。
@@ -70,10 +65,17 @@ var knownScopes = map[Scope]struct{}{
 	ScopeAssetWrite: {}, ScopeAssetUpload: {}, ScopeAssetDelete: {},
 	ScopeTagWrite: {}, ScopeSourceWrite: {}, ScopeLibraryWrite: {},
 	ScopeMediaOrganize: {}, ScopeTrashRestore: {},
-	ScopeBackupExport: {}, ScopeBackupRestore: {},
+	ScopeBackupExport:    {},
 	ScopeMaintenanceRead: {}, ScopeMaintenanceWrite: {},
-	ScopeMaintenanceExecute: {},
-	ScopeDeviceApply:        {}, ScopeAdmin: {},
+	ScopeMaintenanceExecute: {}, ScopeAdmin: {},
+}
+
+// retiredScopes 是已随 Phase 1 退役但可能残留在存量 ai_clients.scopes_json 中的
+// scope 集合（D-01 升级兼容）：加载存量库行时显式剥离并记 Warn，不授予权限、
+// 不阻断该客户端其余有效 scope 鉴权；新建凭据仍走 knownScopes 严格拒绝。
+var retiredScopes = map[Scope]struct{}{
+	"device.apply":   {},
+	"backup.restore": {},
 }
 
 var (
@@ -114,6 +116,44 @@ func ParseScopes(raw []string) ([]Scope, error) {
 	return scopes, nil
 }
 
+// parseStoredScopes 解析库内已落盘的 scopes_json（D-01 升级兼容）：
+//   - knownScopes 内的有效 scope 去重保留；
+//   - retiredScopes 内的已退役 scope 平滑剥离并经 retired 返回（供调用方记 Warn）；
+//   - 真正未知的 scope 仍 fail-closed 返回 ErrUnknownScope；
+//   - 原始列表为空、或剥离退役 scope 后已无剩余有效 scope 时返回 ErrNoScopes
+//     （后一种情况同时返回非空 retired 列表，便于区分纯退役旧凭据与坏数据）。
+func parseStoredScopes(raw []string) ([]Scope, []string, error) {
+	if len(raw) == 0 {
+		return nil, nil, ErrNoScopes
+	}
+	seen := make(map[Scope]struct{}, len(raw))
+	seenRetired := make(map[Scope]struct{})
+	scopes := make([]Scope, 0, len(raw))
+	var retired []string
+	for _, item := range raw {
+		scope := Scope(strings.TrimSpace(item))
+		if _, ok := knownScopes[scope]; ok {
+			if _, dup := seen[scope]; !dup {
+				seen[scope] = struct{}{}
+				scopes = append(scopes, scope)
+			}
+			continue
+		}
+		if _, ok := retiredScopes[scope]; ok {
+			if _, dup := seenRetired[scope]; !dup {
+				seenRetired[scope] = struct{}{}
+				retired = append(retired, string(scope))
+			}
+			continue
+		}
+		return nil, nil, fmt.Errorf("%w: %q", ErrUnknownScope, item)
+	}
+	if len(scopes) == 0 {
+		return nil, retired, ErrNoScopes
+	}
+	return scopes, retired, nil
+}
+
 // HasScope 报告集合是否包含 scope。
 func (s ScopeSet) Has(scope Scope) bool {
 	_, ok := s[scope]
@@ -137,9 +177,9 @@ func (s ScopeSet) List() []Scope {
 	order := []Scope{ScopeRead, ScopeResearch, ScopeAuthorWrite, ScopeAuthorDestructive,
 		ScopeAssetAuthorWrite, ScopeAssetWrite, ScopeAssetUpload, ScopeAssetDelete,
 		ScopeTagWrite, ScopeSourceWrite, ScopeLibraryWrite, ScopeMediaOrganize,
-		ScopeTrashRestore, ScopeBackupExport, ScopeBackupRestore,
+		ScopeTrashRestore, ScopeBackupExport,
 		ScopeMaintenanceRead, ScopeMaintenanceWrite, ScopeMaintenanceExecute,
-		ScopeDeviceApply, ScopeAdmin}
+		ScopeAdmin}
 	out := make([]Scope, 0, len(s))
 	for _, scope := range order {
 		if s.Has(scope) {

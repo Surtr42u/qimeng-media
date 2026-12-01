@@ -19,9 +19,9 @@ Windows 启动脚本会在拉起新服务前检查 8420 是否被 `winnat` 保�
 
 ## Android 候选包与发布资格
 
-[build-apk](../.github/workflows/build-apk.yml) 先构建并检查内嵌三件套，再执行 Debug 单测、core:model 测试和 Release Lint；任一失败直接阻断安装包 artifact 上传，移除旧 continue-on-error。签名、版本号、应用 ID 和三件套锁不因此改变。
+[build-apk](../.github/workflows/build-apk.yml) 生成纯客户端轻量 Release APK（`app-release-apk`，不再内嵌 Go 服务端或 FFmpeg），随后执行 Debug 单测、`core:model` 测试和 Release Lint；任一失败直接阻断安装包 artifact 上传，保留原有签名与覆盖安装约束。
 
-artifact 仅为候选包。AI 部署前必须核对产物来源 SHA 对应的 ci/security/docs全部必需检查，并按当前用户授权处理Codex审查边界，再核对签名/内嵌身份/摘要；缺少必需CI检查、失败或过期结果均不取得发布资格。工作流绿色或 artifact 存在不能单独放行，不自动部署。项目审查重点见 [AGENTS Review guidelines](../AGENTS.md#review-guidelines)；某次安装“不等待新增机器人审查”的授权仅属该次范围，事实和结果记录在HANDOVER，不变成后续发布的永久豁免。当前精简版PC/手机已覆盖安装，来源及实际范围见HANDOVER；后续发布仍逐次核验，不把旧装机记录当新版本资格。
+artifact 仅为候选包。AI 部署前必须核对产物来源 SHA 对应的 ci/security/docs 全部必需检查，并按当前用户授权处理审查边界，再核对签名与摘要；缺少必需 CI 检查、失败或过期结果均不取得发布资格。工作流绿色或 artifact 存在不能单独放行，不自动部署。项目审查重点见 [AGENTS Review guidelines](../AGENTS.md#review-guidelines)；后续发布逐次核验，不把旧装机记录当新版本资格。
 
 ## NAS 文件清单
 

@@ -37,7 +37,6 @@ import media.qimeng.app.core.model.RecommendPaging
 import media.qimeng.app.core.model.RankingPeriod
 import media.qimeng.app.core.network.AuthApi
 import media.qimeng.app.core.network.AuthApiFactory
-import media.qimeng.app.core.network.DefaultEndpoint
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.app.core.network.ServerReadinessProbe
 import media.qimeng.app.core.testing.MainDispatcherRule
@@ -202,19 +201,13 @@ class HomeViewModelTest {
             serverConfig = object : ServerConfigDataSource {
                 override val serverUrl: Flow<String> = MutableStateFlow(if (ready) TEST_FAKE_SERVER_URL else "")
                 override val rememberedNasUrl: Flow<String> = MutableStateFlow("")
-                override val rememberedLocalUrl: Flow<String> = MutableStateFlow("")
                 override val token: Flow<String?> = MutableStateFlow<String?>(null)
-                override val defaultEndpoint: Flow<DefaultEndpoint?> = MutableStateFlow<DefaultEndpoint?>(null)
-                override suspend fun setDefaultEndpoint(endpoint: DefaultEndpoint?) = Unit
                 override fun currentToken(): String? = null
                 override fun currentServerUrl(): String? = if (ready) TEST_FAKE_SERVER_URL else null
                 override suspend fun updateServerUrl(url: String) = Unit
                 override suspend fun updateToken(token: String) = Unit
                 override suspend fun clearToken() = Unit
                 override suspend fun rememberLoginAddress(url: String) = Unit
-                // 批A 接口新增成员的编译适配：替身场景无内嵌子进程，恒 null（不带头）
-                override fun currentEmbeddedDevSecret(): String? = null
-                override fun updateEmbeddedDevSecret(value: String?) = Unit
             },
             authApiFactory = object : AuthApiFactory {
                 override fun create(baseUrl: String): AuthApi = api

@@ -9,8 +9,6 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -313,40 +311,5 @@ func TestAuthorEditRegisteredEntriesProtectReimport(t *testing.T) {
 	}
 	if a := findAuthor(t, listAuthors(t, env), x); a.FileCount == nil || *a.FileCount != 2 {
 		t.Fatalf("keep 后 fileCount=%v, want 2（关联保留）", a.FileCount)
-	}
-}
-
-// TestLocalSyncKeepsRegisteredEditLines：本机同步通道恒 keep（ADR-0030）——
-// 编辑路径登记的作品行在同文件名 TXT 经同步通道重导时被并回，不静默冲掉
-// （与手动通道 409 二选一相对的保护形态）。
-func TestLocalSyncKeepsRegisteredEditLines(t *testing.T) {
-	env := newTestEnv(t)
-	root := lsSetupSyncRoot(t, env)
-	x := authoring.GenerateAuthorID("作者X")
-	stale := "1  作者X\n作品\na.jpg\n"
-	importTXT(t, env, "清单C.txt", stale)
-	d := uploadOne(t, env, "h.jpg")
-	if resp := env.putAssetAuthors(t, d.Id.String(), []string{x}); resp.StatusCode != http.StatusOK {
-		t.Fatalf("编辑挂靠期望 200，得到 %d", resp.StatusCode)
-	} else {
-		closeBody(resp)
-	}
-	// 同文件名旧版 TXT 落入同步根：导入（恒 keep）应并回编辑登记的 h.jpg。
-	src := filepath.Join(root, "清单C.txt")
-	if err := os.WriteFile(src, []byte(stale), 0o644); err != nil {
-		t.Fatalf("写 TXT 失败: %v", err)
-	}
-	lsChtimesOld(t, src)
-	lsRunCycles(t, env, 2)
-
-	content, ok := fragmentOf(t, env, "清单C.txt")
-	if !ok {
-		t.Fatal("片段应存在")
-	}
-	if works, _ := blockWorksOf(t, content, x); len(works) != 2 || works[1] != "h.jpg" {
-		t.Fatalf("同步通道 keep 后作品行=%v, want [a.jpg h.jpg]（登记行并回）", works)
-	}
-	if a := findAuthor(t, listAuthors(t, env), x); a.FileCount == nil || *a.FileCount != 2 {
-		t.Fatalf("同步通道 keep 后 fileCount=%v, want 2（关联保留）", a.FileCount)
 	}
 }

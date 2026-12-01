@@ -67,7 +67,7 @@ func runAIClientCreate(args []string, stdout io.Writer, logger *slog.Logger) err
 	fs, configPath := newAIClientFlagSet("create")
 	label := fs.String("label", "", "客户端标签（必填，1–120 字符）")
 	scopesRaw := fs.String("scopes", "", "逗号分隔 scope（必填），如 read,author.write")
-	deviceIDsRaw := fs.String("device-ids", "", "逗号分隔设备标签（可选，仅 device.apply 使用），如 phone-main")
+	deviceIDsRaw := fs.String("device-ids", "", "逗号分隔设备标签（历史兼容字段，可选），如 phone-main")
 	expiresRaw := fs.String("expires", "", "有效期时长（可选，如 720h；空 = 永不过期）")
 	if err := fs.Parse(args); err != nil {
 		return err

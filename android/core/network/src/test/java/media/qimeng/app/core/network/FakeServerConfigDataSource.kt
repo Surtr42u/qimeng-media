@@ -16,52 +16,28 @@ class FakeServerConfigDataSource(
     private val serverUrlState = MutableStateFlow(initialServerUrl)
     private val tokenState = MutableStateFlow(initialToken)
     private val rememberedNasState = MutableStateFlow("")
-    private val rememberedLocalState = MutableStateFlow("")
-    private val defaultEndpointState = MutableStateFlow<DefaultEndpoint?>(null)
 
     /** 测试观察口：当前内存缓存（对应实现类的 currentToken 写穿缓存）。 */
     var cachedTokenForTest: String? = initialToken
         private set
 
-    /** 批A：内嵌 dev 共享密钥内存槽（与 DataStore 实现同语义：纯内存、不持久化）。 */
-    private var embeddedDevSecretState: String? = null
-
     override val serverUrl: Flow<String> = serverUrlState
 
     override val rememberedNasUrl: Flow<String> = rememberedNasState
 
-    override val rememberedLocalUrl: Flow<String> = rememberedLocalState
-
     override val token: Flow<String?> = tokenState
-
-    override val defaultEndpoint: Flow<DefaultEndpoint?> = defaultEndpointState
-
-    override suspend fun setDefaultEndpoint(endpoint: DefaultEndpoint?) {
-        defaultEndpointState.value = endpoint
-    }
 
     override fun currentToken(): String? = cachedTokenForTest
 
     override fun currentServerUrl(): String? = serverUrlState.value.ifEmpty { null }
 
-    override fun currentEmbeddedDevSecret(): String? = embeddedDevSecretState
-
-    override fun updateEmbeddedDevSecret(value: String?) {
-        embeddedDevSecretState = value
-    }
-
     override suspend fun updateServerUrl(url: String) {
         serverUrlState.value = url
     }
 
-    // 分流判定与 DataStore 实现同口径（同模块直用 ServerAddress，不跨模块复制逻辑）
     override suspend fun rememberLoginAddress(url: String) {
         if (url.isEmpty()) return
-        if (ServerAddress.isLocalModePreset(url)) {
-            rememberedLocalState.value = url
-        } else {
-            rememberedNasState.value = url
-        }
+        rememberedNasState.value = url
     }
 
     override suspend fun updateToken(token: String) {

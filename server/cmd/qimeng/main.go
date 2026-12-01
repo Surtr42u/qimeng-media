@@ -42,7 +42,6 @@ import (
 	"qimeng-media/server/internal/scanner"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
-	"qimeng-media/server/internal/syncchannel"
 	"qimeng-media/server/internal/sysmon"
 	"qimeng-media/server/internal/thumbnail"
 )
@@ -96,6 +95,15 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == aiClientCommand {
 		if err := runAIClientCommand(os.Args[2:], os.Stdout, bootLogger); err != nil {
 			bootLogger.Error("AI 客户端管理失败", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// 本地灾备恢复子命令（Phase 1 D-03：离线停服从 SQLite 快照恢复，不启 HTTP 服务）。
+	if len(os.Args) > 1 && os.Args[1] == restoreSnapshotCommand {
+		if err := runRestoreSnapshotCommand(os.Args[2:], os.Stdout, bootLogger); err != nil {
+			bootLogger.Error("快照恢复失败", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -256,20 +264,19 @@ func main() {
 	txtService := authorimport.New(conn, queries, time.Now, logger)
 	// 作者编辑三服务显式装配（ADR-0019：DI 在 main）：attach/mirror 是无外部
 	// 依赖的低层原语宿主，authorEdit 在单事务内组合它们承接作者编辑类用例
-	//（Q1 事务下沉），三者与 HTTP/syncchannel 共享同一实例，不建第二套状态。
+	//（Q1 事务下沉），三者与 HTTP 共享同一实例，不建第二套状态。
 	attachService := &authorattach.Service{Logger: logger}
 	mirrorWriter := &authorattach.MirrorWriter{Logger: logger}
 	authorEditService := authoredit.New(authoredit.Options{
 		Conn: conn, Queries: queries, Attach: attachService, Mirror: mirrorWriter,
 		Now: time.Now, Logger: logger,
 	})
-	syncService := syncchannel.New(syncchannel.Options{Config: cfg, Queries: queries, Writes: writeService,
-		TXT: txtService, Mirror: mirrorWriter, Logger: logger, Now: time.Now})
 	creatorProfiles := creatorprofile.New(conn, queries, time.Now, logger)
 	// 媒体研究流水线（ADR-0053）：服务端 provider 网关 + 本机 Lens sidecar。
 	// 默认关闭（嵌入式/Android 同样默认关闭，不新增监听面）；启用时 provider
-	// 出口只走内建安全 HTTP 客户端，Lens 只转发给 loopback sidecar。端点/凭据
-	// 不合法在构造期报错——与配置校验同口径，拒绝带病启动。
+	// 出口只走内建安全 HTTP 客户端（默认直连校验公网 IP，显式配置 provider_proxy
+	// 时经该代理 fail-closed 转发），Lens 独立只转发给 loopback sidecar。
+	// 端点、凭据或代理地址不合法均在构造期报错——与配置校验同口径，拒绝带病启动。
 	researchService, err := research.New(research.Options{
 		Config: cfg.Research, DataDir: cfg.DataDir, Logger: logger, Now: time.Now,
 	})
@@ -302,7 +309,7 @@ func main() {
 	})
 	apiSrv, err := httpapi.New(httpapi.Deps{
 		CreatorProfiles: creatorProfiles,
-		Revision:        revisionService, Writes: writeService, TXT: txtService, Sync: syncService,
+		Revision:        revisionService, Writes: writeService, TXT: txtService,
 		Conn:        conn,
 		Queries:     queries,
 		Bus:         bus,
@@ -412,13 +419,6 @@ func main() {
 	// 断点续传上传会话过期清扫（ADR-0028）：无活动超 24h 的会话连同临时
 	// 分片文件一起回收（退出随 ctx 取消；清扫不 bump 修订号——未产生资产）。
 	apiSrv.StartUploadSweeper(ctx)
-
-	// 本机文件夹自动同步通道（ADR-0030）：local_sync.root 配置为空时通道
-	// 关闭（不启动 goroutine），非空按 local_sync.interval 周期轮询同步根
-	//（退出随 ctx 取消；立即触发可走 POST /api/v1/local-sync/trigger）。
-	if cfg.LocalSync.Root != "" {
-		apiSrv.StartLocalSyncRunner(ctx)
-	}
 
 	// errCh 把 goroutine 里的监听错误传回主流程——不允许 err 悄悄丢失。
 	errCh := make(chan error, 1)

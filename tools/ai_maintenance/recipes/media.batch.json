@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "id": "media.batch",
-  "version": "1.0.0",
-  "title": "媒体批次：内容扫描 → 拼图目检 → 命名/关联 → 设备推送 → 回读",
-  "whenToUse": "收到一个本地媒体批次，需要按内容去重、补序号、拼图目检、命名入库或推送到手机时；先只读扫描，目检确认后才执行写入。",
-  "targets": ["pc", "nas", "android-embedded"],
+  "version": "2.0.0",
+  "title": "媒体批次：内容扫描 → 拼图目检 → 命名/转移 → 回读",
+  "whenToUse": "收到一个本地媒体批次，需要按内容去重、补序号、拼图目检、命名整理或转移到库根时；先只读扫描，目检确认后才执行写入。",
+  "targets": ["pc", "nas"],
   "requires": [],
-  "permissions": ["read", "media.organize", "device.apply", "local.files.write", "local.device"],
+  "permissions": ["read", "media.organize", "local.files.write"],
   "inputs": {
     "type": "object",
     "properties": {
@@ -22,15 +22,6 @@
         "description": "命名模式候选分组（可选）"
       },
       "contactColumns": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
-      "deviceRemoteDir": {
-        "type": "string",
-        "description": "可选：手机目标目录绝对 POSIX 路径（如 /storage/emulated/0/1/HHH/...）"
-      },
-      "deviceLocalPaths": {
-        "type": "array",
-        "items": {"type": "string"},
-        "description": "可选：待推送文件的本地绝对路径"
-      },
       "transferItems": {
         "type": "array",
         "items": {
@@ -114,19 +105,6 @@
       "input": {"plan": "$steps.namingPrepare.output.plan", "confirm": true}
     },
     {
-      "id": "devicePush",
-      "primitive": "device.push",
-      "note": "显式指定真机后逐文件推送并回读字节数",
-      "when": {"and": [
-        {"notEmpty": "$inputs.deviceRemoteDir"},
-        {"notEmpty": "$inputs.deviceLocalPaths"}
-      ]},
-      "input": {
-        "localPaths": "$inputs.deviceLocalPaths",
-        "remoteDir": "$inputs.deviceRemoteDir"
-      }
-    },
-    {
       "id": "verify",
       "tool": "asset.query",
       "note": "回读目标库资产（可选）",
@@ -137,11 +115,10 @@
       "input": {"libraryId": "$inputs.libraryId", "limit": 1}
     }
   ],
-  "artifacts": ["扫描计划", "拼图", "命名计划", "设备推送回执", "库回读"],
+  "artifacts": ["扫描计划", "拼图", "命名计划", "库回读"],
   "readback": [
     "扫描根与文件数/字节数符合预期",
     "拼图未发现重复/错序/变体混入",
-    "命名计划 fingerprint 与执行前一致",
-    "设备推送字节数与本地一致"
+    "命名计划 fingerprint 与执行前一致"
   ]
 }

@@ -146,11 +146,20 @@ func (s *Service) Reload(ctx context.Context) error {
 	}
 	byHash := make(map[string]Client, len(rows))
 	for i := range rows {
-		client, clientErr := clientFromRow(rows[i])
+		client, retired, clientErr := clientFromRow(rows[i])
 		if clientErr != nil {
+			if errors.Is(clientErr, ErrNoScopes) && len(retired) > 0 {
+				s.logger.Warn("AI 客户端仅包含已退役 scope，已拒绝加载（无剩余有效权限）",
+					"clientId", rows[i].ID, "retiredScopes", retired)
+				continue
+			}
 			s.logger.Error("AI 客户端配置非法，已忽略该客户端（fail-closed）",
 				"clientId", rows[i].ID, "error", clientErr)
 			continue
+		}
+		if len(retired) > 0 {
+			s.logger.Warn("AI 客户端包含已退役 scope，已平滑忽略并保留其余有效权限",
+				"clientId", rows[i].ID, "retiredScopes", retired)
 		}
 		byHash[rows[i].TokenHash] = client
 	}

@@ -107,21 +107,7 @@ interface DataModule {
     @Singleton
     fun bindLibraryRevisionRepository(impl: SdkLibraryRevisionRepository): LibraryRevisionRepository
 
-    // U10-6b：旧版备份导入/导出（数据管理 hub「备份导入导出」子页的数据面）
-    @Binds
-    @Singleton
-    fun bindBackupRepository(impl: media.qimeng.app.core.data.repository.SdkBackupRepository): media.qimeng.app.core.data.repository.BackupRepository
-
-    // 词表同步（ADR-0034 2026-10-04）：数据管理 hub「词表同步」子页的数据面——远端词表
-    // 单向下发覆盖本机内嵌库（@LocalDirectClient 本机通道装配见 core:network NetworkModule）
-    @Binds
-    @Singleton
-    fun bindVocabularySyncRepository(
-        impl: media.qimeng.app.core.data.repository.VocabularySyncRepositoryImpl,
-    ): media.qimeng.app.core.data.repository.VocabularySyncRepository
-
-    // 词表维护（ADR-0035 2026-10-04）：数据管理 hub「词表维护」子页的数据面——本机内嵌库
-    // 词表直接编辑（同走 LocalVocabularyChannel 本机通道，无远端参与）
+    // 词表维护：数据管理 hub「词表维护」子页的数据面，直连当前远端服务端 /sources/custom-groups
     @Binds
     @Singleton
     fun bindVocabularyEditRepository(
@@ -135,23 +121,6 @@ interface DataModule {
     @Binds
     @Singleton
     fun bindRecommendPrefsRepository(impl: media.qimeng.app.core.data.repository.SdkRecommendPrefsRepository): media.qimeng.app.core.data.repository.RecommendPrefsRepository
-
-    // 备份目录 SAF 访问（任务S 2026-09-19 两卡收敛：备份页导入导出与自动备份共用同目录读写，
-    // SAF 细节单源收口；2026-09-18 的跨端暂存仓退役——备份目录直读直写替代）
-    @Binds
-    @Singleton
-    fun bindBackupDirAccess(impl: media.qimeng.app.core.data.backup.SafBackupDirAccess): media.qimeng.app.core.data.backup.BackupDirAccess
-
-    // 设备结果包 Worker 的本机设置（2026-11-07 task-17）：targetDeviceId + 专用设备 AI 令牌
-    @Binds
-    @Singleton
-    fun bindDeviceApplySettingsRepository(
-        impl: media.qimeng.app.core.data.device.DataStoreDeviceApplySettingsRepository,
-    ): media.qimeng.app.core.data.device.DeviceApplySettingsRepository
-
-    @Binds
-    fun bindMaintenanceBackupWriter(impl: media.qimeng.app.core.data.backup.MaintenanceFolderRepository): media.qimeng.app.core.data.backup.MaintenanceBackupWriter
-
 
     @Binds
     @Singleton
@@ -183,15 +152,6 @@ interface DataModule {
     @Binds
     @Singleton
     fun bindPrefetchRevisionStore(impl: media.qimeng.app.core.data.prefetch.DataStorePrefetchRevisionStore): media.qimeng.app.core.data.prefetch.PrefetchRevisionStore
-
-    @Binds
-    @Singleton
-    fun bindBackupAutoPrefsRepository(impl: media.qimeng.app.core.data.repository.DataStoreBackupAutoPrefsRepository): media.qimeng.app.core.data.repository.BackupAutoPrefsRepository
-
-    // 扫描充电联动（批C 任务Q C-3，PROJECT_PLAN M6 性能项）：设置项+待扫标记+补扫编排
-    @Binds
-    @Singleton
-    fun bindScanChargeController(impl: media.qimeng.app.core.data.scan.DataStoreScanChargeController): media.qimeng.app.core.data.scan.ScanChargeController
 }
 
 /** 客户端本地偏好 DataStore 限定符（与 :core:network 的 server_config DataStore 区分绑定） */

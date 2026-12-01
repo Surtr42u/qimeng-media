@@ -312,6 +312,49 @@ func (q *Queries) ListAllViewEvents(ctx context.Context) ([]ListAllViewEventsRow
 	return items, nil
 }
 
+const listAssetViewEvents = `-- name: ListAssetViewEvents :many
+SELECT asset_id, kind, session_id, started_at, seconds FROM view_events
+WHERE asset_id = ? ORDER BY id
+`
+
+type ListAssetViewEventsRow struct {
+	AssetID   string
+	Kind      string
+	SessionID string
+	StartedAt string
+	Seconds   sql.NullInt64
+}
+
+// Indexed asset-local scan: single-asset restoration must not scan all events.
+func (q *Queries) ListAssetViewEvents(ctx context.Context, assetID string) ([]ListAssetViewEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetViewEvents, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetViewEventsRow
+	for rows.Next() {
+		var i ListAssetViewEventsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.Kind,
+			&i.SessionID,
+			&i.StartedAt,
+			&i.Seconds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const summarizeOpenWindow = `-- name: SummarizeOpenWindow :one
 
 WITH opened AS (
