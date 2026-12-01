@@ -211,6 +211,11 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 - **域名访问**：需要域名（如 Tailscale MagicDNS 主机名）访问的部署，把主机名加入 `trusted_hosts`（yaml）/ `QIMENG_TRUSTED_HOSTS`（env，`,` 或 `;` 分隔）；匹配大小写不敏感。
 - 测试锁定：`httpapi/host_check_test.go`（判定表驱动 + 中间件端到端，含伪 IP 域名 `192.0.2.5.evil.com` 拒绝用例）。
 
+## 桌面壳连接探活与完整 origin 守卫（P3-4）
+
+- **设置窗 CSP 与 Rust 侧探活**：桌面壳设置窗继续锁定 `connect-src ipc: http://ipc.localhost` 且服务端保持零 CORS；保存服务器地址前在 Rust 侧发起匿名 `GET /api/v1/instance` 探活（5 秒超时、禁用重定向、响应体上限 64 KiB，校验 HTTP 200 与非空 `instanceId`），探活失败不覆盖既有 `server.json` 与运行态。
+- **完整 origin 守卫与切服清理**：主窗及 `window.open` 产生的受管子窗均通过 `on_navigation` / `on_new_window` 按完整 origin `(scheme, host, port_or_known_default)` 校验（处理 `http:80` / `https:443` 等价，保留 `about:blank` 兜底，拒绝跨 scheme、不同端口、不同主机及非法 scheme）；切换服务器地址后自动关闭全部非主窗/非设置窗的旧服子窗口。
+
 ## 备份快照（库文件热备，2026-09-19 任务Q 批B 起）
 
 离线完整副本与升级回退工具见 [RESTORE](RESTORE.md#ai-升级与回退执行清单)。冷副本必须先停服停写，包含完整 DataDir/全部媒体根/独立密钥和配置，目标不可覆盖运行库；哈希核对不证明异盘或掉电安全。清单/副本按敏感数据保管，真实路径映射只存忽略的本地记录；实际介质、部署与恢复验收范围见 HANDOVER，不用工具存在代替执行证据。

@@ -3,9 +3,10 @@
     <!-- 搜索页文案（M4-2A-B4，逐字=旧版实录 search_entry/suggest/results）。
          资源名 search_ 前缀避免合并冲突（home/login/all 同款约定）。 -->
 
-    <!-- 顶栏三件（实录：返回 icon desc「返回」+ 输入框占位 + 右侧文本按钮「搜索」） -->
+    <!-- 顶栏三件（返回 icon desc「返回」+ 输入框占位 + 右侧文本按钮「搜索」，非空时框内右侧展示清空按钮） -->
     <string name="search_back_desc">返回</string>
     <string name="search_hint">搜索文件、出处、角色、COS作者…</string>
+    <string name="search_clear_input_desc">清空搜索</string>
     <string name="search_action">搜索</string>
 
     <!-- 入口态两区（实录：推荐搜索 / 搜索历史 + 右侧清除 icon desc「清除历史」） -->

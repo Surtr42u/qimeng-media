@@ -10,13 +10,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // release 版不弹控制台
 
 mod diag;
+mod probe;
 mod server_config;
 
 use server_config::{load_config, navigation_allowed, normalize_server_url, save_config, ServerConfig};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// 品牌名：复用 android/app/src/main/res/values/strings.xml 的 app_name（单一来源原则）
 const APP_TITLE: &str = "绮梦影库";
@@ -40,17 +42,62 @@ const TRAY_ID_OPEN_MAIN: &str = "tray-open-main";
 const TRAY_ID_CHANGE_SERVER: &str = "tray-change-server";
 const TRAY_ID_QUIT: &str = "tray-quit";
 
+/// 弹窗/子窗口自增序号，确保每次 window.open 创建受管唯一 label
+static CHILD_WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// 当前生效的服务器地址。None = 尚未配置。
 /// 导航守卫每次导航实时读它（而非建窗时烤死），这样"切换服务器地址"只需 navigate 现有窗口。
 struct ServerState(Mutex<Option<tauri::Url>>);
 
-/// 守卫判定（读受管状态）：无配置时只放行 about:blank（此时根本不该开主窗口，防御性兜底）
+/// 守卫判定（读受管状态）：按完整 origin 放行主/子窗口导航；无配置时仅放行 about:blank 兜底
 fn navigation_allowed_by_state(app: &AppHandle, target: &tauri::Url) -> bool {
     let state = app.state::<ServerState>();
     let current = state.0.lock().expect("ServerState 锁中毒");
     match current.as_ref() {
-        Some(server) => navigation_allowed(server.host_str().unwrap_or_default(), target),
+        Some(server) => navigation_allowed(server, target),
         None => target.as_str() == "about:blank",
+    }
+}
+
+/// 关闭全部非主窗/非设置窗的既有子窗口，避免切换服务器后残留旧服原件子窗
+fn close_child_windows(app: &AppHandle) {
+    for (label, window) in app.webview_windows() {
+        if label != MAIN_WINDOW_LABEL && label != SETUP_WINDOW_LABEL {
+            let _ = window.close();
+        }
+    }
+}
+
+/// 受管子窗口创建守卫（主窗与子窗 `window.open` / `target="_blank"` 共用）：
+/// 目标 URL 必须符合当前完整 origin，否则直接拒绝；放行时以受管 `WebviewWindow` 承接并挂载同款导航守卫。
+fn open_guarded_child_window(
+    app: &AppHandle,
+    target: &tauri::Url,
+    features: tauri::webview::NewWindowFeatures,
+) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    if !navigation_allowed_by_state(app, target) {
+        return tauri::webview::NewWindowResponse::Deny;
+    }
+    let label = format!("child-{}", CHILD_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed));
+    let initial_url: tauri::Url = "about:blank"
+        .parse()
+        .expect("about:blank 应为合法内置 URL");
+    let app_for_nav = app.clone();
+    let app_for_nested = app.clone();
+    match WebviewWindowBuilder::new(app, label, WebviewUrl::External(initial_url))
+        .title(APP_TITLE)
+        .window_features(features)
+        .on_navigation(move |nav_url| navigation_allowed_by_state(&app_for_nav, nav_url))
+        .on_new_window(move |nested_url, nested_features| {
+            open_guarded_child_window(&app_for_nested, &nested_url, nested_features)
+        })
+        .build()
+    {
+        Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+        Err(e) => {
+            diag::trace(&format!("child_window_build_failed err={e}"));
+            tauri::webview::NewWindowResponse::Deny
+        }
     }
 }
 
@@ -82,7 +129,8 @@ fn open_main_window(app: &AppHandle, server: &tauri::Url) -> Result<(), String> 
         let _ = existing.set_focus();
         return Ok(());
     }
-    let app_for_guard = app.clone();
+    let app_for_nav = app.clone();
+    let app_for_new_win = app.clone();
     WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(server.clone()))
         .title(APP_TITLE)
         // B 站同款无边框：窗口行为（拖动/三按钮）由 TITLEBAR_INJECT 注入给 Web UI 既有件，
@@ -91,7 +139,8 @@ fn open_main_window(app: &AppHandle, server: &tauri::Url) -> Result<(), String> 
         .initialization_script(TITLEBAR_INJECT)
         .inner_size(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
         .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
-        .on_navigation(move |target| navigation_allowed_by_state(&app_for_guard, target))
+        .on_navigation(move |target| navigation_allowed_by_state(&app_for_nav, target))
+        .on_new_window(move |url, features| open_guarded_child_window(&app_for_new_win, &url, features))
         .build()
         .map_err(|e| format!("打开主窗口失败：{e}"))?;
     Ok(())
@@ -156,25 +205,29 @@ fn get_server_url(app: AppHandle) -> Option<String> {
     load_config(&dir).map(|cfg| cfg.server_url)
 }
 
-/// 设置窗「保存并连接」：规范化 → 落盘 → 更新受管状态 → 开/跳主窗口 → 关设置窗。
-/// 顺序刻意先开主窗再关设置窗，避免出现"全部窗口已销毁"的中间态。
+/// 设置窗「保存并连接」：规范化 → Rust 侧匿名探活 `/api/v1/instance` → 落盘 → 更新受管状态 → 关闭旧子窗 → 开/跳主窗口 → 关设置窗。
+/// 探活失败直接返回错误，绝不覆盖已有 `server.json` 与 `ServerState`；先开主窗再关设置窗，避免出现"全部窗口已销毁"的中间态。
 #[tauri::command]
-fn save_server_url(
-    app: AppHandle,
-    state: State<'_, ServerState>,
-    url: String,
-) -> Result<(), String> {
+async fn save_server_url(app: AppHandle, url: String) -> Result<(), String> {
     let normalized = normalize_server_url(&url)?;
+    probe::probe_instance(&normalized).await?;
+
     let dir = app
         .path()
         .app_config_dir()
         .map_err(|e| format!("无法定位配置目录：{e}"))?;
-    save_config(&dir, &ServerConfig { server_url: normalized.clone() })?;
+    save_config(
+        &dir,
+        &ServerConfig {
+            server_url: normalized.clone(),
+        },
+    )?;
 
     let server: tauri::Url = normalized
         .parse()
         .map_err(|e| format!("规范化地址回读失败：{e}"))?;
-    *state.0.lock().expect("ServerState 锁中毒") = Some(server.clone());
+    *app.state::<ServerState>().0.lock().expect("ServerState 锁中毒") = Some(server.clone());
+    close_child_windows(&app);
     open_main_window(&app, &server)?;
 
     if let Some(setup) = app.get_webview_window(SETUP_WINDOW_LABEL) {
