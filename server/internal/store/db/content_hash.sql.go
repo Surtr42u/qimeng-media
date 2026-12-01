@@ -21,6 +21,25 @@ func (q *Queries) ClearAssetContentSHA256(ctx context.Context, assetID string) e
 	return err
 }
 
+const getAssetContentMeta = `-- name: GetAssetContentMeta :one
+SELECT content_sha256, content_version
+FROM assets
+WHERE asset_id = ?1
+`
+
+type GetAssetContentMetaRow struct {
+	ContentSha256  sql.NullString
+	ContentVersion int64
+}
+
+// Reads content_sha256 and optimistic-lock content_version for detail/replace.
+func (q *Queries) GetAssetContentMeta(ctx context.Context, assetID string) (GetAssetContentMetaRow, error) {
+	row := q.db.QueryRowContext(ctx, getAssetContentMeta, assetID)
+	var i GetAssetContentMetaRow
+	err := row.Scan(&i.ContentSha256, &i.ContentVersion)
+	return i, err
+}
+
 const hasEnabledAssetBySize = `-- name: HasEnabledAssetBySize :one
 SELECT CAST(COUNT(*) AS INTEGER) FROM (
     SELECT 1
@@ -99,6 +118,65 @@ func (q *Queries) ListAssetsMissingContentHashPage(ctx context.Context, arg List
 	return items, nil
 }
 
+const listDuplicateAssetsByHash = `-- name: ListDuplicateAssetsByHash :many
+SELECT a.asset_id, a.library_id, l.kind AS library_kind, a.rel_path, a.file_name, a.media_type, a.size_bytes, a.content_sha256
+FROM assets a
+JOIN libraries l ON l.id = a.library_id
+WHERE l.enabled = 1
+  AND a.size_bytes = ?1
+  AND a.content_sha256 = ?2
+ORDER BY a.created_at ASC, a.asset_id ASC
+`
+
+type ListDuplicateAssetsByHashParams struct {
+	SizeBytes     int64
+	ContentSha256 sql.NullString
+}
+
+type ListDuplicateAssetsByHashRow struct {
+	AssetID       string
+	LibraryID     string
+	LibraryKind   string
+	RelPath       string
+	FileName      string
+	MediaType     string
+	SizeBytes     int64
+	ContentSha256 sql.NullString
+}
+
+// Exact content fingerprint match across enabled libraries (Phase 4 P4-3b).
+func (q *Queries) ListDuplicateAssetsByHash(ctx context.Context, arg ListDuplicateAssetsByHashParams) ([]ListDuplicateAssetsByHashRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDuplicateAssetsByHash, arg.SizeBytes, arg.ContentSha256)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDuplicateAssetsByHashRow
+	for rows.Next() {
+		var i ListDuplicateAssetsByHashRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.LibraryID,
+			&i.LibraryKind,
+			&i.RelPath,
+			&i.FileName,
+			&i.MediaType,
+			&i.SizeBytes,
+			&i.ContentSha256,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEnabledAssetsBySize = `-- name: ListEnabledAssetsBySize :many
 SELECT a.asset_id, a.library_id, l.root_path, a.rel_path, a.file_name, a.media_type, a.size_bytes, a.mtime, a.content_sha256, a.content_version
 FROM assets a
@@ -154,6 +232,66 @@ func (q *Queries) ListEnabledAssetsBySize(ctx context.Context, sizeBytes int64) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const replaceAssetContentIfVersion = `-- name: ReplaceAssetContentIfVersion :execrows
+UPDATE assets
+SET rel_path = ?1,
+    file_name = ?2,
+    media_type = ?3,
+    size_bytes = ?4,
+    mtime = ?5,
+    duration_ms = ?6,
+    width = ?7,
+    height = ?8,
+    video_codec = ?9,
+    audio_codec = ?10,
+    content_sha256 = ?11,
+    content_version = content_version + 1,
+    updated_at = ?12
+WHERE asset_id = ?13
+  AND content_version = ?14
+`
+
+type ReplaceAssetContentIfVersionParams struct {
+	RelPath                string
+	FileName               string
+	MediaType              string
+	SizeBytes              int64
+	Mtime                  string
+	DurationMs             sql.NullInt64
+	Width                  sql.NullInt64
+	Height                 sql.NullInt64
+	VideoCodec             sql.NullString
+	AudioCodec             sql.NullString
+	ContentSha256          sql.NullString
+	UpdatedAt              string
+	AssetID                string
+	ExpectedContentVersion int64
+}
+
+// Optimistic-lock content replacement update (Phase 4 P4-3c).
+func (q *Queries) ReplaceAssetContentIfVersion(ctx context.Context, arg ReplaceAssetContentIfVersionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, replaceAssetContentIfVersion,
+		arg.RelPath,
+		arg.FileName,
+		arg.MediaType,
+		arg.SizeBytes,
+		arg.Mtime,
+		arg.DurationMs,
+		arg.Width,
+		arg.Height,
+		arg.VideoCodec,
+		arg.AudioCodec,
+		arg.ContentSha256,
+		arg.UpdatedAt,
+		arg.AssetID,
+		arg.ExpectedContentVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setAssetContentSHA256 = `-- name: SetAssetContentSHA256 :exec
@@ -223,4 +361,23 @@ func (q *Queries) UpdateAssetContentSHA256IfMatch(ctx context.Context, arg Updat
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const updateAssetMtime = `-- name: UpdateAssetMtime :exec
+UPDATE assets
+SET mtime = ?1, updated_at = ?2
+WHERE asset_id = ?3
+`
+
+type UpdateAssetMtimeParams struct {
+	Mtime     string
+	UpdatedAt string
+	AssetID   string
+}
+
+// Updates mtime after hash-matched move reconciliation so subsequent scans hit
+// the zero-read size+mtime fast path without clearing content_sha256.
+func (q *Queries) UpdateAssetMtime(ctx context.Context, arg UpdateAssetMtimeParams) error {
+	_, err := q.db.ExecContext(ctx, updateAssetMtime, arg.Mtime, arg.UpdatedAt, arg.AssetID)
+	return err
 }
