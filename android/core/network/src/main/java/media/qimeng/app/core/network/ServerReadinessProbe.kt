@@ -30,11 +30,37 @@ import kotlin.coroutines.cancellation.CancellationException
  * 单测不带 Robolectric），nanoTime 单调时钟语义对「等了多久」的判定足够。
  */
 @Singleton
-class ServerReadinessProbe @Inject constructor(
-    private val serverConfig: ServerConfigDataSource,
-    private val authApiFactory: AuthApiFactory,
-    @ApplicationScope private val scope: kotlinx.coroutines.CoroutineScope,
-) {
+class ServerReadinessProbe {
+
+    private val serverConfig: ServerConfigDataSource
+    private val authApiFactory: AuthApiFactory
+    private val scope: kotlinx.coroutines.CoroutineScope
+    private val failoverCoordinator: ServerFailoverCoordinator?
+
+    @Inject
+    constructor(
+        serverConfig: ServerConfigDataSource,
+        authApiFactory: AuthApiFactory,
+        @ApplicationScope scope: kotlinx.coroutines.CoroutineScope,
+        failoverCoordinator: ServerFailoverCoordinator,
+    ) {
+        this.serverConfig = serverConfig
+        this.authApiFactory = authApiFactory
+        this.scope = scope
+        this.failoverCoordinator = failoverCoordinator
+    }
+
+    /** 兼容单测构造（无需注入切网协调器）。 */
+    constructor(
+        serverConfig: ServerConfigDataSource,
+        authApiFactory: AuthApiFactory,
+        scope: kotlinx.coroutines.CoroutineScope,
+    ) {
+        this.serverConfig = serverConfig
+        this.authApiFactory = authApiFactory
+        this.scope = scope
+        this.failoverCoordinator = null
+    }
 
     private val mutex = Mutex()
 
@@ -44,6 +70,10 @@ class ServerReadinessProbe @Inject constructor(
     /** 最近一次「就绪」判定时刻（nanoTime 毫秒）；短窗内重复调用直接复用结论。 */
     @Volatile
     private var lastReadyAtElapsedMs: Long = NOT_READY_SENTINEL
+
+    /** 最近一次「就绪」结论对应的活跃地址；切网后旧地址结论自动失效。 */
+    @Volatile
+    private var lastReadyServerUrl: String? = null
 
     /**
      * 等待当前已配置的服务端就绪。
@@ -55,7 +85,10 @@ class ServerReadinessProbe @Inject constructor(
     suspend fun awaitReady(budgetMs: Long = DEFAULT_BUDGET_MS): Boolean {
         // 哨兵前置判定不可省：Long.MIN_VALUE 参与减法会回绕成负数恒小于短窗，
         // 首调将「未经探测直接就绪」（executor A 真机自测抓到的溢出 bug，勿回退）
-        if (lastReadyAtElapsedMs != NOT_READY_SENTINEL &&
+        val activeUrl = serverConfig.currentServerUrl()
+        if (activeUrl != null &&
+            activeUrl == lastReadyServerUrl &&
+            lastReadyAtElapsedMs != NOT_READY_SENTINEL &&
             nowElapsedMs() - lastReadyAtElapsedMs < READY_FRESH_MS
         ) return true
         val deferred = mutex.withLock {
@@ -77,14 +110,19 @@ class ServerReadinessProbe @Inject constructor(
     }
 
     private suspend fun pollUntilReady(budgetMs: Long): Boolean {
-        // 探测期间不重读地址：awaitReady 覆盖的是「登录后 → 服务端起来」的短窗口，
-        // 用户中途切地址是显式登出流（壳层切登录页），探测随调用方协程取消
-        val baseUrl = serverConfig.currentServerUrl() ?: return false
-        val api = authApiFactory.create(baseUrl)
+        var baseUrl = serverConfig.currentServerUrl() ?: return false
+        var api = authApiFactory.create(baseUrl)
         val deadline = nowElapsedMs() + budgetMs
         while (nowElapsedMs() < deadline) {
+            val latestUrl = serverConfig.currentServerUrl() ?: return false
+            if (latestUrl != baseUrl) {
+                baseUrl = latestUrl
+                api = authApiFactory.create(baseUrl)
+            }
+            var switchedNow = false
             val reachable = try {
                 api.probe()
+                lastReadyServerUrl = baseUrl
                 lastReadyAtElapsedMs = nowElapsedMs()
                 true
             } catch (e: ClientException) {
@@ -95,11 +133,20 @@ class ServerReadinessProbe @Inject constructor(
                 // 5xx：地址对但服务端自身故障，按未就绪继续等（起机瞬间的暂态可自愈）
                 false
             } catch (e: IOException) {
-                // 连接拒绝/不可达 = 还没监听起来，正常等待窗口内的预期状态
+                // 连接拒绝/不可达：尝试经 D-07 切网协调器切往已保存备用地址，切通立即转 probe 新地址
+                val outcome = failoverCoordinator?.evaluate(
+                    trigger = FailoverTrigger.REACHABILITY_FAILURE,
+                    failedBaseUrl = baseUrl,
+                )
+                if (outcome is FailoverOutcome.Switched) {
+                    baseUrl = outcome.toUrl
+                    api = authApiFactory.create(baseUrl)
+                    switchedNow = true
+                }
                 false
             }
             if (reachable) return true
-            delay(POLL_INTERVAL_MS)
+            if (!switchedNow) delay(POLL_INTERVAL_MS)
         }
         return false
     }

@@ -2,6 +2,8 @@ package media.qimeng.app.core.network
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import media.qimeng.sdk.infrastructure.ClientException
 import media.qimeng.sdk.infrastructure.ServerException
@@ -107,6 +109,52 @@ class ServerReadinessProbeTest {
         assertTrue(p.awaitReady())
         assertTrue(p.awaitReady())
         assertEquals("短窗内第二次调用应复用结论", 1, calls.get())
+    }
+
+    @Test
+    fun `主地址IO不可达时联动切网协调器切往备用地址并就绪`() = runBlocking {
+        val lanUrl = "http://192.168.0.10:8420"
+        val fallbackUrl = "http://100.64.0.10:8420"
+        val config = FakeServerConfigDataSource(
+            initialServerUrl = lanUrl,
+            initialToken = "synthetic-token",
+            initialPrimaryServerUrl = lanUrl,
+            initialFallbackServerUrl = fallbackUrl,
+            initialBoundInstanceId = "uuid-nas",
+        )
+        val scope = CoroutineScope(Dispatchers.Default)
+        val coordinator = ServerFailoverCoordinator(
+            serverConfig = config,
+            identityProbe = object : ServerIdentityProbe {
+                override suspend fun fetchInstance(baseUrl: String): InstanceProbeResult =
+                    if (baseUrl == fallbackUrl) {
+                        InstanceProbeResult.Ok(InstanceIdentity("uuid-nas", "1.0.0"))
+                    } else {
+                        InstanceProbeResult.Unreachable
+                    }
+
+                override suspend fun verifyToken(baseUrl: String, token: String): TokenVerifyResult =
+                    TokenVerifyResult.Valid
+            },
+            transportProbe = object : NetworkTransportProbe {
+                override fun currentTransport(): NetworkTransportKind = NetworkTransportKind.WIFI_OR_LAN
+                override val transportChanges: Flow<NetworkTransportKind> =
+                    MutableStateFlow(NetworkTransportKind.WIFI_OR_LAN)
+            },
+            appScope = scope,
+            clockMs = { System.nanoTime() / 1_000_000L },
+            networkDebounceMs = 0L,
+            failureCooldownMs = 10_000L,
+        )
+        val factory = object : AuthApiFactory {
+            override fun create(baseUrl: String): AuthApi = FakeAuthApi {
+                if (baseUrl != fallbackUrl) throw IOException("lan unreachable")
+            }
+        }
+        val readinessProbe = ServerReadinessProbe(config, factory, scope, coordinator)
+
+        assertTrue(readinessProbe.awaitReady(budgetMs = 2_000L))
+        assertEquals(fallbackUrl, config.currentServerUrl())
     }
 
     private companion object {

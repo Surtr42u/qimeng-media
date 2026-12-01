@@ -75,24 +75,29 @@ pub fn normalize_server_url(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// 导航守卫（纯函数）：主窗口只允许访问配置主机（http/https 同主机放行）。
+/// 导航守卫（纯函数）：主窗与子窗仅允许访问与当前已配置服务器相同完整 origin 的地址。
 ///
-/// - 按主机名（不含端口）比较：产品要求"同主机 http/https 放行"，
-///   服务端改端口/重定向到 8443 之类不应把壳锁死。
-/// - 仅放行 about:blank：WebView 初始化/刷新会经过它，拦掉会导致首屏加载失败；
-///   其它 about: 变体没有业务场景，一并拒绝。
-/// - 其余一切（外部主机、javascript:/data:/file: 等危险 scheme）一律拒绝。
-pub fn navigation_allowed(server_host: &str, target: &tauri::Url) -> bool {
+/// - 按完整 origin `(scheme, host, port_or_known_default)` 精确比对：
+///   处理 `http:80` / `https:443` 等价，同时拒绝跨 scheme（http↔https）、不同端口与不同主机，
+///   防止同一主机其他端口服务或外部链接绕过导航守卫。
+/// - 仅放行 `about:blank`：WebView 初始化与 `window.open` 新窗承接会经过它，拦掉会导致加载失败；
+///   其它 `about:` 变体及 `file:` / `javascript:` / `data:` 等危险 scheme 一律拒绝。
+pub fn navigation_allowed(server: &tauri::Url, target: &tauri::Url) -> bool {
     if target.as_str() == "about:blank" {
         return true;
     }
-    if target.scheme() != "http" && target.scheme() != "https" {
+    if !matches!(server.scheme(), "http" | "https") || !matches!(target.scheme(), "http" | "https") {
         return false;
     }
-    match target.host_str() {
-        Some(h) => h.eq_ignore_ascii_case(server_host),
-        None => false,
-    }
+    let Some(server_host) = server.host_str().filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    let Some(target_host) = target.host_str().filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    server.scheme() == target.scheme()
+        && server_host.eq_ignore_ascii_case(target_host)
+        && server.port_or_known_default() == target.port_or_known_default()
 }
 
 /// 读取配置。文件不存在 / JSON 损坏 / 地址非法 一律返回 None，
@@ -203,37 +208,73 @@ mod tests {
     }
 
     #[test]
-    fn 同主机http与https都放行() {
-        assert!(navigation_allowed("192.0.2.8", &url("http://192.0.2.8:8420/")));
+    fn 同origin与默认端口等价放行() {
+        let server = url("http://192.0.2.8:8420");
+        assert!(navigation_allowed(&server, &url("http://192.0.2.8:8420/")));
         assert!(navigation_allowed(
-            "192.0.2.8",
-            &url("https://192.0.2.8:8443/login")
+            &server,
+            &url("http://192.0.2.8:8420/assets/123")
         ));
-        // 同主机不同端口放行（守卫按主机比较，理由见函数文档）
-        assert!(navigation_allowed("nas.local", &url("http://nas.local:9000/x")));
+
+        // http 默认 80 与 https 默认 443 显式/隐式等价
+        assert!(navigation_allowed(
+            &url("http://nas.local"),
+            &url("http://nas.local:80/ui")
+        ));
+        assert!(navigation_allowed(
+            &url("http://nas.local:80"),
+            &url("http://nas.local/ui")
+        ));
+        assert!(navigation_allowed(
+            &url("https://nas.local:443"),
+            &url("https://nas.local/ui")
+        ));
+        assert!(navigation_allowed(
+            &url("http://[::1]:8420"),
+            &url("http://[::1]:8420/media")
+        ));
     }
 
     #[test]
-    fn 其它主机拦截() {
-        assert!(!navigation_allowed("192.0.2.8", &url("http://evil.example.com/phish")));
-        assert!(!navigation_allowed("nas.local", &url("http://127.0.0.1:8420/")));
+    fn 跨scheme_不同端口与不同主机拦截() {
+        let server = url("http://192.0.2.8:8420");
+        // 跨 scheme（http ↔ https）拒绝
+        assert!(!navigation_allowed(&server, &url("https://192.0.2.8:8420/")));
+        assert!(!navigation_allowed(
+            &url("https://nas.local:8443"),
+            &url("http://nas.local:8443/")
+        ));
+        // 同主机不同端口拒绝
+        assert!(!navigation_allowed(&server, &url("http://192.0.2.8:8443/login")));
+        assert!(!navigation_allowed(&server, &url("http://192.0.2.8/")));
+        // 其它主机拒绝
+        assert!(!navigation_allowed(
+            &server,
+            &url("http://evil.example.com:8420/phish")
+        ));
+        assert!(!navigation_allowed(
+            &url("http://nas.local:8420"),
+            &url("http://127.0.0.1:8420/")
+        ));
     }
 
     #[test]
     fn 非http协议拦截_但about_blank放行() {
-        assert!(navigation_allowed("192.0.2.8", &url("about:blank")));
-        assert!(!navigation_allowed("192.0.2.8", &url("about:config")));
-        assert!(!navigation_allowed("192.0.2.8", &url("ftp://192.0.2.8/x")));
-        assert!(!navigation_allowed("192.0.2.8", &url("file:///C:/x.html")));
-        assert!(!navigation_allowed(
-            "192.0.2.8",
-            &url("javascript:alert(1)")
-        ));
+        let server = url("http://192.0.2.8:8420");
+        assert!(navigation_allowed(&server, &url("about:blank")));
+        assert!(!navigation_allowed(&server, &url("about:config")));
+        assert!(!navigation_allowed(&server, &url("ftp://192.0.2.8:8420/x")));
+        assert!(!navigation_allowed(&server, &url("file:///C:/x.html")));
+        assert!(!navigation_allowed(&server, &url("javascript:alert(1)")));
+        assert!(!navigation_allowed(&server, &url("data:text/html,hi")));
     }
 
     #[test]
     fn host比较忽略大小写() {
-        assert!(navigation_allowed("NAS.local", &url("http://nas.local:8420/")));
+        assert!(navigation_allowed(
+            &url("http://NAS.local:8420"),
+            &url("http://nas.local:8420/")
+        ));
     }
 
     // ---------- 配置读写 ----------

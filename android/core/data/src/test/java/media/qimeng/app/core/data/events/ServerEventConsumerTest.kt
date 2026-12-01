@@ -264,4 +264,27 @@ class ServerEventConsumerTest {
         assertEquals(1, factory.attempts.size)
         assertEquals("$SERVER_URL/api/v1/events", factory.attempts[0].request.url.toString())
     }
+
+    @Test
+    fun `生命周期 - 已登录态主备切网变更活跃地址时立即取消旧流并重连新地址`() = runTest {
+        val auth = FakeAuthRepositoryForSse(initialLoggedIn = true, initialServerUrl = SERVER_URL)
+        val factory = FakeEventSourceFactory()
+        val signal = DataFreshnessSignal()
+        val consumer = consumer(auth, factory, signal, testScheduler)
+
+        consumer.onAppCreate()
+        advanceUntilIdle()
+        assertEquals(1, factory.attempts.size)
+        val firstAttempt = factory.attempts[0]
+        firstAttempt.listener.onOpen(firstAttempt.source, acceptedResponse(firstAttempt.request))
+
+        // 主/备无感切网更新活跃地址，登录态保持 true
+        val fallbackUrl = "http://100.64.0.10:8420"
+        auth.serverUrlState.value = fallbackUrl
+        advanceUntilIdle()
+
+        assertEquals(1, firstAttempt.source.cancelCount)
+        assertEquals(2, factory.attempts.size)
+        assertEquals("$fallbackUrl/api/v1/events", factory.attempts[1].request.url.toString())
+    }
 }

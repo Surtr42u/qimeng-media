@@ -108,6 +108,7 @@ class SdkUploadRepository @Inject constructor(
     ): List<QueuedUpload> {
         val workManager = WorkManager.getInstance(context)
         val targetServerUrl = apiFactory.currentBaseUrl()
+        val targetInstanceId = apiFactory.currentBoundInstanceId()
         return items.map { item ->
             val localId = UUID.randomUUID().toString()
             queuePresenter.remember(localId, item.displayName)
@@ -117,6 +118,7 @@ class SdkUploadRepository @Inject constructor(
             val spec = UploadWorkSpec.UploadRequestSpec(
                 localId = localId,
                 targetServerUrl = targetServerUrl,
+                targetInstanceId = targetInstanceId,
                 sourceMtime = UploadWorkSpec.uploadTimestamp(item.alreadyArchived, item.sourceMtime, System.currentTimeMillis()),
                 uri = item.uri,
                 libraryId = libraryId,

@@ -50,11 +50,12 @@ class ChunkedUploader @Inject constructor(
         isCancelled: () -> Boolean = { false },
         onProgress: AssetUploader.ProgressListener,
         targetServerUrl: String? = null,
+        targetInstanceId: String? = null,
         sourceMtime: Long? = null,
     ): UploadOutcome = withContext(Dispatchers.IO) {
         val fixedBaseUrl = targetServerUrl ?: runCatching { apiFactory.currentBaseUrl() }.getOrNull()
         val previousSession = try {
-            fixedBaseUrl?.let { sessionRegistry.lookup(localId, it) }
+            fixedBaseUrl?.let { sessionRegistry.lookup(localId, it, targetInstanceId) }
         } catch (failure: IOException) {
             return@withContext UploadOutcome.Retryable("读取续传记录失败，稍后自动重试")
         }
@@ -73,7 +74,7 @@ class ChunkedUploader @Inject constructor(
             dir = dir,
             isCancelled = isCancelled,
             previousSessionId = previousSession,
-            onSessionCreated = { sessionRegistry.remember(localId, requireNotNull(fixedBaseUrl), it) },
+            onSessionCreated = { sessionRegistry.remember(localId, requireNotNull(fixedBaseUrl), it, targetInstanceId) },
             onProgress = { done ->
                 onProgress.onProgress(done, sizeBytes, UploadWorkSpec.progressPercent(done, sizeBytes))
             },

@@ -67,6 +67,9 @@ class BusinessApiFactory private constructor(
     fun currentBaseUrl(): String = expectedServerUrl ?: requireNotNull(serverConfig.currentServerUrl()) {
         "业务请求必须发生在登录之后（currentServerUrl 未就绪）"
     }
+
+    /** 当前登录会话绑定的服务端实例 UUID（上传队列同实例 LAN ↔ Tailscale 无感切网续传判定用）。 */
+    fun currentBoundInstanceId(): String? = serverConfig.currentBoundInstanceId()
 }
 
 /**

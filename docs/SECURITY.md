@@ -16,7 +16,7 @@
 | 2 | SQL 注入 | sqlc 全参数化，禁止字符串拼接 SQL（lint 规则卡） |
 | 3 | 媒体误删 | DELETE 一律进回收站；物理删除仅在回收站内显式操作；Docker 中媒体目录挂载可写但回收站兜底 |
 | 4 | 上传滥用 | 四道校验：扩展名白名单 + MIME 嗅探（读文件头）+ 声明大小/可用空间检查 + 目标路径穿越检查。写入用临时文件 + 原子 rename |
-| 5 | 无鉴权访问 | 除健康检查与认证端点（setup/login/dev-login）外全部 API 要求 Bearer token；媒体直链用短期 HMAC 签名 URL（默认 6h 有效），禁止裸直链 |
+| 5 | 无鉴权访问 | 除健康检查（`/api/v1/healthz`、`/api/v1/readyz`）、实例身份（`GET /api/v1/instance`，仅返回持久化随机 `instanceId` 与 `version`、`Cache-Control: no-store`，严禁泄露内网 IP/路径/库名，仍受 `hostCheck` 保护）与认证端点（setup/login/dev-login）外全部 API 要求 Bearer token；媒体直链用短期 HMAC 签名 URL（默认 6h 有效），禁止裸直链 |
 | 6 | 请求体滥用 | JSON body 上限 1MB（`httpapi/errors.go` 的 `decodeJSON` / `maxJSONBody`）；分页 size 上限；SSE 连接数上限。**2026-10-17 起全部 JSON 端点强制 `Content-Type: application/json`**：跨站"简单请求"（no-cors + text/plain 等 safelisted 类型）无需 preflight 即可打内网地址，不校验则任意网页可向免鉴权 setup 投递 JSON 抢注密码；强制后跨域请求触发 preflight 被无 CORS 的服务端拒绝（合法 SDK 本就声明 JSON，零行为变化） |
 | 7 | 信息泄露 | 错误响应不含内部路径/堆栈（已实现）；访问日志脱敏（token 只记前 4 位）为规划项——访问日志本身尚未实现，见 OBSERVABILITY；/metrics 随全局 Bearer 门禁 |
 | 8 | 公网暴露 | 永不开公网端口；远程访问只走 Tailscale/WireGuard 隧道（服务端零改动） |
@@ -210,6 +210,11 @@ Android 持久上传任务在入队固化服务器 base URL；分片会话把手
 - **机制**：最外层中间件校验 Host 头——默认白名单 = IP 直连（v4/v6 字面量）+ `localhost`，其余一律 403 `INVALID_PARAM`。局域网/隧道的既定访问形态全是 IP 或本机名，**默认零配置零影响**；空 Host（HTTP/1.0 古董客户端）放行（rebinding 必须携带攻击者域名，空 Host 不构成该向量）。
 - **域名访问**：需要域名（如 Tailscale MagicDNS 主机名）访问的部署，把主机名加入 `trusted_hosts`（yaml）/ `QIMENG_TRUSTED_HOSTS`（env，`,` 或 `;` 分隔）；匹配大小写不敏感。
 - 测试锁定：`httpapi/host_check_test.go`（判定表驱动 + 中间件端到端，含伪 IP 域名 `192.0.2.5.evil.com` 拒绝用例）。
+
+## 桌面壳连接探活与完整 origin 守卫（P3-4）
+
+- **设置窗 CSP 与 Rust 侧探活**：桌面壳设置窗继续锁定 `connect-src ipc: http://ipc.localhost` 且服务端保持零 CORS；保存服务器地址前在 Rust 侧发起匿名 `GET /api/v1/instance` 探活（5 秒超时、禁用重定向、响应体上限 64 KiB，校验 HTTP 200 与非空 `instanceId`），探活失败不覆盖既有 `server.json` 与运行态。
+- **完整 origin 守卫与切服清理**：主窗及 `window.open` 产生的受管子窗均通过 `on_navigation` / `on_new_window` 按完整 origin `(scheme, host, port_or_known_default)` 校验（处理 `http:80` / `https:443` 等价，保留 `about:blank` 兜底，拒绝跨 scheme、不同端口、不同主机及非法 scheme）；切换服务器地址后自动关闭全部非主窗/非设置窗的旧服子窗口。
 
 ## 备份快照（库文件热备，2026-09-19 任务Q 批B 起）
 

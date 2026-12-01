@@ -47,8 +47,9 @@ npm run build     # 出包（产物在 src-tauri/target/release/bundle/）
 
 ## 行为说明
 
-- **导航守卫**：主窗口内只允许访问配置里那台主机（http/https 均放行），
-  其它一律拦截 —— 防止服务端页面里的外链把壳带跑。
+- **保存前实例探活**：设置窗提交地址后，在 Rust 侧向 `<normalized>/api/v1/instance` 发起匿名 `GET` 探活（5 秒超时、禁用重定向、限制 64 KiB 响应体，严格校验 HTTP 200 与非空 `instanceId`），失败不覆盖既有 `server.json` 与 `ServerState` 并返回中文提示；不放宽设置窗 CSP 或服务端 CORS。
+- **完整 origin 导航与子窗守卫**：主窗与受管子窗的 `on_navigation` 与 `on_new_window` 均按完整 origin `(scheme, host, port_or_known_default)` 校验（处理 `http:80` / `https:443` 等价，保留 `about:blank` 兜底，拒绝跨 scheme、不同端口、不同主机与非法 scheme）。
+- **切换服务器自动关闭旧子窗**：探活成功并更新 `ServerState` 后、跳转主窗前，遍历关闭全部非 `main`、非 `setup` 子窗口，避免切服残留旧服原件子窗（`WindowEvent::Destroyed` 仅在主窗与设置窗均不存在时退出）。
 - **CSP（2026-09-20 审计 R14）**：`tauri.conf.json` 的 CSP 只注入本地页
   （`ui/setup.html` 设置窗）：脚本/样式放行内联（该页为静态内置表单）、
   IPC 走 Tauri 2 官方基线 `ipc: http://ipc.localhost`。主窗口加载的是
@@ -69,8 +70,9 @@ desktop/
     ├── capabilities/       # ACL：core:default 最小权限
     ├── icons/              # `npm run icon` 生成，勿手工编辑
     └── src/
-        ├── main.rs         # 窗口/托盘/命令编排 + 导航守卫（守卫纯函数带单测）
-        ├── server_config.rs# 地址规范化纯函数 + 配置读写（规范化带单测）
+        ├── main.rs         # 窗口/托盘/命令编排 + 主/子窗守卫 + 切服关子窗
+        ├── probe.rs        # 保存前 Rust 侧 /api/v1/instance 探活与响应校验（带单测）
+        ├── server_config.rs# 地址规范化 + 完整 origin 导航守卫纯函数 + 配置读写（带单测）
         └── titlebar.js     # 无边框窗口的顶栏注入脚本（见下方跨仓契约）
 ```
 

@@ -294,9 +294,8 @@ func (s *Server) PostApiV1LibrariesLibraryIdScan(w http.ResponseWriter, r *http.
 //     （dataDir/thumbs，不在"磁盘媒体文件不动"的保护范围内），资产行级联
 //     消失后缓存永不可达，删库时联动清理。
 //
-// 已知限制：扫描进行中删除 → 扫描 goroutine 结束时 upsert 因外键失败自然终止
-// （scanState 留在内存最终被覆盖），调试场景可接受；生产如需"扫描锁内禁删"
-// 在此加 scanStates 检查即可。
+// 删库前/后均主动调用 CancelLibraryScan(libraryID) 取消该库在途扫描与监听
+// （非阻塞、幂等、不影响其他库），避免删除后后台继续写库或占用目录句柄。
 func (s *Server) DeleteApiV1LibrariesLibraryId(w http.ResponseWriter, r *http.Request, libraryID gen.LibraryId) {
 	// 先查存在性：DeleteLibrary 对不存在的 id 影响 0 行且不报错，无法事后区分 404。
 	if _, err := s.q.GetLibrary(r.Context(), libraryID); err != nil {
@@ -308,6 +307,8 @@ func (s *Server) DeleteApiV1LibrariesLibraryId(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
 		return
 	}
+	// 先取消该库在途扫描，减少删除级联期间与扫描写库的锁争抢。
+	s.scanner.CancelLibraryScan(libraryID)
 	// 缩略图联动的前置收集：DeleteLibrary 的 FK 级联会连资产行一起清掉，
 	// 行没了就无法反查该清哪些缓存。只读清单失败不拦删库（缓存残留待
 	// 对账兜底）——删除是用户显式管理操作，不该被一次读毛刺卡住。
@@ -321,6 +322,8 @@ func (s *Server) DeleteApiV1LibrariesLibraryId(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
 		return
 	}
+	// 再次取消以收口删库窗口内刚启动的后台扫描（幂等无副作用）。
+	s.scanner.CancelLibraryScan(libraryID)
 	for _, a := range assets {
 		s.thumbs.DeleteAssetThumbs(a.AssetID)
 	}
@@ -366,6 +369,11 @@ func (s *Server) PutApiV1LibrariesLibraryIdEnabled(w http.ResponseWriter, r *htt
 		s.logger.Error("更新库开关失败", "err", err, "libraryId", libraryID)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
 		return
+	}
+	if !req.Enabled {
+		// 停用库立即取消该库在途扫描并复位展示扫描态（非阻塞、幂等，不影响其他库）。
+		s.scanner.CancelLibraryScan(libraryID)
+		s.scanStates.set(libraryID, gen.LibraryScanStateIdle)
 	}
 	// enabled 是推荐候选查询的 WHERE 条件（recommend.sql kill-switch）：
 	// 推荐缓存失效经下方 library.changed 事件的装配期订阅统一触发

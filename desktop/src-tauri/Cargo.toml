@@ -12,7 +12,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2.11.5", features = ["tray-icon"] }
-# serde/serde_json：server.json 配置读写（不引其它依赖，壳从简）
+# reqwest：复用 Cargo.lock 已锁定的 0.13.5，按需启用 native-tls（保存前 Rust 侧异步探活 /api/v1/instance，不走 blocking）
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+# serde/serde_json：server.json 配置读写与探活响应校验（不引其它依赖，壳从简）
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

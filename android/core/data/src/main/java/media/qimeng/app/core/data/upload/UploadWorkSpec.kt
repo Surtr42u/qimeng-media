@@ -4,6 +4,7 @@ import androidx.work.Data
 import androidx.work.ListenableWorker
 import androidx.work.workDataOf
 import media.qimeng.app.core.model.UploadRules
+import media.qimeng.app.core.network.ServerRequestBinding
 
 /**
  * 上传队列的工作契约（M4-5）：唯一链名 / Data 键位 / 输入输出映射 / 终局状态机。
@@ -36,6 +37,8 @@ object UploadWorkSpec {
     const val KEY_URI = "uri"
     const val KEY_LIBRARY_ID = "libraryId"
     const val KEY_TARGET_SERVER_URL = "targetServerUrl"
+    /** 入队时会话绑定的服务端实例 UUID（Phase 3 D-07：同实例主/备无感切网时允许无缝续传；缺键兼容旧载荷）。 */
+    const val KEY_TARGET_INSTANCE_ID = "targetInstanceId"
     const val KEY_DIR = "dir"
     const val KEY_DISPLAY_NAME = "displayName"
     const val KEY_SIZE_BYTES = "sizeBytes"
@@ -121,8 +124,37 @@ object UploadWorkSpec {
         val alreadyArchived: Boolean = false,
         /** 入队地址身份；旧载荷缺省须拒绝发送，不猜当前目标。 */
         val targetServerUrl: String? = null,
+        /** 入队时的服务端实例 UUID；同实例 LAN ↔ Tailscale 切换后允许无缝指向新活跃地址。 */
+        val targetInstanceId: String? = null,
         val sourceMtime: Long? = null,
     )
+
+    /**
+     * 解析本次执行允许发送的目标服务端地址（Phase 3 D-07 与 ADR-0042 统一口径）：
+     * 1. 入队缺少目标地址或当前无活跃地址 → null（拒绝）；
+     * 2. 入队地址与当前活跃地址完全一致 → 沿用入队地址；
+     * 3. 两者均携带非空且严格一致的 `instanceId`（已通过 D-07 匿名身份校验的无感主/备切换）→ 路由到当前活跃地址；
+     * 4. 其他情况（跨实例换服、未绑定实例或登出）→ null（拒绝发送，防止跨服泄露）。
+     */
+    fun resolveTargetServerUrl(
+        spec: UploadRequestSpec,
+        currentServerUrl: String?,
+        currentBoundInstanceId: String?,
+    ): String? {
+        val target = spec.targetServerUrl ?: return null
+        val active = currentServerUrl?.takeIf { it.isNotBlank() } ?: return null
+        val expectedInstanceId = spec.targetInstanceId?.takeIf { it.isNotBlank() }
+        val currentInstanceId = currentBoundInstanceId?.takeIf { it.isNotBlank() }
+        // 同 URL 复用不同实例时直接拒绝，避免同 IP:port 换服后误续传到另一实例
+        if (expectedInstanceId != null && currentInstanceId != null && expectedInstanceId != currentInstanceId) {
+            return null
+        }
+        if (ServerRequestBinding(target).matches(active)) return target
+        if (expectedInstanceId != null && expectedInstanceId == currentInstanceId) {
+            return active
+        }
+        return null
+    }
 
     fun itemToInputData(spec: UploadRequestSpec): Data = Data.Builder()
         .putString(KEY_LOCAL_ID, spec.localId)
@@ -134,6 +166,7 @@ object UploadWorkSpec {
         .putLong(KEY_SIZE_BYTES, spec.sizeBytes)
         .putString(KEY_UPLOAD_FILE_NAME, spec.uploadFileName)
         .apply {
+            spec.targetInstanceId?.takeIf { it.isNotBlank() }?.let { putString(KEY_TARGET_INSTANCE_ID, it) }
             spec.sourceMtime?.let { putLong(KEY_SOURCE_MTIME, it) }
             // 可空键不写（缺键 = 不带挂靠/无库名；写 null 值会被 Data 拒绝）
             spec.attachAuthorId?.let { putString(KEY_ATTACH_AUTHOR_ID, it) }
@@ -159,6 +192,7 @@ object UploadWorkSpec {
         return UploadRequestSpec(
             localId = localId,
             targetServerUrl = data.getString(KEY_TARGET_SERVER_URL),
+            targetInstanceId = data.getString(KEY_TARGET_INSTANCE_ID)?.takeIf { it.isNotBlank() },
             sourceMtime = data.getLong(KEY_SOURCE_MTIME, -1L).takeIf { it >= 0 },
             uri = uri,
             libraryId = libraryId,

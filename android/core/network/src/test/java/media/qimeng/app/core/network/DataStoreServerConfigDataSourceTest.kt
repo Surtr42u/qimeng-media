@@ -11,6 +11,8 @@ import androidx.datastore.core.createSingleProcessCoordinator
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferencesSerializer
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
@@ -170,6 +173,92 @@ class DataStoreServerConfigDataSourceTest {
         val rebooted = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
 
         assertEquals("http://192.0.2.10:8420", rebooted.rememberedNasUrl.first())
+    }
+
+    // ---------- Phase 3 D-07 主/备地址与 boundInstanceId 兼容持久化 ----------
+
+    @Test
+    fun `兼容旧版仅存单地址数据_主地址自动回退且备用与实例身份为空`() = runTest {
+        val dataStore = newDataStore(tmpFolder.newFolder())
+        // 模拟旧版只写了 server_url 和 token，未写 primary/fallback/boundInstanceId
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("server_url")] = "http://192.0.2.10:8420"
+            prefs[stringPreferencesKey("token")] = "legacy-token"
+        }
+
+        val dataSource = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
+
+        assertEquals("http://192.0.2.10:8420", dataSource.serverUrl.first())
+        assertEquals("http://192.0.2.10:8420", dataSource.primaryServerUrl.first())
+        assertEquals("http://192.0.2.10:8420", dataSource.currentPrimaryServerUrl())
+        assertEquals("", dataSource.fallbackServerUrl.first())
+        assertNull(dataSource.currentFallbackServerUrl())
+        assertNull(dataSource.boundInstanceId.first())
+        assertNull(dataSource.currentBoundInstanceId())
+    }
+
+    @Test
+    fun `主备地址与实例身份跨重启持久化且switchActive不覆盖主地址`() = runTest {
+        val dataStore = newDataStore(tmpFolder.newFolder())
+        val first = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
+        first.updateServerUrl("http://192.168.0.10:8420")
+        first.updateFallbackServerUrl("http://100.64.0.10:8420")
+        first.updateBoundInstanceId("inst-uuid-001")
+        first.updateToken("synthetic-token")
+
+        // 无感切网仅变更活跃地址，主地址必须保持 LAN 原值以便回连
+        first.switchActiveServerUrl("http://100.64.0.10:8420")
+
+        val rebooted = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
+        assertEquals("http://100.64.0.10:8420", rebooted.currentServerUrl())
+        assertEquals("http://100.64.0.10:8420", rebooted.serverUrl.first())
+        assertEquals("http://192.168.0.10:8420", rebooted.currentPrimaryServerUrl())
+        assertEquals("http://192.168.0.10:8420", rebooted.primaryServerUrl.first())
+        assertEquals("http://100.64.0.10:8420", rebooted.currentFallbackServerUrl())
+        assertEquals("http://100.64.0.10:8420", rebooted.fallbackServerUrl.first())
+        assertEquals("inst-uuid-001", rebooted.currentBoundInstanceId())
+        assertEquals("inst-uuid-001", rebooted.boundInstanceId.first())
+    }
+
+    @Test
+    fun `clearToken同步清除boundInstanceId但保留主备地址`() = runTest {
+        val dataStore = newDataStore(tmpFolder.newFolder())
+        val dataSource = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
+        dataSource.updateServerUrl("http://192.168.0.10:8420")
+        dataSource.updateFallbackServerUrl("http://100.64.0.10:8420")
+        dataSource.updateBoundInstanceId("inst-uuid-001")
+        dataSource.updateToken("synthetic-token")
+
+        dataSource.clearToken()
+
+        assertNull(dataSource.currentToken())
+        assertNull(dataSource.currentBoundInstanceId())
+        assertNull(dataSource.boundInstanceId.first())
+        assertEquals("http://192.168.0.10:8420", dataSource.currentPrimaryServerUrl())
+        assertEquals("http://100.64.0.10:8420", dataSource.currentFallbackServerUrl())
+    }
+
+    @Test
+    fun `冷启动init预热尚未完成时_首次收集token流即同步灌满全部内存缓存`() = runTest {
+        val dataStore = newDataStore(tmpFolder.newFolder())
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("server_url")] = "http://192.168.0.10:8420"
+            prefs[stringPreferencesKey("primary_server_url")] = "http://192.168.0.10:8420"
+            prefs[stringPreferencesKey("fallback_server_url")] = "http://100.64.0.10:8420"
+            prefs[stringPreferencesKey("bound_instance_id")] = "inst-uuid-cold"
+            prefs[stringPreferencesKey("token")] = "cold-token"
+        }
+
+        // StandardTestDispatcher 不立即执行 init 的 launch，模拟冷启动竞态窗口
+        val lazyScope = CoroutineScope(StandardTestDispatcher() + Job()).also { scopes += it }
+        val rebooted = DataStoreServerConfigDataSource(dataStore, lazyScope)
+
+        assertEquals("cold-token", rebooted.token.first())
+        assertEquals("cold-token", rebooted.currentToken())
+        assertEquals("http://192.168.0.10:8420", rebooted.currentServerUrl())
+        assertEquals("http://192.168.0.10:8420", rebooted.currentPrimaryServerUrl())
+        assertEquals("http://100.64.0.10:8420", rebooted.currentFallbackServerUrl())
+        assertEquals("inst-uuid-cold", rebooted.currentBoundInstanceId())
     }
 }
 

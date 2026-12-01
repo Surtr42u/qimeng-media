@@ -84,6 +84,96 @@ func TestMatchNonDigitToken(t *testing.T) {
 	}
 }
 
+// TestMatchTrailingDigitsFallback 锁定 Phase 3 D-06「无空格名称+编号」降级拆分与边界反例。
+func TestMatchTrailingDigitsFallback(t *testing.T) {
+	cases := []struct {
+		name  string
+		text  string
+		token string
+		want  bool
+	}{
+		// CJK / 假名等非 ASCII 前缀：原词直命 + 空格分离降级命中
+		{"CJK原词直命", "天使15.png", "天使15", true},
+		{"CJK降级命中空格分隔", "天使 15.png", "天使15", true},
+		{"CJK单字前缀降级命中", "凛 15.png", "凛15", true},
+		{"CJK朱诺19命中空格分隔", "朱诺 19 (2).png", "朱诺19", true},
+		{"CJK朱诺19原词直命", "朱诺19.png", "朱诺19", true},
+		{"假名前缀降级命中", "セイバー 15.png", "セイバー15", true},
+
+		// CJK 防误命中：数字边界与组图页码互斥不放松
+		{"天使15不命中150", "天使 150.png", "天使15", false},
+		{"天使15不命中2015", "天使 2015.png", "天使15", false},
+		{"天使15不命中括号页码", "天使 (15).png", "天使15", false},
+		{"天使15不命中全角页码", "天使（15）.png", "天使15", false},
+		{"朱诺19不命中190", "朱诺 190.png", "朱诺19", false},
+		{"前缀未命中时不误判", "恶魔 15.png", "天使15", false},
+
+		// 纯 ASCII 前缀（长度 >= 2、含字母且非技术词黑名单）
+		{"DVA34降级命中空格分隔", "DVA 34.png", "DVA34", true},
+		{"DVA34大小写折叠降级命中", "dva 34.png", "DVA34", true},
+		{"DVA34原词直命", "DVA34.mp4", "DVA34", true},
+		{"DVA34不命中340", "DVA 340.png", "DVA34", false},
+		{"DVA34不命中括号页码", "DVA (34).png", "DVA34", false},
+
+		// ASCII 边界反例：非尾数词 / 单字母前缀 / 无字母前缀 / 技术词黑名单
+		{"2B原词直命", "尼尔 2B.png", "2B", true},
+		{"2B不拆词误命中", "尼尔 2 B.png", "2B", false},
+		{"9S原词直命", "尼尔 9S.png", "9S", true},
+		{"9S不拆词误命中", "尼尔 9 S.png", "9S", false},
+		{"单ASCII字母前缀不拆词", "a 15.png", "a15", false},
+		{"单ASCII字母前缀原词直命", "a15.png", "a15", true},
+		{"纯符号ASCII前缀不拆词", "-- 15.png", "--15", false},
+		{"数字加符号无字母前缀不拆词", "1- 15.png", "1-15", false},
+		{"MP4原词直命", "clip.mp4", "MP4", true},
+		{"MP4黑名单不拆词误命中", "mp 4.jpg", "MP4", false},
+		{"H264原词直命", "video_h264.mkv", "H264", true},
+		{"H264黑名单不拆词误命中", "h 264.jpg", "H264", false},
+		{"H265原词直命", "video_H265.mkv", "H265", true},
+		{"H265黑名单不拆词误命中", "h 265.jpg", "H265", false},
+		{"X264黑名单不拆词误命中", "x 264.jpg", "x264", false},
+		{"X265黑名单不拆词误命中", "x 265.jpg", "x265", false},
+		{"AV1黑名单不拆词误命中", "av 1.jpg", "AV1", false},
+		{"VP9黑名单不拆词误命中", "vp 9.jpg", "VP9", false},
+		{"M4A原词直命", "track.m4a", "M4A", true},
+		{"UTF8黑名单不拆词误命中", "utf 8.txt", "UTF8", false},
+
+		// 独立数字与括号页码回归
+		{"纯数字150命中150", "天使 150.png", "150", true},
+		{"纯数字150不命中15", "天使 15.png", "150", false},
+		{"半角页码(15)命中", "天使 1 (15).png", "(15)", true},
+		{"全角页码（15）命中", "天使 1 (15).png", "（15）", true},
+		{"全角页码（15）不命中裸数字", "天使 15.png", "（15）", false},
+
+		// 开括号结尾前缀不拆词
+		{"半角开括号前缀不拆词", "天使( 15.png", "天使(15", false},
+		{"全角开括号前缀不拆词", "天使（ 15.png", "天使（15", false},
+		{"方括号开括号前缀不拆词", "天使[ 15.png", "天使[15", false},
+		{"直角开括号前缀不拆词", "天使【 15.png", "天使【15", false},
+	}
+	for _, c := range cases {
+		if got := Match(c.text, c.token); got != c.want {
+			t.Errorf("%s: Match(%q, %q) = %v，期望 %v", c.name, c.text, c.token, got, c.want)
+		}
+	}
+
+	// 多词 AND 对照：「天使 15」与单 token「天使15」对常规空格命名一致，均不命中 150。
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"天使 15.png", true},
+		{"天使15.png", true},
+		{"天使 150.png", false},
+		{"天使 (15).png", false},
+	} {
+		multi := Match(tc.text, "天使") && Match(tc.text, "15")
+		single := Match(tc.text, "天使15")
+		if multi != tc.want || single != tc.want {
+			t.Errorf("text=%q: 多词=%v 单token=%v，期望=%v", tc.text, multi, single, tc.want)
+		}
+	}
+}
+
 // TestASCIILowerKeepsNonASCII 保证折叠不改变非 ASCII 内容与字节长度。
 func TestASCIILowerKeepsNonASCII(t *testing.T) {
 	input := "Fate/Grand Order 命运-冠位指定"

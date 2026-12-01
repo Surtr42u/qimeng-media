@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import media.qimeng.app.core.network.OkHttpServerIdentityProbe
 import media.qimeng.app.core.network.SdkAuthApiFactory
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.app.core.network.SessionEventBus
@@ -44,6 +45,12 @@ class AuthRepositoryImplTest {
     /** dev-login 免密通道开关（模拟服务端 auth_dev_mode；默认开=测试/开发环境口径）。 */
     private var devLoginEnabled = true
 
+    /** 按 host 控制 `/api/v1/instance` 返回的 instanceId；null 表示 404（模拟旧服务端或不可达）。 */
+    private val instanceIdsByHost = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 记录 `/api/v1/instance` 请求实际携带的 Authorization 头（断言永远为 null）。 */
+    private val instanceAuthHeaders = java.util.concurrent.CopyOnWriteArrayList<String?>()
+
     /** 各路径命中记录（断言登录端点未被触达等）。
      *  并发安全容器：拦截器跑在 OkHttp 线程、断言读在测试线程（跨线程基本功底，
      *  与下述登出用例的 flaky 真因相互独立）。 */
@@ -51,9 +58,12 @@ class AuthRepositoryImplTest {
 
     private val serverConfig = InMemoryServerConfig()
 
+    private val transportClient = fakeTransportClient()
+
     private val repository = AuthRepositoryImpl(
         serverConfig = serverConfig,
-        authApiFactory = SdkAuthApiFactory(fakeTransportClient()),
+        authApiFactory = SdkAuthApiFactory(transportClient),
+        serverIdentityProbe = OkHttpServerIdentityProbe(transportClient),
         sessionEventBus = SessionEventBus(),
     )
 
@@ -62,6 +72,9 @@ class AuthRepositoryImplTest {
         healthzStatus = 200
         devLoginEnabled = true
         hitCounts.clear()
+        instanceIdsByHost.clear()
+        instanceAuthHeaders.clear()
+        instanceIdsByHost["127.0.0.1"] = DEFAULT_INSTANCE_ID
     }
 
     @After
@@ -104,6 +117,17 @@ class AuthRepositoryImplTest {
 
                     // 登出吊销（ADR-0021 多会话）：幂等 204——走到端点即成功
                     "/api/v1/auth/logout" -> testResponse(chain, 204, body = "")
+
+                    // 匿名只读服务实例身份（Phase 3 D-07）
+                    "/api/v1/instance" -> {
+                        instanceAuthHeaders += request.header("Authorization")
+                        val id = instanceIdsByHost[request.url.host]
+                        if (id != null) {
+                            testResponse(chain, 200, body = """{"instanceId":"$id","version":"1.0.0"}""")
+                        } else {
+                            testResponse(chain, 404, body = """{"code":"NOT_FOUND"}""")
+                        }
+                    }
 
                     else -> testResponse(chain, 404, body = """{"code":"NOT_FOUND"}""")
                 }
@@ -160,6 +184,7 @@ class AuthRepositoryImplTest {
         val unreachableRepository = AuthRepositoryImpl(
             serverConfig = serverConfig,
             authApiFactory = SdkAuthApiFactory(OkHttpClient()),
+            serverIdentityProbe = OkHttpServerIdentityProbe(OkHttpClient()),
             sessionEventBus = SessionEventBus(),
         )
 
@@ -261,9 +286,84 @@ class AuthRepositoryImplTest {
         assertEquals(FAKE_BASE_URL, serverConfig.rememberedNasUrl.first())
     }
 
+    @Test
+    fun `登录成功匿名获取instanceId并持久化_旧服务端404时允许登录且boundInstanceId为null`() = runTest {
+        assertEquals(LoginResult.Success, repository.login(FAKE_BASE_URL, correctPassword))
+        assertEquals(DEFAULT_INSTANCE_ID, serverConfig.currentBoundInstanceId())
+        assertEquals(listOf<String?>(null), instanceAuthHeaders.toList())
+
+        // 模拟旧服务端未实现 /api/v1/instance
+        instanceIdsByHost.clear()
+        assertEquals(LoginResult.Success, repository.login(FAKE_BASE_URL, correctPassword))
+        assertEquals(null, serverConfig.currentBoundInstanceId())
+    }
+
+    @Test
+    fun `保存备用地址前匿名核对instanceId_同实例保存_不同实例拒绝_空串清除`() = runTest {
+        assertEquals(LoginResult.Success, repository.login(FAKE_BASE_URL, correctPassword))
+        instanceIdsByHost["100.64.0.10"] = DEFAULT_INSTANCE_ID
+        instanceIdsByHost["100.64.0.99"] = "other-instance-uuid"
+        instanceAuthHeaders.clear()
+
+        // 1. 不同实例拒绝保存且零发送 Authorization 头
+        assertEquals(
+            FallbackAddressSaveResult.InstanceMismatch,
+            repository.saveFallbackServerUrl("http://100.64.0.99:8420"),
+        )
+        assertEquals("", serverConfig.fallbackServerUrl.first())
+        assertEquals(listOf<String?>(null), instanceAuthHeaders.toList())
+
+        // 2. 与主地址相同拒绝
+        assertEquals(
+            FallbackAddressSaveResult.SameAsPrimary,
+            repository.saveFallbackServerUrl(FAKE_BASE_URL),
+        )
+
+        // 3. 非法格式拒绝
+        assertEquals(
+            FallbackAddressSaveResult.InvalidAddress,
+            repository.saveFallbackServerUrl("not a url"),
+        )
+
+        // 4. 不可达 / 404 拒绝
+        assertEquals(
+            FallbackAddressSaveResult.Unreachable,
+            repository.saveFallbackServerUrl("http://100.64.0.77:8420"),
+        )
+
+        // 5. 同实例核验通过并持久化
+        assertEquals(
+            FallbackAddressSaveResult.Saved,
+            repository.saveFallbackServerUrl("http://100.64.0.10:8420"),
+        )
+        assertEquals("http://100.64.0.10:8420", serverConfig.fallbackServerUrl.first())
+        assertTrue(instanceAuthHeaders.all { it == null })
+
+        // 6. 传空串清除备用地址
+        assertEquals(FallbackAddressSaveResult.Saved, repository.saveFallbackServerUrl(""))
+        assertEquals("", serverConfig.fallbackServerUrl.first())
+    }
+
+    @Test
+    fun `手动切到全新服务器时清除旧boundInstanceId与旧备用地址`() = runBlocking {
+        assertEquals(LoginResult.Success, repository.login(FAKE_BASE_URL, correctPassword))
+        instanceIdsByHost["100.64.0.10"] = DEFAULT_INSTANCE_ID
+        assertEquals(
+            FallbackAddressSaveResult.Saved,
+            repository.saveFallbackServerUrl("http://100.64.0.10:8420"),
+        )
+
+        repository.logoutWithStagedUrl("http://192.0.2.88:8420")
+
+        assertEquals(null, serverConfig.currentBoundInstanceId())
+        assertEquals("", serverConfig.fallbackServerUrl.first())
+        assertEquals("http://192.0.2.88:8420", serverConfig.serverUrl.first())
+    }
+
     private companion object {
         /** fake 传输层不出网，URL 仅须合法（AuthApi 按此拼协议面路径；路由按 path 分派不关心端口） */
         const val FAKE_BASE_URL = "http://127.0.0.1:1"
+        const val DEFAULT_INSTANCE_ID = "uuid-primary-nas-001"
 
         /** 合成 OkHttp 响应的最小构造（拦截器测试标准写法：request/protocol/code/message/body 必填） */
         fun testResponse(chain: Interceptor.Chain, status: Int, body: String): Response = Response.Builder()
@@ -278,16 +378,45 @@ class AuthRepositoryImplTest {
     /** :core:data 测试侧内存替身（与 :core:network 的 Fake 语义一致，测试代码不跨模块共享源码）。 */
     private class InMemoryServerConfig : ServerConfigDataSource {
         private val url = MutableStateFlow("")
+        private val primary = MutableStateFlow("")
+        private val fallback = MutableStateFlow("")
+        private val boundInstance = MutableStateFlow<String?>(null)
         private val tokenState = MutableStateFlow<String?>(null)
         private val rememberedNas = MutableStateFlow("")
         override val serverUrl: Flow<String> = url
+        override val primaryServerUrl: Flow<String> = primary
+        override val fallbackServerUrl: Flow<String> = fallback
+        override val boundInstanceId: Flow<String?> = boundInstance
         override val rememberedNasUrl: Flow<String> = rememberedNas
         override val token: Flow<String?> = tokenState
         override fun currentToken(): String? = tokenState.value
         override fun currentServerUrl(): String? = url.value.ifEmpty { null }
-        override suspend fun updateServerUrl(url: String) { this.url.value = url }
+        override fun currentPrimaryServerUrl(): String? = primary.value.ifEmpty { null } ?: url.value.ifEmpty { null }
+        override fun currentFallbackServerUrl(): String? = fallback.value.ifEmpty { null }
+        override fun currentBoundInstanceId(): String? = boundInstance.value?.ifEmpty { null }
+        override suspend fun updateServerUrl(url: String) {
+            this.url.value = url
+            this.primary.value = url
+        }
+
+        override suspend fun switchActiveServerUrl(url: String) {
+            if (primary.value.isEmpty() && this.url.value.isNotEmpty()) primary.value = this.url.value
+            this.url.value = url
+        }
+
+        override suspend fun updateFallbackServerUrl(url: String?) {
+            fallback.value = url?.trim().orEmpty()
+        }
+
+        override suspend fun updateBoundInstanceId(instanceId: String?) {
+            boundInstance.value = instanceId?.trim()?.ifEmpty { null }
+        }
+
         override suspend fun updateToken(token: String) { tokenState.value = token }
-        override suspend fun clearToken() { tokenState.value = null }
+        override suspend fun clearToken() {
+            tokenState.value = null
+            boundInstance.value = null
+        }
 
         override suspend fun rememberLoginAddress(url: String) {
             if (url.isEmpty()) return

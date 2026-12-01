@@ -12,6 +12,7 @@ import media.qimeng.app.core.data.diagnostics.DiagnosticsBootstrapper
 import media.qimeng.app.core.data.events.EventSyncBootstrapper
 import media.qimeng.app.core.data.events.ServerEventConsumer
 import media.qimeng.app.core.data.prefetch.ThumbnailPrefetcher
+import media.qimeng.app.core.network.ServerFailoverCoordinator
 
 /**
  * Hilt 应用入口：全 App 依赖注入的根（ADR-0014：新依赖一律走 Hilt，禁手写单例容器）。
@@ -62,6 +63,10 @@ class QimengApplication : Application(), Configuration.Provider, SingletonImageL
     @Inject
     lateinit var serverEventConsumer: ServerEventConsumer
 
+    /** 主/备地址无感切网协调器（Phase 3 D-07）：监听网络切换与老会话实例身份绑定 */
+    @Inject
+    lateinit var serverFailoverCoordinator: ServerFailoverCoordinator
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -69,6 +74,7 @@ class QimengApplication : Application(), Configuration.Provider, SingletonImageL
 
     override fun onCreate() {
         super.onCreate()
+        serverFailoverCoordinator.onAppCreate()
         eventSyncBootstrapper.onAppCreate()
         diagnosticsBootstrapper.onAppCreate()
         thumbnailPrefetcher.onAppCreate()

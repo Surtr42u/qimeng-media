@@ -18,6 +18,11 @@ import (
 	"qimeng-media/server/internal/sysmon"
 )
 
+// activeLibraryScan 记录某库当前异步手动扫描的取消句柄（指针身份用于精确释放）。
+type activeLibraryScan struct {
+	cancel context.CancelFunc
+}
+
 // scannerAdapter 实现 httpapi.Scanner。
 type scannerAdapter struct {
 	sc  *scanner.Scanner
@@ -25,38 +30,48 @@ type scannerAdapter struct {
 	srv *httpapi.Server // FinishScan 终态回调
 	log *slog.Logger
 
-	// running 防止同一库并发触发（CAS 集合）。scanner 内部也有闸门，
-	// 但那是阻塞语义的——异步触发路径需要在 goroutine 启动前就给出
-	// "进行中"的明确答案，否则客户端会收到 202 却没有任何扫描发生。
+	// running 防止同一库并发触发（CAS 集合），同时持有每库手动扫描的 cancel 句柄，
+	// 覆盖从 Scan 返回 202 到 scanner.Scan 挂闸门之间的完整窗口。
 	mu      sync.Mutex
-	running map[string]struct{}
+	running map[string]*activeLibraryScan
 }
 
 func newScannerAdapter(sc *scanner.Scanner, q *db.Queries, srv *httpapi.Server, log *slog.Logger) *scannerAdapter {
-	return &scannerAdapter{sc: sc, q: q, srv: srv, log: log, running: make(map[string]struct{})}
+	return &scannerAdapter{sc: sc, q: q, srv: srv, log: log, running: make(map[string]*activeLibraryScan)}
 }
 
 // Scan 触发一次异步全量扫描，立即返回。
 func (a *scannerAdapter) Scan(_ context.Context, libraryID string) error {
+	scanCtx, cancel := context.WithCancel(context.Background())
+	entry := &activeLibraryScan{cancel: cancel}
 	a.mu.Lock()
 	if _, busy := a.running[libraryID]; busy {
 		a.mu.Unlock()
+		cancel()
 		return httpapi.ErrScanAlreadyRunning
 	}
-	a.running[libraryID] = struct{}{}
+	a.running[libraryID] = entry
 	a.mu.Unlock()
 
-	lib, err := a.q.GetLibrary(context.Background(), libraryID)
+	lib, err := a.q.GetLibrary(scanCtx, libraryID)
 	if err != nil {
-		a.release(libraryID)
+		a.release(libraryID, entry)
+		cancel()
 		return err
 	}
 
-	// 独立 context：请求 ctx 在 202 返回后即取消，扫描必须比请求活得久。
+	// 独立 context：请求 ctx 在 202 返回后即取消，扫描必须比请求活得久；
+	// 删库/停用库时经 CancelLibraryScan 主动 cancel 提前收尾。
 	// safego 兜底 panic：扫描中的意外崩溃不能终止整个服务进程（2026-10-17）。
 	safego.Go(a.log, "全量扫描", func() {
-		_, err := a.sc.Scan(context.Background(), lib)
-		a.release(libraryID)
+		defer cancel()
+		_, err := a.sc.Scan(scanCtx, lib)
+		a.release(libraryID, entry)
+		if errors.Is(err, context.Canceled) {
+			a.log.Info("全量扫描已取消", "libraryId", libraryID)
+			a.srv.FinishScan(libraryID, false)
+			return
+		}
 		if err != nil {
 			a.log.Error("全量扫描失败", "libraryId", libraryID, "err", err)
 		}
@@ -65,9 +80,22 @@ func (a *scannerAdapter) Scan(_ context.Context, libraryID string) error {
 	return nil
 }
 
-func (a *scannerAdapter) release(libraryID string) {
+// CancelLibraryScan 主动取消指定库的在途手动扫描与后台扫描/监听（非阻塞、幂等）。
+func (a *scannerAdapter) CancelLibraryScan(libraryID string) {
 	a.mu.Lock()
-	delete(a.running, libraryID)
+	entry := a.running[libraryID]
+	a.mu.Unlock()
+	if entry != nil {
+		entry.cancel()
+	}
+	a.sc.CancelLibraryScan(libraryID)
+}
+
+func (a *scannerAdapter) release(libraryID string, entry *activeLibraryScan) {
+	a.mu.Lock()
+	if a.running[libraryID] == entry {
+		delete(a.running, libraryID)
+	}
 	a.mu.Unlock()
 }
 
