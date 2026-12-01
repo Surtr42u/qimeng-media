@@ -1,5 +1,5 @@
 a6ed8f4e275eee926d27e0c52f30f2d1c4d8409465ac1fbc4511f7cc62de51db  android/sdk/.openapi-generator-ignore
-3941083b11298451e145c5dd466f0db31e523a245c40d7753dcd3c79f002a684  android/sdk/README.md
+4da178170cea2eb87d354bd154a01dd782080487331e314784e2b4f22b0d7519  android/sdk/README.md
 e1ae6b63efe3560b7c732868dd25f5ed3d035a6ccc135c73a36eede7cc122d9c  android/sdk/build.gradle
 f64951add45b8931fd3b2d7b3931e7b63ba7226fc0c9849db7a7b7b5f7729ce8  android/sdk/docs/AiAuditEntry.md
 78a3dcb3f6a2985b887a9461c2ece4c3fd886610dbb041ad3862849e576de62d  android/sdk/docs/AiAuditList.md
@@ -61,7 +61,7 @@ d131e9619c6428e6186f65a7a6fef083484237570c122d16ad43e05823791a22  android/sdk/do
 5ff7457e26e825bee81d813c14341e1a8bb123088f07969a02a20f3ccdca931d  android/sdk/docs/CustomSourceGroups.md
 8e14d1bf41d868a2a10323e9c841a8fd887bf01641e01127e62c10b795fcd1f0  android/sdk/docs/CustomSources.md
 f2d0a7db1771c903417a1077bd8de0ce658b33b3ee8bf0ad719707640b773662  android/sdk/docs/DateCountBucket.md
-42dc5a5a4b2096e3caa10c266d64a168d2f82ea1b0e31834325c037be1998e54  android/sdk/docs/DefaultApi.md
+9bc6a27a6b658b0999ba9f2aede7b6adcf892407a48fbc144fb88ce1705c2e8d  android/sdk/docs/DefaultApi.md
 95a269db44976a5d094437cfbe51341cde2231a40224d1b38abc848256ebba1c  android/sdk/docs/DirTree.md
 dfdf0348b42c03a8d7a3f2af1418efef6866081647c02712337a20ea9b044e02  android/sdk/docs/DiscoveryItem.md
 331127b77188cfc84a49da9b491b4604d4384a91fe2741145b688d68ccca3a84  android/sdk/docs/Error.md
@@ -72,6 +72,7 @@ c22ba412b8a72fa84d89c84589d8e84cd4c0374826b32be2adda719c31c69318  android/sdk/do
 ff2686bb5a7254067f26e7510ee4ead7f11ea04e5fed6ee6c5800873608ab3b8  android/sdk/docs/HistoryPage.md
 0f6019541a4351249afe4942284dd15b5055f0e6046d4e64289093ea7ead9edc  android/sdk/docs/IngestLocalRequest.md
 21c5f2768effe236e6163125299eeddccc53590f47ace20ba59c6f46833c1793  android/sdk/docs/IngestLocalResult.md
+e3405cf79dc9a3e72d2e16fb0100d0a5744f7a4c9963ae6a5ae883ac2479e641  android/sdk/docs/InstanceInfo.md
 c770508b3055f6ecd019bc722c15aa831b0172361f6cff8736f5087d302ef944  android/sdk/docs/Library.md
 cfac3fe31ff2c4ac0f262dfce76d3ed55ea7f92e94daf8daade668db9f1db683  android/sdk/docs/LibraryCapabilities.md
 4a4536cc6b2ad005f8b0c99061352aa1dc323164285e19e74077615e01db4cf8  android/sdk/docs/LibraryChangedEvent.md
@@ -147,7 +148,7 @@ fecdc6c20679342c8623b72eeb8d7155ee9d9151bd2c0d5a4c7486e62ad8de72  android/sdk/gr
 2209f919a22528af59a2af2ad97e8d056cca18e39f7d87aa3fd549a73b180150  android/sdk/gradlew.bat
 b30ad969fcb6498e130da05624a77797593457e0c30ef5dc76aca2a17c17d623  android/sdk/sdk.gradle
 8aa8fdd6a92c41df3cd31295c1aa2be12d0ffa178790983ab815ae4d98b63741  android/sdk/settings.gradle
-8e70c5e7af6970ba06a5f0e71dcad5dd921a5aae8e12fe452d66e1e5173f7f06  android/sdk/src/main/kotlin/media/qimeng/sdk/apis/DefaultApi.kt
+c5a1c7da8e32fbbeb9d2a07ea3352fb20423a51fec028b2b8744813c1ad13035  android/sdk/src/main/kotlin/media/qimeng/sdk/apis/DefaultApi.kt
 27f34e346b13e09b9794d8400c23677418e1dabc5777e4dd205908e9a7e2056c  android/sdk/src/main/kotlin/media/qimeng/sdk/infrastructure/ApiAbstractions.kt
 6220ecd56413b3ddc9cb07a1e9272532d41f5ce330b393fa24fc0991864c3cf5  android/sdk/src/main/kotlin/media/qimeng/sdk/infrastructure/ApiClient.kt
 07fbd42f3d8ed46d32a594fbd35d31ec619224d479d96b2e4b5d61dec51abba7  android/sdk/src/main/kotlin/media/qimeng/sdk/infrastructure/ApiResponse.kt
@@ -235,6 +236,7 @@ d86ac239c60ed1bd4a46996eaf8ff18e4f4daf89a9b4ec506641966c4809976a  android/sdk/sr
 c09c7bcb09bb177dbbc2b56469cd2f5338e7615666bb5412ed8da98e620e175a  android/sdk/src/main/kotlin/media/qimeng/sdk/models/HistoryPage.kt
 c9c1cf123661505d16c02e2e987c1017651148c113087ab17e688b93826f4034  android/sdk/src/main/kotlin/media/qimeng/sdk/models/IngestLocalRequest.kt
 9c9145020a7a8efcf3af5bec06d60c70fcc901c420dcb099d7915eb97b3679e4  android/sdk/src/main/kotlin/media/qimeng/sdk/models/IngestLocalResult.kt
+fba53e46a7392c3651259167f9a0e5128c2bd471a61d24e272f11a22aa6d8daa  android/sdk/src/main/kotlin/media/qimeng/sdk/models/InstanceInfo.kt
 869b62268a454d55c89356eb84c0e4db3414477663f150f7acffef02eb946ac4  android/sdk/src/main/kotlin/media/qimeng/sdk/models/Library.kt
 f96f80a23f8f389973e9928cfc670ae898389af5d4dcbf26dff623e103efb7d3  android/sdk/src/main/kotlin/media/qimeng/sdk/models/LibraryCapabilities.kt
 7a6179aaadb04cb8c3b38e89136832d5885027af0ce46360731e13d9d36d4728  android/sdk/src/main/kotlin/media/qimeng/sdk/models/LibraryChangedEvent.kt
@@ -304,7 +306,7 @@ d72caf8c201b50a292fef05a2751c2f4cdd493b80b89d9fcc63f80dcd8c4cc93  android/sdk/sr
 3267541c502ac93fc4acd7b7b20889807d3851ff4d1085a4dda783bef3777af9  android/sdk/src/main/kotlin/media/qimeng/sdk/models/UploadDoneEvent.kt
 39bab73102d66dd5a725589df8657636c49d244ca55a9dd1e2adb15d4a27f455  android/sdk/src/main/kotlin/media/qimeng/sdk/models/UploadSession.kt
 0141334124c6a34a98d54f0ab04c73f5c6b93d2dc73167e694f7a029d2d2776a  android/sdk/src/main/kotlin/media/qimeng/sdk/models/ViewEventReport.kt
-a820766f684f612c555b7bd879a7dc1dfb9a16ba780b7d0be0e2e5e638124ff3  server/internal/httpapi/gen/types.gen.go
+e7bb853d3fd5a6e48d96a80ea4f9a62c741f55036bd3d53c159ce4afc7a987c2  server/internal/httpapi/gen/types.gen.go
 b325822184abc7aed91c42bb1ea0697bb8ae178833c3fca97f6ec498398c1377  web/src/api/generated/client.gen.ts
 8a17b0bf1540258734a128f176f6cb915c849b97d8064a613dba5ef8390e58d9  web/src/api/generated/client/client.gen.ts
 949cc7333527c91928c32410c4a4a2dd2b90b99fe080eb8ce4505647852fbe1b  web/src/api/generated/client/index.ts
@@ -318,6 +320,6 @@ adc570c9357a08624cce81dc503abd8d8ff60a76d25bd4d3a4afbe349d82d1f0  web/src/api/ge
 df993567abbe3e5b477d81517fb967cf63cf40b7866957d5dc6cc03238cb1426  web/src/api/generated/core/serverSentEvents.gen.ts
 0c33c5e096608fc1f859d89bc17ce428e306c7aa3c2c30acd8affa5a734370af  web/src/api/generated/core/types.gen.ts
 1b637c521d8136dfdbf8dfc4fcc8bb73e0c554466e4d2ca9c9086d4c712983c4  web/src/api/generated/core/utils.gen.ts
-09f610023567f44df096b5060364cb108c36e7b00db76f88e3e40b1afda2f966  web/src/api/generated/index.ts
-5cb88d19a896933d911e14d40544d45cd07a5d72d4b528ca10fd10fd91666f8c  web/src/api/generated/sdk.gen.ts
-7f505757a74b0655cb60aa24fa3d98f0f0740a8dfd794b039188b9219d3eb36b  web/src/api/generated/types.gen.ts
+61ba3b992baa433f92a48dffd27e9d2f8646260c9421e8da5782d0482f23e459  web/src/api/generated/index.ts
+93fb846924ce38f94d63826513db9e170fa97b06dd4ce50883096d34be977e07  web/src/api/generated/sdk.gen.ts
+535b50b234756f54d9ecb675089d3b3238aada7eabe44fd55b7aeec9f08a0bed  web/src/api/generated/types.gen.ts
