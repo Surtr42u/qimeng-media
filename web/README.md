@@ -80,6 +80,8 @@ shadcn/ui 组件及 components.json 保留；将唯一被构建消费的 dist/ta
 
 本轮处理默认分支 Dependabot 告警：[minimatch GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) 与 [deepmerge GHSA-gcqx-w48m-w2h4](https://github.com/advisories/GHSA-gcqx-w48m-w2h4)（CVE-2026-93753）。workbox-build 固定的 glob 11 依赖受影响 minimatch 10；按上游配套关系用 overrides 将 glob 升至 14.0.4（依赖 minimatch ^11.0.5，锁到 11.0.7）。实测只把 minimatch 覆盖到 11 而保留 glob 11 会让 PWA 预缓存匹配为空（96→0 项），不可采用。deepmerge 无上游补丁版本且维护者拒绝修复，采用 `vendor/deepmerge` 回移植 [PR #274](https://github.com/TehShrike/deepmerge/pull/274) 的 `__proto__` 守卫（本地版本 4.3.2），经 workspaces 链接进依赖树，来源/许可/退役条件见该目录 README，knip 忽略该工作区。两者均属开发/构建链，不改应用运行时依赖与接口；验证 npm ci、SDK 生成、knip、tsc/build、vitest 391 项，修复后 `dist/sw.js` 与修复前干净构建逐字节一致，npm audit 0；Playwright 浏览器用例未在本地运行，Dependabot 告警状态需默认分支收到提交后更新。
 
+2026-12-01 `security.yml` Web 依赖安全修复：`react-router` 由 `^8.3.1` 升级至 `^8.5.3`（锁 `8.5.3`），修复 GHSA-2rq8-3rm6-2w8f、GHSA-qhgm-jj2j-75wj 与 GHSA-mjj8-rxh9-q8f5；`overrides` 新增 `"cross-spawn": "7.1.2"` 修复 `@hey-api/openapi-ts` 传递链的 GHSA-ghv9-86vm-4v8m（保留 `@hey-api/openapi-ts` `0.99.0` 与 `vite-plugin-pwa` 不降级）；`overrides` 中 `"glob"` 由 `14.0.4` 补丁升级至 `14.0.7`，清零 GHSA-qxr8-q827-836c Moderate 告警。修改后 `npm audit --audit-level=high` 与 `npm audit` 均为 0 漏洞，并通过 `npm ci --ignore-scripts --dry-run` 锁文件一致性校验。
+
 ## 维护仪表盘
 
 维护页使用紧凑概览：服务端运行时长、接收/发送小趋势、CPU小圆环、内存与存储条、文件管理/回收站、上传/异常快捷入口。流量卡显示近两分钟趋势、峰值、累计与采样点提示；重复的完整网络图已移除。客户端异常表继续常驻；原服务器目录自动导入（`ServerImportPanel` / `local-sync`）已在 Phase 1 随单中心架构瘦身退役。颜色/玻璃材质仍消费既有 token，不新增主题或运行时依赖，不改 TopBar/桌面窗口契约。
