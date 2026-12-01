@@ -392,3 +392,120 @@ func TestRestoreTrashAfterReplaceAssignsNewAssetID(t *testing.T) {
 		t.Fatalf("恢复旧版本后应保留现役资产并新增 1 条独立副本: got %d err=%v", len(assets), err)
 	}
 }
+
+// TestRecoverSameHashReplaceWindowA 验证 #99 P1 #1：
+// 同内容哈希替换在窗口 A（旧原件已入回收站、staging 未转正、DB 仍是 v1）崩溃时，
+// 绝不能因旧资产 content_sha256 == NewSHA256 而误判已提交，必须从回收站还原旧原件并清理暂存与意图。
+func TestRecoverSameHashReplaceWindowA(t *testing.T) {
+	svc, libID, root, origPNG := uploadFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 8, 13, 10, 0, 0, 0, time.UTC)
+
+	asset, err := svc.Direct(ctx, DirectUpload{
+		LibraryID: libID, Filename: "samehash.png", ContentLength: int64(len(origPNG)), Body: bytes.NewReader(origPNG),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	trashFile, metaFile, err := filing.TrashPathFor(svc.cfg.DataDir, "samehash.png", now, asset.AssetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(trashFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "samehash.png"), trashFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTrashMeta(metaFile, filing.TrashMeta{
+		AssetID: asset.AssetID, LibraryID: libID, OriginalPath: "samehash.png", MediaType: "image", DeletedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	trashID := filepath.Base(filepath.Dir(filepath.Dir(trashFile))) + "_" + asset.AssetID
+	stagingName := UploadTmpPrefix + "window-a.tmp"
+	if err := os.WriteFile(filepath.Join(root, stagingName), origPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// NewSHA256 与旧原件完全一致，ExpectedVersion=1 而 DB content_version 仍为 1。
+	payloadBytes, _ := json.Marshal(replaceIntentPayload{
+		PreviousTrashID: trashID, NewSHA256: sha256Hex(origPNG), ExpectedVersion: 1,
+	})
+	intent := svc.newIntent(store.FileIntentReplace, libID, asset.AssetID, "samehash.png", "samehash.png", stagingName, string(payloadBytes))
+	if err := store.CreateFileIntent(ctx, svc.conn, intent); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := svc.RecoverFileIntents(ctx)
+	if err != nil || rep.RolledBack != 1 {
+		t.Fatalf("同指纹替换窗口 A 恢复应回滚旧原件而非误判已提交: rep=%+v err=%v", rep, err)
+	}
+	gotDisk, err := os.ReadFile(filepath.Join(root, "samehash.png"))
+	if err != nil || !bytes.Equal(gotDisk, origPNG) {
+		t.Fatalf("窗口 A 恢复后旧原件未还原到原位: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, stagingName)); !os.IsNotExist(err) {
+		t.Fatalf("窗口 A 恢复后暂存文件未清理: err=%v", err)
+	}
+	if cnt, err := store.CountFileIntents(ctx, svc.conn); err != nil || cnt != 0 {
+		t.Fatalf("恢复后 file_intents 应为空: cnt=%d err=%v", cnt, err)
+	}
+}
+
+// TestMergeDuplicatesConcurrentIdempotencyFallback 验证 #99 P2 #3：
+// 当并发同幂等键重试落入锁前 loadAndValidateMergeMetas 时，副本已被前序请求删除（AssetMissing），
+// 补查 tryReplayMerge 后应准确重放 200 replayed=true（参数冲突返 409 IdempotencyConflict），绝不误返 404。
+func TestMergeDuplicatesConcurrentIdempotencyFallback(t *testing.T) {
+	svc, libID, _, body := uploadFixture(t)
+	ctx := context.Background()
+
+	keep, err := svc.Direct(ctx, DirectUpload{
+		LibraryID: libID, Filename: "k.png", ContentLength: int64(len(body)), Body: bytes.NewReader(body),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup, err := svc.Direct(ctx, DirectUpload{
+		LibraryID: libID, Filename: "d.png", ContentLength: int64(len(body)), Body: bytes.NewReader(body),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const key = "concurrent-merge-idem"
+	first, err := svc.MergeDuplicates(ctx, MergeDuplicatesRequest{
+		KeepAssetID: keep.AssetID, MergeAssetIDs: []string{dup.AssetID}, IdempotencyKey: key,
+	})
+	if err != nil {
+		t.Fatalf("首次合并失败: %v", err)
+	}
+
+	// 验证即使绕过首次预查直接走到 loadAndValidateMergeMetas（dup 已被删），锁前/锁内兜底均不会返 AssetMissing。
+	if _, _, lerr := svc.loadAndValidateMergeMetas(ctx, keep.AssetID, []string{dup.AssetID}); lerr == nil {
+		t.Fatalf("前置条件：dup 应已被删除")
+	}
+	// 并发两路同时重试同一幂等键，均应稳定返回 Replayed=true 且绝不报 404。
+	errCh := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			res, rerr := svc.MergeDuplicates(ctx, MergeDuplicatesRequest{
+				KeepAssetID: keep.AssetID, MergeAssetIDs: []string{dup.AssetID}, IdempotencyKey: key,
+			})
+			if rerr != nil {
+				errCh <- rerr
+				return
+			}
+			if !res.Replayed || res.MergeID != first.MergeID {
+				errCh <- errors.New("并发重试未正确重放既有合并回执")
+				return
+			}
+			errCh <- nil
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("并发幂等重试失败: %v", err)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
+	"qimeng-media/server/internal/subtitle"
 )
 
 // recoverReplaceIntent 专门恢复原件无损替换（kind=replace）崩溃残留（P4-3 审查 P1 修复）：
@@ -52,9 +53,24 @@ func (s *Service) recoverReplaceIntent(
 		return
 	}
 
-	committed := asset.RelPath == targetRel &&
-		((payload.ExpectedVersion > 0 && asset.ContentVersion > payload.ExpectedVersion) ||
-			(payload.NewSHA256 != "" && asset.ContentSha256.Valid && asset.ContentSha256.String == payload.NewSHA256))
+	srcOS, dstOS := filepath.FromSlash(sourceRel), filepath.FromSlash(targetRel)
+	srcExists, srcSafe, srcErr := inspectRegularInRoot(root, srcOS)
+	dstExists, dstSafe, dstErr := inspectRegularInRoot(root, dstOS)
+	if srcErr != nil || dstErr != nil || !srcSafe || !dstSafe {
+		report.Skipped++
+		return
+	}
+
+	// P4-3 审查 P1 修复：当 payload 记录了 expectedVersion (>0) 时，严禁用 NewSHA256 短路
+	// （同指纹替换在窗口 A/B 崩溃时旧资产本来就等于 NewSHA256），必须严格以 content_version 递增为准；
+	// 仅在缺失 expectedVersion (==0) 的兜底场景下才核对 NewSHA256 且要求目标文件确实落盘。
+	committed := false
+	if payload.ExpectedVersion > 0 {
+		committed = asset.RelPath == targetRel && asset.ContentVersion > payload.ExpectedVersion
+	} else {
+		committed = asset.RelPath == targetRel && dstExists &&
+			payload.NewSHA256 != "" && asset.ContentSha256.Valid && asset.ContentSha256.String == payload.NewSHA256
+	}
 	if committed {
 		if stagingRel != "" && stagingRel != targetRel {
 			if ok, _ := s.cleanRegularStagingInRoot(root, intent.IntentID, filepath.FromSlash(stagingRel)); !ok {
@@ -67,15 +83,6 @@ func (s *Service) recoverReplaceIntent(
 			return
 		}
 		report.Resolved++
-		return
-	}
-
-	// 未提交态：核查旧原件是否已进入回收站。
-	srcOS, dstOS := filepath.FromSlash(sourceRel), filepath.FromSlash(targetRel)
-	srcExists, srcSafe, srcErr := inspectRegularInRoot(root, srcOS)
-	dstExists, dstSafe, dstErr := inspectRegularInRoot(root, dstOS)
-	if srcErr != nil || dstErr != nil || !srcSafe || !dstSafe {
-		report.Skipped++
 		return
 	}
 
@@ -184,6 +191,11 @@ func (s *Service) recoverDedupMergeIntent(ctx context.Context, root *os.Root, li
 		s.logger.Error("合并意图从回收站还原副本失败（副本保留于回收站）", "intentId", intent.IntentID, "err", err)
 		report.Skipped++
 		return
+	}
+	if len(payload.MigratedSubtitles) > 0 {
+		for _, subErr := range subtitle.RollbackMigratedPairs(payload.MigratedSubtitles) {
+			s.logger.Warn("合并意图恢复回迁外挂字幕失败（原字幕保留于目标目录）", "intentId", intent.IntentID, "err", subErr)
+		}
 	}
 	if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr != nil {
 		report.Skipped++

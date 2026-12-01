@@ -60,8 +60,9 @@ type MergeDuplicatesResult struct {
 }
 
 type dedupMergeIntentPayload struct {
-	KeepAssetID     string `json:"keepAssetId"`
-	PreviousTrashID string `json:"previousTrashId"`
+	KeepAssetID       string                  `json:"keepAssetId"`
+	PreviousTrashID   string                  `json:"previousTrashId"`
+	MigratedSubtitles []subtitle.MigratedPair `json:"migratedSubtitles,omitempty"`
 }
 
 type stagedTrashMove struct {
@@ -88,6 +89,14 @@ func (s *Service) MergeDuplicates(ctx context.Context, req MergeDuplicatesReques
 
 	keepMeta, dupMetas, err := s.loadAndValidateMergeMetas(ctx, keepID, mergeIDs)
 	if err != nil {
+		// 并发同幂等键请求可能在首次 tryReplayMerge 之后、loadAndValidateMergeMetas 之前提交并删除了副本行；
+		// 遇 AssetMissing 时补查一次幂等记录，避免竞态重试误返 404（#99 P2 修复）。
+		var failure *Failure
+		if idemKey != "" && errors.As(err, &failure) && failure.Kind == AssetMissing {
+			if replayed, hit, rerr := s.tryReplayMerge(ctx, idemKey, keepID, canonicalIDs); hit || rerr != nil {
+				return replayed, rerr
+			}
+		}
 		return MergeDuplicatesResult{}, err
 	}
 	unlockAll := lockMergeLibraries(keepMeta, dupMetas)
@@ -233,16 +242,31 @@ func (s *Service) executeMergeLocked(ctx context.Context, keepID string, mergeID
 		return MergeDuplicatesResult{}, err
 	}
 
-	// 外挂字幕随动迁移（在事务提交前执行以便准确写入不可篡改 result_json，事务失败时精确回滚）。
+	// 外挂字幕随动迁移（在事务提交前执行以便准确写入不可篡改 result_json，事务失败时精确回滚；
+	// 并同步记入对应副本的 dedup_merge 意图 payload 供崩溃重启回迁）。
 	keepAbs := filepath.Join(keepMeta.RootPath, filepath.FromSlash(keepMeta.RelPath))
 	migratedSubs := []string{}
 	var migratedPairs []subtitle.MigratedPair
+	stagedByAsset := make(map[string]stagedTrashMove, len(staged))
+	for _, st := range staged {
+		stagedByAsset[st.meta.AssetID] = st
+	}
 	for _, dup := range dupMetas {
 		dupAbs := filepath.Join(dup.RootPath, filepath.FromSlash(dup.RelPath))
 		moved, pairs, subWarns := subtitle.MigrateSidecarsWithPairs(dup.RootPath, dupAbs, keepMeta.RootPath, keepAbs)
 		migratedSubs = append(migratedSubs, moved...)
 		migratedPairs = append(migratedPairs, pairs...)
 		warnings = append(warnings, subWarns...)
+		if len(pairs) > 0 {
+			if st, ok := stagedByAsset[dup.AssetID]; ok {
+				updatedPayload, _ := json.Marshal(dedupMergeIntentPayload{
+					KeepAssetID:       keepMeta.AssetID,
+					PreviousTrashID:   st.trashID,
+					MigratedSubtitles: pairs,
+				})
+				_ = store.UpdateFileIntentStage(ctx, s.conn, st.intentID, "", string(updatedPayload), store.FormatTimestamp(s.now()))
+			}
+		}
 	}
 
 	var reclaimedBytes int64
@@ -454,11 +478,8 @@ func (s *Service) rollbackStagedTrashMoves(ctx context.Context, staged []stagedT
 }
 
 func (s *Service) rollbackMigratedSubtitles(pairs []subtitle.MigratedPair) {
-	for i := len(pairs) - 1; i >= 0; i-- {
-		p := pairs[i]
-		if err := os.Rename(p.NewPath, p.OldPath); err != nil {
-			s.logger.Warn("合并失败后回滚外挂字幕失败", "from", p.NewPath, "to", p.OldPath, "err", err)
-		}
+	for _, err := range subtitle.RollbackMigratedPairs(pairs) {
+		s.logger.Warn("合并失败后回滚外挂字幕失败", "err", err)
 	}
 }
 

@@ -61,7 +61,7 @@ func duplicateAssetsToGen(items []mediawrite.DuplicateAsset) []gen.DuplicateAsse
 		out = append(out, gen.DuplicateAssetSummary{
 			AssetId:       item.AssetID,
 			LibraryId:     item.LibraryID,
-			LibraryKind:   gen.DuplicateAssetSummaryLibraryKind(item.LibraryKind),
+			LibraryKind:   gen.DuplicateLibraryKind(item.LibraryKind),
 			Path:          item.Path,
 			SizeBytes:     item.SizeBytes,
 			ContentSha256: item.ContentSHA256,

@@ -703,7 +703,7 @@ paths:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 }, description: 每页最多返回的重复组数（默认 50，上限 200） }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: 分页偏移量 }
         - { name: libraryId, in: query, schema: { type: string }, description: 可选，仅返回包含该媒体库资产的重复组 }
-        - { name: kind, in: query, schema: { $ref: "#/components/schemas/LibraryKind" }, description: 可选，仅返回包含该库类型资产的重复组 }
+        - { name: kind, in: query, schema: { $ref: "#/components/schemas/DuplicateLibraryKind" }, description: 可选，仅返回包含该库类型资产的重复组 }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DuplicateGroupList" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -2450,7 +2450,7 @@ components:
       properties:
         assetId:       { type: string, description: 已有重复资产 ID }
         libraryId:     { type: string, description: 所属媒体库 ID }
-        libraryKind:   { type: string, enum: [normal, cos], x-enum-varnames: [DuplicateLibraryKindNormal, DuplicateLibraryKindCos], description: 所属库类型 }
+        libraryKind:   { $ref: "#/components/schemas/DuplicateLibraryKind" }
         path:          { type: string, description: 库内相对路径（relPath） }
         sizeBytes:     { type: integer, format: int64, description: 文件字节大小 }
         contentSha256: { type: string, description: 内容 SHA-256（64 位小写 hex） }
@@ -2833,11 +2833,11 @@ components:
           items: { type: string }
           description: 非致命提示列表（如外挂字幕冲突或异常提示，无告警为空数组）
 
-    LibraryKind:
+    DuplicateLibraryKind:
       type: string
       enum: [normal, cos]
-      x-enum-varnames: [LibraryKindNormal, LibraryKindCos]
-      description: 媒体库类型（normal 常规库 / cos COS 作者库）
+      x-enum-varnames: [DuplicateLibraryKindNormal, DuplicateLibraryKindCos]
+      description: 重复检测与合并场景下的媒体库类型（normal 常规库 / cos COS 作者库）
 
     DuplicateGroupList:
       description: 同指纹重复体检分组分页列表（GET /api/v1/duplicates）
@@ -2860,7 +2860,7 @@ components:
         reclaimableBytes: { type: integer, format: int64, description: 本组冗余可释放字节数 }
         libraryKinds:
           type: array
-          items: { $ref: "#/components/schemas/LibraryKind" }
+          items: { $ref: "#/components/schemas/DuplicateLibraryKind" }
           description: 组内涉及的库类型去重升序列表
         crossKind:        { type: boolean, description: 是否跨 normal/cos 库类型（true 时前端仅作跨类型只读提示，禁止跨 kind 合并） }
         mergeable:        { type: boolean, description: 组内是否存在至少 2 条同 library.kind 资产可供合并 }
@@ -2876,7 +2876,7 @@ components:
         assetId:           { type: string }
         libraryId:         { type: string }
         libraryName:       { type: string }
-        libraryKind:       { $ref: "#/components/schemas/LibraryKind" }
+        libraryKind:       { $ref: "#/components/schemas/DuplicateLibraryKind" }
         relPath:           { type: string }
         fileName:          { type: string }
         mediaType:         { $ref: "#/components/schemas/MediaType" }
@@ -2926,7 +2926,7 @@ components:
         keepAssetId:       { type: string }
         mergedAssetIds:    { type: array, items: { type: string } }
         contentSha256:     { type: string }
-        libraryKind:       { $ref: "#/components/schemas/LibraryKind" }
+        libraryKind:       { $ref: "#/components/schemas/DuplicateLibraryKind" }
         reclaimedBytes:    { type: integer, format: int64, minimum: 0 }
         trashedItems:      { type: array, items: { $ref: "#/components/schemas/MergedTrashItem" } }
         migratedSubtitles: { type: array, items: { type: string } }

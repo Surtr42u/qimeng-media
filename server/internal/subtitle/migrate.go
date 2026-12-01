@@ -107,6 +107,53 @@ func MigrateSidecarsWithPairs(oldLibRoot, oldAbsAsset, newLibRoot, newAbsAsset s
 	return moved, pairs, warnings
 }
 
+// RollbackMigratedPairs 在事务失败或启动意图恢复时，倒序把已迁移外挂字幕安全回迁至原位置。
+// 复用双 os.Root 校验、// #nosec G703 同盘改名与跨盘复制回退，避免裸 os.Rename 的安全告警与 EXDEV 失败。
+func RollbackMigratedPairs(pairs []MigratedPair) []error {
+	var errs []error
+	for i := len(pairs) - 1; i >= 0; i-- {
+		p := pairs[i]
+		if p.NewPath == "" || p.OldPath == "" || p.NewPath == p.OldPath {
+			continue
+		}
+		if err := rollbackOneSidecarPair(p); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func rollbackOneSidecarPair(p MigratedPair) error {
+	srcDir, srcName := filepath.Dir(p.NewPath), filepath.Base(p.NewPath)
+	dstDir, dstName := filepath.Dir(p.OldPath), filepath.Base(p.OldPath)
+	srcRoot, err := os.OpenRoot(srcDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("打开字幕回滚源目录(%s): %w", srcDir, err)
+	}
+	defer func() { _ = srcRoot.Close() }()
+
+	if _, err := srcRoot.Lstat(srcName); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return fmt.Errorf("准备字幕回滚目标目录(%s): %w", dstDir, err)
+	}
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return fmt.Errorf("打开字幕回滚目标目录(%s): %w", dstDir, err)
+	}
+	defer func() { _ = dstRoot.Close() }()
+
+	sameDir := filepath.Clean(srcDir) == filepath.Clean(dstDir)
+	if warn := moveOneSidecar(srcRoot, dstRoot, srcDir, dstDir, sameDir, srcName, dstName); warn != "" {
+		return errors.New(warn)
+	}
+	return nil
+}
+
 func moveOneSidecar(srcRoot, dstRoot *os.Root, oldDir, newDir string, sameDir bool, oldName, newName string) string {
 	srcInfo, err := srcRoot.Lstat(oldName)
 	if err != nil {

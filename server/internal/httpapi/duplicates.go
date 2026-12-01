@@ -80,9 +80,9 @@ func (s *Server) MergeDuplicateAssets(w http.ResponseWriter, r *http.Request, pa
 func duplicateGroupListToGen(src mediawrite.DuplicateGroupList) gen.DuplicateGroupList {
 	groups := make([]gen.DuplicateGroup, 0, len(src.Groups))
 	for _, g := range src.Groups {
-		kinds := make([]gen.LibraryKind, 0, len(g.LibraryKinds))
+		kinds := make([]gen.DuplicateLibraryKind, 0, len(g.LibraryKinds))
 		for _, k := range g.LibraryKinds {
-			kinds = append(kinds, gen.LibraryKind(k))
+			kinds = append(kinds, gen.DuplicateLibraryKind(k))
 		}
 		items := make([]gen.DuplicateGroupItem, 0, len(g.Items))
 		for _, it := range g.Items {
@@ -90,7 +90,7 @@ func duplicateGroupListToGen(src mediawrite.DuplicateGroupList) gen.DuplicateGro
 				AssetId:           it.AssetID,
 				LibraryId:         it.LibraryID,
 				LibraryName:       it.LibraryName,
-				LibraryKind:       gen.LibraryKind(it.LibraryKind),
+				LibraryKind:       gen.DuplicateLibraryKind(it.LibraryKind),
 				RelPath:           it.RelPath,
 				FileName:          it.FileName,
 				MediaType:         gen.MediaType(it.MediaType),
@@ -140,7 +140,7 @@ func mergeDuplicatesResultToGen(src mediawrite.MergeDuplicatesResult) gen.MergeD
 		KeepAssetId:       src.KeepAssetID,
 		MergedAssetIds:    src.MergedAssetIDs,
 		ContentSha256:     src.ContentSHA256,
-		LibraryKind:       gen.LibraryKind(src.LibraryKind),
+		LibraryKind:       gen.DuplicateLibraryKind(src.LibraryKind),
 		ReclaimedBytes:    src.ReclaimedBytes,
 		TrashedItems:      trashed,
 		MigratedSubtitles: src.MigratedSubtitles,

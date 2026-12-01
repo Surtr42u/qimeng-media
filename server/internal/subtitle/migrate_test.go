@@ -79,3 +79,36 @@ func TestMigrateSidecarsSameStemExtensionChangeIsNoOp(t *testing.T) {
 		t.Fatalf("同 stem 字幕应原地保留: %v", err)
 	}
 }
+
+func TestRollbackMigratedPairsRestoresSidecars(t *testing.T) {
+	parent := t.TempDir()
+	libA := filepath.Join(parent, "libA")
+	libB := filepath.Join(parent, "libB")
+	oldAsset := filepath.Join(libA, "dir1", "a.mp4")
+	newAsset := filepath.Join(libB, "dir2", "b.mp4")
+	oldSubDir, err := Dir(libA, oldAsset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(oldSubDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldSub := filepath.Join(oldSubDir, "a.zh.ass")
+	if err := os.WriteFile(oldSub, []byte("sub-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moved, pairs, warnings := MigrateSidecarsWithPairs(libA, oldAsset, libB, newAsset)
+	if len(moved) != 1 || len(pairs) != 1 || len(warnings) != 0 {
+		t.Fatalf("跨库迁移字幕异常: moved=%v pairs=%v warnings=%v", moved, pairs, warnings)
+	}
+	if errs := RollbackMigratedPairs(pairs); len(errs) != 0 {
+		t.Fatalf("回滚已迁移字幕失败: %v", errs)
+	}
+	got, err := os.ReadFile(oldSub)
+	if err != nil || string(got) != "sub-payload" {
+		t.Fatalf("字幕未回滚到原路径: got=%q err=%v", string(got), err)
+	}
+	if _, err := os.Stat(pairs[0].NewPath); !os.IsNotExist(err) {
+		t.Fatalf("回滚后目标字幕应已移除: err=%v", err)
+	}
+}

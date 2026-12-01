@@ -211,6 +211,11 @@ func (s *Server) GetApiV1AssetsAssetId(w http.ResponseWriter, r *http.Request, a
 	if w := s.fetchAssetCosWork(ctx, row.AssetID); w != "" {
 		detail.CosWork = &w
 	}
+	s.fillAssetDetailMedia(ctx, row, st, &detail)
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) fillAssetDetailMedia(ctx context.Context, row db.GetAssetWithLibraryRow, st assetStats, detail *gen.AssetDetail) {
 	// 外挂字幕（2026-11-28 协议新增）：仅视频资产、且「5  字幕」目录存在匹配
 	// 文件时返回；零字幕保持字段缺省（协议 null = 无外挂字幕，客户端内嵌轨行为
 	// 不变）。目录约定与选轨规则见 internal/subtitle 与 GET /media/sub/{assetId}。
@@ -225,8 +230,6 @@ func (s *Server) GetApiV1AssetsAssetId(w http.ResponseWriter, r *http.Request, a
 	thumb := s.thumbURL(row.AssetID, canonicalThumbQuerySize, version)
 	detail.ThumbUrl = &thumb
 	// Phase 2a 单档 1024px 兼容（D-05）：thumbUrl 与 thumbUrlMd 下发完全相同的 URL。
-	// 既有 Android VideoStage.kt 按 thumbUrl != thumbUrlMd 控制海报二次切换，
-	// 相同 URL 让老包零闪烁兼容且与列表网格 100% 共用客户端缓存。
 	thumbMd := thumb
 	detail.ThumbUrlMd = &thumbMd
 	if row.DurationMs.Valid {
@@ -247,16 +250,13 @@ func (s *Server) GetApiV1AssetsAssetId(w http.ResponseWriter, r *http.Request, a
 	if row.AudioCodec.Valid {
 		detail.AudioCodec = ptr(row.AudioCodec.String)
 	}
-	s.fillAssetContentMeta(ctx, row.AssetID, &detail)
+	s.fillAssetContentMeta(ctx, row.AssetID, detail)
 	if lv, ok := st.lastViewed.(string); ok && lv != "" {
-		// R8（审计清偿批）：协议统一毫秒整型（与 HistoryItem 同型）；解析失败
-		// （零值）省略字段而非落 1970 前的负毫秒。
 		if t := parseStoreTime(lv); !t.IsZero() {
 			ms := t.UnixMilli()
 			detail.LastViewedAt = &ms
 		}
 	}
-	writeJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) fillAssetContentMeta(ctx context.Context, assetID string, detail *gen.AssetDetail) {
