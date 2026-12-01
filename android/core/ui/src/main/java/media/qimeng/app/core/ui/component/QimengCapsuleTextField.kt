@@ -23,13 +23,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import media.qimeng.app.core.ui.theme.QimengDimens
 
 /**
- * 胶囊软底文本输入框（任务 G6：Web 胶囊设计语言的安卓输入面统一件；F 批 2026-09-09 尺寸对齐旧版）。
+ * 胶囊软底文本输入框（任务 G6：Web 胶囊设计语言的安卓输入面统一件；F 批 2026-09-09 尺寸对齐旧版；
+ * P3-2b 补充 [TextFieldValue] 重载，保留既有 [String] 重载签名零破坏兼容）。
  *
  * 对齐口径：旧版 bg_capsule_soft（全圆角 100dp=[QimengDimens.PillCornerRadius] +
  * surfaceVariant 软底），等价 Web 端 999px 圆角软底输入框（.hist-search）——旧版本体就是
@@ -88,26 +92,14 @@ fun QimengCapsuleTextField(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(QimengDimens.PillCornerRadius)
-    // 软底两态：未聚焦/禁用=surfaceVariant（bg_capsule_soft 同款），聚焦加深一档（见头部 KDoc）
-    val containerColor = if (focused) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
+    val containerColor = capsuleContainerColor(focused)
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = modifier.height(QimengDimens.CapsuleFieldHeight),
             enabled = enabled,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            ),
+            textStyle = capsuleTextStyle(enabled),
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             singleLine = singleLine,
@@ -115,35 +107,125 @@ fun QimengCapsuleTextField(
             interactionSource = interactionSource,
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             decorationBox = { innerTextField ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    // 横向 14dp=旧版 paddingHorizontal；纵向零留白由 Row 垂直居中承担（34dp 固定高）
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(containerColor, shape)
-                        .padding(horizontal = QimengDimens.ChipHorizontalPadding),
-                ) {
-                    leadingIcon?.invoke()
-                    if (leadingIcon != null) {
-                        Spacer(modifier = Modifier.width(QimengDimens.SpaceM))
-                    }
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        // 空值时内层文本零宽，placeholder 与其叠放（M3 TextField 同款叠放语义）
-                        if (value.isEmpty() && placeholder != null) {
-                            Text(
-                                text = placeholder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        innerTextField()
-                    }
-                    trailingIcon?.invoke()
-                }
+                CapsuleDecorationBox(
+                    isEmpty = value.isEmpty(),
+                    placeholder = placeholder,
+                    leadingIcon = leadingIcon,
+                    trailingIcon = trailingIcon,
+                    containerColor = containerColor,
+                    innerTextField = innerTextField,
+                )
             },
         )
+    }
+}
+
+/**
+ * [TextFieldValue] 重载：供需要精细控制光标与输入法组词态（IME composition）的消费方（如搜索框）
+ * 透传完整选区与组词区间，避免外部文本状态回流打断拼音/假名输入。
+ */
+@Composable
+fun QimengCapsuleTextField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    singleLine: Boolean = false,
+    enabled: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+) {
+    val focused by interactionSource.collectIsFocusedAsState()
+    val containerColor = capsuleContainerColor(focused)
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = modifier.height(QimengDimens.CapsuleFieldHeight),
+            enabled = enabled,
+            textStyle = capsuleTextStyle(enabled),
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            singleLine = singleLine,
+            visualTransformation = visualTransformation,
+            interactionSource = interactionSource,
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            decorationBox = { innerTextField ->
+                CapsuleDecorationBox(
+                    isEmpty = value.text.isEmpty(),
+                    placeholder = placeholder,
+                    leadingIcon = leadingIcon,
+                    trailingIcon = trailingIcon,
+                    containerColor = containerColor,
+                    innerTextField = innerTextField,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun capsuleContainerColor(focused: Boolean): Color =
+    // 软底两态：未聚焦/禁用=surfaceVariant（bg_capsule_soft 同款），聚焦加深一档（见头部 KDoc）
+    if (focused) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+
+@Composable
+private fun capsuleTextStyle(enabled: Boolean): TextStyle =
+    MaterialTheme.typography.bodyMedium.copy(
+        color = if (enabled) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    )
+
+@Composable
+private fun CapsuleDecorationBox(
+    isEmpty: Boolean,
+    placeholder: String?,
+    leadingIcon: (@Composable () -> Unit)?,
+    trailingIcon: (@Composable () -> Unit)?,
+    containerColor: Color,
+    innerTextField: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(QimengDimens.PillCornerRadius)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        // 横向 14dp=旧版 paddingHorizontal；纵向零留白由 Row 垂直居中承担（34dp 固定高）
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(containerColor, shape)
+            .padding(horizontal = QimengDimens.ChipHorizontalPadding),
+    ) {
+        leadingIcon?.invoke()
+        if (leadingIcon != null) {
+            Spacer(modifier = Modifier.width(QimengDimens.SpaceM))
+        }
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            // 空值时内层文本零宽，placeholder 与其叠放（M3 TextField 同款叠放语义）
+            if (isEmpty && placeholder != null) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            innerTextField()
+        }
+        if (trailingIcon != null) {
+            Spacer(modifier = Modifier.width(QimengDimens.SpaceXS))
+            trailingIcon()
+        }
     }
 }

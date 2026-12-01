@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -22,16 +23,31 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -151,7 +167,7 @@ fun SearchScreen(
     }
 }
 
-/** 顶栏三件（实录：返回 icon desc「返回」+ 输入框 + 右侧文本按钮「搜索」，无清除 icon）。
+/** 顶栏三件（返回 icon desc「返回」+ 输入框 + 非空时框内右侧清空钮 + 右侧文本按钮「搜索」）。
  *  返回箭头与系统返回同链（旧版 searchBack 同走 handleBack，见调用方 handleBackAction）。 */
 @Composable
 private fun SearchTopBar(
@@ -162,6 +178,37 @@ private fun SearchTopBar(
     onBackClick: () -> Unit,
     onFieldTap: () -> Unit,
 ) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var textFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = query,
+                selection = TextRange(query.length),
+            ),
+        )
+    }
+    LaunchedEffect(query) {
+        textFieldValue = syncSearchTextFieldValue(
+            current = textFieldValue,
+            externalQuery = query,
+        )
+    }
+
+    var fieldBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var clearButtonBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    val currentOnFieldTap = rememberUpdatedState {
+        onFieldTap()
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+    val currentIsTapOnClear = rememberUpdatedState { localPos: Offset ->
+        val box = fieldBoxCoords
+        val clearBounds = clearButtonBoundsInWindow
+        box != null && box.isAttached && clearBounds != null &&
+            clearBounds.contains(box.localToWindow(localPos))
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -177,23 +224,61 @@ private fun SearchTopBar(
         Box(
             modifier = Modifier
                 .weight(1f)
+                .onGloballyPositioned { fieldBoxCoords = it }
                 .interceptResultFieldTap(
                     enabled = phase == SearchPhase.RESULT,
-                    onTap = onFieldTap,
+                    shouldBypass = { pos -> currentIsTapOnClear.value(pos) },
+                    onTap = { currentOnFieldTap.value() },
                 ),
         ) {
             QimengCapsuleTextField(
-                value = query,
-                onValueChange = onQueryChange,
+                value = textFieldValue,
+                onValueChange = { incoming ->
+                    textFieldValue = incoming
+                    if (incoming.text != query) {
+                        onQueryChange(incoming.text)
+                    }
+                },
                 placeholder = stringResource(R.string.search_hint),
                 // Web .hist-search：软底胶囊 + 前置放大镜（decorative，placeholder 已表意）
                 leadingIcon = {
                     Icon(imageVector = SearchIcon, contentDescription = null)
                 },
+                trailingIcon = if (textFieldValue.text.isNotEmpty()) {
+                    {
+                        DisposableEffect(Unit) {
+                            onDispose { clearButtonBoundsInWindow = null }
+                        }
+                        IconButton(
+                            onClick = {
+                                textFieldValue = clearSearchTextFieldValue()
+                                onQueryChange("")
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            },
+                            modifier = Modifier
+                                .size(SEARCH_CLEAR_BUTTON_SIZE)
+                                .onGloballyPositioned { coords ->
+                                    clearButtonBoundsInWindow = coords.boundsInWindow()
+                                },
+                        ) {
+                            Icon(
+                                imageVector = ClearIcon,
+                                contentDescription = stringResource(R.string.search_clear_input_desc),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(SEARCH_CLEAR_ICON_SIZE),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
             )
         }
         // 旧版 searchAction=文本按钮「搜索」（实录非图标）；Z4 批：14sp Regular（旧版非 Medium）
@@ -208,18 +293,25 @@ private fun SearchTopBar(
 
 /**
  * 结果态搜索栏点按拦截（GUIDE_UI §搜索页「结果状态下点击搜索栏：切回补全状态」）。
- * 为什么不用 Modifier.clickable：OutlinedTextField 内部光标/选区逻辑在 Main pass 先消费点按，
- * 同链 clickable 收不到完整手势（实机验证未触发）；这里仿 core/ui qimengPinchToColumns 的
+ * 为什么不用 Modifier.clickable：OutlinedTextField/BasicTextField 内部光标/选区逻辑在 Main pass
+ * 先消费点按，同链 clickable 收不到完整手势（实机验证未触发）；这里仿 core/ui qimengPinchToColumns 的
  * Initial-pass 父层前置拦截——父层在子层看到事件前消费整段点按，抬起后回调一次。
- * [onTap] 须传稳定回调（读 VM 当前态，如 backToSuggest），避免 pointerInput(Unit) 闭包捕获旧值。
+ * 若命中右侧 `×` 清空按钮区域（[shouldBypass]）则放行，确保结果态也能直接点 `×` 清空并保焦点。
  */
-private fun Modifier.interceptResultFieldTap(enabled: Boolean, onTap: () -> Unit): Modifier =
+private fun Modifier.interceptResultFieldTap(
+    enabled: Boolean,
+    shouldBypass: (Offset) -> Boolean,
+    onTap: () -> Unit,
+): Modifier =
     if (!enabled) {
         this
     } else {
         pointerInput(Unit) {
             awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (shouldBypass(down.position)) {
+                    return@awaitEachGesture
+                }
                 var anyPressed = true
                 while (anyPressed) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -415,6 +507,41 @@ private fun SearchFilterOptions(
         )
     }
 }
+
+/**
+ * 同步外部 [externalQuery] 到搜索框 [TextFieldValue]（P3-2b）：
+ * - 当 [current].text 与 [externalQuery] 相同时，原样返回 [current]，完整保留用户手动移动的
+ *   中间光标位置与输入法组词状态（IME composition），避免重复同文本重组打断拼音/假名输入；
+ * - 当外部编程写入（如点击推荐/历史/建议词丸、深链透传或返回清词）改变文本时，把光标置到新文本
+ *   末尾（[TextRange(externalQuery.length)]）并清空组词状态（`composition = null`）。
+ */
+internal fun syncSearchTextFieldValue(
+    current: TextFieldValue,
+    externalQuery: String,
+): TextFieldValue {
+    if (current.text == externalQuery) return current
+    return TextFieldValue(
+        text = externalQuery,
+        selection = TextRange(externalQuery.length),
+        composition = null,
+    )
+}
+
+/**
+ * 清空搜索框对应的 [TextFieldValue]：文本置空、光标归零（[TextRange.Zero]）且清除组词态。
+ */
+internal fun clearSearchTextFieldValue(): TextFieldValue =
+    TextFieldValue(
+        text = "",
+        selection = TextRange.Zero,
+        composition = null,
+    )
+
+/** 搜索框右侧清空按钮触控尺寸（贴合 34dp 胶囊高，留足点击热区而不被裁剪） */
+private val SEARCH_CLEAR_BUTTON_SIZE = 32.dp
+
+/** 搜索框右侧清空 `×` 图标本体尺寸（18dp 在 32dp 热区内保持居中呼吸感） */
+private val SEARCH_CLEAR_ICON_SIZE = 18.dp
 
 /**
  * 搜索结果缩略图下的单行短文件名（2026-11-07 用户需求）：
