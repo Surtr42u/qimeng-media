@@ -168,6 +168,8 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 		return aiauth.ScopeAuthorDestructive, "author.destructive", true
 	case strings.HasPrefix(path, "/api/v1/authors/") && method == http.MethodDelete:
 		return aiauth.ScopeAuthorDestructive, "author.destructive", true
+	// 作者档案与离线头像缓存写入（PUT /authors/{id}/profile、PUT /authors/{id}/profile/avatar）
+	// 均归入 author.write，与既有作者资料写入面同级；GET 读取归入 read。
 	case path == "/api/v1/authors" || strings.HasPrefix(path, "/api/v1/authors/"):
 		if read {
 			return aiauth.ScopeRead, "read", true

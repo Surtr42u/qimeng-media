@@ -1112,11 +1112,33 @@ paths:
     parameters:
       - { name: authorId, in: path, required: true, schema: { type: string } }
     get:
-      summary: 认证后代理已保存作者头像（仅安全公网HTTPS图片，无任意URL参数）
+      summary: 认证后代理已保存作者头像（优先读本地离线缓存，缺图时仅代理安全公网HTTPS图片，无任意URL参数）
       responses:
         "200": { description: 安全头像图片, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
         "404": { $ref: "#/components/responses/NotFound" }
         "502": { description: 头像来源暂不可用, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    put:
+      summary: 写入作者公开档案的离线头像缓存（受控标准 Base64，≤2 MiB，仅 PNG/JPEG/GIF/WebP）
+      description: |
+        为已有非空 `avatarUrl` 的作者档案写入服务端离线头像缓存（`storedProfile.avatarData`），
+        用于本机 TUN fake-IP 等环境下服务端无法直连公网头像源时的受控补图。
+        - 仅允许标准 Base64（RFC 4648，不含 data: URI 前缀与空白），解码后须 ≤2 MiB 且魔数头嗅探为 PNG/JPEG/GIF/WebP；
+        - 请求体 JSON 上限 3 MiB（超限 413 TOO_LARGE）；
+        - 目标作者须存在（否则 404）且档案已配置非空 `avatarUrl`（否则 400）；
+        - 提供 `expectedAvatarUrl` 时须与当前档案 `avatarUrl` 精确一致，提供 `expectedRevision` 时须与当前 `revision` 一致（不一致均返回 409 CONFLICT）；
+        - 重复写入完全相同字节时幂等返回 200（`updated=false`，`revision` 不递增）；内容变化时落盘并递增 `revision`（`updated=true`）；
+        - 普通 `GET /api/v1/authors/{authorId}/profile` 绝不返回图片正文；后续 `PUT /profile` 改换或清空 `avatarUrl` 会自动清除旧缓存。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatorProfileAvatarWrite" }
+      responses:
+        "200": { description: 已写入或幂等命中离线头像缓存, content: { application/json: { schema: { $ref: "#/components/schemas/CreatorProfileAvatarResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: 档案 revision 或 avatarUrl 已变更，请重新读取, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { description: 请求体超过 3 MiB 上限, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/authors/{authorId}:
     put:
       summary: 修改作者显示名（改名；身份随之迁移，ADR-0024 修订 5）
@@ -3060,6 +3082,35 @@ components:
               description: 特殊情况备注：仅当作者已退圈、X/Patreon 等官方账号全部删除、身份证据只能来自 Wayback 等存档时填写；常规作者留空。该字段随 v2 备份 profileJson 同步。
             candidate: { $ref: "#/components/schemas/CreatorProfileCandidate" }
             updates: { type: array, maxItems: 30, items: { $ref: "#/components/schemas/CreatorUpdate" } }
+    CreatorProfileAvatarWrite:
+      type: object
+      description: 写入作者公开档案离线头像缓存的请求体（标准 Base64，≤2 MiB，仅 PNG/JPEG/GIF/WebP）
+      required: [avatarDataBase64]
+      properties:
+        avatarDataBase64:
+          type: string
+          maxLength: 2796204
+          description: "标准 Base64（RFC 4648，不含 data: URI 前缀与空白）编码的图片正文，解码后 ≤2 MiB 且魔数头为 PNG/JPEG/GIF/WebP"
+        expectedAvatarUrl:
+          type: string
+          maxLength: 2000
+          description: 可选期望的当前档案 avatarUrl；提供时须与已保存值完全一致，否则 409 CONFLICT
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 可选期望的当前档案乐观并发 revision；提供时须与已保存值一致，否则 409 CONFLICT
+    CreatorProfileAvatarResult:
+      type: object
+      description: 写入作者离线头像缓存的结果（绝不返回图片正文）
+      required: [authorId, revision, avatarUrl, contentType, sizeBytes, updated]
+      properties:
+        authorId: { type: string }
+        revision: { type: integer, format: int64, minimum: 0, description: 写入后档案版本号；重复写入相同字节时幂等不递增 }
+        avatarUrl: { type: string, description: 当前绑定的头像来源地址 }
+        contentType: { type: string, description: 魔数嗅探确认的图片类型（image/png、image/jpeg、image/gif 或 image/webp） }
+        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 2097152 }
+        updated: { type: boolean, description: 本次是否实际落盘更新；重复写入完全相同字节时为 false }
     Author:
       type: object
       properties:

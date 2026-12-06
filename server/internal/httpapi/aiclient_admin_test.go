@@ -166,6 +166,10 @@ func TestRequiredAIScopeAssetSubroutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/libraries", aiauth.ScopeLibraryWrite, true},
 		{http.MethodPut, "/api/v1/libraries/lib1/allowed-media-types", aiauth.ScopeLibraryWrite, true},
 		{http.MethodPost, "/api/v1/libraries/lib1/ingest-local/batch", aiauth.ScopeLibraryWrite, true},
+		{http.MethodGet, "/api/v1/authors/a1/profile/avatar", aiauth.ScopeRead, true},
+		{http.MethodPut, "/api/v1/authors/a1/profile", aiauth.ScopeAuthorWrite, true},
+		{http.MethodPut, "/api/v1/authors/a1/profile/avatar", aiauth.ScopeAuthorWrite, true},
+		{http.MethodDelete, "/api/v1/authors/a1", aiauth.ScopeAuthorDestructive, true},
 		{http.MethodGet, "/api/v1/system/hash-backfill", aiauth.ScopeRead, true},
 		{http.MethodPut, "/api/v1/config", "", false},
 		{http.MethodGet, "/api/v1/ai-clients", "", false},
@@ -180,5 +184,24 @@ func TestRequiredAIScopeAssetSubroutes(t *testing.T) {
 		if mapped != tc.mapped || scope != tc.scope {
 			t.Fatalf("%s %s = (%q,%v)，期望 (%q,%v)", tc.method, tc.path, scope, mapped, tc.scope, tc.mapped)
 		}
+	}
+}
+
+// TestAIClientAuthorAvatarScope 锁定作者离线头像缓存写入端点与 author.write scope 绑定。
+func TestAIClientAuthorAvatarScope(t *testing.T) {
+	const avatarBody = `{"avatarDataBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}`
+	env := newAIHTTPEnv(t)
+	_, readToken := env.createClient(t, "avatar-reader", []aiauth.Scope{aiauth.ScopeRead}, nil)
+	_, writeToken := env.createClient(t, "avatar-writer", []aiauth.Scope{aiauth.ScopeAuthorWrite}, nil)
+
+	status, body := env.request(t, http.MethodPut, "/api/v1/authors/missing/profile/avatar", readToken,
+		strings.NewReader(avatarBody), "application/json", nil)
+	if status != http.StatusForbidden || aiErrorCode(t, body) != codeForbiddenScope {
+		t.Fatalf("read scope 写头像缓存 = %d %s，期望 403 FORBIDDEN_SCOPE", status, body)
+	}
+	status, body = env.request(t, http.MethodPut, "/api/v1/authors/missing/profile/avatar", writeToken,
+		strings.NewReader(avatarBody), "application/json", nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("author.write scope 写不存在作者头像缓存 = %d %s，期望 404（已通过 scope 门禁）", status, body)
 	}
 }

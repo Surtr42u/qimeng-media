@@ -20,6 +20,8 @@ autoRefresh默认关闭，开启需verified与明确主页；main每小时检查
 
 头像通过认证`GET /authors/{authorId}/profile/avatar`读取保存图片或来源地址，无任意URL参数；响应`Cache-Control: no-store`，避免修改头像后复用旧HTTP缓存，类型只接受PNG/JPEG/GIF/WebP，失败502或无头像404。客户端不得把源avatarUrl直接嵌入页面产生跨站请求。认证头像接口优先读服务端本地持久图片，缺图时才读取保存来源；普通档案JSON不含图片正文，改换或清空头像来源会清除旧图。原跨端 v2 备份（`profileJson`/离线头像传输）已于 Phase 1 退役，历史字段语义见[备份专题](../domain/migration.md#作者公开档案)。
 
+离线头像缓存通过受控端点 `PUT /authors/{authorId}/profile/avatar` 写入（管理员会话或持有 `author.write` scope 的 AI 凭据；`GET` 走 `read`）：请求体 `CreatorProfileAvatarWrite` 须提供标准 Base64（RFC 4648，不含 `data:` URI 前缀与空白）的 `avatarDataBase64`（解码后 ≤2 MiB，魔数头仅允许 PNG/JPEG/GIF/WebP；JSON 请求体上限 3 MiB，超限 413 `TOO_LARGE`），可选提供 `expectedAvatarUrl` 与 `expectedRevision`。目标作者须存在（404）且档案已保存非空 `avatarUrl`（400），`expectedAvatarUrl` 或 `expectedRevision` 不一致返回 409 `CONFLICT`；内容变更时写入 `storedProfile.avatarData` 并递增 `revision`（`updated=true`），重复写入完全相同字节时幂等返回 200（`updated=false`、`revision` 不递增），响应 `CreatorProfileAvatarResult`（`authorId`/`revision`/`avatarUrl`/`contentType`/`sizeBytes`/`updated`）绝不含图片正文。写入后即使处于本机 TUN fake-IP 等禁止直连公网环境，`GET /authors/{authorId}/profile/avatar` 仍直接命中本地缓存返回 200 及正确 `Content-Type`，后续 `PUT /profile` 换源或清空 `avatarUrl` 会自动清除旧缓存。
+
 ### 作者核心与TXT
 
 TXT 导入/保护/移除/统一重建事务在 authorimport（原便携备份与本机同步入口已于 Phase 1 退役，现仅由手动 HTTP 通道调用并写 `store.OriginTXT`）；HTTP 只校验参数、映射领域结果和冲突载荷，协议字段不变。
@@ -135,6 +137,6 @@ GET/PUT authors/mirror增加mode字段。master按现存常规作者、全部TXT
 - **失败语义**：镜像仍是尽力而为单向投影，全部写入失败只 slog.Warn，不阻塞/回滚作者编辑、TXT 导入等核心操作；路径恢复后下一次变更自动补写。
 - **迁移与回退点**：旧三代布局用 [tools/migrate_backup_layout.py](../../tools/migrate_backup_layout.py) 处理——`python -X utf8 tools/migrate_backup_layout.py --root <维护根>` 默认只读核对（可读性、`.sha256` 复算、新旧对应建议，输出机器可读 JSON）；确认后追加 `--apply` 复制生成 `当前/`（旧最新）与 `上次/`（旧「上次」），旧「上上次」只列入可清理清单、不复制。工具**绝不删除**旧文件：迁移后把 `PUT /authors/mirror` 的 path 切到 `…/当前/作者资料/作者总表.txt` 并观察一个导出周期，再由用户决定是否清理旧文件；清理前的回退 = 恢复旧 path（必要时改回旧 flat3 路径），旧文件与旧配置都保留，数据不丢。
 
-## 面向AI的规则发现规划
+## 面向AI的规则发现与离线头像写入
 
-用户要求工具能主动解释作者身份、完整PUT、revision、头像地址/离线数据、来源链接、原文及中文译文的写法。目标契约与合成教程见[任务书](../AI_MAINTENANCE_TASKBOOK.md#5-让ai理解规范的规则包)。实际字段与上限继续以OpenAPI为准，新规则发现和写入工具待实现。
+工具主动解释作者身份、完整 `PUT /profile`、`revision`、头像地址与受控离线头像缓存（`PUT /authors/{authorId}/profile/avatar`）、来源链接、X 原文及中文译文的写法；服务端受控离线头像缓存写入端点已落地，现行契约与字段上限以 [OpenAPI](../../api/openapi.yaml) 与 [任务书](../AI_PLATFORM_TASKBOOK.md) 为准（历史规则包设计见[历史任务书](../AI_MAINTENANCE_TASKBOOK.md#5-让ai理解规范的规则包)）。

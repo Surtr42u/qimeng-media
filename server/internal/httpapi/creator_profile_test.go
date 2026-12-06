@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -163,5 +166,178 @@ func TestCreatorProfileRemarkRoundTripAndLimit(t *testing.T) {
 	unchanged := readCreatorProfile(t, env, path)
 	if !reflect.DeepEqual(unchanged, full) {
 		t.Fatalf("overlong remark modified profile: got %+v, want %+v", unchanged, full)
+	}
+}
+
+func TestCreatorProfileAvatarOfflineCacheHTTP(t *testing.T) {
+	const testAvatarPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+	pngBytes, err := base64.StdEncoding.DecodeString(testAvatarPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := newTestEnv(t)
+	code, author := env.createAuthor(t, "profile_avatar_offline")
+	if code != http.StatusOK || author.Id == nil {
+		t.Fatalf("create author: status %d", code)
+	}
+	profilePath := "/api/v1/authors/" + *author.Id + "/profile"
+	avatarPath := profilePath + "/avatar"
+
+	// 1) 未配置 avatarUrl、不存在作者、缺字段、非法 MIME、超 2 MiB、超 3 MiB 包体均拒绝。
+	for _, tc := range []struct {
+		name   string
+		path   string
+		body   string
+		status int
+	}{
+		{"empty_avatar_url", avatarPath, `{"avatarDataBase64":"` + testAvatarPNG + `"}`, http.StatusBadRequest},
+		{"missing_author", "/api/v1/authors/no_such_author/profile/avatar", `{"avatarDataBase64":"` + testAvatarPNG + `"}`, http.StatusNotFound},
+		{"missing_field", avatarPath, `{}`, http.StatusBadRequest},
+		{"null_field", avatarPath, `{"avatarDataBase64":null}`, http.StatusBadRequest},
+		{"invalid_mime", avatarPath, `{"avatarDataBase64":"PGh0bWw+"}`, http.StatusBadRequest},
+		{"over_2mib_base64", avatarPath, `{"avatarDataBase64":"` + strings.Repeat("A", 2796205) + `"}`, http.StatusBadRequest},
+		{"over_3mib_body", avatarPath, `{"avatarDataBase64":"` + strings.Repeat("A", (3<<20)+64) + `"}`, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := env.do(t, http.MethodPut, tc.path, tc.body)
+			defer closeBody(resp)
+			if resp.StatusCode != tc.status {
+				t.Fatalf("PUT %s = %d, want %d", tc.path, resp.StatusCode, tc.status)
+			}
+		})
+	}
+
+	// 2) 保存不可达的 .invalid 来源地址（模拟 fake-IP/禁外网环境）。
+	avatarURL := "https://example.invalid/avatar.png"
+	initial := readCreatorProfile(t, env, profilePath)
+	saveProfile := func(t *testing.T, rev int64, url string, bio string) creatorprofile.Profile {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{
+			"revision": rev, "nickname": "离线头像测试", "biography": bio,
+			"avatarUrl": url, "homepageUrl": "", "evidenceUrls": []string{},
+			"status": "candidate", "autoRefresh": false, "feedUrl": "", "trackUpdates": false,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := env.do(t, http.MethodPut, profilePath, string(payload))
+		defer closeBody(resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT profile = %d, want 200", resp.StatusCode)
+		}
+		var out creatorprofile.Profile
+		if err := decodeBody(resp, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	saved := saveProfile(t, initial.Revision, avatarURL, "初版简介")
+
+	mustJSON := func(t *testing.T, v any) string {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	// expectedAvatarUrl / expectedRevision 不匹配返回 409。
+	resp := env.do(t, http.MethodPut, avatarPath, mustJSON(t, map[string]any{
+		"avatarDataBase64":  testAvatarPNG,
+		"expectedAvatarUrl": "https://example.invalid/other.png",
+	}))
+	closeBody(resp)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("mismatched expectedAvatarUrl = %d, want 409", resp.StatusCode)
+	}
+	resp = env.do(t, http.MethodPut, avatarPath, mustJSON(t, map[string]any{
+		"avatarDataBase64": testAvatarPNG,
+		"expectedRevision": saved.Revision + 10,
+	}))
+	closeBody(resp)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("mismatched expectedRevision = %d, want 409", resp.StatusCode)
+	}
+
+	// 3) 写入离线缓存成功，GET /profile/avatar 直接返回 200 + image/png，GET /profile 不含图片正文。
+	putResp := env.do(t, http.MethodPut, avatarPath, mustJSON(t, map[string]any{
+		"avatarDataBase64":  testAvatarPNG,
+		"expectedAvatarUrl": avatarURL,
+		"expectedRevision":  saved.Revision,
+	}))
+	defer closeBody(putResp)
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT avatar = %d, want 200", putResp.StatusCode)
+	}
+	var writeRes creatorprofile.AvatarWriteResult
+	if err := decodeBody(putResp, &writeRes); err != nil {
+		t.Fatal(err)
+	}
+	if !writeRes.Updated || writeRes.Revision != saved.Revision+1 || writeRes.AvatarURL != avatarURL ||
+		writeRes.ContentType != "image/png" || writeRes.SizeBytes != int64(len(pngBytes)) || writeRes.AuthorID != *author.Id {
+		t.Fatalf("unexpected PUT avatar result: %+v", writeRes)
+	}
+
+	getAvatar := env.do(t, http.MethodGet, avatarPath, "")
+	defer closeBody(getAvatar)
+	gotBytes, err := io.ReadAll(getAvatar.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if getAvatar.StatusCode != http.StatusOK || getAvatar.Header.Get("Content-Type") != "image/png" ||
+		getAvatar.Header.Get("X-Content-Type-Options") != "nosniff" || getAvatar.Header.Get("Cache-Control") != "no-store" ||
+		!bytes.Equal(gotBytes, pngBytes) {
+		t.Fatalf("GET avatar mismatch: status=%d ct=%q len=%d", getAvatar.StatusCode, getAvatar.Header.Get("Content-Type"), len(gotBytes))
+	}
+
+	getProfile := env.do(t, http.MethodGet, profilePath, "")
+	defer closeBody(getProfile)
+	rawProfile, err := io.ReadAll(getProfile.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if getProfile.StatusCode != http.StatusOK || strings.Contains(string(rawProfile), "avatarData") || strings.Contains(string(rawProfile), testAvatarPNG) {
+		t.Fatalf("GET profile exposed avatar data: status=%d", getProfile.StatusCode)
+	}
+
+	// 4) 重复写入相同字节保持幂等（updated=false，revision 不递增）。
+	dupResp := env.do(t, http.MethodPut, avatarPath, mustJSON(t, map[string]any{
+		"avatarDataBase64":  testAvatarPNG,
+		"expectedAvatarUrl": avatarURL,
+		"expectedRevision":  writeRes.Revision,
+	}))
+	defer closeBody(dupResp)
+	if dupResp.StatusCode != http.StatusOK {
+		t.Fatalf("idempotent PUT avatar = %d, want 200", dupResp.StatusCode)
+	}
+	var dupRes creatorprofile.AvatarWriteResult
+	if err := decodeBody(dupResp, &dupRes); err != nil {
+		t.Fatal(err)
+	}
+	if dupRes.Updated || dupRes.Revision != writeRes.Revision {
+		t.Fatalf("expected idempotent result, got %+v", dupRes)
+	}
+
+	// 5) 改简介保留缓存；改换 avatarUrl 清除旧缓存；清空 avatarUrl 后 GET 返回 404。
+	edited := saveProfile(t, dupRes.Revision, avatarURL, "更新简介但保留头像源")
+	stillCached := env.do(t, http.MethodGet, avatarPath, "")
+	closeBody(stillCached)
+	if stillCached.StatusCode != http.StatusOK {
+		t.Fatalf("avatar cache lost after biography edit: status %d", stillCached.StatusCode)
+	}
+
+	switched := saveProfile(t, edited.Revision, "https://example.invalid/avatar-v2.png", "改换头像源")
+	afterSwitch := env.do(t, http.MethodGet, avatarPath, "")
+	closeBody(afterSwitch)
+	if afterSwitch.StatusCode == http.StatusOK {
+		t.Fatalf("stale avatar cache survived avatarUrl change: status %d", afterSwitch.StatusCode)
+	}
+
+	_ = saveProfile(t, switched.Revision, "", "清空头像源")
+	afterClear := env.do(t, http.MethodGet, avatarPath, "")
+	closeBody(afterClear)
+	if afterClear.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET avatar after clear = %d, want 404", afterClear.StatusCode)
 	}
 }
