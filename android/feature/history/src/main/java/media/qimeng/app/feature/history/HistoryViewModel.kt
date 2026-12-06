@@ -257,11 +257,8 @@ class HistoryViewModel @Inject constructor(
                             includeCos = includeCos,
                             cosOnly = cosOnly,
                             mediaType = state.filter.mediaType,
-                            // 「作品」行出处分组多选（N2 #30 数组位；N4 消费批接线）
-                            source = state.filter.authors
-                                .filter { it.kind == FacetParamKind.SOURCE }
-                                .map { it.key }
-                                .ifEmpty { null },
+                            // 「作品」行出处分组多选（N2 #30 数组位；N4 消费批接线；无显式作者选择时联动消歧角色出处）
+                            source = AlbumFilter.resolvedSourceParam(state.filter),
                             character = state.filter.characters
                                 .filter { it.kind == FacetParamKind.CHARACTER }
                                 .map { it.key }

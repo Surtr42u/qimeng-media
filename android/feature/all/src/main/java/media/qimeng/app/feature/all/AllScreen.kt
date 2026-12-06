@@ -365,10 +365,15 @@ fun AllScreen(
                     sections = remember(
                         state.items, state.activeDim, nowMs,
                         state.authorOptions, state.characterOptions, state.dateCounts,
+                        state.filter.authors, state.filter.characters,
                     ) {
                         val facetCounts = when (state.activeDim) {
                             AlbumDim.AUTHOR -> state.authorOptions.associate { it.name to it.fileCount }
-                            AlbumDim.CHARACTER -> state.characterOptions.associate { it.name to it.fileCount }
+                            AlbumDim.CHARACTER -> FourDimPills.characterGroupCounts(
+                                characterOptions = state.characterOptions,
+                                selectedCharacters = state.filter.characters,
+                                hasExplicitAuthorSelection = state.filter.authors.isNotEmpty(),
+                            )
                             else -> emptyMap()
                         }
                         state.items.groupByAlbumDim(state.activeDim, nowMs, facetCounts, state.dateCounts)

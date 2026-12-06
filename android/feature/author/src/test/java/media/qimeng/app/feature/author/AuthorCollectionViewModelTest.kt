@@ -487,4 +487,29 @@ class AuthorCollectionViewModelTest {
             assertEquals(listOf("a-3"), batchIndex.ids)
             assertEquals(-1, batchIndex.indexOf("a-1"))
         }
+
+    @Test
+    fun `D-12 消歧角色筛选联动source到列表与类型facets 角色facets不自锁source`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeMediaRepository()
+            val vm = viewModel(repo)
+            advanceUntilIdle()
+            val facetsBefore = repo.facetsCalls.size
+
+            vm.selectCharacter(
+                FacetOption("红莲", "红莲", 3, FacetParamKind.CHARACTER, sourceName = "胜利女神"),
+            )
+            advanceUntilIdle()
+
+            val assetQuery = repo.assetsCalls.last()
+            assertEquals(listOf("红莲"), assetQuery.character)
+            assertEquals(listOf("胜利女神"), assetQuery.source)
+
+            val round = repo.facetsCalls.drop(facetsBefore)
+            assertEquals(3, round.size)
+            // 作品维/角色维排自身不传消歧 source，仅类型维带 character+source 收窄
+            assertEquals(1, round.count { it.character == "红莲" && it.source == "胜利女神" })
+            assertEquals(1, round.count { it.character == "红莲" && it.source == null })
+            assertEquals(1, round.count { it.character == null && it.source == null })
+        }
 }
