@@ -45,7 +45,7 @@ function TrafficCard({ traffic, points }: { traffic: Monitor['traffic'][number];
 export function MaintenanceOverview({ monitor, trashLabel, logsLabel }: {
   monitor: Monitor; trashLabel: string; logsLabel: string
 }) {
-  const { resources } = monitor
+  const { resources, hashBackfill } = monitor
   return <>
     <div className="monitor-grid">
       <section className="chart-card monitor-server monitor-span-2">
@@ -80,6 +80,15 @@ export function MaintenanceOverview({ monitor, trashLabel, logsLabel }: {
         <ResourceBar value={resources.diskPercent} label="存储使用率" />
         <p>{resources.diskCaption} · 约 {resources.diskFree} 可用</p>
         <Link className="monitor-storage-link" to={MAINTENANCE_STORAGE_PATH}>查看存储明细 <span>{resources.disks.length} 项</span><ChevronRight aria-hidden="true" /></Link>
+      </section>
+      <section className="chart-card monitor-hash-backfill monitor-span-full" aria-label="SHA-256 指纹补算">
+        <CardHeading icon={<CopyCheck aria-hidden="true" />}>内容指纹补算（SHA-256）</CardHeading>
+        <div className="monitor-row">
+          <span>{hashBackfill.stateLabel} · 限速 {hashBackfill.rateLabel}</span>
+          <strong>{hashBackfill.percentLabel}</strong>
+        </div>
+        <ResourceBar value={hashBackfill.percent} label="SHA-256 指纹补算进度" />
+        <p className="monitor-muted">{hashBackfill.caption}</p>
       </section>
       <section className="chart-card monitor-span-2">
         <CardHeading icon={<FolderSearch aria-hidden="true" />}>常用维护</CardHeading>

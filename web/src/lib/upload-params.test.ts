@@ -14,4 +14,9 @@ describe('buildUploadQuery', () => {
     const sp = buildUploadQuery('lib1', '', 'f.mp4')
     expect(sp.toString()).toBe('libraryId=lib1&dir=&filename=f.mp4')
   })
+
+  it('传入 duplicatePolicy 时按 OpenAPI 参数名附带', () => {
+    const sp = buildUploadQuery('lib1', '', 'f.mp4', undefined, undefined, 'skip')
+    expect(sp.get('duplicatePolicy')).toBe('skip')
+  })
 })

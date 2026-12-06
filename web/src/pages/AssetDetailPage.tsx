@@ -223,7 +223,7 @@ export default function AssetDetailPage() {
                 <LoadingHint />
               ) : (
                 <VideoPlayer
-                  key={d.id ?? assetId}
+                  key={`${d.id ?? assetId}:${d.contentVersion ?? 1}`}
                   src={d.origUrl ?? ''}
                   poster={d.thumbUrl ?? undefined}
                   startTime={startTime}
@@ -250,7 +250,7 @@ export default function AssetDetailPage() {
                 onClick={() => setViewerOpen(true)}
                 title="查看大图"
               >
-                <img src={d.origUrl} alt={d.fileName} loading="eager" />
+                <img key={`${d.id ?? assetId}:${d.contentVersion ?? 1}`} src={d.origUrl} alt={d.fileName} loading="eager" />
               </button>
             ) : (
               <p className="grid-empty">无法加载内容</p>

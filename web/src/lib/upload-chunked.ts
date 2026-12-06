@@ -26,6 +26,7 @@
  * /api/v1/uploads 三路径模板双同步：协议侧改动须同步此处，反之亦然。
  */
 
+import type { DuplicatePolicy } from '@/api/generated'
 import { getAuthHeaders } from '@/lib/api-client'
 import { UPLOADS_SESSION_PATH } from '@/lib/constants'
 
@@ -218,6 +219,7 @@ async function createSession(
         size: args.sizeBytes,
         uploadId: args.uploadId,
         sourceMtime: args.sourceMtime,
+        ...(args.duplicatePolicy !== undefined ? { duplicatePolicy: args.duplicatePolicy } : {}),
       }),
       contentType: 'application/json',
       onActive: args.onActiveXhr,
@@ -272,10 +274,17 @@ async function patchChunk(
   }
 }
 
-/** complete：201 响应体 = 与直传同构的资产详情 JSON（原样上交 store 走直传同款后处理） */
-async function completeSession(sessionId: string, onActive: ChunkedUploadArgs['onActiveXhr']): Promise<SimpleStep<string>> {
+/** complete：201/200 响应体 = 与直传同构的资产详情 JSON（原样上交 store 走直传同款后处理） */
+async function completeSession(
+  sessionId: string,
+  onActive: ChunkedUploadArgs['onActiveXhr'],
+  duplicatePolicy?: DuplicatePolicy,
+): Promise<SimpleStep<string>> {
   try {
-    const reply = await sendXhr({ method: 'POST', url: `${sessionUrl(sessionId)}/complete`, onActive })
+    const url = duplicatePolicy !== undefined
+      ? `${sessionUrl(sessionId)}/complete?duplicatePolicy=${encodeURIComponent(duplicatePolicy)}`
+      : `${sessionUrl(sessionId)}/complete`
+    const reply = await sendXhr({ method: 'POST', url, onActive })
     if (reply.status >= 200 && reply.status < 300) return { tag: 'ok', value: reply.body }
     return classifyReply(reply)
   } catch (err) {
@@ -300,6 +309,7 @@ function abandonSession(sessionId: string): void {
 export interface ChunkedUploadArgs {
   uploadId?: string
   sourceMtime?: number
+  duplicatePolicy?: DuplicatePolicy
   libraryId: string
   fileName: string
   /** 目标子目录（库内相对路径；'' = 库根——与直传 dir 参数逐字同语义，入队快照） */
@@ -425,7 +435,7 @@ export async function runChunkedUpload(args: ChunkedUploadArgs): Promise<Chunked
 
     if (offset >= args.sizeBytes) {
       // complete 与直传逐字同语义（同名自动改名、永不 409），响应即同构资产详情
-      const done = await completeSession(sessionId, args.onActiveXhr)
+      const done = await completeSession(sessionId, args.onActiveXhr, args.duplicatePolicy)
       if (done.tag === 'ok') {
         return { kind: 'success', body: done.value }
       }

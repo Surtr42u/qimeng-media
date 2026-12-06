@@ -17,6 +17,8 @@
  * Access API 句柄恢复：现有拾取链路不基于它，按行为目标不做新拾取机制。
  */
 
+import type { DuplicatePolicy } from '@/api/generated'
+
 /** 持久化的挂靠载荷（与 lib/upload-attach 的 UploadAttach 结构同形——该类型
  *  2026-10-24 随挂靠服务自 store 迁出；独立声明避免本纯函数模块反向耦合
  *  挂靠服务的 api-client/生成 SDK import 链，结构化兼容由 TS 保证） */
@@ -33,6 +35,7 @@ export interface PersistedUploadItem {
   terminal?: boolean
   uploadId?: string
   sourceMtime?: number
+  duplicatePolicy?: DuplicatePolicy
   /** 队列条目 id（= IndexedDB 主键；恢复后沿用原 id，持久化更新可原位覆盖） */
   id: string
   /** 落库名（编辑基名 + 锁定扩展名，与 UploadItem.name 同口径） */
