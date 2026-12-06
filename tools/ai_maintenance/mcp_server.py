@@ -56,7 +56,7 @@ INITIALIZED_NOTIFICATION = "notifications/initialized"
 # 领域过滤下始终保留的安全发现元工具（只读、纯本地）：不因领域白名单隐藏，
 # 否则客户端无法发现/读取上下文与规则；它们不扩大执行权限。
 DISCOVERY_META_PREFIX = "platform."
-DISCOVERY_META_TOOLS = frozenset({"files.storages"})
+DISCOVERY_META_TOOLS = frozenset({"guide", "read_ref", "files.browse", "health.check"})
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -85,25 +85,14 @@ def _result_response(request_id, result) -> dict:
 
 def _tool_descriptor(spec: registry.ToolSpec, document, *,
                      granted_permissions=None, env=None) -> dict:
-    summary = registry.tool_summary(spec, document,
-                                    granted_permissions=granted_permissions, env=env)
-    description = summary["description"]
-    if summary["status"] != "supported":
-        description += f"（当前状态：{summary['status']}）"
+    # Phase 5 D-18：清理描述尾部的「（当前状态：unavailable）」噪声，保持精简准确。
+    annotations = {"readOnlyHint": spec.read_only, "destructiveHint": spec.side_effects}
     return {
         "name": spec.id,
-        "description": description,
+        "description": spec.description,
         "inputSchema": spec.input_schema,
-        "annotations": {
-            "title": spec.id,
-            "readOnlyHint": spec.read_only,
-            "destructiveHint": spec.side_effects,
-            "idempotentHint": not spec.side_effects,
-            "openWorldHint": spec.network,
-        },
-        # MCP 允许的 _meta：领域/版本用于客户端分组展示，不改变标准 tools/list 行为。
-        "_meta": {"domain": spec.domain, "toolVersion": spec.version,
-                  "requiresConfirmation": spec.requires_confirmation},
+        "annotations": annotations,
+        "_meta": {"domain": spec.domain, "requiresConfirmation": spec.requires_confirmation},
     }
 
 
@@ -206,25 +195,14 @@ class McpServer:
             "capabilities": {"tools": {"listChanged": self.discovery == "lazy"}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": (
-                "绮梦影库 AI 工具平台。已有任务先用 platform.context(task)，如 author.profile/"
-                "author.discover/media.ingest/media.batch/work.research；简单查询可按领域取 context。"
-                "该操作自动公布相关工具；取单工具 platform.tool.describe(toolId) 也会公布它，"
-                "仅显式lazy模式动态发布并通知tools/list_changed。"
-                "工具较多时也可先调用 platform.catalog 取精简领域目录，再用 platform.tool.describe "
-                "按需取单个工具的 Schema/示例，用 platform.rules 按需读规则节，需要工作流模板时用 "
-                "platform.playbook（可选模板，不是唯一路径）；默认不要读取全量规则包。"
-                "默认full提供稳定完整工具清单，不依赖宿主刷新；支持动态发现的宿主可显式选择lazy。"
-                "QIMENG_AI_MCP_DOMAINS 服务端过滤只是减少暴露面，不能当作上下文节省保证。"
-                "本地文件用 files.storages/files.search 发现（只读、有界、不返回绝对路径）；"
-                "fileRef 失效需重新搜索，不要手工拼接。"
-                "研究抽帧/证据用 artifactRef 接续（research.media.probe → frameRefs[].artifactRef → "
-                "research.image.search/research.lens），用 platform.artifact.read 分页读取；"
-                "artifactRef 不是文件写入或计划授权。"
-                "大结果有 resultRef/truncated，用 platform.result.read 取必要部分；"
-                "prepare 返回 planRef 时直接传给 apply，不抄写或重造计划。"
-                "写入须在可信配置授权范围内，confirm=true 不授予新权限；"
-                "看见工具不代表有权执行（权限由可信执行端强制）；不得声称执行了 planned/已禁用工具；"
-                "不得在参数中放 token。"
+                "绮梦影库 AI 工具平台（Phase 5 两层漏斗）。"
+                "先调 guide(scene) 加载当前任务族的 ≤2KB 精简中文清单"
+                "（overview/regular_ingest/cos_pack_ingest/x_cos_archive/av_library/"
+                "external_tg_inbox/phone_inbox/subtitles/organize/duplicates/author）。"
+                "动态查库用 library.manage(action='list')，禁止硬编码库 UUID 或本机路径。"
+                "普通写支持 dryRun=true 预演后一步直执行；高危写（移回收站/合并重复/合并作者）必须 confirm=true。"
+                "大结果 resultRef 或研究图片 artifactRef 用 read_ref 分页续读。"
+                "不得在参数中放 token，严禁测试写入生产库。"
             ),
         }
 
@@ -252,7 +230,9 @@ class McpServer:
         if self.discovery != "lazy" or not isinstance(result, dict):
             return
         ids = []
-        if tool_id == "platform.tool.describe":
+        if tool_id == "guide":
+            ids = [item for item in result.get("tools", []) if isinstance(item, str)]
+        elif tool_id == "platform.tool.describe":
             ids = [(result.get("tool") or {}).get("id")]
         elif tool_id == "platform.context":
             ids = [item.get("id") for item in result.get("tools", [])]
@@ -331,11 +311,13 @@ class McpServer:
                                    "Unknown tool: " + name)
         outcome: queue.Queue = queue.Queue(maxsize=1)
 
+        _, _, action_side_fx, _ = registry.effective_policy(spec, arguments)
+        is_write_call = bool(action_side_fx and arguments.get("dryRun") is not True)
+
         def worker():
             try:
-                if spec.side_effects or not spec.read_only:
-                    # 有副作用工具全局串行：异步 dispatch 后不允许两个写计划
-                    # 同时执行（客户端并发/多标签页场景）。
+                if is_write_call:
+                    # 有副作用工具全局串行：异步 dispatch 后不允许两个写入同时落盘。
                     with self._write_tool_lock:
                         outcome.put(("ok", self._execute(name, arguments)))
                 else:
@@ -357,10 +339,7 @@ class McpServer:
                 break
             except queue.Empty:
                 if request_id in cancelled:
-                    if spec.side_effects or not spec.read_only:
-                        # 有副作用：不提前返回。客户端已发取消，但无法安全中断已开始
-                        # 的写入；返回“已取消”会让调用方误以为没执行。这里等真实结果，
-                        # 由调用方按幂等键/回读处理重复提交风险。
+                    if is_write_call:
                         if not cancel_noted:
                             _log("cancel ignored for side-effect tool: " + name)
                             cancel_noted = True
@@ -370,10 +349,9 @@ class McpServer:
                     _log("tool call timeout: " + name)
                     return _error_response(request_id, CALL_TIMEOUT,
                                            "Tool call timed out: " + name,
-                                           {"operationMayHaveCompleted": bool(spec.side_effects or not spec.read_only),
+                                           {"operationMayHaveCompleted": is_write_call,
                                             "recovery": "按原操作ID回读结果，勿换ID或盲目重试。"})
         thread.join(timeout=0.1)
-        # 完成后清掉取消标记：避免客户端复用 request id 时把新请求误判为已取消。
         cancelled.discard(request_id)
         if kind == "tool_error":
             return _result_response(request_id, _tool_error_result(payload))
@@ -381,8 +359,17 @@ class McpServer:
             base = self.env.get("QIMENG_API_BASE", "")
             target = http_client.target_label(base) if base else "unknown"
             if isinstance(payload, http_client.HTTPStatusError):
+                body = payload.body
                 failure = {"error": "http_error", "status": payload.status,
-                           "body": payload.body, "target": target}
+                           "body": body, "target": target}
+                if isinstance(body, dict):
+                    if body.get("code"):
+                        failure["code"] = body.get("code")
+                    details = body.get("details")
+                    if isinstance(details, dict):
+                        for key in ("detectedMediaType", "allowedMediaTypes", "suggestedLibraries"):
+                            if key in details:
+                                failure[key] = details[key]
             else:
                 failure = {"error": payload.kind, "target": target}
             if getattr(payload, "operation_may_have_completed", False):
@@ -398,7 +385,7 @@ class McpServer:
         self._publish_discovered(spec.id, result)
         is_error = isinstance(result, dict) and result.get("status") in ("partial", "failed")
         image_block = None
-        if spec.id == "platform.artifact.read" and isinstance(result, dict):
+        if spec.id in ("read_ref", "platform.artifact.read") and isinstance(result, dict):
             # 图片内容走标准 MCP image content block；structuredContent/result 只保留
             # 元数据，避免把 base64 同时塞进文本与结构载荷。
             encoded = result.pop("imageBase64", None)

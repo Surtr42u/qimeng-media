@@ -531,3 +531,158 @@ def asset_tags_replace(ctx: ToolContext, payload: dict) -> dict:
                      "fileName": readback.get("fileName")},
         "summary": "资产标签集合已整体替换并回读；媒体文件未改动。",
     }
+
+
+# --------------------------------------------------------------------------- #
+# Phase 5 统一资产只读详情与一步直执行更新（D-12 / D-18 / §19）
+# --------------------------------------------------------------------------- #
+
+def asset_detail(ctx: ToolContext, payload: dict) -> dict:
+    """读取单资产完整详情（自动附外挂字幕摘要、sourceOrigin、characterEntries、指纹）。"""
+    asset_id = _asset_id(payload)
+    asset = _read_asset(ctx, asset_id)
+    subtitles = asset.get("subtitles") if isinstance(asset.get("subtitles"), list) else []
+    langs = [str(item.get("lang")) for item in subtitles
+             if isinstance(item, dict) and item.get("lang")]
+    default_lang = next(
+        (str(item.get("lang")) for item in subtitles
+         if isinstance(item, dict) and item.get("isDefault") and item.get("lang")),
+        None,
+    )
+    return {
+        **asset,
+        "subtitles": subtitles,
+        "subtitleSummary": {
+            "count": len(subtitles),
+            "langs": langs,
+            "defaultLang": default_lang,
+        },
+        "sourceOrigin": asset.get("sourceOrigin"),
+        "characterEntries": asset.get("characterEntries") or [],
+        "contentVersion": asset.get("contentVersion"),
+        "contentSha256": asset.get("contentSha256"),
+    }
+
+
+def _has_source_update(payload: dict) -> bool:
+    return any(
+        key in payload
+        for key in ("source", "characters", "characterEntries", "resetToInferred")
+    )
+
+
+def _has_author_update(payload: dict) -> bool:
+    return "authorIds" in payload or "newAuthorNames" in payload
+
+
+def asset_update(ctx: ToolContext, payload: dict) -> dict:
+    """一步直执行更新资产元数据（标签、显式出处/角色、常规作者），支持 dryRun=true。"""
+    asset_id = _asset_id(payload)
+    wants_tags = "tagIds" in payload and payload["tagIds"] is not None
+    wants_source = _has_source_update(payload)
+    wants_authors = _has_author_update(payload)
+    if not (wants_tags or wants_source or wants_authors):
+        raise errors.invalid_input(
+            "至少提供一组更新字段：tagIds / (source|characters|characterEntries|resetToInferred) / (authorIds|newAuthorNames)"
+        )
+
+    asset = _read_asset(ctx, asset_id)
+    library_id = asset.get("libraryId")
+    library = _library_map(ctx).get(library_id) if library_id else None
+    caps = (library or {}).get("capabilities") if isinstance((library or {}).get("capabilities"), dict) else {}
+    is_cos = (library or {}).get("kind") == "cos"
+
+    # §19 硬门禁：COS 库或 authorAttach=false 的库禁止绑定常规作者或写常规出处/角色。
+    if wants_authors and (is_cos or caps.get("authorAttach") is False):
+        raise errors.invalid_input(
+            "该资产所属库为 COS 库或 capabilities.authorAttach=false，不支持手动绑定常规作者；"
+            "COS 作者由目录结构（作者/作品/文件）扫描自动生成。",
+            {"assetId": asset_id, "libraryId": library_id, "libraryKind": (library or {}).get("kind")},
+        )
+    if wants_source and is_cos:
+        raise errors.invalid_input(
+            "COS 库资产不进入常规出处/角色体系，服务端拒绝 PUT /source-characters。",
+            {"assetId": asset_id, "libraryId": library_id},
+        )
+
+    planned: dict = {}
+    tag_ids: list[str] | None = None
+    if wants_tags:
+        tag_ids = _tag_ids(payload)
+        planned["tags"] = {"before": _current_tag_ids(asset), "after": sorted(set(tag_ids))}
+
+    source_body: dict | None = None
+    if wants_source:
+        source_body = {}
+        if payload.get("resetToInferred") is True:
+            source_body["resetToInferred"] = True
+        else:
+            if "source" in payload:
+                source_body["source"] = payload["source"]
+            if "characters" in payload and payload["characters"] is not None:
+                source_body["characters"] = payload["characters"]
+            if "characterEntries" in payload and payload["characterEntries"] is not None:
+                source_body["characterEntries"] = payload["characterEntries"]
+        planned["sourceCharacters"] = {
+            "before": {
+                "source": asset.get("source"),
+                "sourceOrigin": asset.get("sourceOrigin"),
+                "characters": asset.get("characters") or [],
+            },
+            "request": source_body,
+        }
+
+    author_ids: list[str] | None = None
+    new_names: list[str] | None = None
+    if wants_authors:
+        index = _authors_index(ctx)
+        author_payload = {
+            "authorIds": payload.get("authorIds", _current_author_ids(asset)),
+            "newAuthorNames": payload.get("newAuthorNames"),
+        }
+        author_ids, new_names = _normalized_request(author_payload, index)
+        planned["authors"] = {
+            "before": _current_author_ids(asset),
+            "afterAuthorIds": author_ids,
+            "newAuthorNames": new_names,
+        }
+
+    if payload.get("dryRun") is True:
+        return {
+            "status": "dry_run",
+            "dryRun": True,
+            "assetId": asset_id,
+            "fileName": asset.get("fileName"),
+            "libraryId": library_id,
+            "planned": planned,
+        }
+
+    applied_ops: list[str] = []
+    if source_body is not None:
+        ctx.client.put(_asset_path(asset_id) + "/source-characters", source_body)
+        applied_ops.append("source-characters")
+    if tag_ids is not None:
+        ctx.client.put(_asset_path(asset_id) + "/tags", {"tagIds": tag_ids})
+        applied_ops.append("tags")
+    if author_ids is not None:
+        body: dict = {"authorIds": author_ids}
+        if new_names:
+            body["newAuthorNames"] = new_names
+        ctx.client.put(_asset_path(asset_id) + "/authors", body)
+        applied_ops.append("authors")
+
+    readback = _read_asset(ctx, asset_id)
+    return {
+        "status": "applied",
+        "assetId": asset_id,
+        "applied": applied_ops,
+        "readback": {
+            "fileName": readback.get("fileName"),
+            "source": readback.get("source"),
+            "sourceOrigin": readback.get("sourceOrigin"),
+            "characters": readback.get("characters") or [],
+            "characterEntries": readback.get("characterEntries") or [],
+            "tags": readback.get("tags") or [],
+            "authors": readback.get("authors") or [],
+        },
+    }

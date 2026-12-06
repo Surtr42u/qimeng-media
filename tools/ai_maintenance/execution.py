@@ -141,16 +141,15 @@ def _parse_granted_permissions(env, tool_config: dict) -> frozenset[str]:
     return frozenset(values)
 
 
-def _policy_status(spec, config: RuntimeConfig) -> tuple[str, str]:
-    """工具与原语共用的拒绝规则；返回 (kind, reason)，kind 为空表示允许。
-
-    spec 只需鸭子类型具备 id/permission/read_only/side_effects；工具与原语
-    因此走同一套禁用/只读/权限判断，避免两套规则漂移。
-    """
+def _policy_status(spec, config: RuntimeConfig, payload=None) -> tuple[str, str]:
+    """工具与原语共用的拒绝规则；支持多动作工具按 action 精确判定权限与只读边界。"""
     name = str(getattr(spec, "id", "") or "")
-    permission = str(getattr(spec, "permission", "") or "")
-    read_only = bool(getattr(spec, "read_only", False))
-    side_effects = bool(getattr(spec, "side_effects", False))
+    if isinstance(spec, registry.ToolSpec):
+        permission, read_only, side_effects, _net = registry.effective_policy(spec, payload)
+    else:
+        permission = str(getattr(spec, "permission", "") or "")
+        read_only = bool(getattr(spec, "read_only", False))
+        side_effects = bool(getattr(spec, "side_effects", False))
     if name in config.disabled:
         return "disabled", "在 toolConfig.disabled / QIMENG_AI_DISABLED_TOOLS 中禁用"
     if config.read_only_mode and (side_effects or not read_only):
@@ -160,14 +159,14 @@ def _policy_status(spec, config: RuntimeConfig) -> tuple[str, str]:
     return "", ""
 
 
-def policy_denial(spec, config: RuntimeConfig) -> str:
+def policy_denial(spec, config: RuntimeConfig, payload=None) -> str:
     """返回拒绝原因（空串表示允许）；工具与原语共用同一策略。"""
-    return _policy_status(spec, config)[1]
+    return _policy_status(spec, config, payload)[1]
 
 
-def policy_denied_error(spec, config: RuntimeConfig):
+def policy_denied_error(spec, config: RuntimeConfig, payload=None):
     """把 policy_denial 的判定映射成稳定 ToolError；允许时返回 None。"""
-    kind, reason = _policy_status(spec, config)
+    kind, reason = _policy_status(spec, config, payload)
     if not kind:
         return None
     name = str(getattr(spec, "id", "") or "")
@@ -177,14 +176,14 @@ def policy_denied_error(spec, config: RuntimeConfig):
     return errors.tool_disabled(name, reason)
 
 
-def permission_reason(spec: registry.ToolSpec, config: RuntimeConfig) -> str:
+def permission_reason(spec: registry.ToolSpec, config: RuntimeConfig, payload=None) -> str:
     """返回未授予权限的说明；空串表示允许执行。权限声明≠有权限，必须执行端强制。"""
-    kind, reason = _policy_status(spec, config)
+    kind, reason = _policy_status(spec, config, payload)
     return reason if kind == "permission" else ""
 
 
-def disabled_reason(spec: registry.ToolSpec, config: RuntimeConfig) -> str:
-    kind, reason = _policy_status(spec, config)
+def disabled_reason(spec: registry.ToolSpec, config: RuntimeConfig, payload=None) -> str:
+    kind, reason = _policy_status(spec, config, payload)
     return reason if kind in ("disabled", "readonly") else ""
 
 
@@ -211,7 +210,7 @@ def _client_context(spec: registry.ToolSpec, env) -> ToolContext:
 # 在服务端按「库 + 文件名」回查目标是否已存在，从而把 TASK_OPERATION_PENDING
 # 从「永久阻塞」改成「可判定即核销、判定不了仍拒绝并给核销指引」。
 # 只做只读 GET，不触发任何写入；查询失败/缺 identity 一律视为「判定不了」。
-PENDING_PROBE_TOOLS = frozenset({"asset.upload", "asset.ingest.local"})
+PENDING_PROBE_TOOLS = frozenset({"asset.ingest", "asset.upload", "asset.ingest.local"})
 PENDING_PROBE_TIMEOUT_SECONDS = 10.0
 
 
@@ -360,6 +359,8 @@ def execute_tool(tool_id: str, payload, *, env=None, config: RuntimeConfig | Non
     """Validate and execute through the same trusted lifecycle as recipe primitives."""
     env = os.environ if env is None else env
     config = config or load_config(env)
+    if registry.get(tool_id) is None and tool_id in registry.TOOL_ALIASES:
+        tool_id, payload = registry.resolve_alias(tool_id, payload)
     spec = registry.get(tool_id)
     if spec is not None and "plan" in spec.input_schema.get("properties", {}):
         payload = _resolve_plan_ref_payload(tool_id, payload, env=env, config=config)
@@ -369,9 +370,15 @@ def execute_tool(tool_id: str, payload, *, env=None, config: RuntimeConfig | Non
                                   skip_capability=skip_capability, mark_started=mark_started)
         return result
 
+    effective_side_fx = False
+    if spec is not None:
+        _, _, action_side_fx, _ = registry.effective_policy(spec, payload)
+        dry_run = isinstance(payload, dict) and payload.get("dryRun") is True
+        effective_side_fx = bool(action_side_fx and spec.business_side_effects and not dry_run)
+
     result = controlled_action(
         tool_id, payload, operation, env=env, config=config,
-        side_effects=bool(spec and spec.side_effects and spec.business_side_effects))
+        side_effects=effective_side_fx)
     return spec, result
 
 
@@ -381,10 +388,10 @@ def _execute_tool(tool_id, payload, *, env, config, skip_capability, mark_starte
         raise errors.unknown_tool(tool_id)
     if spec.deprecated:
         raise errors.tool_deprecated(tool_id, spec.deprecated_reason, spec.replaced_by)
-    reason = disabled_reason(spec, config)
+    reason = disabled_reason(spec, config, payload)
     if reason:
         raise errors.tool_disabled(tool_id, reason)
-    missing_permission = permission_reason(spec, config)
+    missing_permission = permission_reason(spec, config, payload)
     if missing_permission:
         raise errors.permission_denied(tool_id, missing_permission,
                                        sorted(config.granted_permissions))
@@ -420,7 +427,8 @@ def _execute_tool(tool_id, payload, *, env, config, skip_capability, mark_starte
             document = config.document()
         except errors.ToolError:
             document = None
-    client = _client_context(spec, env) if spec.network else None
+    _, _, _, needs_network = registry.effective_policy(spec, payload)
+    client = _client_context(spec, env) if needs_network else None
     try:
         handler = registry.resolve_handler(spec)
     except (ImportError, AttributeError, ValueError):
@@ -482,10 +490,9 @@ def tool_listing(config: RuntimeConfig | None = None) -> dict:
         "permissions": registry.PERMISSIONS,
         "domains": list(registry.DOMAINS),
         "discovery": {
-            "catalog": "platform.catalog",
-            "describe": "platform.tool.describe",
-            "rules": "platform.rules",
-            "note": "工具数量增长时先取 platform.catalog 精简目录，再按需 describe；FULL tools list 仍保留完整 Schema 供 MCP tools/list。",
+            "guide": "guide",
+            "readRef": "read_ref",
+            "note": "两层漏斗入口：按场景先调 guide(scene) 取 ≤2KB 精简作战清单；大结果与图片用 read_ref 续读。",
         },
         "tools": tools,
         "disabledTools": sorted(config.disabled),

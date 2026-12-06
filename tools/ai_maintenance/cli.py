@@ -82,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     tools_list.add_argument("--compact", action="store_true",
                             help="只输出精简目录（无 Schema；工具多时优先）")
     tools_list.add_argument("--domain", metavar="DOMAIN",
-                            help="只看某个领域：author/media/research/backup/device/maintenance/system")
+                            help="只看某个领域：author/media/research/system")
     tools_list.add_argument("--include-deprecated", action="store_true", help="包含已废弃工具")
     tools_show = tools_sub.add_parser(
         "show", help="按需查看单个工具完整声明（Schema/示例/规则摘录）", parents=[json_parent])
@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     catalog = sub.add_parser(
         "catalog", help="精简能力目录：按领域分组的工具元数据（无 Schema，纯本地）", parents=[json_parent])
     catalog.add_argument("--domain", metavar="DOMAIN",
-                         help="只看某个领域：author/media/research/maintenance/system")
+                         help="只看某个领域：author/media/research/system")
     catalog.add_argument("--include-deprecated", action="store_true", help="包含已废弃工具")
     catalog.add_argument("--openapi", metavar="PATH", help="覆盖 OpenAPI 路径（排障/验证）")
     catalog.add_argument("--rules", metavar="PATH", help="覆盖 rules.json 路径（排障/验证）")
@@ -106,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     task_context.add_argument("--task", metavar="TASK",
                               help="任务名/playbook/领域/工具 ID，如 media.organize、author.cleanup、author.profile")
     task_context.add_argument("--domain", metavar="DOMAIN",
-                              help="领域过滤：author/media/research/maintenance/system")
+                              help="领域过滤：author/media/research/system")
     task_context.add_argument("--no-schemas", action="store_true", help="不返回工具 Schema 摘要")
     task_context.add_argument("--max-tools", type=int, metavar="N", help="最多返回工具数（默认 12，上限 24）")
     task_context.add_argument("--openapi", metavar="PATH", help="覆盖 OpenAPI 路径（排障/验证）")
@@ -270,7 +270,7 @@ def _legacy_tool_call(args) -> tuple[str, dict]:
     if args.command == "health":
         return "health.check", {"ready": bool(args.ready)}
     if args.command == "libraries":
-        return "library.query", {}
+        return "library.manage", {"action": "list"}
     if args.command == "assets":
         if args.limit is not None and not 1 <= args.limit <= ASSET_LIMIT_MAX:
             raise UsageError(f"--limit/--size 必须在 1..{ASSET_LIMIT_MAX}")
@@ -293,19 +293,20 @@ def _legacy_tool_call(args) -> tuple[str, dict]:
         payload = {"page": args.page, "size": args.size}
         return "author.query", {key: value for key, value in payload.items() if value is not None}
     if args.command == "author-profile":
-        return "author.profile.read", {"authorId": _author_id(args)}
+        return "author.query", {"authorId": _author_id(args)}
     if args.command == "author-sources":
-        return "author.sources.read", {"authorId": _author_id(args)}
+        return "author.query", {"authorId": _author_id(args), "includeSources": True}
     if args.command == "research":
         if args.research_command == "context":
-            return "research.context", {}
+            return "research.tool", {"action": "context"}
         if args.research_command == "provider":
-            payload = {"provider": args.provider, "operation": args.operation, "target": args.target}
+            payload = {"action": "provider", "provider": args.provider,
+                       "operation": args.operation, "target": args.target}
             if args.limit is not None:
                 payload["limit"] = args.limit
-            return "research.provider.query", payload
+            return "research.tool", payload
         if args.research_command == "lens":
-            return "research.lens", {"file": args.file}
+            return "research.tool", {"action": "lens", "file": args.file}
         raise UsageError("未知研究命令")
     raise UsageError("未知命令")
 
@@ -559,19 +560,36 @@ def _catalog_payload(args) -> dict:
     return payload
 
 
+def _local_meta_ctx(config, env):
+    from .runtime import ToolContext
+    return ToolContext(
+        client=None,
+        document=config.document(),
+        openapi_sha256=config.openapi_sha256,
+        rulepack_version=config.rulepack_version,
+        target="",
+        env=dict(env),
+        rules=config.rules,
+        disabled_tools=config.disabled,
+        read_only_mode=config.read_only_mode,
+        granted_permissions=config.granted_permissions,
+    )
+
+
 def _run_catalog(args, env) -> int:
+    from . import catalog as catalog_mod, model_output
     config = _runtime_config(args, env)
-    _, catalog = execution.execute_tool("platform.catalog", _catalog_payload(args), config=config)
+    cat = catalog_mod.platform_catalog(_local_meta_ctx(config, env), _catalog_payload(args))
     if getattr(args, "json", False):
-        from . import model_output
-        _print_json_compact(model_output.present_result("platform.catalog", catalog, env=env,
+        _print_json_compact(model_output.present_result("catalog", cat, env=env,
                              rulepack_version=config.rulepack_version), sys.stdout)
     else:
-        sys.stdout.write(_human_catalog(catalog))
+        sys.stdout.write(_human_catalog(cat))
     return 0
 
 
 def _run_task_context(args, env) -> int:
+    from . import catalog as catalog_mod, model_output
     payload = {}
     if getattr(args, "task", None):
         payload["task"] = args.task
@@ -582,37 +600,36 @@ def _run_task_context(args, env) -> int:
     if getattr(args, "max_tools", None) is not None:
         payload["maxTools"] = args.max_tools
     config = _runtime_config(args, env)
-    _, result = execution.execute_tool("platform.context", payload, config=config)
-    from . import model_output
-    _print_json_compact(model_output.present_result("platform.context", result, env=env,
+    result = catalog_mod.platform_context(_local_meta_ctx(config, env), payload)
+    _print_json_compact(model_output.present_result("task-context", result, env=env,
                          rulepack_version=config.rulepack_version), sys.stdout)
     return 0
 
 
 def _run_playbook(args, env) -> int:
+    from . import catalog as catalog_mod, model_output
     config = _runtime_config(args, env)
     payload = {}
     if getattr(args, "name", None):
         payload["name"] = args.name
     if getattr(args, "domain", None):
         payload["domain"] = args.domain
-    _, result = execution.execute_tool("platform.playbook", payload, config=config)
-    from . import model_output
-    _print_json_compact(model_output.present_result("platform.playbook", result, env=env,
+    result = catalog_mod.platform_playbook(_local_meta_ctx(config, env), payload)
+    _print_json_compact(model_output.present_result("playbook", result, env=env,
                          rulepack_version=config.rulepack_version), sys.stdout)
     return 0
 
 
 def _run_tools(args, env) -> int:
+    from . import catalog as catalog_mod
     config = _runtime_config(args, env)
     if args.tools_command == "list":
         if getattr(args, "compact", False) or getattr(args, "domain", None):
-            _, catalog = execution.execute_tool("platform.catalog", _catalog_payload(args),
-                                                config=config)
+            cat = catalog_mod.platform_catalog(_local_meta_ctx(config, env), _catalog_payload(args))
             if getattr(args, "json", False):
-                _print_json(catalog, sys.stdout)
+                _print_json(cat, sys.stdout)
             else:
-                sys.stdout.write(_human_catalog(catalog))
+                sys.stdout.write(_human_catalog(cat))
             return 0
         listing = execution.tool_listing(config)
         if getattr(args, "json", False):
