@@ -1,60 +1,68 @@
 {
   "schemaVersion": 1,
   "id": "media.ingest",
-  "version": "1.0.0",
-  "title": "正式上传：源文件计划 → 确认 → 流式入库与回读",
-  "whenToUse": "将已按库命名规范确定最终名的本地文件上传至指定库；最终名必须是 `{出处}  {角色} {作品编号}.ext`（组图页再加 ` ({页码})`），不得直接使用源文件原名。上传后用 asset.authors.prepare → apply 关联作者；未识别作者时关联库内既有常规作者 `其他搁置`，不得留空。上传已入库，不自动再扫描。",
-  "targets": [
-    "pc",
-    "nas"
-  ],
-  "requires": [
-    "api"
-  ],
-  "permissions": [
-    "read",
-    "asset.upload"
-  ],
+  "version": "2.0.0",
+  "title": "常规媒体正式入库（默认本机批量，可选 HTTP 上传）",
+  "whenToUse": "把已命名的常规媒体批量本机入库（或非同机单文件 HTTP 上传），一次写入出处/角色/标签/作者并按服务端白名单校验。",
+  "targets": ["pc", "nas"],
+  "requires": ["api"],
+  "permissions": ["read", "asset.upload"],
   "inputs": {
     "type": "object",
     "properties": {
-      "upload": {
-        "type": "object",
-        "description": "asset.upload.prepare 的输入：libraryId、持久化 operationId(UUID)，path/fileRef 二选一，fileName 必须是符合库命名规范的最终名（不得省略为源文件名），可选 directory/sourceMtime。"
-      }
+      "libraryId": {"type": "string", "description": "目标常规库 ID（先 library.manage list 获取）"},
+      "mode": {"type": "string", "enum": ["local", "upload"], "default": "local"},
+      "paths": {"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "mode=local 源文件绝对路径列表"},
+      "path": {"type": "string", "description": "mode=upload 单个源文件路径"},
+      "fileName": {"type": "string", "description": "正式命名：{出处}  {角色} {作品编号}.ext"},
+      "directory": {"type": "string", "description": "库内相对目录"},
+      "source": {"type": "string", "description": "显式出处"},
+      "characters": {"type": "array", "items": {"type": "string"}, "description": "显式角色列表"},
+      "authorIds": {"type": "array", "items": {"type": "string"}, "description": "常规作者 ID 列表"}
     },
-    "required": [
-      "upload"
-    ]
+    "required": ["libraryId"]
   },
   "steps": [
     {
-      "id": "prepare",
-      "tool": "asset.upload.prepare",
-      "input": "$inputs.upload"
-    },
-    {
-      "id": "confirmUpload",
-      "gate": true,
-      "message": "核对源摘要、目标库/目录、最终名（必须符合 `{出处}  {角色} {作品编号}.ext`）和时间后确认上传"
-    },
-    {
-      "id": "upload",
-      "tool": "asset.upload",
-      "confirm": true,
+      "id": "dryRun",
+      "tool": "asset.ingest",
+      "note": "预检源路径、目标库 allowedMediaTypes 与元数据",
       "input": {
-        "plan": "$steps.prepare.output.plan",
-        "confirm": true
+        "libraryId": "$inputs.libraryId",
+        "mode": "$inputs.mode",
+        "paths": "$inputs.paths",
+        "path": "$inputs.path",
+        "fileName": "$inputs.fileName",
+        "directory": "$inputs.directory",
+        "source": "$inputs.source",
+        "characters": "$inputs.characters",
+        "authorIds": "$inputs.authorIds",
+        "dryRun": true
+      }
+    },
+    {
+      "id": "confirmIngest",
+      "gate": true,
+      "message": "核对目标库、命名格式与元数据后确认执行入库。"
+    },
+    {
+      "id": "ingest",
+      "tool": "asset.ingest",
+      "note": "一步执行入库并写入初始元数据",
+      "input": {
+        "libraryId": "$inputs.libraryId",
+        "mode": "$inputs.mode",
+        "paths": "$inputs.paths",
+        "path": "$inputs.path",
+        "fileName": "$inputs.fileName",
+        "directory": "$inputs.directory",
+        "source": "$inputs.source",
+        "characters": "$inputs.characters",
+        "authorIds": "$inputs.authorIds",
+        "dryRun": false
       }
     }
   ],
-  "artifacts": [
-    "上传计划",
-    "资产权威回读"
-  ],
-  "readback": [
-    "资产 ID、最终路径和大小符合计划；自动改名不得静默算成功",
-    "重复调用同一计划不新增第二份（完成凭据七天有效）",
-    "上传后已建立作者关联；未识别作者的作品关联 `其他搁置`，不得留空"
-  ]
+  "artifacts": ["入库预检", "入库结果"],
+  "readback": ["核对返回 assetId 与 relPath；若遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 切库重试"]
 }

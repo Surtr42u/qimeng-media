@@ -117,17 +117,32 @@ MCP stdio 宿主配置占位示例（不要写入真实 token）：
 `PYTHONDONTWRITEBYTECODE=1` 或使用 `python -B`；否则 Python 可能在包内生成
 `__pycache__`，`verify` 会把它报告为清单外文件。
 
-## 5. 状态、读写根与 storage
+## 5. 状态、读写根与本机环境变量对照表
 
-| 配置 | 占位示例 | 说明 |
-| --- | --- | --- |
-| `QIMENG_AI_STATE_DIR` | `<PRIVATE_STATE_DIR>` | 私有执行端状态根；保存结果续读、任务预算等，不写入工具包目录 |
-| `QIMENG_AI_READ_ROOTS` | `<READ_ROOT_1>,<READ_ROOT_2>` | 绝对路径，逗号/分号分隔；未配置目录默认拒绝读取 |
-| `QIMENG_AI_WRITE_ROOTS` | `<WRITE_ROOT>` | 绝对路径；写操作与读根分开授权 |
-| `QIMENG_AI_MEDIA_ROOTS` | `<MEDIA_ROOT>` | `media.organize.prepare` scan 模式的只读扫描根 |
-| `QIMENG_AI_STORAGES` | `<STORAGE_ID>=<STORAGE_ROOT>` | 逻辑存储声明；`STORAGE_ID` 使用小写字母/数字/下划线/连字符 |
-| `QIMENG_AI_RESEARCH_DIR` | `<PRIVATE_RESEARCH_DIR>` | research 与派生文件的忽略工作根；必须为绝对路径 |
-| `QIMENG_AI_GRANTED_PERMISSIONS` | `read` 或最小写入权限 | 未配置时仅授予 `read`；写入必须显式授权 |
+所有本机目录、凭据、外部机器人根目录与推特归档配置均通过环境变量注入，**绝不写入仓库、规则包或日志**。可直接按本表在本机填写（保留真实值于本机忽略配置或宿主 MCP `env`）：
+
+| 环境变量 | 归属场景 | 占位示例 | 用途与脱敏边界 |
+| --- | --- | --- | --- |
+| `QIMENG_API_BASE` | 必填基础 | `http://127.0.0.1:<PORT>` | Go 服务端 HTTP(S) origin（不含路径/查询/用户信息） |
+| `QIMENG_API_TOKEN` | 必填基础 | `<AI_CLIENT_TOKEN>` | 最小权限 AI 客户端 Bearer Token（绝不打印或入库） |
+| `QIMENG_AI_STATE_DIR` | 状态与续读 | `<PRIVATE_STATE_DIR>` | 私有执行端状态根（`read_ref` 续读、预算账本等） |
+| `QIMENG_AI_GRANTED_PERMISSIONS` | 权限门禁 | `read` 或最小写权限列表 | 未配置时仅授予 `read`；写入须显式授权 |
+| `QIMENG_AI_STORAGES` | 本地浏览与入库 | `<STORAGE_ID>=<STORAGE_ROOT>` | `files.browse` 与 `asset.ingest` 逻辑存储根映射（分号/逗号分隔） |
+| `QIMENG_AI_STORAGE_ROOTS` | 本地兼容根 | `<ROOT_1>,<ROOT_2>` | 可选兼容存储根列表（建议优先配置 `QIMENG_AI_STORAGES`） |
+| `QIMENG_AI_READ_ROOTS` | 本地读根 | `<READ_ROOT_1>,<READ_ROOT_2>` | 允许读取的本机绝对路径；未配置默认拒绝 |
+| `QIMENG_AI_WRITE_ROOTS` | 本地写根 | `<WRITE_ROOT>` | 允许写出的本机绝对路径；与读根分开授权 |
+| `QIMENG_AI_MEDIA_ROOTS` | 本地扫描根 | `<MEDIA_ROOT>` | 媒体内容扫描只读根 |
+| `QIMENG_AI_RESEARCH_DIR` | 研究工作根 | `<PRIVATE_RESEARCH_DIR>` | research 抽帧与派生文件忽略工作根 |
+| `QIMENG_INGEST_LOCAL_ROOTS` | 服务端本机入库 | `<INGEST_ROOT_1>,<INGEST_ROOT_2>` | **服务端进程**环境变量；允许 `ingest-local/batch` 读取的源根（含待入库与推特暂存目录） |
+| `QIMENG_TWITTER_COOKIES_FILE` | `x_cos_archive` | `<PRIVATE_COOKIES_TXT>` | X/Twitter 归档 Netscape Cookie 文件绝对路径（敏感，仅本机读取） |
+| `QIMENG_TWITTER_REGISTRY_FILE` | `x_cos_archive` | `<PRIVATE_TARGETS_REGISTRY_JSON>` | X/Twitter 博主归档目标与断点注册表文件绝对路径 |
+| `QIMENG_TWITTER_STAGE_DIR` | `x_cos_archive` | `<TWITTER_STAGE_DIR>` | X/Twitter 待审暂存目录绝对路径（须与正式 COS 库分离） |
+| `QIMENG_TG_INBOX_DIR` | `external_tg_inbox` | `<TG_INBOX_DIR>` | 外部拾光 TG 机器人待整理入库区目录 |
+| `QIMENG_TG_STAGING_DIR` | `external_tg_inbox` | `<TG_STAGING_DIR>` | 外部 TG 大文件手动中转目录 |
+| `SHIGUANG_BOT_ROOT` | `external_tg_inbox` | `<SHIGUANG_BOT_ROOT>` | 外部拾光 TG 机器人工程根目录（独立长驻进程，松耦合对接） |
+| `QIMENG_AV_LIBRARY_DIR` | `av_library` | `<AV_LIBRARY_DIR>` | 未建库独立 AV 媒体目录（未建库前严禁触发 `library.manage(scan)`） |
+
+配置完成后可运行 `health.check(includeEnv=true)` 或 `twitter.archive(action="status")` 做全脱敏自检：仅返回 `{envVar, configured, exists, kind, hint}`，绝不回显真实路径或密钥原文。
 
 工作目录、状态目录与授权根都不要放在工具包源码目录内。升级/回退时应保留
 `<PRIVATE_STATE_DIR>`、服务端 DataDir、配置与任务状态；工具包升级不自动清空它们。
@@ -166,8 +181,8 @@ rotate/revoke 后旧 token 在服务端缓存 TTL 内失效；执行端更新 `Q
 - 本包不包含数据库、真实媒体、凭据、内网拓扑或含用户名的绝对路径；来源清单只记录
   POSIX 相对路径、长度与 SHA-256。
 - **8420 真库禁止测试写入**；验证只用隔离实例、临时目录与合成媒体。
-- 删除媒体先移回收站；永久删除仅走独立管理操作。写工具仍须计划、人工确认、
-  版本/指纹校验与回读，工具包不提供任意 shell/Python/全盘文件执行通道。
+- 删除媒体先移回收站；永久删除仅走独立管理操作。普通写工具一步直执行并支持 `dryRun=true` 预演，
+  高危操作（移回收站、合并重复资产、合并作者）须显式 `confirm=true`；工具包不提供任意 shell/Python/全盘文件执行通道。
 - 路径必须规范化并限制在授权根内；工具端不默认信任模型传入的路径或令牌。
 - 分发物完整性用 `verify` 核对；不要跳过清单校验运行来源不明或被修改的包。
 - 远程 HTTP MCP、OAuth 平台、对外监听端口和 NAS 硬件验收均不在本包范围内。

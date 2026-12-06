@@ -50,13 +50,19 @@ SCENE_ALIASES: dict[str, str] = {
     "twitter": "x_cos_archive",
     "twitter_archive": "x_cos_archive",
     "x": "x_cos_archive",
+    "x cos": "x_cos_archive",
+    "x_cos": "x_cos_archive",
     "x_archive": "x_cos_archive",
+    "cos_archive": "x_cos_archive",
     "推特": "x_cos_archive",
+    "推特cos": "x_cos_archive",
     "推特归档": "x_cos_archive",
     "av": "av_library",
+    "av_lib": "av_library",
     "番号": "av_library",
     "av库": "av_library",
     "tg": "external_tg_inbox",
+    "tg_inbox": "external_tg_inbox",
     "telegram": "external_tg_inbox",
     "external_inbox": "external_tg_inbox",
     "shiguang": "external_tg_inbox",
@@ -248,6 +254,9 @@ def _trim_to_budget(payload: dict, max_bytes: int = MAX_GUIDE_BYTES) -> dict:
         rules.pop()
         trimmed["rules"] = rules
         trimmed["truncated"] = True
+    if _utf8_bytes(trimmed) > max_bytes and "envVars" in trimmed:
+        trimmed.pop("envVars", None)
+        trimmed["truncated"] = True
     if _utf8_bytes(trimmed) > max_bytes and "extra" in trimmed:
         trimmed.pop("extra", None)
         trimmed["truncated"] = True
@@ -257,14 +266,23 @@ def _trim_to_budget(payload: dict, max_bytes: int = MAX_GUIDE_BYTES) -> dict:
     return trimmed
 
 
+def _default_rules() -> dict | None:
+    try:
+        from . import rulepack
+        return rulepack.load_rules()
+    except Exception:
+        return None
+
+
 def render_guide(scene: str, *, topic: str | None = None, rules: dict | None = None) -> dict:
-    """渲染单场景导游卡；若 P5-4b 在 rules.json 注入 sceneGuides 则自动吸纳。"""
+    """渲染单场景导游卡；优先读取 rules.json['sceneGuides']，单次严格 ≤2048B UTF-8。"""
     canonical, matched_by = resolve_scene(scene)
     card = SCENE_CARDS[canonical]
+    effective_rules = rules if isinstance(rules, dict) else _default_rules()
     rule_items = list(card["rules"])
     extra_card = None
-    if isinstance(rules, dict):
-        scene_guides = rules.get("sceneGuides")
+    if isinstance(effective_rules, dict):
+        scene_guides = effective_rules.get("sceneGuides")
         if isinstance(scene_guides, dict) and isinstance(scene_guides.get(canonical), dict):
             extra_card = scene_guides[canonical]
             if isinstance(extra_card.get("rules"), list) and extra_card["rules"]:
@@ -278,10 +296,16 @@ def render_guide(scene: str, *, topic: str | None = None, rules: dict | None = N
         "scene": canonical,
         "matchedBy": matched_by,
         "title": str((extra_card or {}).get("title") or card["title"]),
-        "rulesVersion": versions.RULES_VERSION,
+        "rulesVersion": str(
+            (effective_rules or {}).get("rulesVersion")
+            or (effective_rules or {}).get("rulepackVersion")
+            or versions.RULES_VERSION
+        ),
         "tools": list((extra_card or {}).get("tools") or card["tools"]),
         "rules": rule_items,
     }
+    if isinstance(extra_card, dict) and isinstance(extra_card.get("envVars"), list) and extra_card["envVars"]:
+        result["envVars"] = [str(v) for v in extra_card["envVars"][:10]]
     if topic:
         result["topic"] = topic.strip()
     if canonical == "overview":

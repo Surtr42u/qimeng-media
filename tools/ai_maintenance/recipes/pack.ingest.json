@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "id": "pack.ingest",
+  "version": "2.0.0",
+  "title": "COS 套图/文件夹快路径：目录展开 → dryRun 预检 → 批量本机入库 → 回读",
+  "whenToUse": "收到本地套图或图包文件夹需要本机快速入库时，直接传 folder 给 asset.ingest(mode='local') 自动展开媒体文件并一次入库（不绕 HTTP 上传）；COS 库 authorAttach=false，禁止传常规作者或出处/角色字段。",
+  "targets": ["pc", "nas"],
+  "requires": ["api"],
+  "permissions": ["read", "asset.upload"],
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "libraryId": {
+        "type": "string",
+        "description": "目标库 ID（先调 library.manage(action='list') 动态获取，COS 套图确认 kind='cos'）"
+      },
+      "folder": {
+        "type": "string",
+        "description": "待展开的本地目录（绝对路径，或配合 storageId 传相对路径）"
+      },
+      "storageId": {
+        "type": "string",
+        "description": "可选：QIMENG_AI_STORAGES 逻辑存储根 ID"
+      },
+      "recursive": {
+        "type": "boolean",
+        "default": false,
+        "description": "是否递归展开子目录（最多 4 层）"
+      },
+      "directory": {
+        "type": "string",
+        "description": "库内目标相对目录（COS 库按 '作者/作品' 组织）"
+      },
+      "move": {
+        "type": "boolean",
+        "default": true,
+        "description": "true=同盘移动入库（默认）；false=保留源文件复制入库"
+      }
+    },
+    "required": ["libraryId", "folder"]
+  },
+  "steps": [
+    {
+      "id": "libraries",
+      "tool": "library.manage",
+      "note": "动态核对目标库 kind、allowedMediaTypes 与 capabilities.authorAttach",
+      "input": {"action": "list"}
+    },
+    {
+      "id": "dryRun",
+      "tool": "asset.ingest",
+      "note": "安全展开 folder 内媒体文件并预检入库清单（≤100项/批，拒绝符号链接与库根内源）",
+      "input": {
+        "libraryId": "$inputs.libraryId",
+        "mode": "local",
+        "folder": "$inputs.folder",
+        "storageId": "$inputs.storageId",
+        "recursive": "$inputs.recursive",
+        "directory": "$inputs.directory",
+        "move": "$inputs.move",
+        "dryRun": true
+      }
+    },
+    {
+      "id": "confirmIngest",
+      "gate": true,
+      "message": "核对展开文件数、目标库 kind、directory 与截断提示；确认后执行批量本机入库。"
+    },
+    {
+      "id": "ingest",
+      "tool": "asset.ingest",
+      "note": "经 Go POST /api/v1/libraries/{id}/ingest-local/batch 一步批量入库",
+      "input": {
+        "libraryId": "$inputs.libraryId",
+        "mode": "local",
+        "folder": "$inputs.folder",
+        "storageId": "$inputs.storageId",
+        "recursive": "$inputs.recursive",
+        "directory": "$inputs.directory",
+        "move": "$inputs.move",
+        "dryRun": false
+      }
+    },
+    {
+      "id": "verify",
+      "tool": "asset.query",
+      "note": "带 includeCos=true 回读目标库资产，确认 COS 库可见",
+      "input": {
+        "libraryId": "$inputs.libraryId",
+        "includeCos": true,
+        "limit": 10
+      }
+    }
+  ],
+  "artifacts": ["dryRun 预检清单", "批量入库结果", "目标库回读"],
+  "readback": [
+    "核对 ingested / already_present / failed 计数，遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 修正目标库",
+    "COS 库回读须传 includeCos=true 或 cosOnly=true，绝不传 authorIds/newAuthorNames/source/characters"
+  ]
+}
