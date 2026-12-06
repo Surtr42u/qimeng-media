@@ -1,73 +1,59 @@
 {
   "schemaVersion": 1,
   "id": "author.profile",
-  "version": "1.0.0",
-  "title": "已有作者补档案：读取现状 → 计划 → 人工确认 → 写入 → 回读",
-  "whenToUse": "作者已存在，需要补全/校正简介、头像、主页、证据或双语资料时；先读 revision 再计划。",
+  "version": "2.0.0",
+  "title": "已有作者补齐公开档案与离线头像缓存",
+  "whenToUse": "为已有作者补充公开资料（nickname/biography/homepageUrl/avatarUrl/evidenceUrls/xProfile）及离线头像缓存。",
   "targets": ["pc", "nas"],
   "requires": ["api"],
   "permissions": ["read", "author.profile.write"],
   "inputs": {
     "type": "object",
     "properties": {
-      "authorId": {"type": "string", "maxLength": 512, "description": "作者 ID"},
-      "changes": {
-        "type": "object",
-        "description": "本次明确修改的档案字段（未列出的保持现状）"
-      },
-      "evidence": {
-        "type": "array",
-        "maxItems": 20,
-        "items": {"type": "string", "maxLength": 2000},
-        "description": "公开来源证据"
-      },
-      "allowProtectedOverwrite": {
-        "type": "boolean",
-        "default": false,
-        "description": "是否允许覆盖人工已填字段（默认保护）"
-      },
-      "reason": {"type": "string", "maxLength": 500, "description": "本次修改原因"}
+      "authorId": {"type": "string", "description": "作者 ID"},
+      "profile": {"type": "object", "description": "待写入的公开档案字段"},
+      "avatarPath": {"type": "string", "description": "可选：本地已校验头像文件路径（§21.4 离线缓存写入）"}
     },
-    "required": ["authorId", "changes"]
+    "required": ["authorId", "profile"]
   },
   "steps": [
     {
       "id": "read",
-      "tool": "author.profile.read",
-      "note": "读取当前档案与 revision",
+      "tool": "author.query",
+      "note": "读取现有作者档案与保护字段",
       "input": {"authorId": "$inputs.authorId"}
     },
     {
-      "id": "prepare",
-      "tool": "author.profile.prepare",
-      "note": "生成完整字段计划；人工已填字段默认保护",
-      "input": {
-        "authorId": "$inputs.authorId",
-        "changes": "$inputs.changes",
-        "evidence": "$inputs.evidence",
-        "allowProtectedOverwrite": "$inputs.allowProtectedOverwrite",
-        "reason": "$inputs.reason"
-      }
+      "id": "dryRun",
+      "tool": "author.upsert",
+      "note": "dryRun 预检档案差异",
+      "input": {"action": "profile", "authorId": "$inputs.authorId", "profile": "$inputs.profile", "dryRun": true}
     },
     {
       "id": "confirmProfile",
       "gate": true,
-      "message": "核对计划中的字段、证据与保护字段；确认后才写入"
+      "message": "核对公开档案差异与证据链接；确认后写入。"
     },
     {
       "id": "update",
-      "tool": "author.profile.update",
-      "note": "按计划原样提交并回读",
-      "confirm": true,
-      "input": {"plan": "$steps.prepare.output.plan", "confirm": true}
+      "tool": "author.upsert",
+      "note": "一步更新公开档案",
+      "input": {"action": "profile", "authorId": "$inputs.authorId", "profile": "$inputs.profile", "dryRun": false}
+    },
+    {
+      "id": "avatarUpdate",
+      "tool": "author.avatar.update",
+      "note": "可选：写入离线头像缓存并回读验证",
+      "when": {"notEmpty": "$inputs.avatarPath"},
+      "input": {"authorId": "$inputs.authorId", "avatarPath": "$inputs.avatarPath", "verifyReadback": true}
     },
     {
       "id": "readback",
-      "tool": "author.profile.read",
-      "note": "回读 revision 与字段",
+      "tool": "author.query",
+      "note": "回读最终档案",
       "input": {"authorId": "$inputs.authorId"}
     }
   ],
-  "artifacts": ["档案计划", "档案回读"],
-  "readback": ["revision 递增", "计划字段等于写入值", "未计划字段保持不变"]
+  "artifacts": ["档案差异预检", "最终档案回读"],
+  "readback": ["档案 revision 递增且人工保护字段未被误改；若更新了头像则 verifyReadback=true 通过"]
 }

@@ -13,8 +13,11 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `rules.json` | 唯一手写领域规则源：版本、工具开关、能力声明、作者/清理/组图命名/备份规则、错误码、工作流。 |
-| `versions.py` | platformVersion / toolContractVersion / planVersion 常量。 |
+| `rules.json` | 唯一手写领域规则源（`2026-12-06.1`）：11 场景隔离 `sceneGuides`、命名/整理/字幕/AV/作者/权限精简规范，零硬编码 UUID/路径/私人账号。 |
+| `versions.py` | platformVersion（`3.0.0`）/ toolContractVersion（`4.0.0`）/ rulesVersion（`2026-12-06.1`）/ planVersion 常量。 |
+| `env_paths.py` | 零硬编码环境变量声明与脱敏自检（`QIMENG_TWITTER_*`、`QIMENG_TG_*`、`SHIGUANG_BOT_ROOT`、`QIMENG_AV_LIBRARY_DIR`、`QIMENG_AI_STORAGES`）。 |
+| `guides.py` | 两层漏斗导游 `guide(scene, topic?)`：11 规范场景 + 自然语言别名路由，单次响应严格 ≤2,048 字节 UTF-8。 |
+| `twitter_engine.py` + `tools_twitter.py` | 原生自包含 `twitter.archive` 引擎（`status/fetch/review/reject/push`）：推文 ID+图序账本、置顶乱序断点保护、`[撤回珍藏]` 保护、SHA-256 去重与别名匹配，`push` 固定经 Go `ingest-local/batch` 仅入电脑 COS 库（零 ADB、可选依赖惰性导入）。 |
 | `openapi.py` | OpenAPI **分块解析**（path → method → requestBody/parameters → schema required/properties）与按工具的能力核对；不引入 YAML 依赖。 |
 | `registry.py` | 显式工具注册表：ID/版本/描述/输入输出 Schema/权限/只读/副作用/确认/超时/错误码/能力依赖/实现状态。 |
 | `execution.py` | 统一 dispatch：禁用策略、Schema 校验、能力核对、确认门禁、错误分类。CLI 与 MCP 共用。 |
@@ -24,7 +27,7 @@
 | `tools_query.py` | 只读查询与研究工具实现。 |
 | `tools_author.py` | 作者档案 prepare/update、清理 prepare/apply、原子合并。 |
 | `tools_asset.py` | 资产作者关联 prepare/apply、asset.trash、asset.tags.replace（标签整体替换）。 |
-| `tools_maintenance.py` | maintenance.claim/heartbeat/step.record/artifact.record/complete：执行器控制面（leaseToken 是能力凭据；Phase 1 按 D-02 冻结保留）。 |
+| `tools_library.py` / `tools_ingest_v2.py` / `tools_organize.py` / `tools_duplicates.py` / `tools_author_v2.py` | Phase 5 一步直执行核心处理器：动态查库/白名单、批量本机入库（含 `folder` 展开与 COS 门禁）、`batch-organize`/`sequence-gaps`、同指纹合并、作者检索/建档与 `author.avatar.update` 离线头像缓存写入。 |
 | `tools_research.py` | research_kit 适配：argv 组装、路径/超时边界、产物枚举（算法仍在 `../research_kit/`）；`research.media.probe` 接受 `fileRefs`，为帧/JSONL 发布 `frameRefs`/`artifactRefs`，返回的 argv 对 fileRef/artifactRef 输入脱敏。 |
 | `tools_research_work.py` | `research.work`：单图/视频只读作品研究；媒体探测/抽帧复用 `media_primitives`，Lens/provider 只作弱线索，输出 candidates/workSources/evidence/excluded/unresolved 且 `businessWrites=0`。 |
 | `tools_files.py` | `files.storages` / `files.search`：授权存储枚举与有界文件搜索，返回不透明 `fileRef` 与相对路径，不返回物理绝对路径。 |
@@ -90,7 +93,38 @@ python -X utf8 tools/ai_maintenance/cli.py tools list
 
 ## 配置
 
-2026-11-30 Phase 1 瘦身（`P1-4`）：工具包 `2.0.0`、工具契约 `3.0.0`、规则 `2026-11-30.1`（当前注册工具 54 项、领域 5 个、内置 recipe 5 个、原语 7 个）。破坏性移除已退役的 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方与 `android-embedded` 目标，移除 `backup`/`device` 域及 `backup.export`/`device.apply`/`local.device` 权限；旧计划须重新 prepare。`maintenance.*` 工具与 `maintenance.execute` 权限按裁决 `D-02` 冻结保留。
+2026-12-06 Phase 5 两层漏斗重构（`P5-4`）：工具包 **`3.0.0`**、工具契约 **`4.0.0`**、规则包 **`2026-12-06.1`**。破坏性移除已退役的 7 个 `maintenance.*` 工具与 `maintenance.execute` 权限（`D-02`），将 56 工具收口为 **19 个高内聚工具**（4 领域：`system`/`media`/`author`/`research`，6 配方），`tools/list` 体积严控 ≤4.2k tokens；普通写改为一步直执行 + 可选 `dryRun=true`，高危写（`asset.trash(trash)` / `duplicate.manage(merge)` / `author.upsert(merge)`）强制 `confirm=true`。
+
+### 19 个核心工具清单
+
+| 领域 | 工具 |
+| --- | --- |
+| `system`（3） | `guide`、`read_ref`、`health.check` |
+| `media`（11） | `library.manage`、`asset.query`、`asset.detail`、`asset.update`、`asset.ingest`、`asset.organize`、`asset.sequence_gaps`、`asset.trash`、`duplicate.manage`、`files.browse`、`twitter.archive` |
+| `author`（3） | `author.query`、`author.upsert`、`author.avatar.update` |
+| `research`（2） | `research.work`、`research.tool` |
+
+### `guide(scene)` 两层漏斗与 11 隔离场景
+
+按任务意图先调用 `guide(scene)` 仅加载单场景中文作战清单（严格 ≤2,048B UTF-8），避免跨场景规则污染上下文：`overview`、`regular_ingest`、`cos_pack_ingest`、`x_cos_archive`（别名 `twitter_archive`/`x cos`）、`av_library`、`external_tg_inbox`、`phone_inbox`、`subtitles`、`organize`、`duplicates`、`author`。
+
+### 原生 `twitter.archive` 与 `QIMENG_*` 业务环境变量
+
+`twitter.archive` 完全自包含在 `tools/ai_maintenance/`（`status` / `fetch` / `review` / `reject` / `push`，支持 `dryRun=true`），`push` 固定经 Go 服务端 `POST /api/v1/libraries/{id}/ingest-local/batch` 仅入电脑 COS 库，彻底移除老式 ADB 同步手机；可选抓取依赖（`gallery-dl`/`requests`/`Pillow`）仅在 `fetch` 实时抓取时惰性导入，缺失时优雅返回中文提示。
+
+| 业务环境变量 | 用途 |
+| --- | --- |
+| `QIMENG_TWITTER_COOKIES_FILE` | X/Twitter 归档 Netscape Cookie 文件绝对路径（敏感，仅本机读取） |
+| `QIMENG_TWITTER_REGISTRY_FILE` | X/Twitter 博主归档目标与断点注册表文件绝对路径 |
+| `QIMENG_TWITTER_STAGE_DIR` | X/Twitter 待审暂存目录绝对路径 |
+| `QIMENG_TG_INBOX_DIR` | 外部拾光 TG 机器人待整理入库区目录 |
+| `QIMENG_TG_STAGING_DIR` | 外部 TG 大文件手动中转目录 |
+| `SHIGUANG_BOT_ROOT` | 外部拾光 TG 机器人工作根目录（松耦合对接，独立进程） |
+| `QIMENG_AV_LIBRARY_DIR` | 未建库独立 AV 媒体目录（未建库前严禁触发 `library.manage(scan)`） |
+
+完整填写对照表另见 [INSTALL_TEMPLATE.md](INSTALL_TEMPLATE.md#5-状态读写根与本机环境变量对照表)。
+
+2026-11-30 Phase 1 瘦身（`P1-4`）：工具包 `2.0.0`、工具契约 `3.0.0`、规则 `2026-11-30.1`（历史基线，已由 Phase 5 `3.0.0 / 4.0.0 / 2026-12-06.1` 演进替代）。
 
 2026-11-28 本机直接入库新增 `asset.ingest.local.prepare`/`asset.ingest.local`（规则节
 `ingestLocal`），工具包 `1.8.1`、工具契约 `2.2.0`、规则 `2026-11-28.2`；同一

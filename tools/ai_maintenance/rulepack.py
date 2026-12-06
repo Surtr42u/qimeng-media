@@ -101,15 +101,16 @@ def load_rules(rules_path: str | Path | None = None) -> dict:
     platform = rules.get("platform")
     if not isinstance(platform, dict):
         raise RulepackError("rules.json 的 platform 必须是对象")
-    checks = (
-        ("platformVersion", versions.COMPATIBLE_RULE_PLATFORM_VERSIONS, versions.PLATFORM_VERSION),
-        ("toolContractVersion", versions.COMPATIBLE_RULE_CONTRACT_VERSIONS, versions.TOOL_CONTRACT_VERSION),
-    )
-    for key, allowed_versions, current_expected in checks:
-        if platform.get(key) not in allowed_versions:
+    for key, expected in (
+        ("platformVersion", versions.PLATFORM_VERSION),
+        ("toolContractVersion", versions.TOOL_CONTRACT_VERSION),
+    ):
+        if platform.get(key) != expected:
             raise RulepackError(
-                f"rules.json platform.{key}={platform.get(key)!r} 与工具包 {current_expected} 不一致；"
+                f"rules.json platform.{key}={platform.get(key)!r} 与工具包 {expected} 不一致；"
                 "规则源与代码版本必须同源更新")
+    if "sceneGuides" in rules and not isinstance(rules.get("sceneGuides"), dict):
+        raise RulepackError("rules.json 的 sceneGuides 必须是对象")
     tool_config = rules.get("toolConfig")
     if not isinstance(tool_config, dict) or not isinstance(tool_config.get("disabled", []), list):
         raise RulepackError("rules.json 的 toolConfig.disabled 必须是数组")
@@ -450,6 +451,7 @@ def build_rulepack(openapi_path: str | Path | None = None,
         "workflows": copy.deepcopy(rules["workflows"]),
         "permissions": copy.deepcopy(rules["permissions"]),
         "guide": copy.deepcopy(rules["guide"]),
+        "sceneGuides": copy.deepcopy(rules.get("sceneGuides", {})),
     }
     return pack
 
@@ -702,7 +704,17 @@ def consistency_problems(rules: dict, document=None) -> list[dict]:
                 {"permission": spec.permission})
         if spec.side_effects and spec.read_only:
             add("TOOL_FLAGS_CONTRADICT", path, "sideEffects 与 readOnly 同时为真")
-        if spec.side_effects and spec.permission == "read":
+        action_policies = getattr(spec, "action_policies", None) or {}
+        if action_policies:
+            for action_name, policy in action_policies.items():
+                act_perm, act_side_effects, _act_net = policy
+                if act_perm not in registry.PERMISSIONS:
+                    add("TOOL_PERMISSION_UNKNOWN", f"{path}.action_policies.{action_name}",
+                        {"permission": act_perm})
+                if act_side_effects and act_perm == "read":
+                    add("TOOL_PERMISSION_CONTRADICT", f"{path}.action_policies.{action_name}",
+                        "有副作用动作不能声明 read 权限")
+        elif spec.side_effects and spec.permission == "read":
             add("TOOL_PERMISSION_CONTRADICT", path,
                 "有副作用工具不能声明 read 权限")
 
@@ -723,6 +735,27 @@ def consistency_problems(rules: dict, document=None) -> list[dict]:
     if "rulesVersion" in rules and rules.get("rulesVersion") != rulepack_version:
         add("RULEPACK_VERSION_DRIFT", "rulesVersion",
             {"rulepackVersion": rulepack_version, "rulesVersion": rules.get("rulesVersion")})
+    if rulepack_version != versions.RULEPACK_VERSION:
+        add("VERSION_MISMATCH", "rulepackVersion",
+            {"expected": versions.RULEPACK_VERSION, "actual": rulepack_version})
+
+    # 9) 11 场景隔离导游卡完整性与单次 ≤2048B UTF-8 预算检查
+    from . import guides as guides_module
+    scene_guides = rules.get("sceneGuides")
+    if not isinstance(scene_guides, dict):
+        add("SCENE_GUIDES_MISSING", "sceneGuides", "缺少 11 场景隔离规则包 sceneGuides")
+    else:
+        for scene_name in guides_module.SCENES:
+            entry = scene_guides.get(scene_name)
+            if not isinstance(entry, dict) or not isinstance(entry.get("rules"), list) or not entry["rules"]:
+                add("SCENE_GUIDE_MISSING", f"sceneGuides.{scene_name}", "缺少场景导游卡或 rules 为空")
+                continue
+            rendered = guides_module.render_guide(scene_name, rules=rules)
+            raw_bytes = len(json.dumps(rendered, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            if rendered.get("truncated") or raw_bytes > guides_module.MAX_GUIDE_BYTES:
+                add("SCENE_GUIDE_OVER_BUDGET", f"sceneGuides.{scene_name}",
+                    {"bytes": raw_bytes, "maxBytes": guides_module.MAX_GUIDE_BYTES,
+                     "truncated": bool(rendered.get("truncated"))})
     # toolCatalog.version 是目录结构版本（如 1.0.0），与 rulepackVersion 语义不同：
     # 只校验非空，不要求与规则版本相等。
     if isinstance(catalog, dict):
@@ -773,8 +806,8 @@ def render_markdown(pack: dict) -> str:
     lines.extend([
         "",
         "网络工具需要 `QIMENG_API_BASE` 与 `QIMENG_API_TOKEN`；缺少配置退出码 2。",
-        "写工具必须先 prepare 生成计划、人工确认后带 confirm=true 与计划指纹调用 apply；"
-        "未确认计划不得执行。",
+        "推荐两层漏斗：先调用 `guide(scene)` 加载单场景作战清单（≤2KB），普通写支持 `dryRun=true` 一步直执行；"
+        "高危写（移回收站/合并重复/合并作者）须带 `confirm=true`。",
         "",
     ])
 
