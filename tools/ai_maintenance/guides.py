@@ -1,0 +1,298 @@
+"""唯一按需任务族导游（两层漏斗隔离入口，Phase 5 D-18）。
+
+设计原则：
+- 上层任务族严格隔离：每次调用 guide(scene, topic?) 仅加载单个场景的中文作战清单，
+  单次响应严格 ≤ MAX_GUIDE_BYTES（2048 字节 UTF-8），避免规则膨胀污染上下文；
+- 底层原语统一：所有场景终点收敛到 Go 服务端权威接口（动态查库、allowedMediaTypes
+  魔数拦截、sequence-gaps、batch-organize、ingest-local/batch、D-19 字幕拓扑）；
+- 零硬编码本机路径/UUID/私人账号：仓外目录与凭据一律引用 env_paths 环境变量名；
+- 为 P5-4b 留出清晰扩展点：若 rules.json 提供 sceneGuides[scene]，按字节上限安全合并。
+"""
+from __future__ import annotations
+
+import json
+
+from . import errors, versions
+
+MAX_GUIDE_BYTES = 2048
+
+SCENES: tuple[str, ...] = (
+    "overview",
+    "regular_ingest",
+    "cos_pack_ingest",
+    "x_cos_archive",
+    "av_library",
+    "external_tg_inbox",
+    "phone_inbox",
+    "subtitles",
+    "organize",
+    "duplicates",
+    "author",
+)
+
+# 精确与自然语言别名路由（覆盖 D-18 旧场景名与中英文口语意图）
+SCENE_ALIASES: dict[str, str] = {
+    "": "overview",
+    "help": "overview",
+    "all": "overview",
+    "总览": "overview",
+    "导游": "overview",
+    "ingest": "regular_ingest",
+    "batch_intake": "regular_ingest",
+    "upload": "regular_ingest",
+    "常规入库": "regular_ingest",
+    "入库": "regular_ingest",
+    "cos": "cos_pack_ingest",
+    "cos_pack": "cos_pack_ingest",
+    "pack": "cos_pack_ingest",
+    "套图": "cos_pack_ingest",
+    "cos套图": "cos_pack_ingest",
+    "twitter": "x_cos_archive",
+    "twitter_archive": "x_cos_archive",
+    "x": "x_cos_archive",
+    "x_archive": "x_cos_archive",
+    "推特": "x_cos_archive",
+    "推特归档": "x_cos_archive",
+    "av": "av_library",
+    "番号": "av_library",
+    "av库": "av_library",
+    "tg": "external_tg_inbox",
+    "telegram": "external_tg_inbox",
+    "external_inbox": "external_tg_inbox",
+    "shiguang": "external_tg_inbox",
+    "拾光": "external_tg_inbox",
+    "电报": "external_tg_inbox",
+    "phone": "phone_inbox",
+    "mobile": "phone_inbox",
+    "手机": "phone_inbox",
+    "手机收件箱": "phone_inbox",
+    "收件箱": "phone_inbox",
+    "subtitle": "subtitles",
+    "ass": "subtitles",
+    "字幕": "subtitles",
+    "外挂字幕": "subtitles",
+    "rename": "organize",
+    "gaps": "organize",
+    "sequence_gaps": "organize",
+    "整理": "organize",
+    "改名": "organize",
+    "缺号": "organize",
+    "duplicate": "duplicates",
+    "dedup": "duplicates",
+    "去重": "duplicates",
+    "重复": "duplicates",
+    "authors": "author",
+    "avatar": "author",
+    "profile": "author",
+    "作者": "author",
+    "头像": "author",
+    "档案": "author",
+}
+
+_KEYWORD_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("推特", "twitter", "x.com", "handle"), "x_cos_archive"),
+    (("套图", "cos包", "cos_pack", "pack"), "cos_pack_ingest"),
+    (("拾光", "shiguang", "tg", "telegram", "电报"), "external_tg_inbox"),
+    (("番号", "av", "jav"), "av_library"),
+    (("手机", "收件箱", "phone"), "phone_inbox"),
+    (("字幕", "subtitle", ".ass", ".srt"), "subtitles"),
+    (("缺号", "整理", "改名", "命名", "移动"), "organize"),
+    (("重复", "去重", "合并副本", "duplicate"), "duplicates"),
+    (("作者", "头像", "档案", "avatar", "author"), "author"),
+    (("入库", "上传", "ingest", "upload"), "regular_ingest"),
+)
+
+# P5-4a 精简权威骨架；P5-4b 可在 rules.json["sceneGuides"] 提供扩展细则
+SCENE_CARDS: dict[str, dict] = {
+    "overview": {
+        "title": "绮梦影库 MCP 总览",
+        "tools": ["guide", "health.check", "library.manage", "files.browse", "read_ref"],
+        "rules": [
+            "两层漏斗：按任务先调 guide(scene) 加载单场景清单，勿一次读全量规则。",
+            "动态查库：library.manage(action='list') 获取实时库 ID/kind/allowedMediaTypes，禁硬编码 UUID。",
+            "一步直执行：普通写支持 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true。",
+            "大结果/图片用 read_ref 分页续读；严禁测试写入生产库，严禁回显密钥或本机路径。",
+        ],
+    },
+    "regular_ingest": {
+        "title": "常规媒体库批量入库",
+        "tools": ["library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest"],
+        "rules": [
+            "先 library.manage(list) 核对目标常规库 kind=normal 与 allowedMediaTypes。",
+            "默认 asset.ingest(mode='local') 走批量本机入库（≤100项），一次带 source/characters/tags/authorIds。",
+            "若遇 LIBRARY_MEDIA_TYPE_DISALLOWED，按返回的 suggestedLibraries 秒切正确库，勿吞错。",
+            "仅非同机/小文件兜底用 mode='upload'；支持 dryRun=true 预检。",
+        ],
+    },
+    "cos_pack_ingest": {
+        "title": "COS 套图包快速入库",
+        "tools": ["library.manage", "files.browse", "asset.ingest", "asset.query"],
+        "rules": [
+            "目标库必须 kind=cos；按目录拓扑 directory='作者/作品' 落位，COS 作者由目录扫描派生。",
+            "快路径：asset.ingest(mode='local', folder=..., storageId=..., directory='作者/作品') 自动展开媒体文件。",
+            "红线：COS 库 authorAttach=false，禁止传 authorIds/newAuthorNames/source/characters。",
+            "查询 COS 资产时 asset.query 须传 cosOnly=true 或 includeCos=true。",
+        ],
+    },
+    "x_cos_archive": {
+        "title": "X/Twitter COS 博主归档",
+        "tools": ["twitter.archive", "author.query", "author.upsert", "author.avatar.update", "asset.ingest"],
+        "rules": [
+            "凭据与目录只读环境变量：QIMENG_TWITTER_COOKIES_FILE / QIMENG_TWITTER_REGISTRY_FILE / QIMENG_TWITTER_STAGE_DIR。",
+            "先 twitter.archive(action='status') 自检环境，再抓暂存→人工过目→批量本机入库。",
+            "查博主用 author.query(type='cos', q=handle)，读档案看 profile.xProfile，禁调常规 sources。",
+            "离线补头像用 author.avatar.update（本地校验魔数与 ≤2MiB + 回读验证）。",
+        ],
+    },
+    "av_library": {
+        "title": "未建库独立 AV 媒体目录",
+        "tools": ["health.check", "files.browse", "guide"],
+        "rules": [
+            "根目录只读环境变量 QIMENG_AV_LIBRARY_DIR（或授权 storageId），禁硬编码本机路径。",
+            "独立建库前严禁对未注册 AV 目录触发 library.manage(action='scan') 或混入常规库。",
+            "保持番号主茎命名与同茎外挂字幕配对，待后续建库后统一纳管。",
+        ],
+    },
+    "external_tg_inbox": {
+        "title": "外部拾光 TG 机器人待整理区",
+        "tools": ["health.check", "files.browse", "asset.ingest", "asset.organize"],
+        "rules": [
+            "松耦合对接：目录只读 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT。",
+            "支持机器人直下完整组与大文件手动中转混合流（结合中转文件与元数据入库）。",
+            "防重复红线：必须先入库成功并拿到真实 assetId，才由外部机器人 bot_purge_groups 清理，禁入库前预删。",
+            "绝不把外部机器人源码、Token 或本机绝对路径写入仓库或日志。",
+        ],
+    },
+    "phone_inbox": {
+        "title": "手机随手上传收件箱整理",
+        "tools": ["asset.query", "research.work", "asset.sequence_gaps", "asset.organize", "asset.update"],
+        "rules": [
+            "拉待整理项：asset.query(missingAuthor=true, sourceOrigin='inferred', recentDays=14)。",
+            "识图归属用 research.work；查目标库同作品缺号用 asset.sequence_gaps。",
+            "一步整理改名/跨库用 asset.organize(dryRun=true→直执行)；显式出处/角色/作者用 asset.update。",
+        ],
+    },
+    "subtitles": {
+        "title": "外挂字幕查询与 D-19 拓扑",
+        "tools": ["asset.detail", "asset.sequence_gaps", "asset.organize"],
+        "rules": [
+            "严格遵循 D-19：外挂字幕位于 <库根父目录>/5  字幕/<库名>/...，与媒体同茎匹配，禁另建隐藏根。",
+            "查单件字幕轨用 asset.detail（自动含 subtitles 与 subtitleSummary）；批量查用 asset.sequence_gaps。",
+            "asset.organize 改名/移动与 duplicate.manage 合并自动随迁不冲突字幕，冲突报 warnings 绝不覆盖。",
+        ],
+    },
+    "organize": {
+        "title": "批量整理、改名与缺号补位",
+        "tools": ["asset.sequence_gaps", "asset.organize", "asset.update"],
+        "rules": [
+            "先 asset.sequence_gaps(libraryId, source/character/directory) 拿权威 existing/gaps/next。",
+            "用 asset.organize 批量改名/移动（≤100项），支持 namingPrefix + fillGaps 自动补号与字幕随迁。",
+            "建议先 dryRun=true 核对目标路径、冲突与白名单建议，再直执行。",
+        ],
+    },
+    "duplicates": {
+        "title": "同指纹重复体检与安全合并",
+        "tools": ["duplicate.manage", "asset.trash"],
+        "rules": [
+            "先 duplicate.manage(action='list') 查看同 SHA-256 分组、字幕数与 crossKind/mergeable 标记。",
+            "红线：仅允许同 library.kind 合并（normal↔normal / cos↔cos），跨 kind 仅只读展示。",
+            "高危确认：duplicate.manage(action='merge') 必须 confirm=true，副本移入回收站并迁移不冲突字幕。",
+        ],
+    },
+    "author": {
+        "title": "作者查询、建档与离线头像",
+        "tools": ["author.query", "author.upsert", "author.avatar.update"],
+        "rules": [
+            "列表/检索：author.query(type='regular'|'cos', q=...) 匹配显示名/ID/别名/X handle。",
+            "单作者详情：author.query(authorId=...)；COS 作者只读 profile.xProfile，绝不误调 sources。",
+            "建档/改档案/改来源/改名用 author.upsert（支持 dryRun）；合并作者必须 confirm=true。",
+            "离线补头像用 author.avatar.update（本地校验 PNG/JPEG/GIF/WebP ≤2MiB，写入后可选回读校验）。",
+        ],
+    },
+}
+
+
+def resolve_scene(raw_scene) -> tuple[str, str]:
+    """解析规范场景名，返回 (canonical_scene, matched_by)。"""
+    if raw_scene is None:
+        return "overview", "default"
+    if not isinstance(raw_scene, str):
+        raise errors.invalid_input("scene 必须是字符串")
+    key = raw_scene.strip().lower()
+    if not key:
+        return "overview", "default"
+    if key in SCENES:
+        return key, "exact"
+    if key in SCENE_ALIASES:
+        return SCENE_ALIASES[key], "alias"
+    for keywords, target in _KEYWORD_ROUTES:
+        if any(word in key for word in keywords):
+            return target, "keyword"
+    raise errors.invalid_input(
+        f"未知场景：{raw_scene}；可选场景：{', '.join(SCENES)}",
+        {"availableScenes": list(SCENES)},
+    )
+
+
+def _utf8_bytes(value: dict) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _trim_to_budget(payload: dict, max_bytes: int = MAX_GUIDE_BYTES) -> dict:
+    """强制单次返回 ≤ 2 KB UTF-8；超限时按规则条目逐条裁剪并标记 truncated。"""
+    if _utf8_bytes(payload) <= max_bytes:
+        return payload
+    trimmed = dict(payload)
+    rules = list(trimmed.get("rules") or [])
+    while rules and _utf8_bytes(trimmed) > max_bytes:
+        rules.pop()
+        trimmed["rules"] = rules
+        trimmed["truncated"] = True
+    if _utf8_bytes(trimmed) > max_bytes and "extra" in trimmed:
+        trimmed.pop("extra", None)
+        trimmed["truncated"] = True
+    if _utf8_bytes(trimmed) > max_bytes and "scenes" in trimmed:
+        trimmed.pop("scenes", None)
+        trimmed["truncated"] = True
+    return trimmed
+
+
+def render_guide(scene: str, *, topic: str | None = None, rules: dict | None = None) -> dict:
+    """渲染单场景导游卡；若 P5-4b 在 rules.json 注入 sceneGuides 则自动吸纳。"""
+    canonical, matched_by = resolve_scene(scene)
+    card = SCENE_CARDS[canonical]
+    rule_items = list(card["rules"])
+    extra_card = None
+    if isinstance(rules, dict):
+        scene_guides = rules.get("sceneGuides")
+        if isinstance(scene_guides, dict) and isinstance(scene_guides.get(canonical), dict):
+            extra_card = scene_guides[canonical]
+            if isinstance(extra_card.get("rules"), list) and extra_card["rules"]:
+                rule_items = [str(item) for item in extra_card["rules"][:12]]
+    if topic:
+        t = topic.strip().lower()
+        focused = [item for item in rule_items if t in item.lower()]
+        if focused:
+            rule_items = focused
+    result: dict = {
+        "scene": canonical,
+        "matchedBy": matched_by,
+        "title": str((extra_card or {}).get("title") or card["title"]),
+        "rulesVersion": versions.RULES_VERSION,
+        "tools": list((extra_card or {}).get("tools") or card["tools"]),
+        "rules": rule_items,
+    }
+    if topic:
+        result["topic"] = topic.strip()
+    if canonical == "overview":
+        result["scenes"] = list(SCENES)
+    return _trim_to_budget(result, MAX_GUIDE_BYTES)
+
+
+def guide_tool(ctx, payload: dict) -> dict:
+    """MCP/CLI 导游工具入口：guide(scene, topic?)。"""
+    scene = payload.get("scene")
+    topic = payload.get("topic")
+    if topic is not None and (not isinstance(topic, str) or len(topic) > 100):
+        raise errors.invalid_input("topic 必须是最多 100 字符的字符串")
+    return render_guide(scene, topic=topic, rules=getattr(ctx, "rules", None))

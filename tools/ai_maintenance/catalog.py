@@ -34,8 +34,7 @@ MAX_RULE_PATH_SEGMENTS = 4
 
 # 任务别名：让外部 AI 用业务语言（media.batch 等）找到同一组工具/模板。
 TASK_ALIASES: dict = {
-    "asset.rename": {"extraTools": ("asset.query", "asset.rename.prepare", "asset.rename.apply")},
-    "maintenance.jobs": {"playbook": "maintenance.jobs"},
+    "asset.rename": {"extraTools": ("asset.query", "asset.organize")},
     "media.batch": {"playbook": "media.organize"},
     "media.organize": {"playbook": "media.organize"},
     "author.cleanup": {"playbook": "author.cleanup"},

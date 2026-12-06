@@ -102,13 +102,13 @@ def load_rules(rules_path: str | Path | None = None) -> dict:
     if not isinstance(platform, dict):
         raise RulepackError("rules.json 的 platform 必须是对象")
     checks = (
-        ("platformVersion", versions.PLATFORM_VERSION),
-        ("toolContractVersion", versions.TOOL_CONTRACT_VERSION),
+        ("platformVersion", versions.COMPATIBLE_RULE_PLATFORM_VERSIONS, versions.PLATFORM_VERSION),
+        ("toolContractVersion", versions.COMPATIBLE_RULE_CONTRACT_VERSIONS, versions.TOOL_CONTRACT_VERSION),
     )
-    for key, expected in checks:
-        if platform.get(key) != expected:
+    for key, allowed_versions, current_expected in checks:
+        if platform.get(key) not in allowed_versions:
             raise RulepackError(
-                f"rules.json platform.{key}={platform.get(key)!r} 与工具包 {expected} 不一致；"
+                f"rules.json platform.{key}={platform.get(key)!r} 与工具包 {current_expected} 不一致；"
                 "规则源与代码版本必须同源更新")
     tool_config = rules.get("toolConfig")
     if not isinstance(tool_config, dict) or not isinstance(tool_config.get("disabled", []), list):

@@ -299,20 +299,6 @@ def _identity_from_payload(tool: str, payload: dict) -> dict:
         if isinstance(changes, dict):
             identity["fields"] = sorted(str(key) for key in changes)[:40]
             identity["changesDigest"] = plans.digest(changes)
-    if tool == "maintenance.step.record":
-        if isinstance(payload.get("step"), str):
-            identity["step"] = payload["step"]
-        if isinstance(payload.get("stepIndex"), int) and not isinstance(payload.get("stepIndex"), bool):
-            identity["stepIndex"] = payload["stepIndex"]
-        if isinstance(payload.get("status"), str):
-            identity["stepStatus"] = payload["status"]
-    if tool == "maintenance.artifact.record":
-        if isinstance(payload.get("kind"), str):
-            identity["kind"] = payload["kind"]
-        if isinstance(payload.get("sha256"), str):
-            identity["artifactSha256"] = payload["sha256"]
-    if tool == "maintenance.complete" and isinstance(payload.get("status"), str):
-        identity["terminalStatus"] = payload["status"]
     plan_ref = payload.get("planRef")
     if isinstance(plan_ref, str):
         # planRef 在 reserve 时尚未解析；只保存摘要，绝不保存引用原文。

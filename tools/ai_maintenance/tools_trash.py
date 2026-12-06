@@ -1,15 +1,13 @@
-"""回收站工具：trash.list（只读）与 trash.restore（需确认 + 回读）。
+"""回收站统一工具：asset.trash（list 只读 / trash 高危需 confirm=true / restore 恢复）。
 
-- 删除媒体只移入回收站；永久删除只走独立管理操作，本模块不提供。
-- restore 先读取回收站确认条目仍存在（不存在即前置条件失败），恢复后重新
-  读取回收站核对条目已消失；冲突自动改名由服务端处理，工具不猜测新文件名。
+- 删除媒体只移入回收站，永久删除仅走独立管理操作，本模块绝不提供永久物理删除；
+- action="trash" 未传 confirm=true 时返回目标资产预览与 CONFIRM_REQUIRED，绝不落盘。
 """
 from __future__ import annotations
 
 from urllib import parse
 
-from . import client as http_client
-from . import errors
+from . import client as http_client, errors
 from .runtime import ToolContext
 
 TRASH_PATH = "/api/v1/trash"
@@ -20,6 +18,14 @@ def _trash_id(payload: dict) -> str:
     if not isinstance(value, str) or not value or len(value) > 512 \
             or any(ord(ch) < 32 for ch in value):
         raise errors.invalid_input("trashId 非法")
+    return value
+
+
+def _asset_id(payload: dict) -> str:
+    value = payload.get("assetId")
+    if not isinstance(value, str) or not value or len(value) > 512 \
+            or any(ord(ch) < 32 for ch in value):
+        raise errors.invalid_input("assetId 非法")
     return value
 
 
@@ -43,14 +49,13 @@ def trash_list(ctx: ToolContext, payload: dict) -> list:
 
 def trash_restore(ctx: ToolContext, payload: dict) -> dict:
     trash_id = _trash_id(payload)
-    if payload.get("confirm") is not True:
-        raise errors.not_confirmed("trash.restore")
     before = _trash_items(ctx)
     entry = _find(before, trash_id)
     if entry is None:
         raise errors.precondition_failed(
             "回收站条目不存在或已恢复，未执行恢复",
             {"reason": "trash_item_not_found", "trashId": trash_id},
+            mutation_rejected=True,
         )
     path = TRASH_PATH + "/" + parse.quote(trash_id, safe="") + "/restore"
     try:
@@ -64,15 +69,15 @@ def trash_restore(ctx: ToolContext, payload: dict) -> dict:
                                   {"trashId": trash_id, "body": exc.body}) from None
         if exc.status == 403 and isinstance(exc.body, dict) \
                 and exc.body.get("code") == "FORBIDDEN_SCOPE":
-            raise errors.forbidden_scope("trash.restore", str(exc.body)[:500],
+            raise errors.forbidden_scope("asset.trash", str(exc.body)[:500],
                                          {"status": exc.status}) from None
         raise
     after = _trash_items(ctx)
     if _find(after, trash_id) is not None:
         raise errors.readback_mismatch("恢复后条目仍在回收站", {"trashId": trash_id})
     return {
+        "action": "restore",
         "status": "applied",
-        "tool": "trash.restore",
         "trashId": trash_id,
         "restored": {
             "fileName": entry.get("fileName"),
@@ -80,11 +85,57 @@ def trash_restore(ctx: ToolContext, payload: dict) -> dict:
             "deletedAt": entry.get("deletedAt"),
         },
         "result": response,
-        "steps": [
-            {"step": 1, "action": "query-trash", "status": "completed"},
-            {"step": 2, "action": "POST /api/v1/trash/{trashId}/restore", "status": "completed"},
-            {"step": 3, "action": "readback", "status": "completed"},
-        ],
         "readback": {"stillInTrash": False, "remaining": len(after)},
-        "summary": "已从回收站恢复；同名冲突由服务端自动改名，实际文件名以媒体列表为准。",
     }
+
+
+def _trash_move(ctx: ToolContext, payload: dict) -> dict:
+    asset_id = _asset_id(payload)
+    asset_path = "/api/v1/assets/" + parse.quote(asset_id, safe="")
+    asset = ctx.client.get(asset_path)
+    if not isinstance(asset, dict):
+        raise errors.internal_error("资产详情响应不是对象")
+    preview = {
+        "assetId": asset_id,
+        "fileName": asset.get("fileName"),
+        "libraryId": asset.get("libraryId"),
+        "relPath": asset.get("relPath"),
+        "sizeBytes": asset.get("sizeBytes"),
+        "note": "仅移入回收站，可通过 asset.trash(action='restore') 恢复。",
+    }
+    if payload.get("confirm") is not True:
+        raise errors.confirm_required(
+            "asset.trash",
+            "移入回收站属于高危操作，请向用户展示 preview 并确认后传 confirm=true。",
+            preview=preview,
+        )
+    ctx.client.delete(asset_path)
+    gone = False
+    try:
+        ctx.client.get(asset_path)
+    except http_client.HTTPStatusError as exc:
+        if exc.status == 404:
+            gone = True
+        else:
+            raise
+    if not gone:
+        raise errors.readback_mismatch("移入回收站后资产仍可读取", {"assetId": asset_id})
+    return {
+        "action": "trash",
+        "status": "applied",
+        "trashed": preview,
+        "readback": {"assetRemovedFromLibrary": True},
+    }
+
+
+def asset_trash_manage(ctx: ToolContext, payload: dict) -> dict:
+    """回收站统一入口：list / trash（需 confirm=true） / restore。"""
+    action = str(payload.get("action") or "list").strip()
+    if action == "list":
+        items = _trash_items(ctx)
+        return {"action": "list", "count": len(items), "items": items}
+    if action == "trash":
+        return _trash_move(ctx, payload)
+    if action == "restore":
+        return trash_restore(ctx, payload)
+    raise errors.invalid_input("action 必须是 list / trash / restore")
