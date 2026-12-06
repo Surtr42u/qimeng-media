@@ -26,7 +26,7 @@ SSE：scan.progress / library.changed / thumbnail.progress / upload.done / **fav
 
 ## 资产浏览
 
-端点：GET /assets、GET /assets/facets、GET/DELETE /assets/{id}、**PUT /assets/{id}/authors**、GET /sources、GET/PUT /sources/custom、GET/PUT /sources/custom-groups
+端点：GET /assets、GET /assets/facets、GET/DELETE /assets/{id}、**PUT /assets/{id}/authors**、**PUT /assets/{id}/source-characters**、GET /sources、GET/PUT /sources/custom、GET/PUT /sources/custom-groups
 
 唯一列表口径（筛选/排序/搜索全参数化；
 **2026-09-09 协议批：`source`/`character`/`work` 多值化**——数组参数，**同维内 OR、与其余筛选维 AND**，`source` 可含「其他」桶，`character` 每元素仍为 `a+b` 组合出镜表达式，单值=单元素数组向后兼容；
@@ -119,10 +119,12 @@ HMAC 签名直链；
 
 2026-11-07 修订数字编号语义（用户反馈搜索「朱诺 11」返回 110/2011 等不相关内容）：纯数字关键词按独立数字段匹配（命中位置前后非 ASCII 数字），裸数字不命中组图页码，`(2)` 等括号页码词定位组图页；非数字关键词先走子串匹配，未命中且为受控「前缀+尾部数字」形态时（Phase 3 D-06，如 `天使15`/`朱诺19`/`DVA34`，排除 `2B`/`MP4`/`H264` 等技术词与开括号前缀）降级为「前缀匹配 + 独立数字段匹配」（仍排除 `天使 150` 与组图页码）。列表、`totalMatched`、`dateCounts` 与 facets 共用同一 `qimeng_search_token` 谓词（实现 `internal/store/searchtoken`），不接受客户端或其它服务端路径旁路。
 
-## 出处/角色富化
+## 出处/角色富化与显式标注
 
-（M3）：扫描入库与移动/重命名时服务端按文件名匹配 130 组内置出处表（`internal/sourcematcher`），写 `assets.source` 与 `asset_characters`；
-未命中 source 为 NULL，显示层兜底"其他"。作者双体系（TXT 导入 + COS 目录扫描）见 DOMAIN_RULES §6，作者端点已全量接线（501 已清零）
+（M3 起扫描推断；Phase 5 `D-12` 升级真相化）：扫描入库与移动/重命名时服务端对 `source_origin='inferred'` 的常规库资产按文件名匹配出处表（`internal/sourcematcher`），写 `assets.source` 与携带非空 `source_name` 的 `asset_characters`；未命中 source 为 NULL，显示层兜底"其他"。作者双体系（TXT 导入 + COS 目录扫描）见 DOMAIN_RULES §6。
+
+- **显式标注端点 `PUT /assets/{id}/source-characters`**（Phase 5 `D-12`，AI 权限归属 `asset.write`）：支持写入人工/AI 显式出处与角色（`source_origin='explicit'`，后续重扫/改名/词表重算/引擎自愈永不覆盖），出处与角色自动经匹配引擎做别名归一、未收录新词原样保留；支持 `source: null/""` 清空出处并保持锁定，或传 `resetToInferred: true` 显式解除锁定并按当前文件名立即重新推断；仅常规库可用（COS 库 400），成功返回 200 最新 `AssetDetail`。
+- **列表/详情与 facets 消歧字段**：`AssetSummary`（列表与详情）返回 `sourceOrigin`（`inferred`/`explicit`）；`AssetDetail` 在保留兼容 `characters: string[]`（去重）的同时补充 `characterEntries: [{sourceName?, characterName}]`；`GET /assets/facets` 的 `kind=character` 角色桶按 `(character_name, source_name)` 分组并携带可选 `sourceName`，前端在同一角色名跨 ≥2 个出处时显示 `角色 (出处)` 消歧。
 
 ## 自定义出处
 

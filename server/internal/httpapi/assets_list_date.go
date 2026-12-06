@@ -51,7 +51,8 @@ func (s *Server) queryFileDatePage(ctx context.Context, w http.ResponseWriter, a
 		rows[i] = listRowView{
 			AssetID: row.AssetID, FileName: row.FileName, MediaType: row.MediaType,
 			SizeBytes: row.SizeBytes, Mtime: row.Mtime, CreatedAt: row.CreatedAt,
-			Source: row.Source, IsFavorite: row.IsFavorite, LikeCount: row.LikeCount,
+			Source: row.Source, SourceOrigin: row.SourceOrigin,
+			IsFavorite: row.IsFavorite, LikeCount: row.LikeCount,
 			DurationMs: row.DurationMs, SortKey: row.Mtime,
 		}
 	}

@@ -272,7 +272,7 @@ LIMIT sqlc.arg(row_limit)
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source,
+    a.created_at, a.source, a.source_origin,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -436,7 +436,7 @@ LIMIT sqlc.arg(row_limit)
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source,
+    a.created_at, a.source, a.source_origin,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key

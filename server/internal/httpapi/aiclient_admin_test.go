@@ -151,6 +151,7 @@ func TestRequiredAIScopeAssetSubroutes(t *testing.T) {
 		{http.MethodDelete, "/api/v1/assets/a1/tags/alice", aiauth.ScopeAssetWrite, true},
 		{http.MethodDelete, "/api/v1/assets/a1/timeline-tags/t1", aiauth.ScopeAssetWrite, true},
 		{http.MethodPut, "/api/v1/assets/a1/tags", aiauth.ScopeAssetWrite, true},
+		{http.MethodPut, "/api/v1/assets/a1/source-characters", aiauth.ScopeAssetWrite, true},
 		{http.MethodPost, "/api/v1/assets/a1/timeline-tags", aiauth.ScopeAssetWrite, true},
 		{http.MethodDelete, "/api/v1/assets/a1", aiauth.ScopeAssetDelete, true},
 		{http.MethodDelete, "/api/v1/trash/t1", aiauth.ScopeAssetDelete, true},

@@ -398,6 +398,31 @@ paths:
         "200": { description: 已替换（回资产详情，authors 为替换后全集）, content: { application/json: { schema: { $ref: "#/components/schemas/AssetDetail" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/assets/{assetId}/source-characters:
+    put:
+      summary: 显式标注或重置资产出处与角色（Phase 5 D-12）
+      description: |
+        显式写入资产出处与角色真相，或显式解除锁定回退自动推断（DOMAIN_RULES §4、Phase 5 D-12）。
+        - **显式标注模式**（`resetToInferred` 缺省或 `false`）：设置 `assets.source_origin='explicit'`，
+          此后重扫、改名与引擎自愈均不再覆盖该资产的出处与角色。`source` 传非空串时自动经匹配引擎做
+          出处变体归一（未命中词表时原样保留），传 `null` 或空串清空出处（归「其他」）；角色支持
+          `characters`（简写名数组，默认归属本次 `source`）与 `characterEntries`（每项可带独立
+          `sourceName`，缺省继承本次 `source`），均自动经词表按所属出处做别名归一（未命中原样保留），
+          合并去重后整表替换该资产的 `asset_characters`（`origin='client'`）。
+        - **重置推断模式**（`resetToInferred=true`）：清空人工锁定，将 `assets.source_origin` 回退为
+          `'inferred'`，并在同一事务内按当前文件名与词表重新推断出处与角色（忽略请求体中的
+          `source`/`characters`/`characterEntries`）。
+        - 仅常规库（`kind=normal`）资产支持本端点，COS 库资产返回 400（COS 资产不进常规出处/角色体系）。
+      parameters: [ { $ref: "#/components/parameters/AssetId" } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetSourceCharactersUpdateRequest" }
+      responses:
+        "200": { description: 已更新（回最新资产详情）, content: { application/json: { schema: { $ref: "#/components/schemas/AssetDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/sources:
     get:
       summary: 出处列表（按规范名分组的文件计数；相册按出处分组用）
@@ -2484,6 +2509,7 @@ components:
       properties:
         key:       { type: string, description: 回传筛选值（分区/类型枚举值、authorId、角色名或 COS 作品名） }
         name:      { type: string, description: 显示名（作者/角色/作品为原名，分区/类型为中文标签） }
+        sourceName: { type: string, description: '角色所属出处规范名（仅 kind=character 且出处非空时填充；当前结果中同一角色名跨 ≥2 个出处时前端显示「角色 (出处)」消歧，Phase 5 D-12）' }
         fileCount: { type: integer, description: 该文件数在当前「其他维度」选择下统计（排自身口径） }
         kind:      { type: string, enum: [source, author, character, work], description: 该候选回传哪个筛选参数（source=GET /assets 的 source；author=authorId；character=character；work=work）。同一胶囊栏混合两种候选（作者栏=出处+COS 作者，全部分区角色栏=角色+作品）时前端按此分派 }
 
@@ -2588,6 +2614,43 @@ components:
         asset: { $ref: "#/components/schemas/AssetSummary" }
         reason: { type: string, enum: [unseen, rediscover, interest], description: '未看发现 / 久别重逢 / 近期兴趣；仅说明候选池，不代表质量评价' }
 
+    SourceOrigin:
+      type: string
+      enum: [inferred, explicit]
+      x-enum-varnames: [SourceOriginInferred, SourceOriginExplicit]
+      description: '出处与角色真相来源（Migration 0028，Phase 5 D-12）：inferred=扫描与词表自动推断（随重扫/改名/自愈刷新）；explicit=人工或 AI 显式标注真相（重扫/改名/自愈永不覆盖，仅显式重置后回退 inferred）'
+
+    AssetCharacterEntry:
+      type: object
+      description: 携带出处归属的角色条目（Migration 0028，对应 asset_characters 复合主键 (asset_id, source_name, character_name)）
+      required: [characterName]
+      properties:
+        sourceName:    { type: string, maxLength: 100, description: '所属出处规范名（空串/缺省表示未归属出处；显式标注写入时省略则默认继承该资产本次 source）' }
+        characterName: { type: string, minLength: 1, maxLength: 100, description: '角色规范名（显式写入时自动按所属出处经词表做别名归一）' }
+
+    AssetSourceCharactersUpdateRequest:
+      type: object
+      description: 显式标注或重置资产出处与角色的请求载荷（PUT /api/v1/assets/{assetId}/source-characters，Phase 5 D-12）
+      properties:
+        resetToInferred:
+          type: boolean
+          default: false
+          description: 'true=解除显式锁定回退 inferred 并按当前文件名立即重新推断（忽略其余字段）；false/缺省=写入显式标注（source_origin=explicit）'
+        source:
+          type: [string, "null"]
+          maxLength: 100
+          description: '显式出处规范名（null 或空串表示清空出处归「其他」；自动经词表做变体归一，未命中词表原样保留）'
+        characters:
+          type: array
+          maxItems: 64
+          items: { type: string, maxLength: 100 }
+          description: '简写角色名数组（每项默认归属本次 source，经词表别名归一后去重写入）'
+        characterEntries:
+          type: array
+          maxItems: 64
+          items: { $ref: "#/components/schemas/AssetCharacterEntry" }
+          description: '携带独立 sourceName 的角色条目数组（sourceName 缺省时继承本次 source，经词表别名归一后与 characters 合并去重写入）'
+
     AssetSummary:
       type: object
       properties:
@@ -2597,7 +2660,8 @@ components:
         sizeBytes:   { type: integer, format: int64 }
         modifiedAt:  { type: string, format: date-time }
         addedAt:     { type: string, format: date-time }
-        source:      { type: string, description: 出处分区（匹配引擎产出） }
+        source:      { type: string, description: 出处分区（显式标注或匹配引擎产出） }
+        sourceOrigin: { $ref: "#/components/schemas/SourceOrigin" }
         characters:  { type: array, items: { type: string } }
         isFavorite:  { type: boolean }
         likeCount:   { type: integer }
@@ -2735,6 +2799,10 @@ components:
             height:       { type: integer }
             tags:         { type: array, items: { $ref: "#/components/schemas/AssetDetailTag" } }
             authors:      { type: array, items: { $ref: "#/components/schemas/AssetDetailAuthor" } }
+            characterEntries:
+              type: array
+              description: '携带出处归属的完整角色条目列表（Phase 5 D-12）；与兼容字段 characters 同源，跨出处同名角色在此各自保留 sourceName'
+              items: { $ref: "#/components/schemas/AssetCharacterEntry" }
             viewCount:    { type: integer }
             playCount:    { type: integer }
             totalBrowseSeconds: { type: integer, description: 累计浏览秒数（dwell 事件整数秒累加；事件级向零截断口径见 ViewEventReport.seconds） }

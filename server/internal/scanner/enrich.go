@@ -177,10 +177,10 @@ func (s *Scanner) runAssetTx(ctx context.Context, fn func(qx *db.Queries) error)
 }
 
 // ingestNormalFile normal 库入库：SourceMatcher 富化 + 资产落库 + 角色覆盖。
+// Phase 5 D-12：若既有资产已标为 source_origin='explicit'，UpsertAsset SQL 会保留
+// 其既有 source，本函数随即跳过角色覆盖，确保重扫永不破坏人工/AI 显式标注。
 func (s *Scanner) ingestNormalFile(ctx context.Context, params db.UpsertAssetParams, fileName string) (db.Asset, error) {
-	// MatchAll 输入形态 = 去扩展名前的原始文件名（Matcher 内部自行去扩展名，
-	// 见 sourcematcher.MatchAll 注释）；带缓存，批量扫描 O(1) 命中。
-	source, chars := s.matcher.MatchAll(fileName)
+	source, entries := s.matcher.MatchAllEntries(fileName)
 	// 未命中出处落 NULL（0001 注释：归「其他」由查询/展示层处理）。
 	params.Source = sql.NullString{String: source, Valid: source != ""}
 
@@ -196,19 +196,25 @@ func (s *Scanner) ingestNormalFile(ctx context.Context, params db.UpsertAssetPar
 		if err != nil {
 			return fmt.Errorf("scanner: 资产入库 %s: %w", params.RelPath, err)
 		}
+		if asset.SourceOrigin == store.SourceOriginExplicit {
+			return nil
+		}
 		// 角色行覆盖（先删后插）。
 		if err := qx.DeleteAssetCharacters(ctx, asset.AssetID); err != nil {
 			return fmt.Errorf("scanner: 清理角色 %s: %w", params.RelPath, err)
 		}
-		for _, c := range chars {
+		nowTS := store.NullTimestamp(store.FormatTimestamp(s.now()))
+		for _, entry := range entries {
 			if err := qx.AddAssetCharacter(ctx, db.AddAssetCharacterParams{
-				AssetID: asset.AssetID, CharacterName: c,
+				AssetID:       asset.AssetID,
+				SourceName:    entry.SourceName,
+				CharacterName: entry.CharacterName,
 				// 溯源章（ADR-0032）：角色行是扫描器派生数据，created_at 语义
 				// = 本次重算时刻（先删后插，重算即刷新）。
-				CreatedAt: store.NullTimestamp(store.FormatTimestamp(s.now())),
+				CreatedAt: nowTS,
 				Origin:    store.OriginScanner,
 			}); err != nil {
-				return fmt.Errorf("scanner: 写入角色 %s/%s: %w", params.RelPath, c, err)
+				return fmt.Errorf("scanner: 写入角色 %s/%s: %w", params.RelPath, entry.CharacterName, err)
 			}
 		}
 		return nil
@@ -303,36 +309,45 @@ func (s *Scanner) EnrichAsset(ctx context.Context, libraryID, assetID string) er
 	if lib.Kind == LibraryKindCos {
 		return s.recomputeCosAuthor(ctx, asset.AssetID, asset.RelPath)
 	}
+	if asset.SourceOrigin == store.SourceOriginExplicit {
+		return nil
+	}
 	return s.recomputeNormalEnrichment(ctx, asset.AssetID, asset.FileName)
 }
 
-// recomputeNormalEnrichment 按文件名重算单资产的出处/角色（覆盖语义：
-// 先删后插角色 + UpdateAssetSource，与 ingestNormalFile 的结果形态一致）。
-// EnrichAsset（API 移动/改名）与 RecomputeEnrichment（自定义出处变更）
-// 共用。单资产单事务（原先逐语句 autocommit 的中断窗口内角色缺失靠下次
-// 重算自愈，事务化后窗口消除，见 runAssetTx 注释）。
+// recomputeNormalEnrichment 按文件名重算单资产的出处/角色（仅对 source_origin='inferred'
+// 生效，Phase 5 D-12）：事务内以 UpdateAssetSourceIfInferred 原子检查并更新，若资产已
+// 被并发锁定为 explicit 或已删除（affected == 0）则直接跳过角色重写，彻底消除竞态窗口。
 func (s *Scanner) recomputeNormalEnrichment(ctx context.Context, assetID, fileName string) error {
-	source, chars := s.matcher.MatchAll(fileName)
+	source, entries := s.matcher.MatchAllEntries(fileName)
 	// 保持单资产粒度事务：本函数被 RecomputeEnrichment/SelfHeal 的并发循环
 	// 调用，整库一事务既不可中断也会长时间持写锁（SQLite 单写者）。
 	return s.runAssetTx(ctx, func(qx *db.Queries) error {
-		if err := qx.UpdateAssetSource(ctx, db.UpdateAssetSourceParams{
+		nowStr := store.FormatTimestamp(s.now())
+		affected, err := qx.UpdateAssetSourceIfInferred(ctx, db.UpdateAssetSourceIfInferredParams{
 			Source:    sql.NullString{String: source, Valid: source != ""},
-			UpdatedAt: store.FormatTimestamp(s.now()),
+			UpdatedAt: nowStr,
 			AssetID:   assetID,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("scanner: 更新出处 %s: %w", fileName, err)
+		}
+		if affected == 0 {
+			return nil
 		}
 		if err := qx.DeleteAssetCharacters(ctx, assetID); err != nil {
 			return fmt.Errorf("scanner: 清理角色 %s: %w", fileName, err)
 		}
-		for _, c := range chars {
+		nowTS := store.NullTimestamp(nowStr)
+		for _, entry := range entries {
 			if err := qx.AddAssetCharacter(ctx, db.AddAssetCharacterParams{
-				AssetID: assetID, CharacterName: c,
-				CreatedAt: store.NullTimestamp(store.FormatTimestamp(s.now())),
-				Origin:    store.OriginScanner,
+				AssetID:       assetID,
+				SourceName:    entry.SourceName,
+				CharacterName: entry.CharacterName,
+				CreatedAt:     nowTS,
+				Origin:        store.OriginScanner,
 			}); err != nil {
-				return fmt.Errorf("scanner: 写入角色 %s/%s: %w", fileName, c, err)
+				return fmt.Errorf("scanner: 写入角色 %s/%s: %w", fileName, entry.CharacterName, err)
 			}
 		}
 		return nil

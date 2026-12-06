@@ -24,11 +24,11 @@ import (
 // 日志文案——保持拆分前逐查询独立文案的日志可定位性。
 // 溯源两字段（origin/createdAtMillis）为关联行证据的纯透传（ADR-0032
 // 详情面读取，DOMAIN_RULES §10 裁决语义不涉读取面、口径零变化）。
-func (s *Server) fetchAssetRefs(ctx context.Context, assetID string) (tags []gen.AssetDetailTag, authors []gen.AssetDetailAuthor, charNames []string, what string, err error) {
+func (s *Server) fetchAssetRefs(ctx context.Context, assetID string) (tags []gen.AssetDetailTag, authors []gen.AssetDetailAuthor, charNames []string, charEntries []gen.AssetCharacterEntry, what string, err error) {
 	// 标签 / 作者 / 角色
 	tagRows, err := s.q.ListAssetTagRefs(ctx, assetID)
 	if err != nil {
-		return nil, nil, nil, "查询资产标签", err
+		return nil, nil, nil, nil, "查询资产标签", err
 	}
 	tags = make([]gen.AssetDetailTag, 0, len(tagRows))
 	for _, t := range tagRows {
@@ -44,7 +44,7 @@ func (s *Server) fetchAssetRefs(ctx context.Context, assetID string) (tags []gen
 	}
 	authorRows, err := s.q.ListAssetAuthorRefs(ctx, assetID)
 	if err != nil {
-		return nil, nil, nil, "查询资产作者", err
+		return nil, nil, nil, nil, "查询资产作者", err
 	}
 	authors = make([]gen.AssetDetailAuthor, 0, len(authorRows))
 	for _, a := range authorRows {
@@ -57,10 +57,25 @@ func (s *Server) fetchAssetRefs(ctx context.Context, assetID string) (tags []gen
 			CreatedAtMillis: provenanceMillis(a.CreatedAt),
 		})
 	}
-	if charNames, err = s.q.ListAssetCharacterNames(ctx, assetID); err != nil {
-		return nil, nil, nil, "查询资产角色", err
+	charRows, err := s.q.ListAssetCharacters(ctx, assetID)
+	if err != nil {
+		return nil, nil, nil, nil, "查询资产角色", err
 	}
-	return tags, authors, charNames, "", nil
+	charNames = make([]string, 0, len(charRows))
+	charEntries = make([]gen.AssetCharacterEntry, 0, len(charRows))
+	seenChar := make(map[string]struct{}, len(charRows))
+	for _, c := range charRows {
+		if _, dup := seenChar[c.CharacterName]; !dup {
+			seenChar[c.CharacterName] = struct{}{}
+			charNames = append(charNames, c.CharacterName)
+		}
+		entry := gen.AssetCharacterEntry{CharacterName: c.CharacterName}
+		if c.SourceName != "" {
+			entry.SourceName = ptr(c.SourceName)
+		}
+		charEntries = append(charEntries, entry)
+	}
+	return tags, authors, charNames, charEntries, "", nil
 }
 
 // provenanceMillis 关联行时间戳 → Unix 毫秒指针（ADR-0032 详情面读取）。
@@ -166,7 +181,7 @@ func (s *Server) GetApiV1AssetsAssetId(w http.ResponseWriter, r *http.Request, a
 	}
 	ctx := r.Context()
 
-	tags, authors, charNames, what, err := s.fetchAssetRefs(ctx, row.AssetID)
+	tags, authors, charNames, charEntries, what, err := s.fetchAssetRefs(ctx, row.AssetID)
 	if err != nil {
 		s.internalErr(w, what, err)
 		return
@@ -184,20 +199,22 @@ func (s *Server) GetApiV1AssetsAssetId(w http.ResponseWriter, r *http.Request, a
 		row.Mtime, row.CreatedAt, row.Source, st.isFav > 0, st.likeCount, nil, nil)
 	detail := gen.AssetDetail{
 		// AssetSummary 基础字段（allOf 展开）
-		AddedAt:    base.AddedAt,
-		FileName:   base.FileName,
-		Id:         base.Id,
-		IsFavorite: base.IsFavorite,
-		LikeCount:  base.LikeCount,
-		LikedToday: ptr(st.likedToday > 0),
-		MediaType:  base.MediaType,
-		ModifiedAt: base.ModifiedAt,
-		SizeBytes:  base.SizeBytes,
-		Source:     base.Source,
+		AddedAt:      base.AddedAt,
+		FileName:     base.FileName,
+		Id:           base.Id,
+		IsFavorite:   base.IsFavorite,
+		LikeCount:    base.LikeCount,
+		LikedToday:   ptr(st.likedToday > 0),
+		MediaType:    base.MediaType,
+		ModifiedAt:   base.ModifiedAt,
+		SizeBytes:    base.SizeBytes,
+		Source:       base.Source,
+		SourceOrigin: sourceOriginPtr(row.SourceOrigin),
 		// AssetDetail 扩展字段
 		LibraryId:          ptr(row.LibraryID),
 		Authors:            &authors,
 		Characters:         &charNames,
+		CharacterEntries:   &charEntries,
 		Tags:               &tags,
 		Directory:          ptr(dirOf(row.RelPath)),
 		RelPath:            ptr(row.RelPath),

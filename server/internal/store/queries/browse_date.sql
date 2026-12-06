@@ -42,7 +42,7 @@ WITH page AS (
     LIMIT sqlc.arg(row_limit)
 )
 SELECT a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-       a.duration_ms, a.source, a.created_at,
+       a.duration_ms, a.source, a.source_origin, a.created_at,
        EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
        (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count
 FROM page JOIN assets a ON a.asset_id = page.asset_id
@@ -80,7 +80,7 @@ WITH page AS (
     LIMIT sqlc.arg(row_limit)
 )
 SELECT a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-       a.duration_ms, a.source, a.created_at,
+       a.duration_ms, a.source, a.source_origin, a.created_at,
        EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
        (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count
 FROM page JOIN assets a ON a.asset_id = page.asset_id
