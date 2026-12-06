@@ -162,12 +162,15 @@ func TestSaveAvatarLifecycleValidationAndIdempotency(t *testing.T) {
 		t.Fatalf("unexpected replace result: %+v", replaced)
 	}
 	data, kind, err = s.Avatar(ctx, "synthetic")
+	if err != nil {
+		t.Fatalf("read replaced avatar failed: %v", err)
+	}
 	gifBytes, err := DecodeAvatar(avatarGIF)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err != nil || kind != "image/gif" || !bytes.Equal(data, gifBytes) {
-		t.Fatalf("replaced avatar mismatch: kind=%q err=%v", kind, err)
+	if kind != "image/gif" || !bytes.Equal(data, gifBytes) {
+		t.Fatalf("replaced avatar mismatch: kind=%q", kind)
 	}
 
 	// 6) 清空 avatarUrl 必然清除旧缓存。

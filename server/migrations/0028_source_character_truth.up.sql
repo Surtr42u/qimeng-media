@@ -9,9 +9,10 @@
 --    - source_name TEXT NOT NULL DEFAULT ''（严禁 NULL；存量按 COALESCE(assets.source, '') 回填）；
 --    - 复合主键升级为 (asset_id, source_name, character_name)，支持单资产携带跨出处同名角色；
 --    - 保留既有 created_at/origin 溯源列（0016）；
---    - 先 DROP 依赖视图 asset_search_text，再 DROP 旧表、RENAME 新表并原样重建
---      asset_search_text 与 asset_characters_fts_ai / asset_characters_fts_ad 触发器
---      （规避 SQLite 3.25+ RENAME 校验视图报 no such table: main.asset_characters）；
+--    - 通过暂存表拷贝后直接 DROP 旧表并原名 CREATE TABLE asset_characters，再重建
+--      asset_characters_fts_ai / asset_characters_fts_ad 触发器
+--      （不使用 ALTER TABLE RENAME，避免 SQLite 3.25+ 重校验视图 asset_search_text
+--      与其它 FTS 触发器报 no such table）；
 --    - 补齐两组复合覆盖索引：
 --        * idx_asset_characters_source_char_asset (source_name, character_name, asset_id)
 --        * idx_asset_characters_char_source_asset (character_name, source_name, asset_id)
@@ -27,16 +28,15 @@ ALTER TABLE assets
 ADD COLUMN source_origin TEXT NOT NULL DEFAULT 'inferred'
     CHECK (source_origin IN ('inferred', 'explicit'));
 
-CREATE TABLE asset_characters_new (
-    asset_id       TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+CREATE TABLE asset_characters_staging (
+    asset_id       TEXT NOT NULL,
     source_name    TEXT NOT NULL DEFAULT '',
     character_name TEXT NOT NULL,
     created_at     TEXT,
-    origin         TEXT NOT NULL DEFAULT 'legacy',
-    PRIMARY KEY (asset_id, source_name, character_name)
+    origin         TEXT NOT NULL DEFAULT 'legacy'
 );
 
-INSERT INTO asset_characters_new (asset_id, source_name, character_name, created_at, origin)
+INSERT INTO asset_characters_staging (asset_id, source_name, character_name, created_at, origin)
 SELECT
     ac.asset_id,
     COALESCE(a.source, ''),
@@ -46,27 +46,22 @@ SELECT
 FROM asset_characters ac
 JOIN assets a ON a.asset_id = ac.asset_id;
 
-DROP VIEW IF EXISTS asset_search_text;
 DROP TABLE asset_characters;
-ALTER TABLE asset_characters_new RENAME TO asset_characters;
 
-CREATE VIEW asset_search_text AS
-SELECT
-    a.asset_id,
-    a.file_name || ' '
-    || trim(substr(a.rel_path, 1, length(a.rel_path) - length(a.file_name)), '/') || ' '
-    || COALESCE((SELECT group_concat(t.name, ' ')
-                 FROM asset_tags at JOIN tags t ON t.id = at.tag_id
-                 WHERE at.asset_id = a.asset_id), '') || ' '
-    || COALESCE((SELECT group_concat(c.character_name, ' ')
-                 FROM asset_characters c
-                 WHERE c.asset_id = a.asset_id), '') || ' '
-    || COALESCE((SELECT group_concat(au.display_name, ' ')
-                 FROM asset_authors aa JOIN authors au ON au.id = aa.author_id
-                 WHERE aa.asset_id = a.asset_id), '') || ' '
-    || COALESCE(a.source, '')
-    AS all_text
-FROM assets a;
+CREATE TABLE asset_characters (
+    asset_id       TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
+    source_name    TEXT NOT NULL DEFAULT '',
+    character_name TEXT NOT NULL,
+    created_at     TEXT,
+    origin         TEXT NOT NULL DEFAULT 'legacy',
+    PRIMARY KEY (asset_id, source_name, character_name)
+);
+
+INSERT INTO asset_characters (asset_id, source_name, character_name, created_at, origin)
+SELECT asset_id, source_name, character_name, created_at, origin
+FROM asset_characters_staging;
+
+DROP TABLE asset_characters_staging;
 
 CREATE TRIGGER asset_characters_fts_ai AFTER INSERT ON asset_characters BEGIN
     DELETE FROM assets_fts WHERE rowid = (SELECT rowid FROM assets WHERE asset_id = NEW.asset_id);
