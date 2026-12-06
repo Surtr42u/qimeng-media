@@ -74,9 +74,6 @@ const (
 	// 或动作尚未向 AI 开放（需管理员会话）。2026-11-08 起已纳入 OpenAPI
 	// （Forbidden 响应）；语义细节见 SECURITY「独立 AI 客户端凭据」节。
 	codeForbiddenScope = "FORBIDDEN_SCOPE"
-	// 外部执行器租约失效（过期/暂停/取消/终态/被重领）：执行器必须停止，
-	// 不得继续写步骤或终态（ADR-0058 fencing 语义）。
-	codeLeaseLost = "LEASE_LOST"
 	// Phase 4 P4-3b/P4-3c/P4-4：同内容指纹防重、无损替换乐观锁与重复合并冲突错误码。
 	codeDuplicateAsset                 = "DUPLICATE_ASSET"
 	codeContentVersionConflict         = "CONTENT_VERSION_CONFLICT"

@@ -146,17 +146,17 @@ func aiErrorCode(t *testing.T, body []byte) string {
 func TestAIClientScopeAllowAndWriteAudit(t *testing.T) {
 	env := newAIHTTPEnv(t)
 	client, token := env.createClient(t, "executor", []aiauth.Scope{
-		aiauth.ScopeRead, aiauth.ScopeMaintenanceRead, aiauth.ScopeMaintenanceWrite,
+		aiauth.ScopeRead, aiauth.ScopeTagWrite,
 	}, nil)
 
-	createBody := "{\"kind\":\"custom\",\"idempotencyKey\":\"ai-idem-1\"}"
-	status, body := env.request(t, http.MethodPost, "/api/v1/maintenance/jobs", token,
+	createBody := `{"name":"ai-tag-1"}`
+	status, body := env.request(t, http.MethodPost, "/api/v1/tags", token,
 		strings.NewReader(createBody), "application/json", map[string]string{"X-Request-Id": "ai-req-1"})
 	if status != http.StatusCreated {
-		t.Fatalf("AI 创建维护任务期望 201，得到 %d: %s", status, body)
+		t.Fatalf("AI 创建标签期望 201，得到 %d: %s", status, body)
 	}
-	if status, body = env.request(t, http.MethodGet, "/api/v1/maintenance/jobs", token, nil, "", nil); status != http.StatusOK {
-		t.Fatalf("AI 读维护任务列表期望 200，得到 %d: %s", status, body)
+	if status, body = env.request(t, http.MethodGet, "/api/v1/tags", token, nil, "", nil); status != http.StatusOK {
+		t.Fatalf("AI 读标签列表期望 200，得到 %d: %s", status, body)
 	}
 	if status, body = env.request(t, http.MethodGet, "/api/v1/libraries", token, nil, "", nil); status != http.StatusOK {
 		t.Fatalf("AI read scope 读库列表期望 200，得到 %d: %s", status, body)
@@ -168,17 +168,17 @@ func TestAIClientScopeAllowAndWriteAudit(t *testing.T) {
 		t.Fatalf("AI 写请求审计条数 = %d，期望 1", len(rows))
 	}
 	audit := rows[0]
-	if audit.Method != http.MethodPost || audit.Path != "/api/v1/maintenance/jobs" ||
-		audit.Action != "maintenance.write" || audit.StatusCode != http.StatusCreated ||
+	if audit.Method != http.MethodPost || audit.Path != "/api/v1/tags" ||
+		audit.Action != "tag.write" || audit.StatusCode != http.StatusCreated ||
 		audit.RequestID != "ai-req-1" {
 		t.Fatalf("审计字段异常: %+v", audit)
 	}
 
 	// 管理员会话不受 scope 限制，且不写 AI 审计表。
-	status, body = env.request(t, http.MethodPost, "/api/v1/maintenance/jobs", env.adminToken,
-		strings.NewReader("{\"kind\":\"custom\",\"idempotencyKey\":\"admin-idem-1\"}"), "application/json", nil)
+	status, body = env.request(t, http.MethodPost, "/api/v1/tags", env.adminToken,
+		strings.NewReader(`{"name":"admin-tag-1"}`), "application/json", nil)
 	if status != http.StatusCreated {
-		t.Fatalf("管理员创建维护任务期望 201，得到 %d: %s", status, body)
+		t.Fatalf("管理员创建标签期望 201，得到 %d: %s", status, body)
 	}
 	if rows = env.audits(t, client.ID); len(rows) != 1 {
 		t.Fatalf("管理员请求不应写入 AI 审计，审计条数 = %d", len(rows))
@@ -189,15 +189,15 @@ func TestAIClientDeniedWritesAudited(t *testing.T) {
 	env := newAIHTTPEnv(t)
 	client, token := env.createClient(t, "readonly", []aiauth.Scope{aiauth.ScopeRead}, nil)
 
-	// 已映射但缺 scope：maintenance.write。
-	status, body := env.request(t, http.MethodPost, "/api/v1/maintenance/jobs", token,
-		strings.NewReader("{\"kind\":\"custom\",\"idempotencyKey\":\"denied-1\"}"), "application/json", nil)
+	// 已映射但缺 scope：source.write。
+	status, body := env.request(t, http.MethodPut, "/api/v1/sources/custom", token,
+		strings.NewReader(`{"names":["test"]}`), "application/json", nil)
 	if status != http.StatusForbidden || aiErrorCode(t, body) != codeForbiddenScope {
-		t.Fatalf("缺少 maintenance.write 期望 403 FORBIDDEN_SCOPE，得到 %d: %s", status, body)
+		t.Fatalf("缺少 source.write 期望 403 FORBIDDEN_SCOPE，得到 %d: %s", status, body)
 	}
 	// 已映射但缺 scope：tag.write（2026-11-08 起标签写面向 AI 开放）。
 	status, body = env.request(t, http.MethodPost, "/api/v1/tags", token,
-		strings.NewReader("{\"name\":\"synthetic\"}"), "application/json", nil)
+		strings.NewReader(`{"name":"synthetic"}`), "application/json", nil)
 	if status != http.StatusForbidden || aiErrorCode(t, body) != codeForbiddenScope {
 		t.Fatalf("缺少 tag.write 期望 403 FORBIDDEN_SCOPE，得到 %d: %s", status, body)
 	}
@@ -207,10 +207,10 @@ func TestAIClientDeniedWritesAudited(t *testing.T) {
 	if status != http.StatusForbidden || aiErrorCode(t, body) != codeForbiddenScope {
 		t.Fatalf("未映射写请求期望 403 FORBIDDEN_SCOPE，得到 %d: %s", status, body)
 	}
-	// 读请求缺 maintenance.read：403 且不写审计（审计只覆盖写请求）。
-	status, body = env.request(t, http.MethodGet, "/api/v1/maintenance/jobs", token, nil, "", nil)
+	// 读请求缺 backup.export：403 且不写审计（审计只覆盖写请求）。
+	status, body = env.request(t, http.MethodGet, "/api/v1/backups", token, nil, "", nil)
 	if status != http.StatusForbidden {
-		t.Fatalf("缺 maintenance.read 读取期望 403，得到 %d: %s", status, body)
+		t.Fatalf("缺 backup.export 读取期望 403，得到 %d: %s", status, body)
 	}
 
 	rows := env.audits(t, client.ID)
@@ -218,8 +218,8 @@ func TestAIClientDeniedWritesAudited(t *testing.T) {
 		t.Fatalf("被拒绝写请求审计条数 = %d，期望 3", len(rows))
 	}
 	actions := map[string]db.AiAudit{rows[0].Action: rows[0], rows[1].Action: rows[1], rows[2].Action: rows[2]}
-	if entry, ok := actions["maintenance.write"]; !ok || entry.StatusCode != http.StatusForbidden {
-		t.Fatalf("缺少 maintenance.write 拒绝审计: %+v", actions)
+	if entry, ok := actions["source.write"]; !ok || entry.StatusCode != http.StatusForbidden {
+		t.Fatalf("缺少 source.write 拒绝审计: %+v", actions)
 	}
 	if entry, ok := actions["tag.write"]; !ok || entry.StatusCode != http.StatusForbidden {
 		t.Fatalf("缺少 tag.write 的拒绝审计缺失: %+v", actions)
@@ -263,7 +263,7 @@ func TestAdminAndInvalidBearerUnchanged(t *testing.T) {
 	if status, body := env.request(t, http.MethodGet, "/api/v1/libraries", "not-a-real-token", nil, "", nil); status != http.StatusUnauthorized {
 		t.Fatalf("非法 token 期望 401，得到 %d: %s", status, body)
 	}
-	if status, body := env.request(t, http.MethodGet, "/api/v1/maintenance/jobs", env.adminToken, nil, "", nil); status != http.StatusOK {
+	if status, body := env.request(t, http.MethodGet, "/api/v1/libraries", env.adminToken, nil, "", nil); status != http.StatusOK {
 		t.Fatalf("管理员会话期望 200，得到 %d: %s", status, body)
 	}
 }

@@ -162,7 +162,6 @@ func TestRequiredAIScopeAssetSubroutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/tags", aiauth.ScopeTagWrite, true},
 		{http.MethodPut, "/api/v1/sources/custom", aiauth.ScopeSourceWrite, true},
 		{http.MethodPost, "/api/v1/libraries", aiauth.ScopeLibraryWrite, true},
-		{http.MethodPost, "/api/v1/maintenance/executor/claim", aiauth.ScopeMaintenanceExecute, true},
 		{http.MethodPut, "/api/v1/config", "", false},
 		{http.MethodGet, "/api/v1/ai-clients", "", false},
 		{http.MethodGet, "/api/v1/ai-audit", "", false},

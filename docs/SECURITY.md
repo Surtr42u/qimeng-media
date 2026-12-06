@@ -86,13 +86,10 @@
 | `media.organize` | `POST /api/v1/assets/{id}/move` 移动/命名整理、`POST /dirs` 建目录（不删除原件） |
 | `trash.restore` | `POST /api/v1/trash/{id}/restore` 从回收站恢复（不删除/不清空） |
 | `backup.export` | 快照列表/创建/下载/删除/调度管理（`/api/v1/backups*`） |
-| `maintenance.read` / `maintenance.write` | 维护任务账本读 / 创建/暂停/恢复/取消（Phase 1 按 `D-02` 冻结保留） |
-| `maintenance.execute` | 外部执行器受控通道：领取/续租/步骤/工件/终态（受租约 fencing 约束，见下） |
 | `admin` | 管理面保留 scope；不开放任何业务路由，AI 即使持有也不能管理凭据/读审计 |
 
-- **已退役 scope 升级兼容（2026-11-30，Phase 1 `D-01`）**：`device.apply` 与 `backup.restore` 已随设备结果包和便携备份端点退役并移出 `knownScopes` 签发白名单（新建凭据传入一律 400 拒绝）。加载存量 `ai_clients.scopes_json` 时，服务端对 `retiredScopes = {"device.apply", "backup.restore"}` 显式剥离并记结构化 `Warn`（不授予该权限，但保留同客户端其余有效 scope 正常鉴权）；若一条旧凭据剥离后已无任何剩余有效 scope，则鉴权与轮换严格拒绝，管理列表/撤销仍可正常清理。混入真正未知 scope 时维持 fail-closed 拒绝。
+- **已退役 scope 升级兼容（Phase 1 `D-01` / Phase 5 `D-02`）**：`device.apply`、`backup.restore` 与 `maintenance.read` / `maintenance.write` / `maintenance.execute` 均已随对应功能退役并移出 `knownScopes` 签发白名单（新建凭据传入一律 400 拒绝）。加载存量 `ai_clients.scopes_json` 时，服务端对 `retiredScopes` 显式剥离并记结构化 `Warn`（不授予该权限，但保留同客户端其余有效 scope 正常鉴权）；若一条旧凭据剥离后已无任何剩余有效 scope，则鉴权与轮换严格拒绝，管理列表/撤销仍可正常清理。混入真正未知 scope 时维持 fail-closed 拒绝。
 - **按客户端限流**：AI 客户端请求经过进程内令牌桶（默认 600 次/分钟、突发 120；`QIMENG_AI_RATE_LIMIT_PER_MINUTE` / `QIMENG_AI_RATE_LIMIT_BURST`，0 = 关闭）。超限返回 429 `RATE_LIMITED` + `Retry-After`（整数秒）；被拒绝的探测请求同样消耗配额。限流是单实例内存实现；多实例共享限流未实现，不能把它当成跨实例配额。
-- **外部执行器租约（ADR-0058）**：`/api/v1/maintenance/executor/*` 的领取由服务端生成每次唯一的 fencing `leaseToken`（客户端不得自选）；续租/写步骤/工件/终态都必须携带该 token。暂停、取消、终态、租约过期或任务被重新领取后旧 token 一律 409 `LEASE_LOST`，旧执行器不能再续租或写任何证据。租约 30–1800 秒（默认 120）；`completedSteps` 返回账本全量已完成/跳过步骤名，执行器按名跳过副作用（详情端点的 50 条窗口不用于恢复判断）。
 - **审计**：AI 客户端的所有写请求（含被 403 拒绝的）追加一行 `ai_audit`：client_id/method/path/action/status_code/request_id/created_at；不记录请求体/响应体。action 默认是所需 scope。request_id 优先取 `X-Request-Id`（有界可打印 ASCII），否则服务端随机生成。审计写失败只记错误日志、不阻断业务；管理员会话不写该表。`GET /api/v1/ai-audit` 支持 clientId/action 前缀/keyset 分页，仅管理员会话可读。
 - **缓存生效窗口**：服务端内存缓存客户端最多 `DefaultCacheTTL = 5s`；本地 CLI 在另一进程改库后，撤销/轮换/新建最多约 5 秒生效。`last_used_at` 按分钟节流 best-effort 更新。鉴权缓存刷新失败按 401 处理（fail-closed），不让陈旧缓存继续放行。
 - **已知边界/未实现**：无 Web 管理/审计 UI（HTTP 端点与 CLI 已有）；无多实例共享限流；高风险动作仍靠独立 scope，未加动作级确认凭据（G3）；管理员 Bearer 仍是全权凭据，AI 工具层应使用受限客户端 token；`ai_audit` 只增、无自动裁剪/归档（容量随写请求增长，当前单机规模接受，后续可加保留策略）；NAS 部署仍未验收。`ai_clients.device_ids_json` 为历史兼容保留字段（原设备结果包端点已于 Phase 1 退役）。

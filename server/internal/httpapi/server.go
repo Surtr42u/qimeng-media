@@ -25,7 +25,6 @@ import (
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/libraryrevision"
-	"qimeng-media/server/internal/maintenance"
 	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
@@ -194,9 +193,6 @@ type Deps struct {
 	// Research 媒体研究流水线服务（internal/research，ADR-0053）；nil 时
 	// New 内部按 deps.Cfg.Research 构造缺省实例（生产 main 显式装配）。
 	Research *research.Service
-	// Maintenance 持久维护任务账本（internal/maintenance，ADR-0054）；nil 时
-	// New 内部用同源 Conn/Queries/Now/Logger 构造缺省实例（缺省即生产实现）。
-	Maintenance *maintenance.Service
 	// AIAuth 独立 AI 客户端凭据（internal/aiauth，ADR-0057 P1）；nil 时
 	// New 用同源 Conn/Queries/Now/Logger 构造并加载缺省实例——缺省即生产
 	// 形态（表由 migration 0025 建立），不创建第二套凭据状态。
@@ -252,9 +248,6 @@ type Server struct {
 	// research 媒体研究流水线服务（Deps.Research 的落位；默认关闭时仍存在，
 	// 由 research.Service 自己回报 enabled=false）。
 	research *research.Service
-	// maintenance 持久维护任务账本（Deps.Maintenance 的落位；无独立开关，
-	// 账本端点恒可用，worker 执行面本轮未实现）。
-	maintenance *maintenance.Service
 	// aiAuth 独立 AI 客户端凭据与审计（Deps.AIAuth 的落位；Bearer 分的
 	// 第二类身份，scope 强制与写审计见 aiclient.go）。
 	aiAuth *aiauth.Service
@@ -384,13 +377,6 @@ func New(deps Deps) (*Server, error) {
 			return nil, researchErr
 		}
 		s.research = researchSvc
-	}
-	// 维护任务账本缺省兜底：与其余 store 型服务同源，不创建第二套权威状态。
-	s.maintenance = deps.Maintenance
-	if s.maintenance == nil {
-		s.maintenance = maintenance.New(maintenance.Options{
-			Conn: deps.Conn, Queries: deps.Queries, Now: now, Logger: logger,
-		})
 	}
 	// 独立 AI 客户端凭据缺省兜底：与其余 store 型服务同源，构造时完成
 	// 一次内存加载（加载失败拒绝启动，避免所有 AI token 静默变 401）。

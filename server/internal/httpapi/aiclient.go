@@ -157,13 +157,6 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 	case path == "/metrics" || path == "/api/v1/client-logs" ||
 		path == "/api/v1/config" || path == "/api/v1/system/status":
 		return "", "", false
-	case strings.HasPrefix(path, "/api/v1/maintenance/executor"):
-		return aiauth.ScopeMaintenanceExecute, "maintenance.execute", true
-	case strings.HasPrefix(path, "/api/v1/maintenance/jobs"):
-		if read {
-			return aiauth.ScopeMaintenanceRead, "maintenance.read", true
-		}
-		return aiauth.ScopeMaintenanceWrite, "maintenance.write", true
 	case strings.HasPrefix(path, "/api/v1/backups"):
 		return aiauth.ScopeBackupExport, "backup.export", true
 	case strings.HasPrefix(path, "/api/v1/research/"):
