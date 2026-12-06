@@ -370,7 +370,7 @@ func (s *Service) attachIngestTags(ctx context.Context, assetID string, rawTags 
 			AssetID:   assetID,
 			TagID:     tag.ID,
 			CreatedAt: nowStr,
-			Origin:    sql.NullString{String: store.OriginClient, Valid: true},
+			Origin:    store.OriginClient,
 		}); err != nil {
 			return fail(InternalFailure, "绑定初始标签", err)
 		}
