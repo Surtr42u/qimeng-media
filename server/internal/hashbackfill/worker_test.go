@@ -251,3 +251,31 @@ func TestWorkerDefaultChangeDebounceApplied(t *testing.T) {
 		t.Fatalf("显式 DisableDebounce 应为 0, got %v", wOff.changeDebounce)
 	}
 }
+
+func TestWorkerProgressReportsCountsAndPercent(t *testing.T) {
+	conn, q, lib := openBackfillTestEnv(t)
+	ctx := context.Background()
+	w := New(Options{Conn: conn, RateMBps: 20, DisableDebounce: true})
+
+	empty, err := w.Progress(ctx)
+	if err != nil || empty.TotalAssets != 0 || empty.ProgressPercent != 100 || empty.RateMBps != 20 || empty.Running {
+		t.Fatalf("空库进度异常: %+v err=%v", empty, err)
+	}
+
+	writeAssetFile(t, q, lib, "p-1", "a.jpg", []byte("alpha"))
+	writeAssetFile(t, q, lib, "p-2", "b.jpg", []byte("beta"))
+	if err := store.SetAssetContentSHA256(ctx, conn, "p-1", "1111111111111111111111111111111111111111111111111111111111111111"); err != nil {
+		t.Fatal(err)
+	}
+	mid, err := w.Progress(ctx)
+	if err != nil || mid.TotalAssets != 2 || mid.HashedAssets != 1 || mid.PendingAssets != 1 || mid.ProgressPercent != 50 {
+		t.Fatalf("半程进度异常: %+v err=%v", mid, err)
+	}
+	if _, err := w.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce 失败: %v", err)
+	}
+	done, err := w.Progress(ctx)
+	if err != nil || done.HashedAssets != 2 || done.PendingAssets != 0 || done.ProgressPercent != 100 || done.Running {
+		t.Fatalf("完成进度异常: %+v err=%v", done, err)
+	}
+}

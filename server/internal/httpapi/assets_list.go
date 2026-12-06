@@ -20,17 +20,18 @@ import (
 // sqlc 对动态排序列生成的 interface{} 列（sort_key 恒为 TEXT 非空，
 // 见 toString）。
 type listRowView struct {
-	AssetID    string
-	FileName   string
-	MediaType  string
-	SizeBytes  int64
-	Mtime      string
-	CreatedAt  string
-	Source     sql.NullString
-	IsFavorite bool
-	LikeCount  int64
-	DurationMs sql.NullInt64
-	SortKey    any
+	AssetID      string
+	FileName     string
+	MediaType    string
+	SizeBytes    int64
+	Mtime        string
+	CreatedAt    string
+	Source       sql.NullString
+	SourceOrigin string
+	IsFavorite   bool
+	LikeCount    int64
+	DurationMs   sql.NullInt64
+	SortKey      any
 }
 
 // queryListRows 收敛 Asc/Desc 两分支的「组参数 + 查询 + 行搬运」——两分支
@@ -94,6 +95,7 @@ func buildListPage(s *Server, rows []listRowView, limit int) (items []gen.AssetS
 		row := &rows[i]
 		item := buildSummary(s, row.AssetID, row.FileName, row.MediaType,
 			row.SizeBytes, row.Mtime, row.CreatedAt, row.Source, row.IsFavorite, row.LikeCount, nil, nil)
+		item.SourceOrigin = sourceOriginPtr(row.SourceOrigin)
 		if row.DurationMs.Valid {
 			item.DurationMs = ptr(row.DurationMs.Int64) // 卡片时长角标数据（仅视频有值）
 		}

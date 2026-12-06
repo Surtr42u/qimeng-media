@@ -44,14 +44,6 @@ const (
 	ScopeTrashRestore Scope = "trash.restore"
 	// ScopeBackupExport 允许备份导出/列表/快照管理（不含恢复）。
 	ScopeBackupExport Scope = "backup.export"
-	// ScopeMaintenanceRead 允许读取维护任务账本。
-	ScopeMaintenanceRead Scope = "maintenance.read"
-	// ScopeMaintenanceWrite 允许创建/暂停/恢复/取消维护任务。
-	ScopeMaintenanceWrite Scope = "maintenance.write"
-	// ScopeMaintenanceExecute 允许外部执行器使用受控领取通道（claim /
-	// heartbeat / steps / artifacts / complete）。租约 fencing 防止旧执行器
-	// 在重领后继续写入。
-	ScopeMaintenanceExecute Scope = "maintenance.execute"
 	// ScopeAdmin 是管理面保留 scope。本轮没有 AI 可调用的管理端点，未映射
 	// 的写请求对 AI 一律拒绝（包括持有本 scope 的客户端），避免把"预留"
 	// 变成事实上的管理员通道。
@@ -65,17 +57,18 @@ var knownScopes = map[Scope]struct{}{
 	ScopeAssetWrite: {}, ScopeAssetUpload: {}, ScopeAssetDelete: {},
 	ScopeTagWrite: {}, ScopeSourceWrite: {}, ScopeLibraryWrite: {},
 	ScopeMediaOrganize: {}, ScopeTrashRestore: {},
-	ScopeBackupExport:    {},
-	ScopeMaintenanceRead: {}, ScopeMaintenanceWrite: {},
-	ScopeMaintenanceExecute: {}, ScopeAdmin: {},
+	ScopeBackupExport: {}, ScopeAdmin: {},
 }
 
-// retiredScopes 是已随 Phase 1 退役但可能残留在存量 ai_clients.scopes_json 中的
-// scope 集合（D-01 升级兼容）：加载存量库行时显式剥离并记 Warn，不授予权限、
+// retiredScopes 是已随 Phase 1/Phase 5 退役但可能残留在存量 ai_clients.scopes_json 中的
+// scope 集合（D-01 / D-02 升级兼容）：加载存量库行时显式剥离并记 Warn，不授予权限、
 // 不阻断该客户端其余有效 scope 鉴权；新建凭据仍走 knownScopes 严格拒绝。
 var retiredScopes = map[Scope]struct{}{
-	"device.apply":   {},
-	"backup.restore": {},
+	"device.apply":        {},
+	"backup.restore":      {},
+	"maintenance.read":    {},
+	"maintenance.write":   {},
+	"maintenance.execute": {},
 }
 
 var (
@@ -177,9 +170,7 @@ func (s ScopeSet) List() []Scope {
 	order := []Scope{ScopeRead, ScopeResearch, ScopeAuthorWrite, ScopeAuthorDestructive,
 		ScopeAssetAuthorWrite, ScopeAssetWrite, ScopeAssetUpload, ScopeAssetDelete,
 		ScopeTagWrite, ScopeSourceWrite, ScopeLibraryWrite, ScopeMediaOrganize,
-		ScopeTrashRestore, ScopeBackupExport,
-		ScopeMaintenanceRead, ScopeMaintenanceWrite, ScopeMaintenanceExecute,
-		ScopeAdmin}
+		ScopeTrashRestore, ScopeBackupExport, ScopeAdmin}
 	out := make([]Scope, 0, len(s))
 	for _, scope := range order {
 		if s.Has(scope) {

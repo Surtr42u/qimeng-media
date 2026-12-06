@@ -157,13 +157,9 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 	case path == "/metrics" || path == "/api/v1/client-logs" ||
 		path == "/api/v1/config" || path == "/api/v1/system/status":
 		return "", "", false
-	case strings.HasPrefix(path, "/api/v1/maintenance/executor"):
-		return aiauth.ScopeMaintenanceExecute, "maintenance.execute", true
-	case strings.HasPrefix(path, "/api/v1/maintenance/jobs"):
-		if read {
-			return aiauth.ScopeMaintenanceRead, "maintenance.read", true
-		}
-		return aiauth.ScopeMaintenanceWrite, "maintenance.write", true
+	// 存量 SHA-256 补算进度是只读业务状态（不含系统运维敏感指标），向 AI read 开放（Phase 5 P5-3）。
+	case path == "/api/v1/system/hash-backfill" && read:
+		return aiauth.ScopeRead, "read", true
 	case strings.HasPrefix(path, "/api/v1/backups"):
 		return aiauth.ScopeBackupExport, "backup.export", true
 	case strings.HasPrefix(path, "/api/v1/research/"):
@@ -183,6 +179,8 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 		return aiauth.ScopeAssetUpload, "asset.upload", true
 	case strings.HasPrefix(path, "/api/v1/assets/") && strings.HasSuffix(path, "/authors") && method == http.MethodPut:
 		return aiauth.ScopeAssetAuthorWrite, "asset.author.write", true
+	case path == "/api/v1/assets/batch-organize" && method == http.MethodPost:
+		return aiauth.ScopeMediaOrganize, "media.organize", true
 	case strings.HasPrefix(path, "/api/v1/assets/") && strings.HasSuffix(path, "/move"):
 		return aiauth.ScopeMediaOrganize, "media.organize", true
 	// 标签/时间轴子路径的 DELETE 是"解除关联"，不是删除资产本身：必须先于

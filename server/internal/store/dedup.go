@@ -483,7 +483,7 @@ func MergeAssetAssociations(ctx context.Context, exec SQLExecutor, keepAssetID, 
 		},
 		{
 			name: "asset_characters",
-			sql:  `INSERT OR IGNORE INTO asset_characters (asset_id, character_name, created_at, origin) SELECT ?, character_name, created_at, origin FROM asset_characters WHERE asset_id = ?`,
+			sql:  `INSERT OR IGNORE INTO asset_characters (asset_id, source_name, character_name, created_at, origin) SELECT ?, source_name, character_name, created_at, origin FROM asset_characters WHERE asset_id = ?`,
 			args: []any{keepAssetID, dupAssetID},
 		},
 		{

@@ -133,6 +133,7 @@ func newFacetFilters(params gen.GetApiV1AssetsFacetsParams) facetFilters {
 const facetQueryConcurrency = 4
 
 func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, params gen.GetApiV1AssetsFacetsParams) {
+	s.touchForeground()
 	f := newFacetFilters(params)
 	isCosPartition := params.Partition != nil && *params.Partition == gen.PartitionCos
 	isRegularPartition := params.Partition != nil && *params.Partition == gen.PartitionRegular
@@ -337,10 +338,14 @@ func facetCharacterBuckets(charRows []db.FacetCharacterCountsRow, workRows []db.
 	if !isCosPartition {
 		characters = make([]gen.FacetBucket, 0, len(charRows))
 		for _, row := range charRows {
-			characters = append(characters, gen.FacetBucket{
+			bucket := gen.FacetBucket{
 				Key: row.CharacterName, Name: row.CharacterName, FileCount: int(row.FileCount),
 				Kind: ptr(gen.FacetBucketKindCharacter),
-			})
+			}
+			if row.SourceName != "" {
+				bucket.SourceName = ptr(row.SourceName)
+			}
+			characters = append(characters, bucket)
 		}
 	}
 	if !isRegularPartition {

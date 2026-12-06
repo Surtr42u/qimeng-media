@@ -124,22 +124,37 @@ WHERE l.kind = 'normal';
 DELETE FROM asset_characters WHERE asset_id = ?;
 
 -- name: AddAssetCharacter :exec
--- One row per matched character canonical name (multi-character assets
--- get multiple rows; PK asset_id+character_name dedupes).
--- Provenance (ADR-0032, migration 0016): rows are scanner-derived output,
--- so origin is always store.OriginScanner and created_at is the CURRENT
--- derivation moment (delete-then-insert refreshes it on every recompute --
--- it is the truth-refresh time, not the first-appearance time; documented
--- in ADR-0032/DOMAIN_RULES 10).
-INSERT INTO asset_characters (asset_id, character_name, created_at, origin)
-VALUES (?, ?, ?, ?)
-ON CONFLICT (asset_id, character_name) DO NOTHING;
+-- One row per (asset, source, character) canonical pair (migration 0028
+-- composite PK (asset_id, source_name, character_name), non-null
+-- source_name defaults to '' when unattributed).
+-- Provenance (ADR-0032, migration 0016): scanner-derived rows use
+-- store.OriginScanner; explicit user/AI annotation rows use
+-- store.OriginClient. created_at is the truth-refresh timestamp.
+INSERT INTO asset_characters (asset_id, source_name, character_name, created_at, origin)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (asset_id, source_name, character_name) DO NOTHING;
 
 -- name: UpdateAssetSource :exec
--- Single-asset source refresh (EnrichAsset after API move/rename:
--- the file name changes but size+mtime do not, so no re-ingest would
--- happen; the write path must recompute explicitly).
+-- Single-asset source refresh (legacy/direct update). Prefer
+-- UpdateAssetSourceIfInferred for scanner paths and
+-- UpdateAssetSourceWithOrigin for explicit annotation paths.
 UPDATE assets SET source = ?, updated_at = ? WHERE asset_id = ?;
+
+-- name: UpdateAssetSourceIfInferred :execrows
+-- Guarded scanner enrichment update (Phase 5 D-12): updates source only
+-- while source_origin = 'inferred'. Returns 0 rows if the asset was
+-- deleted or concurrently locked as 'explicit', so callers skip
+-- rewriting asset_characters without race windows.
+UPDATE assets
+SET source = ?, updated_at = ?
+WHERE asset_id = ? AND source_origin = 'inferred';
+
+-- name: UpdateAssetSourceWithOrigin :execrows
+-- Explicit annotation or reset-to-inferred source update (Phase 5 D-12).
+-- Returns 0 rows when asset_id does not exist.
+UPDATE assets
+SET source = ?, source_origin = ?, updated_at = ?
+WHERE asset_id = ?;
 
 -- name: UpdateAssetCosWork :exec
 -- Single-asset COS work refresh (migration 0008). recomputeCosAuthor calls
@@ -169,9 +184,12 @@ WHERE type = 'cos'
 
 -- name: ListAssetsForEnrichmentByLibrary :many
 -- Full-library asset rows for explicit recomputation (custom_sources
--- change: already-ingested assets are skipped by a rescan because
--- size+mtime match, so enrichment must be recomputed on the write path).
-SELECT asset_id, file_name, rel_path FROM assets WHERE library_id = ?;
+-- change / engine self-heal): only inferred rows are eligible; explicit
+-- user/AI annotations (source_origin='explicit', Phase 5 D-12) are
+-- skipped and never overwritten.
+SELECT asset_id, file_name, rel_path
+FROM assets
+WHERE library_id = ? AND source_origin = 'inferred';
 
 -- name: ListAuthorNamesForAssets :many
 -- Batch author-name lookup for list endpoints (AssetSummary.authorNames):

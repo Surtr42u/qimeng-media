@@ -26,7 +26,7 @@ TXT 导入/保护/移除/统一重建事务在 authorimport（原便携备份与
 
 端点：GET /authors、**GET /authors/query、POST /authors、PUT/DELETE /authors/{id}、POST /authors/merge**、**GET /authors/suggest、GET/PUT /authors/source-vocabulary、GET/PUT /authors/{id}/sources**、POST/GET/DELETE /authors/import-txt、**GET /authors/import-txt/export**、POST /authors/import-txt/rebuild、**GET/PUT /authors/mirror**、PUT /authors/{id}/follow
 
-`GET /authors/query` 是 AI/轻量查重使用的有界查询，保持既有 `GET /authors` 全量响应不变。`q`（最多200字符）trim 后对显示名或 ID 做 literal 子串匹配；ASCII 字母大小写不敏感，非 ASCII 大小写敏感。结果按显示名、ID 的 SQLite BINARY 升序，ID 作为同名稳定次序；`limit` 缺省 20、范围 1..100。`cursor` 传上页 `nextCursor` 继续 keyset 分页，且绑定上次查询的 q，换 q 返回 400；响应为 `{items:[{id,displayName,type}],nextCursor}`，游标为空值表示到底。响应不包含计数、关注态、记录时间等列表附加字段。
+`GET /authors/query` 是 AI/轻量查重使用的有界查询，保持既有 `GET /authors` 全量响应不变。Phase 5 D-18 起 `GET /authors` 新增可选查询参数 `type`（`regular`/`cos`）与 `q`（≤200 字符，大小写不敏感子串匹配 `displayName`、`authorId` 及公开档案 `nickname`/`homepageUrl`/`xProfile` handle，支持带或不带 `@` 前缀，单次前缀范围扫描 `kv_settings` 无 N+1；缺省参数时行为逐字节不变）。`GET /authors/query` 的 `q`（最多200字符）trim 后对显示名或 ID 做 literal 子串匹配；ASCII 字母大小写不敏感，非 ASCII 大小写敏感。结果按显示名、ID 的 SQLite BINARY 升序，ID 作为同名稳定次序；`limit` 缺省 20、范围 1..100。`cursor` 传上页 `nextCursor` 继续 keyset 分页，且绑定上次查询的 q，换 q 返回 400；响应为 `{items:[{id,displayName,type}],nextCursor}`，游标为空值表示到底。响应不包含计数、关注态、记录时间等列表附加字段。
 
 作者 TXT 手动导入沿用普通 JSON 请求 **1 MiB** 上限（`httpapi.maxJSONBody`；原同步通道与跨端便携备份已于 Phase 1 退役）；限制包含 filename/content/conflictResolution 的整个 UTF-8 JSON 及转义开销。Android 在数据层先校验文件名/声明大小，再按原始字节上限+1 截止并核对实际 SDK 序列化大小；Web 读前检查 File 大小、出网前核对 JSON 字节。超限不提交片段，失败可重选。保留各端既有 UTF-8 解码策略，不增加编码支持；服务端拒绝仍为最后防线。本项澄清已有上限，不新增协议字段/schema 或限制。
 
@@ -86,7 +86,7 @@ SECURITY.md「作者总表镜像」）；
 
 （2026-10-02，ADR-0032 独立提案落地）：`GET /assets/{id}`（及同响应模型的 `PUT /assets/{id}/authors` 200、上传 201）的 `tags`/`authors` 条目由 Tag/Author 扩展为 `AssetDetailTag`/`AssetDetailAuthor`（allOf 叠加，既有字段不动）——新增可空 `origin`（ADR-0032 受控词表 client/txt/import/local-sync/scanner/legacy，单源见 `server/internal/store/provenance.go`；其中 `import`/`local-sync` 为 Phase 1 退役通道的历史留存值）+ 可空 `createdAtMillis`（关联成立毫秒）；
 null/缺省=不可考（存量行 NULL/epoch 哨兵如实记不可考，绝不落 1970 字面量）。**纯透传、口径零变化**（DOMAIN_RULES §10 裁决语义不涉读取面）；
-`characters` 不携带溯源（扫描器派生、origin 恒 scanner，且 AssetSummary 内为 string[] 共享列表面）。详情条目专属视图——标签池 `GET /tags` 与作者列表 `GET /authors` 仍返回原 Tag/Author 不带溯源。Web 详情页作者/标签区呈现来历小字（如「客户端 · 10-1 12:30」，不可考不显示），Android 端消费留待 ui/app-redesign 合并后批次
+`characters` 兼容数组仍为 `string[]`，Phase 5 `D-12`（Migration `0028`）起由 `AssetSummary.sourceOrigin`（`inferred`/`explicit`）与 `AssetDetail.characterEntries`（携带 `sourceName`）表达出处/角色真相来源与跨出处归属（`PUT /assets/{id}/source-characters` 显式标注行在 `asset_characters.origin` 记 `client`，扫描推断行记 `scanner`）。详情条目专属视图——标签池 `GET /tags` 与作者列表 `GET /authors` 仍返回原 Tag/Author 不带溯源。
 
 ## 作者挂靠编辑（2026-09-25，ADR-0023/0024）
 

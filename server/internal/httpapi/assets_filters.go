@@ -97,7 +97,31 @@ func normalizeDirectoryParam(w http.ResponseWriter, directory *string) (*string,
 const (
 	tzOffsetMinMinutes = -14 * 60
 	tzOffsetMaxMinutes = 14 * 60
+	recentDaysMin      = 1
+	recentDaysMax      = 365
 )
+
+// parseInboxAssetParams 校验 Phase 5 D-18 新增的收件箱/巡检筛选参数（sourceOrigin 与 recentDays），
+// 返回按当前时刻折算的 addedSince UTC RFC3339-ms 下界；越界或未知枚举写 400 INVALID_PARAM。
+func parseInboxAssetParams(w http.ResponseWriter, params gen.GetApiV1AssetsParams, now time.Time) (string, bool) {
+	if params.SourceOrigin != nil {
+		v := string(*params.SourceOrigin)
+		if v != store.SourceOriginInferred && v != store.SourceOriginExplicit {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "sourceOrigin 只允许 inferred 或 explicit")
+			return "", false
+		}
+	}
+	if params.RecentDays == nil {
+		return "", true
+	}
+	days := *params.RecentDays
+	if days < recentDaysMin || days > recentDaysMax {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "recentDays 须在 1..365 之间")
+		return "", false
+	}
+	cutoff := now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
+	return store.FormatTimestamp(cutoff), true
+}
 
 // parseTzOffsetMinutes 归一 tzOffsetMinutes（协议 GET /assets，2026-10-10 加）。
 // 缺省 0 = UTC：dateFrom/dateTo 的既有「按 UTC 日解释」口径原样保留，老客户端
@@ -218,7 +242,10 @@ type assetFilters struct {
 	// sql.NullString{Valid:true} 直接落值，禁止走 nullStr——nullStr 把
 	// "" 映射 NULL，而本参数的 "" 是合法值（=库根）；缺省（nil）才是
 	// 不过滤。归一化在 handler 侧完成后传入 newAssetFilters。
-	Directory any
+	Directory     any
+	MissingAuthor any
+	SourceOrigin  any
+	AddedSince    any
 }
 
 // newAssetFilters 把 openapi 参数映射成筛选集。语义备注：
@@ -339,6 +366,12 @@ func newAssetFilters(params gen.GetApiV1AssetsParams, directory *string, tzOffse
 		// 空串=库根，必须 Valid（rel_path=file_name 的尾段不变量，
 		// browse.sql directory 谓词注释）；绝不能过 nullStr（"" → NULL）。
 		f.Directory = sql.NullString{String: *directory, Valid: true}
+	}
+	if params.MissingAuthor != nil {
+		f.MissingAuthor = nullBool(params.MissingAuthor)
+	}
+	if params.SourceOrigin != nil {
+		f.SourceOrigin = nullStr(string(*params.SourceOrigin))
 	}
 	return f
 }

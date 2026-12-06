@@ -476,3 +476,63 @@ func TestRetiredAndUnknownScopeStillFailsClosed(t *testing.T) {
 		t.Fatalf("管理列表应暴露未知 scope 错误，得到 %v", err)
 	}
 }
+
+// TestRetiredMaintenanceScopesIgnoredAndWarned 锁定 Phase 5 D-02/D-01：
+// 拆除 maintenance 队列后，存量 ai_clients 中残留的 maintenance.read/write/execute
+// 必须平滑剥离并记结构化 Warn，不阻断同凭据其余有效 scope；新建签发则严格拒绝。
+func TestRetiredMaintenanceScopesIgnoredAndWarned(t *testing.T) {
+	conn, err := store.Open(filepath.Join(t.TempDir(), "aiauth-d02-maint.db"))
+	if err != nil {
+		t.Fatalf("打开临时库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := store.Migrate(conn); err != nil {
+		t.Fatalf("迁移临时库失败: %v", err)
+	}
+	q := db.New(conn)
+	ctx := context.Background()
+
+	token, err := auth.GenerateToken()
+	if err != nil {
+		t.Fatalf("生成 token 失败: %v", err)
+	}
+	if err := q.CreateAiClient(ctx, db.CreateAiClientParams{
+		ID:            "legacy-maint-client",
+		Label:         "mcp-legacy-maint",
+		TokenHash:     auth.TokenHash(token),
+		ScopesJson:    `["read","maintenance.read","maintenance.write","maintenance.execute","asset.write"]`,
+		DeviceIdsJson: `[]`,
+		CreatedAt:     store.FormatTimestamp(time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC)),
+	}); err != nil {
+		t.Fatalf("写入存量客户端行失败: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	service, err := New(Options{
+		Conn:    conn,
+		Queries: q,
+		Now:     func() time.Time { return time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC) },
+		Logger:  slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	})
+	if err != nil {
+		t.Fatalf("组装 aiauth 服务失败: %v", err)
+	}
+	client, ok := service.Authenticate(ctx, token)
+	if !ok {
+		t.Fatal("含已退役 maintenance.* scope 的存量凭据其余有效权限被误拒（违反 D-01/D-02）")
+	}
+	if !client.HasScope(ScopeRead) || !client.HasScope(ScopeAssetWrite) || len(client.Scopes) != 2 {
+		t.Fatalf("剥离后剩余有效 scope 异常: %+v", client.Scopes)
+	}
+	for _, retired := range []string{"maintenance.read", "maintenance.write", "maintenance.execute"} {
+		if client.HasScope(Scope(retired)) {
+			t.Errorf("已退役 scope %s 未剥离", retired)
+		}
+		if !strings.Contains(logBuf.String(), retired) {
+			t.Errorf("Warn 日志缺少已退役 scope %s: %s", retired, logBuf.String())
+		}
+		if _, err := ParseScopes([]string{"read", retired}); !errors.Is(err, ErrUnknownScope) {
+			t.Errorf("新签发白名单应拒绝已退役 scope %s，得到 %v", retired, err)
+		}
+	}
+}

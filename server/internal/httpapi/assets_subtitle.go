@@ -104,6 +104,7 @@ func (s *Server) assetSubtitles(row db.GetAssetWithLibraryRow) []gen.AssetSubtit
 // 设响应头并发文件。发文件必须用 http.ServeContent：字幕拖拽/断点续读走
 // Range/206，且它基于 io.Seeker 输出，不把文件整段读进内存（同 media.go）。
 func (s *Server) GetMediaSubAssetId(w http.ResponseWriter, r *http.Request, assetID gen.AssetId, params gen.GetMediaSubAssetIdParams) {
+	s.touchForeground()
 	row, err := s.q.GetAssetWithLibrary(r.Context(), assetID.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")

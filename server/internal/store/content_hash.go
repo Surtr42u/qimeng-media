@@ -316,3 +316,33 @@ WHERE asset_id = ?
 	}
 	return affected, nil
 }
+
+// ContentHashCounts 汇总启用媒体库的内容指纹补算计数（Phase 5 P5-3）。
+type ContentHashCounts struct {
+	TotalAssets   int64
+	HashedAssets  int64
+	PendingAssets int64
+}
+
+// CountContentHashProgress 统计启用库资产总量与已完成 content_sha256 计算的资产数；
+// 口径与 ListAssetsMissingContentHashPage 保持一致（仅统计 l.enabled = 1）。
+func CountContentHashProgress(ctx context.Context, exec SQLExecutor) (ContentHashCounts, error) {
+	if exec == nil {
+		return ContentHashCounts{}, errors.New("store: CountContentHashProgress 需要非空数据库连接")
+	}
+	var out ContentHashCounts
+	err := exec.QueryRowContext(ctx, `
+SELECT COUNT(*),
+       COALESCE(SUM(CASE WHEN a.content_sha256 IS NOT NULL AND a.content_sha256 <> '' THEN 1 ELSE 0 END), 0)
+FROM assets a
+JOIN libraries l ON l.id = a.library_id
+WHERE l.enabled = 1`).Scan(&out.TotalAssets, &out.HashedAssets)
+	if err != nil {
+		return ContentHashCounts{}, fmt.Errorf("store: 统计内容指纹补算进度: %w", err)
+	}
+	out.PendingAssets = out.TotalAssets - out.HashedAssets
+	if out.PendingAssets < 0 {
+		out.PendingAssets = 0
+	}
+	return out, nil
+}

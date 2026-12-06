@@ -27,10 +27,20 @@ const (
 	OriginImport = "import"
 	// OriginLocalSync：历史本机同步通道留存值（Phase 1 已退役入口，存量行原样保留）。
 	OriginLocalSync = "local-sync"
-	// OriginScanner：扫描器派生（asset_characters 全部、COS 作者关联）。
+	// OriginScanner：扫描器派生（推断角色行、COS 作者关联）。
 	OriginScanner = "scanner"
 	// OriginLegacy：0016 迁移回填存量行=不可考。写入端永不主动写此值。
 	OriginLegacy = "legacy"
+)
+
+// 资产出处/角色真相来源受控词表（migration 0028 assets.source_origin CHECK 约束，Phase 5 D-12）。
+// 协议侧与 api/openapi.yaml SourceOrigin 枚举双写同步：修改任一侧须同步另一侧。
+const (
+	// SourceOriginInferred：扫描/词表/命名规约自动推断，随重扫、改名与引擎自愈刷新。
+	SourceOriginInferred = "inferred"
+	// SourceOriginExplicit：人工或 AI 显式标注真相，重扫、改名与引擎自愈永不覆盖；
+	// 仅在显式重置回 inferred 后恢复自动推断。
+	SourceOriginExplicit = "explicit"
 )
 
 // validOrigins 词表全集（含 OriginLegacy：备份导出可原样透传对端不可考行，

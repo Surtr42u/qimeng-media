@@ -216,10 +216,12 @@ GROUP BY au.id
 ORDER BY file_count DESC, au.display_name;
 
 -- name: FacetCharacterCounts :many
--- Character-row REGULAR buckets: canonical names produced by the source
--- matcher (asset_characters). character/work filters excluded (self row).
--- The source filter applies (author row selection, other dimension).
+-- Character-row REGULAR buckets: canonical names grouped with their
+-- source_name (migration 0028, Phase 5 D-12) so clients can disambiguate
+-- homonymous characters spanning >= 2 sources as "character (source)".
+-- character/work filters excluded (self row); source filter applies.
 SELECT ac.character_name AS character_name,
+       ac.source_name AS source_name,
        COUNT(DISTINCT a.asset_id) AS file_count
 FROM assets a
 JOIN asset_characters ac ON ac.asset_id = a.asset_id
@@ -258,8 +260,8 @@ WHERE
     AND (sqlc.arg(history_subset) = 0 OR EXISTS (
         SELECT 1 FROM view_events veh
         WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
-GROUP BY ac.character_name
-ORDER BY file_count DESC, ac.character_name;
+GROUP BY ac.character_name, ac.source_name
+ORDER BY file_count DESC, ac.character_name, ac.source_name;
 
 -- name: FacetCosWorkCounts :many
 -- Character-row COS buckets: the work directory name (migration 0008,
