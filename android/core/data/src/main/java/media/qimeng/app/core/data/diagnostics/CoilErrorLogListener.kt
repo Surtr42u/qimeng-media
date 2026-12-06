@@ -2,6 +2,7 @@ package media.qimeng.app.core.data.diagnostics
 
 import android.util.Log
 import coil3.EventListener
+import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 
@@ -19,6 +20,9 @@ class CoilErrorLogListener(
 ) : EventListener() {
 
     override fun onError(request: ImageRequest, result: ErrorResult) {
+        // 仅读本地缓存的垫底/内存探测请求（networkCachePolicy=DISABLED）未命中属正常路径，
+        // 不记录警告亦不上报服务端客户端异常通道（避免滑动/冷缓存时噪音刷屏）。
+        if (request.networkCachePolicy == CachePolicy.DISABLED) return
         val cause = result.throwable
         Log.w(LOG_TAG, "Image load failed throwable=${cause.javaClass.name}")
         recorder.record(

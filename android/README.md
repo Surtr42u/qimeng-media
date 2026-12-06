@@ -24,16 +24,18 @@
 
 服务器地址只经 `ServerConfigDataSource`（M4-1）单点流转。Android 端已收口为**纯客户端轻量 APK**：原内嵌 Go 服务端（`embedded/`、18430 本机回环、`deploy/embedded/`）、设备结果包后台领取（`DeviceApply*`）、手机端跨端备份/双代维护根目录（`BackupRepository`/`AutoBackupRunner`/`Maintenance*`）、充电扫描门（`ScanCharge*`）与双端词表同步（`VocabularySync*`）均已退役。
 
-- **Coil 缩略图磁盘缓存（D-04）**：收口为单盘缓存目录 `image_cache_nas`（保留 `migrateLegacyImageCacheDir` 承接存量缓存），初始化时安全静默清理废弃的 `image_cache_local` 目录，移除 `CachePool.LOCAL` 与 `CachePoolBinder`。
+- **Coil 双目录隔离缓存（D-04 + P5-6）**：缩略图继续收口为唯一目录 `image_cache_nas`（保留 `migrateLegacyImageCacheDir` 承接存量缓存），初始化时安全静默清理废弃的 `image_cache_local` 目录，移除 `CachePool.LOCAL` 与 `CachePoolBinder`；详情原图与原图预载使用物理隔离目录 `image_cache_original_nas`（`OriginalDiskCacheQuota`，默认 `512MB`），绝不将数千张缩略图挤出 LRU，视频源文件仍严禁落盘。
 - **词表维护**：`VocabularyEditRepositoryImpl` 经 `BusinessApiFactory` 直连当前已连接服务端的 `/api/v1/sources/custom-groups` 进行词表编辑与保存。
 - **上传归档权限保留**：`MANAGE_EXTERNAL_STORAGE` 仍保留用于「上传归档文件夹」（`InboxFileStore`/`StagingRepository`/`UploadWorker`）目录浏览与上传后按库名归档原件。
 - **媒体扫描**：完全由所连接的 PC/NAS 服务端执行，客户端仅通过库管理页面触发扫描，不重复遍历或计算。调度与边界见 [服务端扫描说明](../server/README.md#媒体库后台扫描)。
 
 ## 详情原图加载与预取
 
-详情图片仍使用原件、Size.ORIGINAL，原图不落磁盘；状态栏亮度从舞台已解码位图顶部1/3有界采样，不另下原图。原图请求由页面协程持有，桥接View只消费解码结果，View重建不重启网络；repeatOnLifecycle仅在RESUMED加载，暂停取消在途请求、停止动图，Coil网络适配将取消绑定覆盖到整个响应体消费期，以Call.cancel打断阻塞读取；已取消的阻塞读保留取消语义，活跃请求仍传播真实I/O错误，恢复复用仍显示的结果；动图在前台挂接View时启动，离场释放桥接View持有的图片，取消请求的迟到回调不得改写状态。
+详情图片坚持 100% 原件、`Size.ORIGINAL` 不降画质，接入独立有界原图临时 LRU 盘缓存（`image_cache_original_nas`，`@OriginalImageLoader`，关闭档运行时立即停止写盘并跳过磁盘索引创建）；视频源文件仍严禁落盘。加载链在请求原图前先检查共享 `MemoryCache`，未命中则**零额外网络流量**（`networkCachePolicy(CachePolicy.DISABLED)`）读取本地已缓存的 `1024px` 缩略图即时垫底（详情 JSON 在途期间亦同步消费 `MediaDetailFastCache` 登记的 `previewHint`），原图就绪后经 `ZoomImageView.setUpgradedImageDrawable` 保留当前缩放视口无缝替换；垫底缩略图不提前启动动图播放、不误触发 `onImageLoaded` / 状态栏取色，且原图解码/传输失败仍正常弹出错误覆盖层与重试。状态栏亮度继续从已解码原图顶部 1/3 有界采样。
 
-邻位范围仍为已加载批次前1后2；详情元数据到齐后重新检查实际预取资格。当前图就绪/生命周期状态在组合阶段订阅，当前图成功后才串行预取，目标增加保留有效在途任务，移除/URL变化/暂停才取消；一次完成或失败不因无关重组反复重入。机会性原图预取限压缩体积8MiB、已知ARGB8888像素32MiB；尺寸未知与长边超4096共用最多一张名额，内存占用达到0.6暂停原图预取，视频只取海报。两类内存占用均对照应用堆预算，不把native当前分配区大小当内存上限。服务端后台预先补齐缺失尺寸；准备完成前，已完成的当前图解码补充会话内有界尺寸缓存，客户端不回写服务端；预算不限制用户查看原件。
+精细化硬件位图（`allowHardware`）：全局缩略图 `ImageLoader` 默认开启 `allowHardware(true)` 降低静态网格/海报/头像的 CPU 软解与堆占用，`MediaKind.ANIMATED_IMAGE`（GIF/动图）在 `QimengThumbnail` 与过渡预览中显式关为 `false` 防退化为静态首帧；`@OriginalImageLoader`、`ZoomableOriginalImage` 与非视频邻位预载保持 `allowHardware(false)`，避免 `ZoomImageView`（长边 >4096 回退 `LAYER_TYPE_SOFTWARE`）与 `StatusBarLuminance`（`Bitmap.getPixel`）崩溃。原图加载记录脱敏阶段耗时日志（`Log.d(QimengDetailPerf)`，仅记录耗时/来源/字节数/宽高，禁记文件名/URL/签名参数）。
+
+生命周期与并发控制：请求由页面协程持有，`repeatOnLifecycle(RESUMED)` 暂停取消在途请求与动图，`CancellableCoilNetworkClient` 覆盖响应体消费期以 `Call.cancel` 打断阻塞读；恢复优先复用已持结果，取消迟到回调不得改写状态。进入详情与发起原图加载均调用 `ThumbnailPrefetchThrottle.pauseForForegroundRefresh()` 让路后台全库预取；邻位元数据拉取复用 60s 短 TTL/写即失效/按服务域隔离的 `MediaDetailFastCache` 快照并用有界并发 `async`（上限 3）减少串行 RTT。邻位媒体预载维持已加载批次前 1 后 2 窗口（当前图就绪后启动，由 `PreloadConcurrencyAdvisor` 动态分配并发：非计费 Wi-Fi/以太网 2 路、计费/蜂窝 1 路；内存预算 8MiB 压缩/32MiB ARGB8888/0.6 堆阈值不变，预算不限制用户查看原件）。视频播放使用 Media3 `DefaultLoadControl` 收窄起播/重缓冲窗口（1000ms/2000ms，最小/最大缓冲保持 15s/50s）。
 
 ## 视频外挂字幕（2026-11-28）
 
@@ -54,7 +56,7 @@ preferredTextLanguage（默认选中）；`BiliPlayerView` 给 PlayerView 自带
 
 ## 缩略图表示版本与单池缓存
 
-稳定键继续只剥 exp/sig，保留 size/v。预取 revision 快照携带 thumbnailVersion，DataStore 与上次完成 revision 同次写入；策略指纹变化或旧记录无指纹时重拉，避免策略升级后错误跳过。磁盘缓存按 `D-04` 收口为唯一目录 `image_cache_nas`，启动时自动静默清理已退役的 `image_cache_local`；Phase 2（`P2-3`）配合服务端单档 `1024px` 缩略图将默认磁盘缓存上限 `DiskCacheQuota.DEFAULT` 由 `1GB` 调整为 `2GB`（保留 `512MB/1GB/2GB/5GB` 与已有用户持久化配置不被覆盖），并将 `QimengMediaGrid` 邻位滚动预取收口为仅磁盘预热（显式 `memoryCachePolicy(CachePolicy.DISABLED)`，移除 `Size.ORIGINAL` 防全尺寸位图挤占内存缓存及与网格下采样键错配）。
+稳定键继续只剥 `exp`/`sig`，保留 `size`/`v`。预取 revision 快照携带 thumbnailVersion，DataStore 与上次完成 revision 同次写入；策略指纹变化或旧记录无指纹时重拉，避免策略升级后错误跳过。缩略图磁盘缓存按 `D-04` 收口为唯一目录 `image_cache_nas`（启动静默清理退役 `image_cache_local`），默认上限 `DiskCacheQuota.DEFAULT = 2GB` 并扩展大库档位（`512MB/1GB/2GB/5GB/8GB/10GB`，保留历史 DataStore 持久化映射兼容）；原图临时盘池按 `image_cache_original_nas` 物理隔离（`OriginalDiskCacheQuota`：`关闭/512MB/1GB/2GB/4GB`，默认 `512MB`）。两套 `ImageLoader` 共享单一 `MemoryCache`（`largeHeap` 常规机 30%、`isLowRamDevice` 20%）与 `@CoilHttpClient OkHttpClient`；`NetworkModule` 与 `CoilModule` 统一配置 `Dispatcher(maxRequests=64, maxRequestsPerHost=16)` 及 `ConnectionPool(16 空闲, 5 分钟)` 消除 HTTP/1.1 同主机 5 并发排队瓶颈。`QimengMediaGrid` 邻位滚动预取仍为仅磁盘预热（`memoryCachePolicy(DISABLED)`、不传 `Size.ORIGINAL`）。
 
 数据页“浏览回顾”仅显示名称入口，点击后进入StatsDetailMode.REVIEW，按所选7/30天或全部窗口经core:data→生成SDK加载独立报告；主页面不预取回顾。报告呈现首次/再次浏览、兴趣份额变化和24小时活跃时段，公式保留在服务端；失败明确重试，零记录与无可比时段分别说明。旧发现接口映射仅为已安装客户端兼容保留，新数据页不再请求或展示候选。现有播放器桥增全屏右上退出入口、暂停保留控制栏和鼠标底边唤醒；不新增AndroidView桥，实机验证边界仍单列。
 回顾详情优先呈现参考图式浏览时长卡：窗口标题/大号时长、顶部小时刻度、24列蓝黄绿类型堆叠和底部图片/视频/动图图例，点柱形读精确小时。兴趣变化采用无图形、无图标的简洁卡片，按服务端changePoints正负分为更多关注/较少关注，组内保持返回顺序，空组不显示。每卡默认显示名称、作者/标签和份额增减，通过详情/收起独立展开上期/本期份额、浏览次数及百分点，并提供读屏展开状态。沿用中性主题、圆角卡面及轻描边，不改公式或另选榜单。统计由服务端返回，主页仍仅标题入口。
@@ -78,7 +80,7 @@ preferredTextLanguage（默认选中）；`BiliPlayerView` 给 PlayerView 自带
 
 收藏/历史/作者入口仍走原页面与导航，计数读取当前服务端库存，不虚构账号身份。外观提取为无状态 AppearanceScreen，主题和底栏材质沿用原 DataStore 流，纵向单选避免窄屏挤压；主列表状态在子页分支外保留。推荐偏好沿用四预设与原权重，只增加弹层滚动、单选语义和就地保存反馈。退出登录确认后才调用既有 logout。
 
-服务器卡复用日间轻影，展示当前连接地址与最近记忆历史并支持切换或登出重新发现；键盘弹出时内容可滚动避让。数据管理按任务分为三组：入库与整理（上传文件、库管理、上传归档文件夹）、词表与关联（作者 TXT 导入、词表维护）、缓存与同步（缩略图缓存 + 离线浏览事件同步卡，`ViewEventSyncViewModel` 保留待上传计数与手动补传能力）。各管理子页默认内容卡共用白卡轻影，错误/结果横幅保留语义颜色；归档页顶栏固定、目录操作独立滚动。云端构建与设备验证结果分别见 HANDOVER。
+服务器卡复用日间轻影，展示当前连接地址与最近记忆历史并支持切换或登出重新发现；键盘弹出时内容可滚动避让。数据管理按任务分为三组：入库与整理（上传文件、库管理、上传归档文件夹）、词表与关联（作者 TXT 导入、词表维护）、缓存与同步（缓存管理 + 离线浏览事件同步卡，`ViewEventSyncViewModel` 保留待上传计数与手动补传能力）。缓存管理页（`ThumbnailCacheScreen`）分卡展示「本机缩略图缓存（512MB～10GB）」与「本机原图临时缓存（关闭/512MB～4GB）」的 `.1` 文件数、占用、重启生效提示与各自一键清空（清空原图池不失效缩略图预取修订号）。各管理子页默认内容卡共用白卡轻影，错误/结果横幅保留语义颜色；归档页顶栏固定、目录操作独立滚动。云端构建与设备验证结果分别见 HANDOVER。
 
 上传页按位置、可选作者来源、添加文件、归档与任务结果分卡；作者来源默认收起但保留配置与摘要，长权限/格式说明按需展开。空库可直达库管理，归档未配置可直达设置；库列表失败区别于空库并可重试，刷新列表不清空已选目录或待传文件。目录树的选择/展开及新建、SAF选择后编辑文件名再开始上传、系统分享直传和归档确认语义保持。
 

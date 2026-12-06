@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -48,8 +49,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
+import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.networkCachePolicy
 import coil3.size.Size
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.ui.theme.QimengDimens
@@ -246,22 +250,32 @@ fun DetailScreen(
         }
     }
 
-    // 当前原图就绪后才串行预取；队列清单更新只增删变化项，不撤销仍有效的请求。
+    // 当前原图就绪后才按动态并发度预取（非计费 Wi-Fi 2 路、计费/蜂窝 1 路）；清单更新保留在途有效请求。
     val imageLoader = SingletonImageLoader.get(context)
-    val preloadQueue = remember(imageLoader, context) {
+    val originalAccess = rememberOriginalImageLoaderAccess(context)
+    val preloadQueue = remember(imageLoader, originalAccess, context) {
         DetailPreloadQueue { target, finished ->
+            val targetLoader = if (target.isVideo) imageLoader else (originalAccess?.imageLoader ?: imageLoader)
             val request = ImageRequest.Builder(context)
                 .data(target.url)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .apply {
                     if (!target.isVideo) {
                         size(Size.ORIGINAL)
-                        diskCachePolicy(CachePolicy.DISABLED)
+                        // 详情消费端使用 ZoomImageView（超 4096 软件层）+ getPixel，预载禁用硬件位图保一致。
+                        allowHardware(false)
+                        diskCachePolicy(
+                            if (originalAccess?.isDiskCacheEnabled == true) {
+                                CachePolicy.ENABLED
+                            } else {
+                                CachePolicy.DISABLED
+                            },
+                        )
                     }
                 }
                 .listener(onSuccess = { _, _ -> finished() }, onError = { _, _ -> finished() })
                 .build()
-            val disposable = imageLoader.enqueue(request)
+            val disposable = targetLoader.enqueue(request)
             val cancel: () -> Unit = { disposable.dispose() }
             cancel
         }
@@ -272,6 +286,7 @@ fun DetailScreen(
         preloadQueue.update(
             state.preloadTargets,
             enabled = preloadEnabled,
+            maxConcurrency = state.preloadConcurrency,
         )
     }
     DisposableEffect(preloadQueue, lifecycleOwner) {
@@ -298,11 +313,30 @@ fun DetailScreen(
     }
 
     if (state.isLoading) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 若列表/邻位已命中缓存缩略图，详情 JSON 在途期间即刻以零网络流量垫底，消除白屏/空白闪烁。
+            val previewHint = state.previewHint
+            val previewThumb = previewHint?.thumbUrl
+            if (!previewThumb.isNullOrBlank()) {
+                val allowHardwarePreview = previewHint.mediaType != MediaKind.ANIMATED_IMAGE
+                val previewRequest = remember(previewThumb, allowHardwarePreview, context) {
+                    ImageRequest.Builder(context)
+                        .data(previewThumb)
+                        .size(Size.ORIGINAL)
+                        .networkCachePolicy(CachePolicy.DISABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .allowHardware(allowHardwarePreview)
+                        .build()
+                }
+                AsyncImage(
+                    model = previewRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             // 加载/错误态保留朴素顶行（沉浸 chrome 随舞台挂载，加载期无舞台可浮）。
-            // 不再显示「加载中」文案（2026-09-18 用户反馈去除）：详情 JSON 走回环
-            // 毫秒级，整屏文案一闪反而显慢；海报慢链路已由 md 先行承接（VideoStage
-            // 分层）。加载期仅留返回键顶行、正文留白，数据到位整屏换入。
             DetailTopRow(onBack = onBack)
         }
     } else if (state.asset == null) {
@@ -487,6 +521,7 @@ fun DetailScreen(
                         onSiblingNavigate = onSiblingNavigate,
                         onImageLoading = {
                             preloadQueue.pause()
+                            viewModel.onOriginalImageLoading()
                             imageReady = false
                             imageTopLuminance = null
                         },

@@ -1,6 +1,8 @@
 package media.qimeng.app.feature.detail
 
+import media.qimeng.app.core.data.prefetch.PreloadConcurrencyAdvisor
 import media.qimeng.app.core.model.AssetDetail
+import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
 import media.qimeng.app.feature.detail.playback.WatchState
 import media.qimeng.app.core.model.TimelineTag
@@ -13,6 +15,10 @@ data class DetailUiState(
     val isLoading: Boolean = true,
     val asset: AssetDetail? = null,
     val errorMessage: String? = null,
+    /** 加载期本地缓存预览线索（来自列表快照或邻位预载；仅缓存垫底，不替代权威详情）。 */
+    val previewHint: PreviewMediaHint? = null,
+    /** 邻位预载并发上限（非计费 Wi-Fi/LAN 为 2，计费/蜂窝保持 1）。 */
+    val preloadConcurrency: Int = PreloadConcurrencyAdvisor.CONSERVATIVE_PRELOAD_CONCURRENCY,
     /** 当前资产在批次清单中的序号（0 基；-1 = 无批次上下文，序号区不显示） */
     val batchIndex: Int = -1,
     /** 批次清单大小（「i / N」的 N） */

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.size.Size
 import media.qimeng.app.core.model.GridSection
 import media.qimeng.app.core.model.MediaAsset
@@ -185,7 +186,12 @@ private val DETAIL_POSTER_PRELOAD_CACHE_POLICY = CachePolicy.ENABLED
  * 回退（exp#4 预载翼）：删 AssetCard onClick 内 preloadDetailPoster(...) 调用 +
  * 本函数与本节常量，其余零改动。
  */
-private fun preloadDetailPoster(context: Context, mediaType: MediaKind, posterUrl: String?) {
+private fun preloadDetailPoster(
+    context: Context,
+    mediaType: MediaKind,
+    posterUrl: String?,
+    diskCacheEnabled: Boolean,
+) {
     if (posterUrl.isNullOrEmpty()) return
     val request = ImageRequest.Builder(context)
         .data(posterUrl)
@@ -193,10 +199,12 @@ private fun preloadDetailPoster(context: Context, mediaType: MediaKind, posterUr
         .apply {
             if (mediaType != MediaKind.VIDEO) {
                 size(Size.ORIGINAL)
-                // 原件不落盘（2026-09-18 对齐 DetailScreen 预载链/U10-5 口径）：本预载
-                // 目的=内存热身（见 DETAIL_POSTER_PRELOAD_CACHE_POLICY 注），原件落盘
-                // 只会挤爆 LRU 档位把小缩略图淘掉；视频海报帧=小缩略图，保持落盘省流量
-                diskCachePolicy(CachePolicy.DISABLED)
+                // 详情图片舞台使用 ZoomImageView（超 4096 回落软件层）+ getPixel 取色，
+                // 内存缓存预热需匹配 allowHardware(false) 以实现毫秒级命中。
+                allowHardware(false)
+                // 静态图点击此刻的 posterUrl 是缩略图（允许落缩略图盘池），
+                // 动图若已解析为原件直链则禁用缩略图盘池（避免挤爆 image_cache_nas）。
+                diskCachePolicy(if (diskCacheEnabled) CachePolicy.ENABLED else CachePolicy.DISABLED)
             }
         }
         .build()
@@ -481,6 +489,7 @@ private fun AssetCard(
     // 缓存——原件体积大，落盘会挤爆 LRU 档位把小缩略图淘掉（用户实测本地缓存 1.7GB vs
     // 服务端缩略图仅 155MB 的主因）；缩略图阶段/静态图照常落盘
     val diskCacheEnabled = animatedOrigUrl == null
+    val allowHardware = asset.mediaType != MediaKind.ANIMATED_IMAGE
     // 旧版圆角是像素值：运行时按屏幕密度换算（KDoc 规格要求的 toDp() 写法）
     val cornerRadius = with(LocalDensity.current) { LEGACY_CARD_CORNER_RADIUS_PX.toDp() }
     // exp#4 预载翼的入队上下文（单例 ImageLoader 经 context 取，与详情预载链同源）
@@ -496,7 +505,7 @@ private fun AssetCard(
     } else {
         Modifier.combinedClickable(
             onClick = {
-                preloadDetailPoster(context, asset.mediaType, thumbModel)
+                preloadDetailPoster(context, asset.mediaType, thumbModel, diskCacheEnabled)
                 onAssetClick(asset)
             },
             onLongClick = onAssetLongClick?.let { action ->
@@ -532,6 +541,7 @@ private fun AssetCard(
             contentDescription = asset.title,
             paused = paused,
             diskCacheEnabled = diskCacheEnabled,
+            allowHardware = allowHardware,
             modifier = Modifier.fillMaxSize(),
         )
 

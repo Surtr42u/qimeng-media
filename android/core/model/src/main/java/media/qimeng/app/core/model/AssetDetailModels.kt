@@ -59,6 +59,16 @@ data class AssetDetail(
 )
 
 /**
+ * 详情首帧缓存预览线索（来自列表页已加载缩略图或邻位预载快照）。
+ * 仅在详情 API 尚未返回时用于本地缓存零流量垫底，不替代权威 [AssetDetail]。
+ */
+data class PreviewMediaHint(
+    val thumbUrl: String?,
+    val origUrl: String? = null,
+    val mediaType: MediaKind? = null,
+)
+
+/**
  * 外挂字幕轨（协议 AssetSubtitle）。服务端按「5  字幕」目录约定解析，客户端只消费。
  * @param lang 规范化 BCP 47 语言码（服务端已把 zh_cn/chs/GB 归一为 zh-Hans 等）
  * @param format 下发格式（ass/ssa/srt/vtt；sub/sbv/lrc/smi 已由服务端转成 vtt）

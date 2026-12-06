@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import media.qimeng.app.core.model.DiskCacheQuota
+import media.qimeng.app.core.model.OriginalDiskCacheQuota
 import media.qimeng.app.core.model.MediaTypeKeys
 import media.qimeng.app.core.model.SourceKeys
 import media.qimeng.app.core.model.ThumbnailCacheProgress
@@ -346,6 +347,30 @@ class DataStoreDiskCachePrefsRepository @Inject constructor(
         const val DEFAULT_MB_UNSET = -1
 
         val KEY_QUOTA_MB = intPreferencesKey("disk_cache_quota_mb")
+    }
+}
+
+/** [OriginalDiskCachePrefsRepository] DataStore 实现（与缩略图档位同存 client_prefs，独立键值） */
+@Singleton
+class DataStoreOriginalDiskCachePrefsRepository @Inject constructor(
+    @media.qimeng.app.core.data.di.ClientPrefsDataStore private val dataStore: DataStore<Preferences>,
+) : OriginalDiskCachePrefsRepository {
+
+    override val quota: Flow<OriginalDiskCacheQuota> = dataStore.data.map { prefs ->
+        OriginalDiskCacheQuota.fromMb(prefs[KEY_ORIGINAL_QUOTA_MB] ?: DEFAULT_MB_UNSET)
+    }
+
+    override suspend fun setQuota(quota: OriginalDiskCacheQuota) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ORIGINAL_QUOTA_MB] = (quota.bytes / OriginalDiskCacheQuota.BYTES_PER_MB).toInt()
+        }
+    }
+
+    private companion object {
+        /** 未持久化标记值：与合法 0（关闭）严格区分，未设置回落 DEFAULT(512MB) */
+        const val DEFAULT_MB_UNSET = -1
+
+        val KEY_ORIGINAL_QUOTA_MB = intPreferencesKey("original_disk_cache_quota_mb")
     }
 }
 

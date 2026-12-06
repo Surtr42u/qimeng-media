@@ -25,6 +25,8 @@ import media.qimeng.app.core.network.SdkAuthApiFactory
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.app.core.network.ServerFailoverCoordinator
 import media.qimeng.app.core.network.ServerIdentityProbe
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSources
@@ -99,6 +101,19 @@ object NetworkModule {
     @Singleton
     fun provideOkHttpClient(authInterceptor: AuthInterceptor): OkHttpClient =
         OkHttpClient.Builder()
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = API_MAX_REQUESTS
+                    maxRequestsPerHost = API_MAX_REQUESTS_PER_HOST
+                },
+            )
+            .connectionPool(
+                ConnectionPool(
+                    API_CONNECTION_POOL_MAX_IDLE,
+                    API_CONNECTION_POOL_KEEP_ALIVE_MINUTES,
+                    TimeUnit.MINUTES,
+                ),
+            )
             .addInterceptor(authInterceptor)
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -199,6 +214,16 @@ object NetworkModule {
 
     /** ServerConfig 持久化文件名（`server_config.preferences_pb` 落在 App 数据目录）。 */
     private const val DATASTORE_FILE_NAME = "server_config"
+
+    /**
+     * API 全局并发与连接池上限（P5-6 / D-20 第 5 条）：
+     * OkHttp 默认单主机仅允许 5 条并发请求、空闲连接池仅 5 槽；内网切网/快滑详情并发拉邻位详情 + 列表分页 +
+     * 后台上传/SSE 共用此 Dispatcher 与 ConnectionPool 时易触发单主机 5 并发排队，提升至 16/64 与 16 槽保活 5 分钟。
+     */
+    private const val API_MAX_REQUESTS = 64
+    private const val API_MAX_REQUESTS_PER_HOST = 16
+    private const val API_CONNECTION_POOL_MAX_IDLE = 16
+    private const val API_CONNECTION_POOL_KEEP_ALIVE_MINUTES = 5L
 
     /** 连接超时（秒）：NAS/局域网场景，10s（OkHttp 默认值）足够覆盖最慢的握手，不再放大。 */
     private const val CONNECT_TIMEOUT_SECONDS = 10L

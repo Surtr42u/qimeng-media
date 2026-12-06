@@ -132,7 +132,23 @@ interface DataModule {
 
     @Binds
     @Singleton
+    fun bindOriginalDiskCachePrefsRepository(impl: media.qimeng.app.core.data.repository.DataStoreOriginalDiskCachePrefsRepository): media.qimeng.app.core.data.repository.OriginalDiskCachePrefsRepository
+
+    @Binds
+    @Singleton
     fun bindCoilCacheManager(impl: media.qimeng.app.core.data.di.RealCoilCacheManager): media.qimeng.app.core.data.repository.CoilCacheManager
+
+    @Binds
+    @Singleton
+    fun bindOriginalCoilCacheManager(impl: media.qimeng.app.core.data.di.RealOriginalCoilCacheManager): media.qimeng.app.core.data.repository.OriginalCoilCacheManager
+
+    @Binds
+    @Singleton
+    fun bindOriginalImageLoaderAccess(impl: media.qimeng.app.core.data.di.RealOriginalImageLoaderAccess): media.qimeng.app.core.data.coil.OriginalImageLoaderAccess
+
+    @Binds
+    @Singleton
+    fun bindPreloadConcurrencyAdvisor(impl: media.qimeng.app.core.data.prefetch.RealPreloadConcurrencyAdvisor): media.qimeng.app.core.data.prefetch.PreloadConcurrencyAdvisor
 
     @Binds
     @Singleton

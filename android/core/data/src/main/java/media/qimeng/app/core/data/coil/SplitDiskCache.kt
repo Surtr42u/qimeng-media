@@ -1,12 +1,19 @@
 package media.qimeng.app.core.data.coil
 
 import java.io.File
+import media.qimeng.app.core.data.di.isDiskCacheDataFileName
 
 /** 旧混合缓存目录名（存量迁移用） */
 internal const val LEGACY_DISK_CACHE_DIR = "image_cache"
 
 /** 唯一缩略图磁盘缓存目录名（D-04：沿用既有物理目录以保留升级用户的存量缩略图缓存） */
 internal const val NAS_DISK_CACHE_DIR = "image_cache_nas"
+
+/**
+ * 详情原图临时 LRU 磁盘缓存目录名（P5-6 / D-20 第 5 条）：
+ * 物理隔离于 [NAS_DISK_CACHE_DIR]，避免大体积原图将数千张 1024px 缩略图挤出 LRU。
+ */
+internal const val ORIGINAL_DISK_CACHE_DIR = "image_cache_original_nas"
 
 /** 已退役的旧内嵌本地端缓存目录名（初始化时安全静默清理，回收手机存储空间） */
 internal const val DEPRECATED_LOCAL_DISK_CACHE_DIR = "image_cache_local"
@@ -33,6 +40,31 @@ internal fun cleanupDeprecatedLocalImageCacheDir(cacheRoot: File): Boolean {
     val deprecatedDir = File(cacheRoot, DEPRECATED_LOCAL_DISK_CACHE_DIR)
     if (!deprecatedDir.exists()) return false
     return runCatching { deprecatedDir.deleteRecursively() }.getOrDefault(false)
+}
+
+/**
+ * 统计磁盘缓存目录当前实际占用与 `.1` 数据文件数（供原图临时盘缓存关闭档未装配
+ * `DiskCache` 时兜底读取残留文件统计）。
+ */
+internal fun resolveDiskCacheUsage(cacheDir: File): Pair<Long, Int> {
+    if (!cacheDir.isDirectory) return 0L to 0
+    var bytes = 0L
+    var count = 0
+    cacheDir.walkTopDown().forEach { file ->
+        if (file.isFile) {
+            bytes += file.length()
+            if (isDiskCacheDataFileName(file.name)) count++
+        }
+    }
+    return bytes to count
+}
+
+/**
+ * 清空未装配 `DiskCache` 实例时的目录内容（幂等，目录不存在时安全返回 false）。
+ */
+internal fun clearDiskCacheDirectory(cacheDir: File): Boolean {
+    if (!cacheDir.exists()) return false
+    return runCatching { cacheDir.deleteRecursively() }.getOrDefault(false)
 }
 
 /** logcat 标签单源（CoilModule 装配/清空日志共用） */

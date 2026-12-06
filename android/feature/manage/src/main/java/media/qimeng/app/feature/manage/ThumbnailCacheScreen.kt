@@ -2,6 +2,7 @@ package media.qimeng.app.feature.manage
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,23 +26,34 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import media.qimeng.app.core.data.prefetch.PrefetchUiState
+import media.qimeng.app.core.model.DiskCacheQuota
+import media.qimeng.app.core.model.OriginalDiskCacheQuota
 import media.qimeng.app.core.ui.component.QimengPageIntro
+import media.qimeng.app.core.ui.component.QimengSegPill
 import media.qimeng.app.core.ui.component.QimengSettingsCard
 import media.qimeng.app.core.ui.component.QimengTopBar
 import media.qimeng.app.core.ui.component.formatBytesHumanReadable
 import media.qimeng.app.core.ui.theme.QimengDimens
 import media.qimeng.app.core.ui.theme.softDaylightBackground
 
-private const val SCREEN_TITLE = "缩略图缓存"
+private const val SCREEN_TITLE = "缓存管理"
 private const val CACHE_SECTION = "本机缩略图缓存"
 private const val CACHE_CLEAR = "清空缩略图缓存"
+private const val ORIGINAL_CACHE_SECTION = "本机原图临时缓存"
+private const val ORIGINAL_CACHE_CLEAR = "清空原图缓存"
 private const val ROW_FILE_COUNT = "文件数"
 private const val ROW_OCCUPIED = "实际占用"
+private const val ROW_QUOTA_LIMIT = "容量上限"
 private const val VALUE_UNKNOWN = "—"
 private const val FILE_COUNT_TEMPLATE = "%d 个"
 private const val CLEARING = "清空中…"
+private const val RESTART_TO_APPLY_HINT = "新容量上限已保存，重启应用后生效"
+private const val ORIGINAL_DISABLED_PENDING_HINT = "已停止写入新原图缓存；可点击下方清空释放空间，重启后完全生效"
+private const val ORIGINAL_DISABLED_HINT = "当前已关闭原图落盘缓存，详情原图仅驻留内存"
 private const val CACHE_SECTION_SUBTITLE =
-    "连接服务端时缓存到本机的缩略图。文件数为落盘数据文件数（同一资产多档尺寸各计一份）；清空不影响媒体原件。"
+    "连接服务端时缓存到本机的缩略图（独立目录保留存量）。文件数为落盘数据文件数；清空不影响媒体原件。"
+private const val ORIGINAL_CACHE_SUBTITLE =
+    "仅临时缓存详情页浏览与预载的图片/动图原件，采用独立 LRU 目录不挤占缩略图；视频原件绝不落盘。"
 
 private const val PREFETCH_SECTION = "自动预取"
 private const val PREFETCH_IDLE_HINT = "登录后自动预取全库缩略图，之后浏览直接读本地缓存"
@@ -55,9 +67,10 @@ private val ScreenContentPadding = 16.dp
 private val ScreenBottomSpacing = 24.dp
 private val RowInnerSpacing = 8.dp
 private val CardInnerPadding = 12.dp
+private val QuotaPillSpacing = 6.dp
 
 /**
- * 缩略图缓存页（D-04 收口为单一磁盘缓存卡）：文件数 + 实际占用 + 自动预取状态 + 清空按钮。
+ * 缓存管理页（D-04 + P5-6）：缩略图缓存池与独立原图临时 LRU 盘池的占用统计、档位切换、自动预取进度与清空。
  */
 @Composable
 fun ThumbnailCacheScreen(
@@ -78,11 +91,17 @@ fun ThumbnailCacheScreen(
                 .padding(horizontal = ScreenContentPadding),
             verticalArrangement = Arrangement.spacedBy(QimengDimens.SpaceL),
         ) {
-            QimengPageIntro("管理本机缩略图磁盘缓存。清理缩略图缓存不会删除媒体原件。")
+            QimengPageIntro("管理本机缩略图与详情原图临时缓存，清理缓存不会删除媒体原件。")
             ThumbnailCacheCard(
                 state = state,
                 prefetchState = prefetchState,
+                onSelectQuota = viewModel::setDiskQuota,
                 onClear = viewModel::clearCache,
+            )
+            OriginalCacheCard(
+                state = state,
+                onSelectQuota = viewModel::setOriginalQuota,
+                onClear = viewModel::clearOriginalCache,
             )
             Spacer(modifier = Modifier.height(ScreenBottomSpacing))
         }
@@ -90,7 +109,7 @@ fun ThumbnailCacheScreen(
 }
 
 @Composable
-private fun cacheInfoRow(label: String, value: String, modifier: Modifier = Modifier) {
+private fun CacheInfoRow(label: String, value: String, modifier: Modifier = Modifier) {
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Text(
@@ -111,6 +130,7 @@ private fun occupiedValue(bytes: Long?): String =
 private fun ThumbnailCacheCard(
     state: ThumbnailCacheUiState,
     prefetchState: PrefetchUiState,
+    onSelectQuota: (DiskCacheQuota) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -124,8 +144,30 @@ private fun ThumbnailCacheCard(
         ) {
             Text(text = CACHE_SECTION, style = MaterialTheme.typography.titleSmall)
 
-            cacheInfoRow(label = ROW_FILE_COUNT, value = countValue(state.fileCount))
-            cacheInfoRow(label = ROW_OCCUPIED, value = occupiedValue(state.sizeBytes))
+            CacheInfoRow(label = ROW_FILE_COUNT, value = countValue(state.fileCount))
+            CacheInfoRow(label = ROW_OCCUPIED, value = occupiedValue(state.sizeBytes))
+            CacheInfoRow(label = ROW_QUOTA_LIMIT, value = state.diskQuota.label)
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(QuotaPillSpacing),
+                verticalArrangement = Arrangement.spacedBy(QuotaPillSpacing),
+            ) {
+                DiskCacheQuota.entries.forEach { quota ->
+                    QimengSegPill(
+                        text = quota.label,
+                        selected = quota == state.diskQuota,
+                        onClick = { onSelectQuota(quota) },
+                    )
+                }
+            }
+            if (state.diskQuotaPendingRestart) {
+                Text(
+                    text = RESTART_TO_APPLY_HINT,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
 
             Text(text = PREFETCH_SECTION, style = MaterialTheme.typography.titleSmall)
             Text(
@@ -153,6 +195,79 @@ private fun ThumbnailCacheCard(
 
             Text(
                 text = CACHE_SECTION_SUBTITLE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OriginalCacheCard(
+    state: ThumbnailCacheUiState,
+    onSelectQuota: (OriginalDiskCacheQuota) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var clearing by remember { mutableStateOf(false) }
+    QimengSettingsCard(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(CardInnerPadding),
+            verticalArrangement = Arrangement.spacedBy(RowInnerSpacing),
+        ) {
+            Text(text = ORIGINAL_CACHE_SECTION, style = MaterialTheme.typography.titleSmall)
+
+            CacheInfoRow(label = ROW_FILE_COUNT, value = countValue(state.originalFileCount))
+            CacheInfoRow(label = ROW_OCCUPIED, value = occupiedValue(state.originalSizeBytes))
+            CacheInfoRow(label = ROW_QUOTA_LIMIT, value = state.originalQuota.label)
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(QuotaPillSpacing),
+                verticalArrangement = Arrangement.spacedBy(QuotaPillSpacing),
+            ) {
+                OriginalDiskCacheQuota.entries.forEach { quota ->
+                    QimengSegPill(
+                        text = quota.label,
+                        selected = quota == state.originalQuota,
+                        onClick = { onSelectQuota(quota) },
+                    )
+                }
+            }
+            when {
+                state.originalQuotaPendingRestart && state.originalQuota == OriginalDiskCacheQuota.OFF -> {
+                    Text(
+                        text = ORIGINAL_DISABLED_PENDING_HINT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                state.originalQuotaPendingRestart -> {
+                    Text(
+                        text = RESTART_TO_APPLY_HINT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                state.originalQuota == OriginalDiskCacheQuota.OFF -> {
+                    Text(
+                        text = ORIGINAL_DISABLED_HINT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            TextButton(onClick = {
+                clearing = true
+                onClear()
+                clearing = false
+            }) { Text(text = if (clearing) CLEARING else ORIGINAL_CACHE_CLEAR) }
+
+            Text(
+                text = ORIGINAL_CACHE_SUBTITLE,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

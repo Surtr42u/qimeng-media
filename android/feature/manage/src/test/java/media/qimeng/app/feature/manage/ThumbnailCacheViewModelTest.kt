@@ -1,5 +1,6 @@
 package media.qimeng.app.feature.manage
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import media.qimeng.app.core.data.prefetch.PrefetchRevisionRecord
@@ -7,16 +8,22 @@ import media.qimeng.app.core.data.prefetch.PrefetchRevisionStore
 import media.qimeng.app.core.data.prefetch.PrefetchUiState
 import media.qimeng.app.core.data.prefetch.ThumbnailPrefetchMonitor
 import media.qimeng.app.core.data.repository.CoilCacheManager
+import media.qimeng.app.core.data.repository.DiskCachePrefsRepository
+import media.qimeng.app.core.data.repository.OriginalCoilCacheManager
+import media.qimeng.app.core.data.repository.OriginalDiskCachePrefsRepository
+import media.qimeng.app.core.model.DiskCacheQuota
+import media.qimeng.app.core.model.OriginalDiskCacheQuota
 import media.qimeng.app.core.testing.MainDispatcherRule
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
 /**
- * 缩略图缓存页 VM 状态机锁定（D-04 单一缓存池收口）：
- * 统计读取、读失败降级 null、清空并失效预取修订号、预取状态只读透出与进度重采样。
+ * 缓存管理页 VM 状态机锁定（D-04 缩略图单池 + P5-6 独立原图临时 LRU 盘池）：
+ * 双池统计读取、读失败降级 null、档位切换与重启生效标志、各自清空隔离与预取状态透出。
  */
 class ThumbnailCacheViewModelTest {
 
@@ -52,6 +59,50 @@ class ThumbnailCacheViewModelTest {
         }
     }
 
+    private class FakeOriginalCoilCacheManager(
+        var size: Long = 5678L,
+        var count: Int = 7,
+    ) : OriginalCoilCacheManager {
+        var clearedCount = 0
+        var errorOnRead: Throwable? = null
+
+        override fun clear() {
+            clearedCount++
+            size = 0L
+            count = 0
+        }
+
+        override fun sizeBytes(): Long {
+            errorOnRead?.let { throw it }
+            return size
+        }
+
+        override fun fileCount(): Int {
+            errorOnRead?.let { throw it }
+            return count
+        }
+    }
+
+    private class FakeDiskCachePrefs(
+        initial: DiskCacheQuota = DiskCacheQuota.DEFAULT,
+    ) : DiskCachePrefsRepository {
+        private val flow = MutableStateFlow(initial)
+        override val quota: Flow<DiskCacheQuota> = flow
+        override suspend fun setQuota(quota: DiskCacheQuota) {
+            flow.value = quota
+        }
+    }
+
+    private class FakeOriginalDiskCachePrefs(
+        initial: OriginalDiskCacheQuota = OriginalDiskCacheQuota.DEFAULT,
+    ) : OriginalDiskCachePrefsRepository {
+        private val flow = MutableStateFlow(initial)
+        override val quota: Flow<OriginalDiskCacheQuota> = flow
+        override suspend fun setQuota(quota: OriginalDiskCacheQuota) {
+            flow.value = quota
+        }
+    }
+
     private class FakePrefetchMonitor(
         initial: PrefetchUiState = PrefetchUiState.Idle,
     ) : ThumbnailPrefetchMonitor {
@@ -78,45 +129,111 @@ class ThumbnailCacheViewModelTest {
 
     private fun newViewModel(
         coil: FakeCoilCacheManager = FakeCoilCacheManager(),
+        originalCoil: FakeOriginalCoilCacheManager = FakeOriginalCoilCacheManager(),
+        diskPrefs: FakeDiskCachePrefs = FakeDiskCachePrefs(),
+        originalPrefs: FakeOriginalDiskCachePrefs = FakeOriginalDiskCachePrefs(),
         prefetch: FakePrefetchMonitor = FakePrefetchMonitor(),
         revisionStore: FakePrefetchRevisionStore = FakePrefetchRevisionStore(),
-    ) = ThumbnailCacheViewModel(coil, prefetch, revisionStore, ioDispatcher)
+    ) = ThumbnailCacheViewModel(
+        coilCacheManager = coil,
+        originalCoilCacheManager = originalCoil,
+        diskCachePrefs = diskPrefs,
+        originalDiskCachePrefs = originalPrefs,
+        prefetchMonitor = prefetch,
+        prefetchRevisionStore = revisionStore,
+        ioDispatcher = ioDispatcher,
+    )
 
     @Test
-    fun `init读取缓存统计`() {
+    fun `init读取双池缓存统计`() {
         val viewModel = newViewModel()
         driveIdle()
         val state = viewModel.uiState.value
         assertEquals(1234L, state.sizeBytes)
         assertEquals(42, state.fileCount)
+        assertEquals(5678L, state.originalSizeBytes)
+        assertEquals(7, state.originalFileCount)
     }
 
     @Test
     fun `读失败降级null不崩`() {
-        val viewModel = newViewModel(coil = FakeCoilCacheManager().apply { errorOnRead = RuntimeException("boom") })
+        val viewModel = newViewModel(
+            coil = FakeCoilCacheManager().apply { errorOnRead = RuntimeException("boom") },
+            originalCoil = FakeOriginalCoilCacheManager().apply { errorOnRead = RuntimeException("orig boom") },
+        )
         driveIdle()
         val state = viewModel.uiState.value
         assertNull(state.sizeBytes)
         assertNull(state.fileCount)
+        assertNull(state.originalSizeBytes)
+        assertNull(state.originalFileCount)
     }
 
     @Test
-    fun `清空缓存归零核对并失效预取修订号`() {
+    fun `清空缩略图缓存归零核对并失效预取修订号而不影响原图池`() {
         val coil = FakeCoilCacheManager()
+        val originalCoil = FakeOriginalCoilCacheManager()
         val store = FakePrefetchRevisionStore().apply {
             stored = PrefetchRevisionRecord(serverKey = "http://stub.local", revision = 42L)
         }
-        val viewModel = newViewModel(coil = coil, revisionStore = store)
+        val viewModel = newViewModel(coil = coil, originalCoil = originalCoil, revisionStore = store)
         driveIdle()
 
         viewModel.clearCache()
         driveIdle()
 
         assertEquals(1, coil.clearedCount)
+        assertEquals(0, originalCoil.clearedCount)
         assertEquals(0L, viewModel.uiState.value.sizeBytes)
         assertEquals(0, viewModel.uiState.value.fileCount)
+        assertEquals(5678L, viewModel.uiState.value.originalSizeBytes)
         assertEquals(1, store.clearedCount)
         assertNull(store.stored)
+    }
+
+    @Test
+    fun `清空原图临时缓存独立归零且不失效预取修订号`() {
+        val coil = FakeCoilCacheManager()
+        val originalCoil = FakeOriginalCoilCacheManager()
+        val store = FakePrefetchRevisionStore().apply {
+            stored = PrefetchRevisionRecord(serverKey = "http://stub.local", revision = 42L)
+        }
+        val viewModel = newViewModel(coil = coil, originalCoil = originalCoil, revisionStore = store)
+        driveIdle()
+
+        viewModel.clearOriginalCache()
+        driveIdle()
+
+        assertEquals(0, coil.clearedCount)
+        assertEquals(1, originalCoil.clearedCount)
+        assertEquals(0L, viewModel.uiState.value.originalSizeBytes)
+        assertEquals(0, viewModel.uiState.value.originalFileCount)
+        assertEquals(1234L, viewModel.uiState.value.sizeBytes)
+        assertEquals(0, store.clearedCount)
+        assertEquals(42L, store.stored?.revision)
+    }
+
+    @Test
+    fun `切换缩略图与原图档位写回偏好并维护重启生效标记`() {
+        val viewModel = newViewModel()
+        driveIdle()
+        assertFalse(viewModel.uiState.value.diskQuotaPendingRestart)
+        assertFalse(viewModel.uiState.value.originalQuotaPendingRestart)
+
+        viewModel.setDiskQuota(DiskCacheQuota.GB10)
+        viewModel.setOriginalQuota(OriginalDiskCacheQuota.GB2)
+        driveIdle()
+        assertEquals(DiskCacheQuota.GB10, viewModel.uiState.value.diskQuota)
+        assertTrue(viewModel.uiState.value.diskQuotaPendingRestart)
+        assertEquals(OriginalDiskCacheQuota.GB2, viewModel.uiState.value.originalQuota)
+        assertTrue(viewModel.uiState.value.originalQuotaPendingRestart)
+
+        viewModel.setDiskQuota(DiskCacheQuota.DEFAULT)
+        viewModel.setOriginalQuota(OriginalDiskCacheQuota.OFF)
+        driveIdle()
+        assertFalse(viewModel.uiState.value.diskQuotaPendingRestart)
+        assertEquals(OriginalDiskCacheQuota.OFF, viewModel.uiState.value.originalQuota)
+        assertTrue(viewModel.uiState.value.originalQuotaPendingRestart)
     }
 
     @Test

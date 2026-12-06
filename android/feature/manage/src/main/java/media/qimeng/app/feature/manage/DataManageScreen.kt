@@ -79,7 +79,7 @@ fun DataManageScreen(
                 QimengSettingsRow(VocabularyBookIcon, "词表维护", "编辑服务端出处、角色与停用词", onOpenVocabularyEdit)
             }
             QimengSettingsGroup("缓存与同步") {
-                QimengSettingsRow(StorageCacheIcon, "缩略图缓存", "查看预取状态，管理本机缓存空间", onOpenThumbCache)
+                QimengSettingsRow(StorageCacheIcon, "缓存管理", "调整缩略图与原图缓存上限，查看预取状态", onOpenThumbCache)
             }
             OfflineEventSyncCard(
                 pendingEvents = syncState.pendingEvents,
