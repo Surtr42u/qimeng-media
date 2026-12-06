@@ -1,6 +1,7 @@
 package media.qimeng.app.feature.author
 
 import media.qimeng.app.core.model.AlbumDim
+import media.qimeng.app.core.model.AlbumFilter
 import media.qimeng.app.core.model.AlbumFilterState
 import media.qimeng.app.core.model.AssetQuery
 import media.qimeng.app.core.model.FacetParamKind
@@ -53,10 +54,7 @@ internal fun collectionAssetQuery(
     authorId = authorId,
     includeCos = true,
     mediaType = filter.mediaType,
-    source = filter.authors
-        .filter { it.kind == FacetParamKind.SOURCE }
-        .map { it.key }
-        .ifEmpty { null },
+    source = AlbumFilter.resolvedSourceParam(filter),
     character = filter.characters
         .filter { it.kind == FacetParamKind.CHARACTER }
         .map { it.key }
@@ -86,11 +84,15 @@ internal fun collectionFacetsQuery(
 ): FacetsQuery = FacetsQuery(
     partition = Zone.ALL,
     mediaType = filter.mediaType.takeIf { dim != AlbumDim.TYPE },
-    source = filter.authors
-        .filter { it.kind == FacetParamKind.SOURCE }
-        .map { it.key }
-        .singleOrNull()
-        ?.takeIf { dim != AlbumDim.AUTHOR },
+    source = when (dim) {
+        AlbumDim.AUTHOR -> null
+        AlbumDim.CHARACTER -> filter.authors
+            .filter { it.kind == FacetParamKind.SOURCE }
+            .map { it.key }
+            .singleOrNull()
+        AlbumDim.TYPE, AlbumDim.PARTITION ->
+            AlbumFilter.resolvedSourceParam(filter)?.singleOrNull()
+    },
     // 固定集合作者恒传（收窄键）；作品维选择只可能 kind=SOURCE（常规作者文件无 COS 作者桶），不占本位
     authorId = authorId,
     character = filter.characters

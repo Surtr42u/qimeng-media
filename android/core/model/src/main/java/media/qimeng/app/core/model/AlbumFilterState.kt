@@ -75,9 +75,26 @@ object AlbumFilter {
         if (zone == state.partition) state
         else state.copy(partition = zone, authors = emptySet(), characters = emptySet())
 
-    /** 点作者行候选：已选（key+kind 同）则取消，否则入集（多选 OR，不退出）；null=清本行（「全部」胶囊） */
-    fun selectAuthor(state: AlbumFilterState, option: FacetOption?): AlbumFilterState =
-        state.copy(authors = if (option == null) emptySet() else toggleMembership(state.authors, option))
+    /** 点作者行候选：已选（key+kind 同）则取消，否则入集（多选 OR，不退出）；null=清本行（「全部」胶囊）。
+     *  切换为其它出处或 COS 作者时，剥离已选角色中冲突的消歧 `sourceName`（对齐 Web D-12 语义）。 */
+    fun selectAuthor(state: AlbumFilterState, option: FacetOption?): AlbumFilterState {
+        val nextAuthors = if (option == null) emptySet() else toggleMembership(state.authors, option)
+        val nextCharacters = if (nextAuthors.isEmpty()) {
+            state.characters
+        } else {
+            state.characters
+                .map { ch ->
+                    val src = ch.normalizedSourceName()
+                    val keepSource = src != null && nextAuthors.any {
+                        it.kind == FacetParamKind.SOURCE && it.key == src
+                    }
+                    if (src != null && !keepSource) ch.copy(sourceName = null) else ch
+                }
+                .distinctBy { Triple(it.key, it.kind, it.normalizedSourceName()) }
+                .toSet()
+        }
+        return state.copy(authors = nextAuthors, characters = nextCharacters)
+    }
 
     /** 点角色行候选：语义同 [selectAuthor] */
     fun selectCharacter(state: AlbumFilterState, option: FacetOption?): AlbumFilterState =
@@ -90,8 +107,41 @@ object AlbumFilter {
     fun isAuthorActive(state: AlbumFilterState, option: FacetOption): Boolean =
         state.authors.any { it.key == option.key && it.kind == option.kind }
 
-    fun isCharacterActive(state: AlbumFilterState, option: FacetOption): Boolean =
-        state.characters.any { it.key == option.key && it.kind == option.kind }
+    /**
+     * 角色行激活判定（Phase 5 D-12）：
+     * - 当状态中该角色携带消歧 `sourceName` 时，必须精确匹配 `option` 的规范化 `sourceName`；
+     * - 当状态中该角色未携带 `sourceName` 时，仅当当前胶囊非消歧态才判激活（避免反向误亮所有同名分身）。
+     */
+    fun isCharacterActive(
+        state: AlbumFilterState,
+        option: FacetOption,
+        disambiguated: Boolean = option.normalizedSourceName() != null,
+    ): Boolean {
+        val optSrc = option.normalizedSourceName()
+        return state.characters.any { sel ->
+            if (sel.key != option.key || sel.kind != option.kind) return@any false
+            val selSrc = sel.normalizedSourceName()
+            if (selSrc != null) selSrc == optSrc else !disambiguated
+        }
+    }
+
+    /**
+     * 解析最终传给 GET /assets 或 GET /history 的 `source` 参数列表：
+     * - 作者/作品行已选择时，仅采用作者行选中的 `SOURCE`（不覆盖显式出处或 COS 作者筛选）；
+     * - 仅当作者/作品行未选择时，联动已选消歧角色的非空 `sourceName`（D-12 对齐 Web `fourDimListParams`）。
+     */
+    fun resolvedSourceParam(state: AlbumFilterState): List<String>? {
+        val explicitSources = state.authors.keysOfKind(FacetParamKind.SOURCE)
+        if (explicitSources != null) return explicitSources
+        if (state.authors.isNotEmpty()) return null
+        return state.characters
+            .asSequence()
+            .filter { it.kind == FacetParamKind.CHARACTER }
+            .mapNotNull { it.normalizedSourceName() }
+            .distinct()
+            .toList()
+            .ifEmpty { null }
+    }
 
     /**
      * 状态 → GET /assets 参数（相册页口径）：
@@ -114,7 +164,7 @@ object AlbumFilter {
         includeCos = if (state.partition == Zone.ALL) true else null,
         cosOnly = if (state.partition == Zone.COS) true else null,
         mediaType = state.mediaType,
-        source = state.authors.keysOfKind(FacetParamKind.SOURCE),
+        source = resolvedSourceParam(state),
         authorId = state.authors.singleKeyOfKind(FacetParamKind.AUTHOR),
         character = state.characters.keysOfKind(FacetParamKind.CHARACTER),
         work = state.characters.keysOfKind(FacetParamKind.WORK),
@@ -168,11 +218,16 @@ object AlbumFilter {
     )
 
     /**
-     * 行内 toggle（多选语义）：已选（key+kind 同）则移除；未选则入集——
-     * 入集前剔除同 key+kind 旧条目（facets 刷新后 fileCount 变化不影响判等）。
+     * 行内 toggle（多选语义）：已选（key+kind+规范化 sourceName 同）则移除；未选则入集——
+     * 入集前剔除同身份旧条目（facets 刷新后 fileCount 变化不影响判等）。
      */
     private fun toggleMembership(current: Set<FacetOption>, clicked: FacetOption): Set<FacetOption> {
-        val rest = current.filterNot { it.key == clicked.key && it.kind == clicked.kind }.toSet()
+        val clickedSrc = clicked.normalizedSourceName()
+        val rest = current.filterNot {
+            it.key == clicked.key &&
+                it.kind == clicked.kind &&
+                it.normalizedSourceName() == clickedSrc
+        }.toSet()
         return if (rest.size == current.size) current + clicked else rest
     }
 }

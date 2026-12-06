@@ -235,4 +235,60 @@ class AlbumFilterStateTest {
         assertEquals(false to null, zoneToHistoryParams(Zone.REGULAR))
         assertEquals(null to true, zoneToHistoryParams(Zone.COS))
     }
+
+    @Test
+    fun `D-12 消歧角色选中区分出处 查询联动source 且反选切分区重置干净清理`() {
+        val optNikke = FacetOption("红莲", "红莲", 3, FacetParamKind.CHARACTER, sourceName = "胜利女神")
+        val optHonkai = FacetOption("红莲", "红莲", 2, FacetParamKind.CHARACTER, sourceName = "崩坏")
+        val optNoSrc = FacetOption("红莲", "红莲", 1, FacetParamKind.CHARACTER, sourceName = null)
+
+        val picked = AlbumFilter.selectCharacter(AlbumFilterState(), optNikke)
+        assertTrue(AlbumFilter.isCharacterActive(picked, optNikke))
+        assertFalse(AlbumFilter.isCharacterActive(picked, optHonkai))
+        assertFalse(AlbumFilter.isCharacterActive(picked, optNoSrc))
+
+        val query = AlbumFilter.toAssetQuery(picked)
+        assertEquals(listOf("红莲"), query.character)
+        assertEquals(listOf("胜利女神"), query.source)
+
+        // 多选同名不同出处并存；facets 刷新后 fileCount 变化仍可准确反选单个
+        val both = AlbumFilter.selectCharacter(picked, optHonkai)
+        assertEquals(2, both.characters.size)
+        assertEquals(setOf("胜利女神", "崩坏"), AlbumFilter.toAssetQuery(both).source?.toSet())
+        val afterToggleNikke = AlbumFilter.selectCharacter(both, optNikke.copy(fileCount = 99))
+        assertEquals(listOf("崩坏"), AlbumFilter.toAssetQuery(afterToggleNikke).source)
+
+        // 清行与切分区均彻底清空消歧出处
+        val cleared = AlbumFilter.selectCharacter(picked, null)
+        assertNull(AlbumFilter.toAssetQuery(cleared).character)
+        assertNull(AlbumFilter.toAssetQuery(cleared).source)
+        val switchedZone = AlbumFilter.selectPartition(picked, Zone.COS)
+        assertTrue(switchedZone.characters.isEmpty())
+        assertNull(AlbumFilter.toAssetQuery(switchedZone).source)
+    }
+
+    @Test
+    fun `D-12 显式选择作者或其它出处时不覆盖source并剥离冲突消歧出处`() {
+        val optNikke = FacetOption("红莲", "红莲", 3, FacetParamKind.CHARACTER, sourceName = "胜利女神")
+        val picked = AlbumFilter.selectCharacter(AlbumFilterState(), optNikke)
+
+        // 选中同出处作者时保留消歧 sourceName
+        val sameAuthor = AlbumFilter.selectAuthor(picked, sourceOption("胜利女神"))
+        assertEquals("胜利女神", sameAuthor.characters.single().sourceName)
+        assertEquals(listOf("胜利女神"), AlbumFilter.toAssetQuery(sameAuthor).source)
+
+        // 切换为其它出处时剥离原角色消歧出处避免冲突（后续取消作者也不会残留旧 source）
+        val otherAuthor = AlbumFilter.selectAuthor(picked, sourceOption("原神"))
+        assertNull(otherAuthor.characters.single().sourceName)
+        assertEquals(listOf("原神"), AlbumFilter.toAssetQuery(otherAuthor).source)
+        val authorCleared = AlbumFilter.selectAuthor(otherAuthor, null)
+        assertNull(AlbumFilter.toAssetQuery(authorCleared).source)
+        assertEquals(listOf("红莲"), AlbumFilter.toAssetQuery(authorCleared).character)
+
+        // 选中 COS 作者时同样剥离并保持 source=null
+        val cosAuthor = AlbumFilter.selectAuthor(picked, cosAuthorOption("cos-1"))
+        assertNull(cosAuthor.characters.single().sourceName)
+        assertNull(AlbumFilter.toAssetQuery(cosAuthor).source)
+        assertEquals("cos-1", AlbumFilter.toAssetQuery(cosAuthor).authorId)
+    }
 }

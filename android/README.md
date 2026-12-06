@@ -163,3 +163,8 @@ MainActivity 显式使用 `adjustResize`，按[Android边到边适配说明](htt
 - **蜂窝直跳私网主地址**：`ServerEndpointSelector` + `NetworkTransportProbe` 在仅移动蜂窝网络（含蜂窝叠加 Tailscale VPN，无 Wi-Fi/以太网）下识别 RFC1918/本机/mDNS 私网地址（排除 Tailscale CGNAT `100.64.0.0/10`、`fd7a:115c:a1e0::/48` 与公网/`*.ts.net`），直接跳过私网主地址切向备用地址；回到 Wi-Fi/以太网时自动尝试切回主地址。
 - **两步零泄露校验**：切换前与设置页保存备用地址前，第一步经独立 `@AnonymousProbeClient`（零 `AuthInterceptor`、禁用重定向、短超时、8 KiB 响应体上限）发绝对匿名 `GET /api/v1/instance` 核对 `instanceId == boundInstanceId`（老会话未绑定时先且仅先向当前已登录活跃端匿名锁定，失败中止绝不盲切；不匹配/失败立即中止且零发送 Bearer Token）；第二步实例匹配后再经 `POST /api/v1/auth/verify` 验证当前会话有效，方原子更新活跃 `serverUrl`（并发单飞 + 失败冷却 + 401/403 永不触发切服）。
 - **业务无感续接**：活跃地址切换后，后续 API 请求、Coil 磁盘缓存（`SignedMediaCacheKeys` 已剥离 origin）、SSE 实时流（`ServerEventConsumer` 随活跃地址变更立即重连）、离线浏览事件补传队列与携带同 `targetInstanceId` 的持久上传队列（`UploadWorkSpec.resolveTargetServerUrl` / `UploadSessionRegistry`）均自动无缝续接；手动切换到全新不同实例仍清除旧会话与旧 `boundInstanceId`。
+
+### 跨出处同名角色消歧胶囊（Phase 5 D-12）
+
+- **单源模型与映射**：`FacetOption.sourceName` 经 `SdkMappers.toFacetOption` 从生成 SDK `FacetBucket.sourceName`（trim 后空串归 `null`）透传；`FourDimPills` 对相册/收藏/浏览历史/作者集合四页统一执行 D-12 消歧规则——仅当同一常规角色（`kind = CHARACTER`）在当前角色候选中跨 ≥2 个不同非空 `sourceName` 时显示 `角色 (出处)`，其余保持原样 `角色`。
+- **精确高亮与查询联动**：`AlbumFilter.isCharacterActive` 与 `toggleMembership` 按 `key + kind + sourceName` 区分同名不同出处；当作者/作品行未显式选择时，`AlbumFilter.resolvedSourceParam`（供相册/收藏 `toAssetQuery`、`HistoryViewModel` 与 `AuthorCollectionFilter` 共用）将消歧角色的 `sourceName` 联动为 `source` 参数收窄列表，切作者/切分区/清行时干净剥离或清空。
