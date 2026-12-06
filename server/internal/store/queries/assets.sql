@@ -34,7 +34,10 @@ ON CONFLICT (library_id, rel_path) DO UPDATE SET
     height       = excluded.height,
     video_codec  = excluded.video_codec,
     audio_codec  = excluded.audio_codec,
-    source       = excluded.source,
+    source       = CASE
+        WHEN assets.source_origin = 'explicit' THEN assets.source
+        ELSE excluded.source
+    END,
     cos_work     = excluded.cos_work,
     content_sha256 = CASE
         WHEN assets.size_bytes != excluded.size_bytes OR assets.mtime != excluded.mtime THEN NULL

@@ -31,6 +31,12 @@ DELETE FROM libraries WHERE id = ?;
 -- name: SetLibraryEnabled :exec
 UPDATE libraries SET enabled = ? WHERE id = ?;
 
+-- name: UpdateLibraryAllowedMediaTypes :execrows
+-- Library-level media type allowlist (migration 0028, Phase 5 D-18).
+-- Empty string = unrestricted; non-empty stores normalized JSON array or
+-- comma-separated allowlist consumed by upload/ingest magic-byte guard.
+UPDATE libraries SET allowed_media_types = ? WHERE id = ?;
+
 -- CountAllLibrariesMedia: per-library media_type counters for ALL
 -- libraries in one pass. Same shape/semantics as CountLibraryMedia
 -- (browse.sql) but grouped by library too, so list/metrics paths can

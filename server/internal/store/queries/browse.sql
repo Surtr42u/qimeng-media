@@ -698,6 +698,7 @@ SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
     a.size_bytes, a.mtime, a.duration_ms, a.width, a.height,
     a.video_codec, a.audio_codec, a.last_position_seconds, a.source,
+    a.source_origin,
     a.created_at, a.updated_at, l.root_path
 FROM assets a
 JOIN libraries l ON l.id = a.library_id
@@ -706,9 +707,17 @@ WHERE a.asset_id = ?;
 -- Detail assembly queries (tags / authors / characters / stats).
 
 -- name: ListAssetCharacterNames :many
-SELECT character_name FROM asset_characters
+SELECT DISTINCT character_name FROM asset_characters
 WHERE asset_id = ?
 ORDER BY character_name;
+
+-- name: ListAssetCharacters :many
+-- Full source-attributed character rows for an asset (migration 0028,
+-- Phase 5 D-12). Ordered deterministically by character_name, source_name.
+SELECT source_name, character_name, origin, created_at
+FROM asset_characters
+WHERE asset_id = ?
+ORDER BY character_name, source_name;
 
 -- name: ListAssetTagRefs :many
 -- Detail-assembly tag list: NEWEST ASSOCIATION FIRST (LEGACY_REQUIREMENTS A:
