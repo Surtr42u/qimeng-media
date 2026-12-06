@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyFourDimPick,
   defaultFourDimState,
+  formatFacetOptions,
   fourDimListParams,
   hasFourDimFilter,
   isFourDimOptionActive,
@@ -80,5 +81,58 @@ describe('four-dim-filters', () => {
   it('非法 URL 值安全回退到默认态', () => {
     const bad = new URLSearchParams('partition=evil&mediaType=audio')
     expect(parseFourDimSearchParams(bad)).toStrictEqual(defaultFourDimState())
+  })
+
+  it('D-12：仅同一角色在当前列表中跨 >= 2 个不同非空 sourceName 时显示「角色 (出处)」', () => {
+    const options = formatFacetOptions([
+      { key: '红莲', name: '红莲', sourceName: '胜利女神', fileCount: 3, kind: 'character' },
+      { key: '红莲', name: '红莲', sourceName: '崩坏', fileCount: 2, kind: 'character' },
+      { key: '雷姆', name: '雷姆', sourceName: 'Re:Zero', fileCount: 5, kind: 'character' },
+      { key: '爱丽丝', name: '爱丽丝', sourceName: '蔚蓝档案', fileCount: 4, kind: 'character' },
+      { key: '爱丽丝', name: '爱丽丝', sourceName: '', fileCount: 1, kind: 'character' },
+      { key: 'Saber', name: 'Saber', sourceName: 'Fate', fileCount: 6, kind: 'work' },
+    ])
+    expect(options.map((o) => ({ label: o.label, disambiguated: !!o.disambiguated }))).toEqual([
+      { label: '红莲 (胜利女神)', disambiguated: true },
+      { label: '红莲 (崩坏)', disambiguated: true },
+      { label: '雷姆', disambiguated: false },
+      { label: '爱丽丝', disambiguated: false },
+      { label: '爱丽丝', disambiguated: false },
+      { label: 'Saber', disambiguated: false },
+    ])
+  })
+
+  it('D-12：跨出处消歧胶囊选中准确区分 active，联动 source 与 character 且 URL 可逆', () => {
+    const opts = formatFacetOptions([
+      { key: '红莲', name: '红莲', sourceName: '胜利女神', fileCount: 3, kind: 'character' },
+      { key: '红莲', name: '红莲', sourceName: '崩坏', fileCount: 2, kind: 'character' },
+    ])
+    const picked = applyFourDimPick(defaultFourDimState(), 'character', opts[0])
+    expect(picked.authorSel).toBeNull()
+    expect(picked.characterSel).toStrictEqual({
+      kind: 'character',
+      value: '红莲',
+      sourceName: '胜利女神',
+    })
+    expect(isFourDimOptionActive(picked, 'character', opts[0])).toBe(true)
+    expect(isFourDimOptionActive(picked, 'character', opts[1])).toBe(false)
+    expect(fourDimListParams(picked)).toStrictEqual({
+      includeCos: true,
+      character: '红莲',
+      source: '胜利女神',
+    })
+
+    const url = writeFourDimSearchParams(new URLSearchParams('tab=fav'), picked)
+    expect(url.get('character')).toBe('红莲')
+    expect(url.get('characterSource')).toBe('胜利女神')
+    expect(url.get('source')).toBeNull()
+    expect(parseFourDimSearchParams(url)).toStrictEqual(picked)
+
+    // 切作者维度为其它出处时剥离原角色消歧出处避免冲突；点「全部」清空角色及出处
+    const withOtherAuthor = applyFourDimPick(picked, 'author', { value: '原神', kind: 'source' })
+    expect(withOtherAuthor.characterSel).toStrictEqual({ kind: 'character', value: '红莲' })
+    const clearedChar = applyFourDimPick(picked, 'character', { value: '' })
+    expect(clearedChar.characterSel).toBeNull()
+    expect(fourDimListParams(clearedChar)).toStrictEqual({ includeCos: true })
   })
 })

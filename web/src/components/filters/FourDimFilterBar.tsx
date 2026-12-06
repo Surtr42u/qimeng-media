@@ -70,7 +70,7 @@ export function FourDimFilterBar({
       >
         {dimValues.map((opt) => (
           <Pill
-            key={`${opt.kind ?? ''}:${opt.value}`}
+            key={`${opt.kind ?? ''}:${opt.value}:${opt.sourceName ?? ''}`}
             active={isFourDimOptionActive(filters, dim, opt)}
             onClick={() => onPickValue(opt)}
           >

@@ -84,11 +84,9 @@ shadcn/ui 组件及 components.json 保留；将唯一被构建消费的 dist/ta
 
 ## 维护仪表盘
 
-维护页使用紧凑概览：服务端运行时长、接收/发送小趋势、CPU小圆环、内存与存储条、文件管理/回收站、上传/异常快捷入口。流量卡显示近两分钟趋势、峰值、累计与采样点提示；重复的完整网络图已移除。客户端异常表继续常驻；原服务器目录自动导入（`ServerImportPanel` / `local-sync`）已在 Phase 1 随单中心架构瘦身退役。颜色/玻璃材质仍消费既有 token，不新增主题或运行时依赖，不改 TopBar/桌面窗口契约。
+维护页使用紧凑概览：服务端运行时长、接收/发送小趋势、CPU小圆环、内存与存储条、SHA-256 指纹补算进度、文件管理/回收站、上传/异常快捷入口。流量卡显示近两分钟趋势、峰值、累计与采样点提示；重复的完整网络图已移除。客户端异常表继续常驻；原服务器目录自动导入（`ServerImportPanel` / `local-sync`）已在 Phase 1 随单中心架构瘦身退役，原只读「维护任务中心」已于 Phase 5 按 D-02 正式拆除（对应服务端 `/api/v1/maintenance/*` 已下线）。颜色/玻璃材质仍消费既有 token，不新增主题或运行时依赖，不改 TopBar/桌面窗口契约。
 
-`use-maintenance-monitor` 持有展示转换与最近两分钟、最多60点的网络窗口；成功采样按实际时间差求速率，零累计仍有效，计数器/运行时长回退重新取基线。未取得资源显示缺省符号，失败明确提示并可重试，不将旧读数或缺失值称为实时健康。存储为状态接口监控目录条目的原合计，明细保留全部路径；同卷目录可能重复计入，不称全机去重物理容量。
-
-维护页另有只读「维护任务中心」区块：复用生成 SDK 的任务列表/详情/取消端点（[维护任务 API](../docs/api/maintenance.md)），列表按状态筛选并沿 `nextCursor` 翻页（每页20条），详情展示类型/状态/进度/时间/最近步骤与工件元数据（不含正文与任务载荷正文），取消需二次确认；只渲染服务端字段，终态任务不提供取消入口，列表失败与空列表分开。请求集中在 `use-maintenance-jobs`，文案映射、终态/可取消判定与步骤明细截断在 `lib/maintenance-jobs`，组件不直连 SDK。
+`use-maintenance-monitor` 持有展示转换与最近两分钟、最多60点的网络窗口；成功采样按实际时间差求速率，零累计仍有效，计数器/运行时长回退重新取基线。未取得资源显示缺省符号，失败明确提示并可重试，不将旧读数或缺失值称为实时健康。存储为状态接口监控目录条目的原合计，明细保留全部路径；同卷目录可能重复计入，不称全机去重物理容量。`describeHashBackfill` 将 `SystemStatus.hashBackfill` 映射为进度条百分比、已算/待算/总数、运行态（补算中/等待让路/已完成）与限速（MB/s，0 显示「不限速」），旧服务端缺字段或全算完时友好展示，不伪造零值。
 
 ## 重复文件体检（Phase 4 D-11）
 
@@ -105,7 +103,12 @@ shadcn/ui 组件及 components.json 保留；将唯一被构建消费的 dist/ta
 
 `use-upload-target` 持有目标/挂靠草稿；目标列表或配置未知/失败、目标库停用或移除、服务端暂停接收时只阻止新入队，已冻结的队列仍由原 store 持有。作者挂靠只读 `capabilities.authorAttach`，更换作者清空其批次来源。注册库与触发扫描在 `useRegisterAndScanLibrary` 分别记账，扫描失败只重试扫描，不重复注册。移除库失败保留确认目标，停用需说明并确认；库变更成功共用失效映射。
 
-上传内部采用位置/关联设置与添加区双列、任务全宽的工作台，窄窗口顺序排布。`UploadDestinationCard` 默认库根，按需展开/读取目录并选择后收起；`UploadMetadataCard` 默认折叠，折叠不丢作者/来源，右侧摘要始终显示本批目标。回车产生没有已有作者ID的意图时阻止新入队，明确要求联想选定或清空，避免静默漏关联。`UploadQueueList` 以响应式任务卡替代六列表格，目标/作者/来源取入队快照；进度、失败全文、重选/移除及持久化降级重试仍接原store。清理已结束记录只清任务记录，不删已入库文件；没有新增暂存/二次开始步骤、自动重传或上传协议。
+上传内部采用位置/关联设置与添加区双列、任务全宽的工作台，窄窗口顺序排布。`UploadDestinationCard` 默认库根，按需展开/读取目录并选择后收起，并在同卡提供重复文件策略选项（`duplicatePolicy`：`skip` 默认跳过重复 / `allow` 强制保留副本 / `reject` 拒绝并提示冲突 409），透传至直传（`buildUploadQuery`）与分片通道（`runChunkedUpload` 的 create/complete），并在 `PersistedUploadItem` 保留入队快照；`UploadMetadataCard` 默认折叠，折叠不丢作者/来源，右侧摘要始终显示本批目标与重复策略。回车产生没有已有作者ID的意图时阻止新入队，明确要求联想选定或清空，避免静默漏关联。`UploadQueueList` 以响应式任务卡替代六列表格，目标/作者/来源/跳过重复提示取入队快照与服务端回执（命中 `duplicateSkipped=true` 时标为「已跳过重复」且跳过作者挂靠与归档副本）；进度、失败全文、重选/移除及持久化降级重试仍接原store。清理已结束记录只清任务记录，不删已入库文件；没有新增暂存/二次开始步骤、自动重传或上传协议。
+
+## 详情操作与四维消歧（Phase 4 / Phase 5）
+
+- **原件无损替换**：详情页 `FileOpsButton` 挂载受控弹窗 `ReplaceAssetDialog`，经 `useReplaceAssetContent` 调用生成 SDK `replaceAssetContent`（`POST /api/v1/assets/{assetId}/replace`），携带 `expectedContentVersion` 乐观锁；遇 `409` 版本冲突时弹窗内提示并经 `useRefreshAssetDetail` 引导刷新版本号，成功后 toast 并刷新资产、回收站、重复体检、推荐、目录树与统计缓存，`AssetDetailPage` 舞台按 `contentVersion` 键值同步重挂媒体。
+- **跨出处同名角色消歧胶囊（D-12）**：`lib/four-dim-filters.ts` 的 `formatFacetOptions` 统一服务相册/收藏四维栏（`useFourDimFacets` → `facetToOptions`）与作者集合页（`CollectionPage`）：仅当同一角色名在当前角色 facet 列表中跨 ≥2 个不同非空 `sourceName` 时渲染 `角色 (出处)`，其余保持原样 `角色`；`FourDimFilterBar` 与 `CollectionPage` React key 携带 `sourceName` 防重，选中消歧胶囊时精确判定 `active` 并在列表查询联动 `character` 与 `source`（URL 通过 `characterSource` 往返保态）。
 
 来源词表/镜像初次查询失败不可保存空默认，保存期间锁定编辑、失败保留草稿；来源与镜像共用一个未保存离开/关闭保护，可明确放弃草稿。TXT 读取期间防重复选择；TXT 移除先确认重建关联的影响，失败保留确认框。TXT 冲突 keep/remove 及文件安全口径均不变。
 

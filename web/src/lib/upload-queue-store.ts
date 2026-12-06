@@ -42,6 +42,7 @@
  * 本文件只保留状态机本体与直传通道，行数即该本体的自然规模。
  */
 
+import type { DuplicatePolicy } from '@/api/generated'
 import type { QueryClient } from '@tanstack/react-query'
 import {
   ASSETS_QUERY_KEY,
@@ -117,6 +118,10 @@ export interface UploadItem {
   attach?: UploadAttach
   /** 失败原因（4xx 透传服务端 message；挂靠失败为挂靠环节文案；网络错误为客户端中文文案） */
   errorText?: string
+  /** duplicatePolicy=skip 命中同指纹跳过入库时为 true */
+  duplicateSkipped?: boolean
+  /** skip 命中的已有资产相对路径（用于单条任务提示） */
+  duplicateMatchPath?: string
 }
 
 /** enqueue 的批次目标（调用时刻快照进每一条；之后切换只影响下一批） */
@@ -126,6 +131,8 @@ export interface UploadBatchTarget {
   libraryId: string
   /** 目标目录（库内相对路径，'/' 分隔；'' = 库根——协议语义原样透传） */
   dir: string
+  /** 重复文件处置策略快照（allow/skip/reject） */
+  duplicatePolicy?: DuplicatePolicy
 }
 
 /** store 运行选项（订阅层 hook 经 setOptions 实时同步；卸载后保留最后一次值——
@@ -150,6 +157,7 @@ interface QueueEntry extends UploadItem {
   archiveLibraryName?: string
   uploadId: string
   sourceMtime?: number
+  duplicatePolicy?: DuplicatePolicy
   file: File | null
   /** 分片会话 id（null = 直传条目/会话未建立；恢复条目自持久化记录回填） */
   chunkSessionId: string | null
@@ -193,6 +201,7 @@ function persistPut(entry: QueueEntry): void {
     id: entry.id,
     uploadId: entry.uploadId,
     sourceMtime: entry.sourceMtime,
+    ...(entry.duplicatePolicy !== undefined ? { duplicatePolicy: entry.duplicatePolicy } : {}),
     name: entry.name,
     originalName: entry.originalName,
     sizeBytes: entry.sizeBytes,
@@ -291,7 +300,15 @@ function uploadOne(item: QueueEntry): Promise<void> {
      *  补丁落回本条（挂靠完成才 resolve，串行泵才拾取下一条） */
     const attachThenSettle = async (body: string): Promise<void> => {
       const outcome: Partial<UploadItem> = await postUploadOutcome(body, item.attach)
-      if (outcome.status === 'done' || outcome.status === 'attach-failed') {
+      if (!outcome.duplicateSkipped) invalidateUploaded()
+      if (outcome.duplicateSkipped) {
+        try {
+          const archive = await item.archiveFolder
+          if (archive?.folder) outcome.archiveNote = '已跳过重复，未另存归档副本'
+        } catch {
+          // 跳过重复时不因归档目录异常阻断终态
+        }
+      } else if (outcome.status === 'done' || outcome.status === 'attach-failed') {
         try {
           const archive = await item.archiveFolder
           if (archive?.error) throw archive.error
@@ -315,6 +332,7 @@ function uploadOne(item: QueueEntry): Promise<void> {
       void runChunkedUpload({
         uploadId: item.uploadId,
         sourceMtime: item.sourceMtime,
+        duplicatePolicy: item.duplicatePolicy,
         libraryId: item.targetLibraryId ?? '',
         fileName: item.name,
         dir: item.targetDir ?? '',
@@ -339,7 +357,6 @@ function uploadOne(item: QueueEntry): Promise<void> {
         },
       }).then((outcome) => {
         if (outcome.kind === 'success') {
-          invalidateUploaded()
           void attachThenSettle(outcome.body)
           return
         }
@@ -356,6 +373,7 @@ function uploadOne(item: QueueEntry): Promise<void> {
       item.name,
       item.uploadId,
       item.sourceMtime,
+      item.duplicatePolicy,
     )
     const xhr = new XMLHttpRequest()
     xhrs.set(item.id, xhr)
@@ -373,7 +391,6 @@ function uploadOne(item: QueueEntry): Promise<void> {
 
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        invalidateUploaded()
         void attachThenSettle(xhr.responseText)
       } else {
         // 401/403 亦在此按单条失败落终态（既有语义：不整队 abort，服务端
@@ -426,6 +443,7 @@ function enqueue(inputs: readonly StagedFileInput[], batch: UploadBatchTarget): 
         id: `${UPLOAD_ID_PREFIX}${randomUUID()}`,
         uploadId: randomUUID(),
         sourceMtime: it.file.lastModified >= 0 ? it.file.lastModified : undefined,
+        duplicatePolicy: batch.duplicatePolicy,
         name: uploadName,
         originalName: uploadName !== originalName ? originalName : undefined,
         sizeBytes: it.file.size,
@@ -526,6 +544,7 @@ function restorePersisted(): Promise<void> {
         id: restored.id,
         uploadId: record.uploadId ?? randomUUID(),
         sourceMtime: record.sourceMtime,
+        duplicatePolicy: record.duplicatePolicy,
         name: restored.name,
         originalName: restored.originalName,
         sizeBytes: restored.sizeBytes,

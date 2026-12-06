@@ -16,13 +16,50 @@ import type { FacetBucket, MediaType, Partition } from '@/api/generated'
 
 export type DimKey = 'partition' | 'author' | 'character' | 'type'
 export type FacetOptionKind = NonNullable<FacetBucket['kind']>
-export type RowSel = { kind: FacetOptionKind; value: string } | null
+export type RowSel = { kind: FacetOptionKind; value: string; sourceName?: string } | null
 
 export interface FourDimOption {
   label: string
   value: string
   count?: number
   kind?: FacetOptionKind
+  sourceName?: string
+  disambiguated?: boolean
+}
+
+/**
+ * 将服务端 FacetBucket 列表转换为胶囊选项（Phase 5 D-12）：
+ * 仅当同一角色名（key/name）在当前角色 facet 列表中跨 >= 2 个不同非空 sourceName 时，
+ * 胶囊显示 `角色 (出处)` 并标记 disambiguated=true；其余保持原样 `角色`。
+ */
+export function formatFacetOptions(buckets: readonly FacetBucket[]): FourDimOption[] {
+  const sourcesByChar = new Map<string, Set<string>>()
+  for (const bucket of buckets) {
+    if (bucket.kind === 'work' || bucket.kind === 'source' || bucket.kind === 'author') continue
+    const src = bucket.sourceName?.trim() ?? ''
+    if (!src) continue
+    const charKey = bucket.key || bucket.name
+    let set = sourcesByChar.get(charKey)
+    if (!set) {
+      set = new Set<string>()
+      sourcesByChar.set(charKey, set)
+    }
+    set.add(src)
+  }
+  return buckets.map((bucket): FourDimOption => {
+    const isChar = bucket.kind !== 'work' && bucket.kind !== 'source' && bucket.kind !== 'author'
+    const src = isChar ? (bucket.sourceName?.trim() ?? '') : ''
+    const charKey = bucket.key || bucket.name
+    const disambiguated = isChar && src !== '' && (sourcesByChar.get(charKey)?.size ?? 0) >= 2
+    return {
+      label: disambiguated ? `${bucket.name} (${src})` : bucket.name,
+      value: bucket.key,
+      count: bucket.fileCount,
+      kind: bucket.kind,
+      ...(src !== '' ? { sourceName: src } : {}),
+      ...(disambiguated ? { disambiguated: true } : {}),
+    }
+  })
 }
 
 export interface FourDimFilterState {
@@ -97,10 +134,20 @@ export function fourDimListParams(s: FourDimFilterState): {
   work?: string
   mediaType?: MediaType
 } {
+  const author = fourDimAuthorParams(s.authorSel)
+  const character = fourDimCharacterParams(s.characterSel)
+  const linkedSource =
+    author.source === undefined &&
+    author.authorId === undefined &&
+    s.characterSel?.kind === 'character' &&
+    s.characterSel.sourceName
+      ? { source: s.characterSel.sourceName }
+      : {}
   return {
     ...fourDimPartitionParams(s.partition),
-    ...fourDimAuthorParams(s.authorSel),
-    ...fourDimCharacterParams(s.characterSel),
+    ...author,
+    ...linkedSource,
+    ...character,
     ...(s.mediaType ? { mediaType: s.mediaType } : {}),
   }
 }
@@ -108,7 +155,7 @@ export function fourDimListParams(s: FourDimFilterState): {
 export function applyFourDimPick(
   prev: FourDimFilterState,
   dim: DimKey,
-  opt: { value: string; kind?: FacetOptionKind },
+  opt: { value: string; kind?: FacetOptionKind; sourceName?: string; disambiguated?: boolean },
 ): FourDimFilterState {
   switch (dim) {
     case 'partition': {
@@ -122,17 +169,33 @@ export function applyFourDimPick(
         characterSel: null,
       }
     }
-    case 'author':
+    case 'author': {
+      const nextAuthor: RowSel =
+        opt.value === '' ? null : { kind: opt.kind ?? 'source', value: opt.value }
+      const nextCharacter =
+        prev.characterSel?.sourceName &&
+        nextAuthor !== null &&
+        (nextAuthor.kind !== 'source' || nextAuthor.value !== prev.characterSel.sourceName)
+          ? { kind: prev.characterSel.kind, value: prev.characterSel.value }
+          : prev.characterSel
       return {
         ...prev,
-        authorSel: opt.value === '' ? null : { kind: opt.kind ?? 'source', value: opt.value },
+        authorSel: nextAuthor,
+        characterSel: nextCharacter,
       }
-    case 'character':
+    }
+    case 'character': {
+      if (opt.value === '') return { ...prev, characterSel: null }
+      const kind = opt.kind ?? 'character'
+      const sourceName =
+        kind === 'character' && opt.disambiguated && opt.sourceName ? opt.sourceName : undefined
       return {
         ...prev,
-        characterSel:
-          opt.value === '' ? null : { kind: opt.kind ?? 'character', value: opt.value },
+        characterSel: sourceName
+          ? { kind, value: opt.value, sourceName }
+          : { kind, value: opt.value },
       }
+    }
     case 'type': {
       const nextType: MediaType | null =
         opt.value === 'image' || opt.value === 'animated_image' || opt.value === 'video'
@@ -146,7 +209,7 @@ export function applyFourDimPick(
 export function isFourDimOptionActive(
   state: FourDimFilterState,
   dim: DimKey,
-  opt: { value: string; kind?: FacetOptionKind },
+  opt: { value: string; kind?: FacetOptionKind; sourceName?: string; disambiguated?: boolean },
 ): boolean {
   switch (dim) {
     case 'partition':
@@ -159,12 +222,20 @@ export function isFourDimOptionActive(
         : state.authorSel !== null &&
             state.authorSel.value === opt.value &&
             state.authorSel.kind === (opt.kind ?? 'source')
-    case 'character':
-      return opt.value === ''
-        ? state.characterSel === null
-        : state.characterSel !== null &&
-            state.characterSel.value === opt.value &&
-            state.characterSel.kind === (opt.kind ?? 'character')
+    case 'character': {
+      if (opt.value === '') return state.characterSel === null
+      if (
+        state.characterSel === null ||
+        state.characterSel.value !== opt.value ||
+        state.characterSel.kind !== (opt.kind ?? 'character')
+      ) {
+        return false
+      }
+      if (state.characterSel.sourceName !== undefined) {
+        return state.characterSel.sourceName === opt.sourceName
+      }
+      return !opt.disambiguated
+    }
   }
 }
 
@@ -173,6 +244,7 @@ const FOUR_DIM_QUERY_KEYS = [
   'source',
   'authorId',
   'character',
+  'characterSource',
   'work',
   'mediaType',
 ] as const
@@ -192,10 +264,13 @@ export function parseFourDimSearchParams(params: URLSearchParams): FourDimFilter
 
   const work = params.get('work')
   const character = params.get('character')
+  const characterSource = params.get('characterSource')?.trim() || ''
   const characterSel: RowSel = work
     ? { kind: 'work', value: work }
     : character
-      ? { kind: 'character', value: character }
+      ? characterSource
+        ? { kind: 'character', value: character, sourceName: characterSource }
+        : { kind: 'character', value: character }
       : null
 
   const rawType = params.get('mediaType')
@@ -219,6 +294,9 @@ export function writeFourDimSearchParams(
   }
   if (next.characterSel) {
     out.set(next.characterSel.kind === 'work' ? 'work' : 'character', next.characterSel.value)
+    if (next.characterSel.kind === 'character' && next.characterSel.sourceName) {
+      out.set('characterSource', next.characterSel.sourceName)
+    }
   }
   if (next.mediaType) out.set('mediaType', next.mediaType)
   return out

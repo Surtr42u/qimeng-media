@@ -9,6 +9,7 @@ import { Pill } from '@/components/ui/pill'
 import { useUploadTarget } from '@/hooks/use-upload-target'
 import { BYTES_PER_MB, useUploadQueue, type StagedFileInput } from '@/hooks/use-upload'
 import { batchFailureReason } from '@/lib/batch'
+import { duplicatePolicyLabel } from '@/lib/upload-params'
 import {
   collectDroppedFiles,
   extractDropEntries,
@@ -47,7 +48,7 @@ function fileOf(input: File | DroppedFile): File {
 
 export function UploadWorkbench({ libraries, targetsReady = true }: { libraries: Library[]; targetsReady?: boolean }) {
   const target = useUploadTarget(libraries, targetsReady)
-  const { libId, dir, batchAuthor, batchSources, maxBytesMb } = target
+  const { libId, dir, batchAuthor, batchSources, duplicatePolicy, maxBytesMb } = target
   const [dragOver, setDragOver] = useState(false)
   const [blockMsg, setBlockMsg] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -58,8 +59,10 @@ export function UploadWorkbench({ libraries, targetsReady = true }: { libraries:
   const queue = useUploadQueue({
     maxBytesMb,
     onItemSettled: (item) => {
-      if (item.status === 'done') toast.success(`「${item.name}」上传完成`)
-      else if (item.status === 'attach-failed')
+      if (item.status === 'done') {
+        if (item.duplicateSkipped) toast.info(`「${item.name}」已跳过重复`)
+        else toast.success(`「${item.name}」上传完成`)
+      } else if (item.status === 'attach-failed')
         toast.warning(`「${item.name}」${item.errorText ?? '已入库但挂靠失败'}`)
       else if (item.status === 'failed')
         toast.error(`「${item.name}」上传失败：${item.errorText ?? '未知错误'}`)
@@ -97,7 +100,12 @@ export function UploadWorkbench({ libraries, targetsReady = true }: { libraries:
         : []
     const allowed = inputs.filter((input) => !overLimit.includes(input))
     if (allowed.length > 0) {
-      queue.enqueue(allowed.map(toUploadInput), { libraryId: libId, libraryName: libraries.find(library => library.id === libId)?.name, dir })
+      queue.enqueue(allowed.map(toUploadInput), {
+        libraryId: libId,
+        libraryName: libraries.find(library => library.id === libId)?.name,
+        dir,
+        duplicatePolicy,
+      })
     }
     setBlockMsg(
       overLimit.length > 0
@@ -157,6 +165,7 @@ export function UploadWorkbench({ libraries, targetsReady = true }: { libraries:
   // 队列聚合行（口径同 App queueSummary：取消不计失败；挂靠失败单独分列；
   // 待重选恢复条目单独计数提示）
   const doneCount = queue.items.filter((it) => it.status === 'done').length
+  const skippedCount = queue.items.filter((it) => it.status === 'done' && it.duplicateSkipped).length
   const failedCount = queue.items.filter((it) => it.status === 'failed').length
   const attachFailedCount = queue.items.filter((it) => it.status === 'attach-failed').length
   const needsFileCount = queue.items.filter((it) => it.status === 'needs-file').length
@@ -185,7 +194,7 @@ export function UploadWorkbench({ libraries, targetsReady = true }: { libraries:
         <div className="upload-destination-summary" role="group" aria-label="本批上传摘要">
           <span className="upload-field-label">本批文件将上传到</span>
           <strong>{target.libraryName}</strong><span className="upload-summary-path">{dir || '库根目录'}</span>
-          <div className="upload-summary-tags"><span>{authorLabel}</span>{batchAuthor?.authorId && batchSources.length > 0 && <span>来源：{batchSources.join('、')}</span>}</div>
+          <div className="upload-summary-tags"><span>{authorLabel}</span>{batchAuthor?.authorId && batchSources.length > 0 && <span>来源：{batchSources.join('、')}</span>}<span>重复：{duplicatePolicyLabel(duplicatePolicy)}</span></div>
         </div>
         <div className={`upload-ready${target.canAdd ? ' upload-ready--ok' : ''}`} role="status">{target.blockedReason ?? '已就绪 · 修改左侧设置只影响下一批文件'}{target.configError && <Pill onClick={() => { void target.retryConfig() }}>重新读取上传设置</Pill>}</div>
         {blockMsg && <div className="manage-notice manage-notice--warning" role="alert"><span>{blockMsg}</span><Pill onClick={() => setBlockMsg(null)}>知道了</Pill></div>}
@@ -194,7 +203,7 @@ export function UploadWorkbench({ libraries, targetsReady = true }: { libraries:
     <input ref={inputRef} type="file" multiple hidden onChange={pickFiles} aria-label="选择要上传的文件" />
     <input ref={resumeInputRef} type="file" hidden onChange={onResumePicked} aria-label="为刷新恢复的上传条目重新选择同名文件" />
     <section className="chart-card upload-queue" aria-label="上传任务">
-      <div className="upload-queue-head"><div><h3><ListChecks aria-hidden="true" />上传队列 <span>{queue.items.length}</span></h3><p className="rank-note">{queue.items.length > 0 ? `成功 ${doneCount} · 失败 ${failedCount} · 关联失败 ${attachFailedCount} · 待重选 ${needsFileCount}` : '本次会话的进度与结果'}</p></div><div className="upload-queue-actions">
+      <div className="upload-queue-head"><div><h3><ListChecks aria-hidden="true" />上传队列 <span>{queue.items.length}</span></h3><p className="rank-note">{queue.items.length > 0 ? `成功 ${doneCount}${skippedCount > 0 ? `（含跳过重复 ${skippedCount}）` : ''} · 失败 ${failedCount} · 关联失败 ${attachFailedCount} · 待重选 ${needsFileCount}` : '本次会话的进度与结果'}</p></div><div className="upload-queue-actions">
         {queue.isBusy && <button className="pill" type="button" onClick={queue.cancelAll}>全部取消</button>}
         {queue.hasFinished && !queue.isBusy && <button className="pill" type="button" title="仅移除已结束任务的列表记录，不删除已上传文件" onClick={queue.clearFinished}>清理已结束记录</button>}
       </div></div>
