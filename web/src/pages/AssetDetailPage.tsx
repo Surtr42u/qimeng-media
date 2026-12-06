@@ -11,6 +11,7 @@ import { useDwellReport } from '@/hooks/use-dwell-report'
 import { useProgress, useTimelineTags } from '@/hooks/use-progress'
 import VideoPlayer from '@/components/media/video-player'
 import ImageViewer from '@/components/media/image-viewer'
+import { FullscreenTransition } from '@/components/media/FullscreenTransition'
 import { PRELOAD_AROUND } from '@/lib/image-viewer-math'
 import { AssetFileName } from '@/components/detail/AssetFileName'
 import { AuthorCard } from '@/components/detail/AuthorCard'
@@ -171,9 +172,22 @@ export default function AssetDetailPage() {
     return urls.filter((u): u is string => !!u)
   }, [nav])
 
-  // E5 图片查看器：仅图片/动图媒体可开（视频不接查看器）；换件后 viewer 保持
-  // 打开，src 随 detail.origUrl 更新（组件内部按 src 重挂复位手势态）
+  // D-20 #5 统一窗口全屏浏览态（2026-12-06 用户拍板方案 A）：跨越图片/动图与视频，
+  // 切换资产时保持全屏意图；图片走 ImageViewer，视频走播放器网页全屏（双向同步）。
   const [viewerOpen, setViewerOpen] = useState(false)
+
+  const onPrevNeighbor = useMemo(
+    () => (nav && nav.index > 0 ? () => goNeighbor(-1) : undefined),
+    [nav, goNeighbor],
+  )
+  const onNextNeighbor = useMemo(
+    () => (nav && nav.index < nav.ids.length - 1 ? () => goNeighbor(1) : undefined),
+    [nav, goNeighbor],
+  )
+  const viewerPosition = useMemo(
+    () => (nav ? { index: nav.index + 1, total: nav.ids.length } : undefined),
+    [nav],
+  )
 
   // E1 叠加层滚动自管：详情→详情（右栏换资产）时回顶。旧版本 pathname 变化
   // 由 AppShell 统一 reset .content，叠加化后 .content 复位已对叠加组加门
@@ -220,6 +234,11 @@ export default function AssetDetailPage() {
                   onPause={progress.flush}
                   onPlay={reportPlay}
                   subtitles={d.subtitles ?? []}
+                  webFullscreen={viewerOpen}
+                  onWebFullscreenChange={setViewerOpen}
+                  onPrev={onPrevNeighbor}
+                  onNext={onNextNeighbor}
+                  position={viewerPosition}
                 />
               )
             ) : d.origUrl ? (
@@ -322,25 +341,43 @@ export default function AssetDetailPage() {
           <UpNextList assetId={assetId!} mediaType={d.mediaType} cosWork={d.cosWork} />
         </aside>
       </div>
-      {/* E5 查看器覆盖层：portal 挂 body（z-index 35 层级位见组件头注释）。
-          条件：非视频（视频不接查看器）、仍有 origUrl。换件回调与分页钮共用
-          goNeighbor，边界外不注入回调即无切换 UI。
-          F2·P3c 混合媒体设计语义（有意为之，勿当 bug 修）：查看器开着换件进
-          视频项时本条件以 !isVideo 使查看器卸载（E5 实录 4b「查看器关闭·设计
-          内」），且有意不在该卸载路径复位 viewerOpen——它承载「查看意图仍在」：
-          此后换件/分页回到图片项时，查看器随本条件重新挂载自动重现。要改此
-          行为（如回图片项不重现）属产品语义变更，须过用户拍板，不得顺手在
-          卸载路径加 setViewerOpen(false)。 */}
-      {viewerOpen && !isVideo && d.origUrl ? (
-        <ImageViewer
-          src={d.origUrl}
-          alt={d.fileName ?? ''}
-          onClose={() => setViewerOpen(false)}
-          onPrev={nav && nav.index > 0 ? () => goNeighbor(-1) : undefined}
-          onNext={nav && nav.index < nav.ids.length - 1 ? () => goNeighbor(1) : undefined}
-          position={nav ? { index: nav.index + 1, total: nav.ids.length } : undefined}
-          preloadUrls={preloadUrls}
-        />
+      {/* D-20 #5 统一窗口全屏（2026-12-06 用户拍板方案 A，取代旧 F2·P3c 仅图片方案）：
+          viewerOpen 现表示「跨图片/动图/视频的统一窗口内全屏浏览态」——
+          - 图片/动图：挂载 ImageViewer（保持缩放/横滑/键盘/防桌面误最大化冷却）；
+          - 视频：由 VideoPlayer.webFullscreen 同步进入网页全屏（art.fullscreenWeb = true），
+            并在视频内退出（×/Esc/播放器按钮）或手动打开时双向同步回 viewerOpen，退出一次
+            即彻底退出窗口全屏；
+          - 切件期间若目标视频尚在 tagsPending || tagsPlaceholder（或图片缺失 origUrl），
+            挂载 FullscreenTransition 保持全屏深色过渡，避免舞台闪烁跳回详情小窗。 */}
+      {viewerOpen ? (
+        isVideo ? (
+          tagsPending || tagsPlaceholder ? (
+            <FullscreenTransition
+              onClose={() => setViewerOpen(false)}
+              onPrev={onPrevNeighbor}
+              onNext={onNextNeighbor}
+              position={viewerPosition}
+            />
+          ) : null
+        ) : d.origUrl ? (
+          <ImageViewer
+            src={d.origUrl}
+            alt={d.fileName ?? ''}
+            onClose={() => setViewerOpen(false)}
+            onPrev={onPrevNeighbor}
+            onNext={onNextNeighbor}
+            position={viewerPosition}
+            preloadUrls={preloadUrls}
+          />
+        ) : (
+          <FullscreenTransition
+            message="无法加载内容"
+            onClose={() => setViewerOpen(false)}
+            onPrev={onPrevNeighbor}
+            onNext={onNextNeighbor}
+            position={viewerPosition}
+          />
+        )
       ) : null}
     </div>
   )

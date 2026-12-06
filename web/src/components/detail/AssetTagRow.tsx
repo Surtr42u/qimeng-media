@@ -14,8 +14,8 @@ import { provenanceNote } from '@/lib/provenance'
  * 替换提交（PUT tags 是唯一标签端点，保留项也要一并带上——DOMAIN_RULES §7）。
  * 弹窗按 open 条件挂载：勾选态 useState 惰性初始化即"打开时以详情当前标签
  * 复位"，不需要 effect（React「你可能不需要 Effect」模式，规避 set-state-in-effect）。
- * 胶囊内缀溯源注记（ADR-0032 详情面）：词表映射与不可考判定在逻辑层
- * provenanceNote，可考才渲染小字（UI 组件零业务规则，ADR-0008）。
+ * 胶囊内缀时间注记（D-20 详情简化口径）：有效时间判断在逻辑层 provenanceNote，
+ * 有有效时间才渲染小字（UI 组件零业务规则，ADR-0008）。
  */
 export function AssetTagRow({ assetId, tags }: { assetId: string; tags: AssetDetailTag[] }) {
   const [open, setOpen] = useState(false)

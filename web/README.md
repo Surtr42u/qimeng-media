@@ -115,7 +115,7 @@ shadcn/ui 组件及 components.json 保留；将唯一被构建消费的 dist/ta
 
 ## 备份与恢复边界（2026-11-30 Phase 1 瘦身）
 
-便携跨端备份（`qimeng_backup.json` 浏览器导入/导出与 `useMaintenanceSync` 自动写回）已在 Phase 1 退役；移动端改为纯客户端直连单中心服务端。服务端数据库定期热备快照（原子落盘 + `.sha256`）与离线恢复由服务端本地快照与 `qimeng-server restore-snapshot` CLI 统一维护，详见 [RESTORE](../docs/RESTORE.md)。历史资产详情中的 `'local-sync'` 溯源展示文案保留兼容库内老数据。
+便携跨端备份（`qimeng_backup.json` 浏览器导入/导出与 `useMaintenanceSync` 自动写回）已在 Phase 1 退役；移动端改为纯客户端直连单中心服务端。服务端数据库定期热备快照（原子落盘 + `.sha256`）与离线恢复由服务端本地快照与 `qimeng-server restore-snapshot` CLI 统一维护，详见 [RESTORE](../docs/RESTORE.md)。详情页标签与作者下方已按 2026-12-06 拍板简化为仅展示有效时间（`lib/provenance.ts`，不再展示 `'local-sync'` 等来源词；服务端与协议 `origin` 审计字段保留不动）。
 
 ## 上传任务恢复
 
@@ -145,7 +145,7 @@ shadcn/ui 组件及 components.json 保留；将唯一被构建消费的 dist/ta
 
 环形图弧长仅由DonutCard按服务端数量占比生成，CSS颜色类不再写固定stroke-dasharray；零占比保留数字图例但不绘制圆头弧，避免显示不存在的浏览量。
 
-`use-mine-workspace`持有现有关注/收藏/历史数据与分页/历史展示派生；收藏和历史仍仅活动分区加载，切隐藏分区不误触自动续页。媒体概况不虚构账户身份，三内容Tab及筛选保存在URL（tab/q），使用replace避免切Tab堆积返回记录。Tab可左右/Home/End切换，历史卡及榜单支持键盘激活；关注作者名可进入作品集合，取消关注失败保留列表并显示原因。收藏/历史失败区别于空内容，保留缓存并可重试，媒体库存失败不阻断个人内容。
+`use-mine-workspace`持有现有关注/收藏/历史数据与分页/历史展示派生；收藏和历史仍仅活动分区加载，切隐藏分区不误触自动续页。媒体概况不虚构账户身份，三内容Tab、收藏四维筛选（与相册共用`lib/four-dim-filters.ts` / `useFourDimFacets` / `FourDimFilterBar`，facets传`favorite:true`）及历史筛选保存在URL（tab/q及四维参数），使用replace避免切Tab堆积返回记录。「我的」已接入详情叠加底衬组（`MINE_PATH`），收藏与历史进详情均注入可视序批次快照（`{ ids, index, backdrop: MINE_PATH }`），并在详情叠加期间冻结原页面查询串使返回不丢Tab、筛选与滚动位置。Tab可左右/Home/End切换，历史卡及榜单支持键盘激活；关注作者名可进入作品集合，取消关注失败保留列表并显示原因。收藏/历史失败区别于空内容，保留缓存并可重试，媒体库存失败不阻断个人内容。
 
 历史q只按原groupHistory过滤已加载文件名，不增加服务端搜索参数；非空筛选期间停止自动续页、明确加载范围并提供手动“加载更多历史”，不自动扫描完整历史。非筛选继续用既有哨兵；手动/自动续页共用原游标且cancelRefetch=false防重叠取消。收藏时间排序、常规/COS合流及每文件最近一次历史语义不变；已看完徽标仅将既有派生从页面移入hook，原完成比较未改。
 

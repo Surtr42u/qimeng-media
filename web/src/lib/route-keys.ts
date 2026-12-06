@@ -129,12 +129,12 @@ export function isAssetDetailPath(pathname: string): boolean {
 }
 
 /**
- * F5 叠加组底衬列表身份键集合（pathname 即键）。列表页入叠加组时在此登记，
+ * F5 / D-20 叠加组底衬列表身份键集合（pathname 即键）。列表页入叠加组时在此登记，
  * 并同步 AssetOverlayGroupLayout 的槽位条件渲染（两处缺一即白屏/回落错误列表）。
  * 带路径参数的列表（collection/:kind/:name、ranks/:rank）后续批入组时在本
  * 函数内扩展匹配，勿直接塞常量数组（参数段不是固定字符串）。
  */
-const OVERLAY_LIST_PATHS: readonly string[] = [HOME_PATH, ALBUMS_PATH]
+const OVERLAY_LIST_PATHS: readonly string[] = [HOME_PATH, ALBUMS_PATH, MINE_PATH]
 
 /**
  * pathname → 叠加组列表身份键（键=pathname 本身，与详情侧 readBackdropKey
@@ -146,8 +146,8 @@ export function listKeyFromPath(pathname: string): string | null {
 }
 
 /**
- * E5 列表上下文快照（history state）：叠加组入口（HomePage.openDetail、
- * UpNextList 行与 F5 起的 AlbumsPage 卡片）进详情时携带「当前已加载流」的
+ * E5 / D-20 列表上下文快照（history state）：叠加组入口（HomePage、AlbumsPage、
+ * MinePage 收藏/历史及 UpNextList 行）进详情时携带「当前已加载流」的
  * id 快照 + 所点下标，详情页据此渲染上一件/下一件批次导航与查看器切换；
  * 其余入口不传 state——直达/刷新 readAssetNavState 返回 null，导航 UI 不
  * 渲染（无上下文兜底）。
@@ -160,6 +160,23 @@ export interface AssetNavState {
   ids: string[]
   index: number
   origUrls?: Array<string | undefined>
+}
+
+export interface AssetNavContext {
+  ids: string[]
+  indexAt: Map<string, number>
+}
+
+/** 按当前列表可视顺序构建批次导航快照索引（跳过缺 id 的条目）。 */
+export function buildAssetNavContext(items: ReadonlyArray<{ id?: string }>): AssetNavContext {
+  const ids: string[] = []
+  const indexAt = new Map<string, number>()
+  for (const item of items) {
+    if (item.id === undefined) continue
+    indexAt.set(item.id, ids.length)
+    ids.push(item.id)
+  }
+  return { ids, indexAt }
 }
 
 /**

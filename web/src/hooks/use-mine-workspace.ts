@@ -1,22 +1,40 @@
 import { useMemo } from 'react'
-import { useAssetsInfinite } from './use-assets'
+import { useAssetsInfinite, type AssetListParams } from './use-assets'
 import { useAuthors, useToggleFollow } from './use-authors'
 import { useHistoryInfinite } from './use-history'
 import { useLibraries } from './use-libraries'
 import { useStatsOverview } from './use-stats'
 import { useAutoMore } from './use-auto-more'
 import { DEFAULT_PAGE_SIZE } from '@/lib/constants'
+import {
+  defaultFourDimState,
+  fourDimListParams,
+  type FourDimFilterState,
+} from '@/lib/four-dim-filters'
 import { groupHistory } from '@/lib/history-grouping'
 
 export type MineTab = 'follow' | 'fav' | 'history'
 
-/** 关注/收藏/历史保持原数据源及分页口径；本地筛选期间改为明确续页，避免自动扫完整个历史。 */
-export function useMineWorkspace(tab: MineTab, filter: string) {
+/** 关注/收藏/历史保持原数据源及分页口径；收藏叠加四维筛选，历史本地筛选期间改为明确续页，避免自动扫完整个历史。 */
+export function useMineWorkspace(
+  tab: MineTab,
+  filter: string,
+  favFilters: FourDimFilterState = defaultFourDimState(),
+) {
   const librariesQuery = useLibraries()
   const overviewQuery = useStatsOverview()
   const authorsQuery = useAuthors()
   const toggleFollow = useToggleFollow()
-  const favQuery = useAssetsInfinite({ favorite: true, sort: 'favoriteAt', order: 'desc' }, tab === 'fav')
+  const favParams = useMemo<AssetListParams>(
+    () => ({
+      favorite: true,
+      sort: 'favoriteAt',
+      order: 'desc',
+      ...fourDimListParams(favFilters),
+    }),
+    [favFilters],
+  )
+  const favQuery = useAssetsInfinite(favParams, tab === 'fav')
   const histQuery = useHistoryInfinite(DEFAULT_PAGE_SIZE, tab === 'history')
   const favItems = useMemo(() => favQuery.data?.pages.flatMap(page => page.items ?? []) ?? [], [favQuery.data])
   const histItems = useMemo(() => histQuery.data?.pages.flatMap(page => page.items ?? []) ?? [], [histQuery.data])

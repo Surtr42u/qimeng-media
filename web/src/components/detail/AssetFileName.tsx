@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { toast } from 'sonner'
+
+const COPIED_RESET_MS = 1500
 
 /**
  * 详情页完整文件名行 + 复制。
@@ -12,6 +14,20 @@ import { toast } from 'sonner'
  */
 export function AssetFileName({ fileName }: { fileName?: string | null }) {
   const [copied, setCopied] = useState(false)
+  const [prevName, setPrevName] = useState(fileName)
+  const timerRef = useRef<number | null>(null)
+  if (prevName !== fileName) {
+    setPrevName(fileName)
+    setCopied(false)
+  }
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
   const name = fileName?.trim() ?? ''
   if (name === '') return null
 
@@ -21,28 +37,30 @@ export function AssetFileName({ fileName }: { fileName?: string | null }) {
       toast.error('当前环境不支持剪贴板，请手动选择文件名复制')
       return
     }
-    void clipboard.writeText(name).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    }).catch(() => toast.error('复制文件名失败，请手动选择复制'))
+    void clipboard
+      .writeText(name)
+      .then(() => {
+        setCopied(true)
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null
+          setCopied(false)
+        }, COPIED_RESET_MS)
+      })
+      .catch(() => toast.error('复制文件名失败，请手动选择复制'))
   }
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 8,
-        flexWrap: 'wrap',
-        marginTop: 6,
-        fontSize: 13,
-        color: 'var(--qm-text-muted)',
-      }}
-    >
-      <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-all' }}>{name}</span>
-      <button type="button" className="pill" onClick={copy} title="复制完整文件名">
-        {copied ? <Check aria-hidden="true" size={14} /> : <Copy aria-hidden="true" size={14} />}
-        {copied ? '已复制' : '复制文件名'}
+    <div className="asset-filename">
+      <span className="asset-filename__text">{name}</span>
+      <button
+        type="button"
+        className="pill asset-filename__copy"
+        onClick={copy}
+        title="复制完整文件名"
+      >
+        {copied ? <Check aria-hidden="true" size={12} /> : <Copy aria-hidden="true" size={12} />}
+        <span>{copied ? '已复制' : '复制文件名'}</span>
       </button>
     </div>
   )

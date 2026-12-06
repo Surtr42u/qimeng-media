@@ -18,7 +18,6 @@ import { HOME_PATH, AUTHOR_PROFILE_PATTERN } from '@/lib/route-keys'
  * 页面类名与原型逐字一致（styles/prototype.css 消费 #page-* id 选择器）。
  */
 
-const MinePage = lazy(() => import('@/pages/MinePage'))
 const DataPage = lazy(() => import('@/pages/DataPage'))
 const BrowsingReviewPage = lazy(() => import('@/pages/BrowsingReviewPage'))
 const MaintenancePage = lazy(() => import('@/pages/MaintenancePage'))
@@ -73,10 +72,10 @@ export const router = createBrowserRouter([
                 children: [
                   { path: 'home', element: null },
                   { path: 'albums', element: null },
+                  { path: 'mine', element: null },
                   { path: 'asset/:assetId', element: <Suspense fallback={null}><AssetDetailPage /></Suspense> },
                 ],
               },
-              { path: 'mine', element: <Suspense fallback={null}><MinePage /></Suspense> },
               { path: 'data/review', element: <Suspense fallback={null}><BrowsingReviewPage /></Suspense> },
               { path: 'data', element: <Suspense fallback={null}><DataPage /></Suspense> },
               { path: 'maintenance', element: <Suspense fallback={null}><MaintenancePage /></Suspense> },

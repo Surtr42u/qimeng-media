@@ -258,6 +258,7 @@ export function useAssetFacets(
     authorId?: string
     work?: string
     source?: string
+    favorite?: boolean
   } = {},
   enabled = true,
 ) {

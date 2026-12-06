@@ -1,15 +1,15 @@
 /**
- * F5 列表↔详情叠加组的布局路由元素（router.tsx 消费；由 E1 的
- * HomeBackdropLayout 泛化为多列表单槽，E1 同日改名本文件）。
+ * F5 / D-20 列表↔详情叠加组的布局路由元素（router.tsx 消费；由 E1 的
+ * HomeBackdropLayout 泛化为多列表单槽，D-20 纳入 MinePage）。
  *
  * 全部「列表页 ↔ 资产详情」叠加对共用同一个 pathless 组：列表子路由
  * element:null，可见内容就是本布局按 activeKey 渲染的单个底衬槽；详情子路由
- * 经 Outlet 渲染为覆盖层（styles/prototype.css 的 .asset-overlay）。
+ * 经 Outlet 渲染为覆盖层（styles/glass.css 的 .asset-overlay）。
  *
  * 单组单槽是 /app/asset/:assetId 路由唯一（不能每列表复制路由）下的正解：
  * 同一 tree 位置条件渲染同类型组件，activeKey 稳定期（列表↔自己的详情互切）
- * 底衬列表不卸载——组件态（相册四维筛选/换一批 seed）与 React Query 已加载
- * 页、.content 滚动位置自然保留，返回保态的根基；同时最多 1 个列表挂载，
+ * 底衬列表不卸载——组件态（相册/收藏筛选、换一批 seed、页内Tab）与 React Query
+ * 已加载页、.content 滚动位置自然保留，返回保态的根基；同时最多 1 个列表挂载，
  * 内存与真导航持平。
  *
  * activeKey 推导：
@@ -27,6 +27,7 @@ import { Outlet, useLocation } from 'react-router'
 import {
   ALBUMS_PATH,
   HOME_PATH,
+  MINE_PATH,
   isAssetDetailPath,
   listKeyFromPath,
   readBackdropKey,
@@ -34,6 +35,7 @@ import {
 
 const HomePage = lazy(() => import('@/pages/HomePage'))
 const AlbumsPage = lazy(() => import('@/pages/AlbumsPage'))
+const MinePage = lazy(() => import('@/pages/MinePage'))
 
 export function AssetOverlayGroupLayout() {
   const { pathname, state } = useLocation()
@@ -50,6 +52,8 @@ export function AssetOverlayGroupLayout() {
           <Suspense fallback={null}><HomePage /></Suspense>
         ) : activeKey === ALBUMS_PATH ? (
           <Suspense fallback={null}><AlbumsPage /></Suspense>
+        ) : activeKey === MINE_PATH ? (
+          <Suspense fallback={null}><MinePage /></Suspense>
         ) : null}
       </div>
       <Outlet />

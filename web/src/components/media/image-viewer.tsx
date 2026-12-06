@@ -26,14 +26,15 @@
  * opacity+transform+--qm-* token，不碰 zoom；prefers-reduced-motion 由
  * 全局归零层自然覆盖。
  *
- * 混合媒体语义（F2·P3c）：查看器开着横滑进视频项时由挂载方按 !isVideo 卸载
- * 本组件（视频不接图片查看器）；viewerOpen 是否随之复位由挂载方决定——
- * 设计语义与后果记录在 AssetDetailPage 挂载处注释，勿当 bug 修。
+ * 混合媒体语义（2026-12-06 D-20 #5 统一窗口全屏）：查看器开着换件进视频项时，
+ * 外层按 !isVideo 卸载本组件并由 VideoPlayer 接管网页全屏，同时保留 viewerOpen=true
+ * 以维持统一窗口全屏浏览态；详见 AssetDetailPage 挂载处注释。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { blockWindowMaximize, isEditableTarget } from '@/lib/desktop-window'
 import {
   DOUBLE_TAP_MS,
   DOUBLE_TAP_SCALE,
@@ -341,18 +342,6 @@ function ViewerCanvas({
 }
 
 /**
- * 桌面壳（titlebar.js）防穿透与防误触通知：
- * 当全屏查看器关闭时，通知桌面壳重置双击最大化状态机并开启短暂冷却，
- * 彻底杜绝组件卸载后物理第二击穿透到底层顶栏造成误最大化。
- */
-function blockWindowMaximize(): void {
-  if (typeof window !== 'undefined') {
-    const win = window as unknown as { __QIMENG_BLOCK_WINDOW_MAXIMIZE__?: (ms?: number) => void }
-    win.__QIMENG_BLOCK_WINDOW_MAXIMIZE__?.(400)
-  }
-}
-
-/**
  * 查看器整体：portal 挂 body（层级位见文件头注释）+ 沉浸 chrome（关闭钮/
  * n÷总数序号/换件箭头）。chrome 显隐状态放外层——换件（画布重挂）不重置
  * 沉浸态；隐藏态由 visibility 延迟过渡兜底（不可点、不进可达性树）。
@@ -389,16 +378,20 @@ export default function ImageViewer({
   // 与横滑换件同映射——左=上一件/右=下一件，回调缺失即不启用），卸载时一并清理
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return
+      if (e.altKey || e.ctrlKey || e.metaKey) return
       if (e.key === 'Escape') {
         blockWindowMaximize()
         onClose()
         return
       }
-      if (e.key === 'ArrowLeft' && onPrev) {
+      if (!e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'PageUp') && onPrev) {
+        e.preventDefault()
         onPrev()
         return
       }
-      if (e.key === 'ArrowRight' && onNext) {
+      if (!e.shiftKey && (e.key === 'ArrowRight' || e.key === 'PageDown') && onNext) {
+        e.preventDefault()
         onNext()
         return
       }

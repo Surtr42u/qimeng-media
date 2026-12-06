@@ -13,8 +13,8 @@ import { AuthorAvatar } from '@/components/author/AuthorAvatar'
  * 作者名点击进作者文件页（旧版「快速转跳」语义，/app/collection/author/:name）；
  * 关注按钮拦截冒泡防误跳。关注复用 useToggleFollow（失效作者列表），这里补失效
  * 资产根键让详情卡 authors 的 followed 即时刷新。
- * 作者名下次行小字 = 关联溯源注记（ADR-0032 详情面）：词表映射与不可考判定在
- * 逻辑层 provenanceNote，可考才渲染（UI 组件零业务规则，ADR-0008）。
+ * 作者名下次行小字 = 关联时间注记（D-20 详情简化口径）：有效时间判断在逻辑层
+ * provenanceNote，有有效时间才渲染（UI 组件零业务规则，ADR-0008）。
  */
 export function AuthorCard({ authors }: { authors: AssetDetailAuthor[] }) {
   const qc = useQueryClient()

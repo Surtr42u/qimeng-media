@@ -41,7 +41,7 @@ import {
   type SubtitleMenuEntry,
 } from '@/lib/external-subtitles'
 import { PLAYBACK_RATES, externalSubtitleLabel, humanLanguageLabel, qualityLabel } from '@/lib/player-labels'
-import { attachFullscreenChrome } from '@/lib/player-fullscreen'
+import { attachFullscreenChrome, type FullscreenChromeHandle } from '@/lib/player-fullscreen'
 
 /** 进度条打点 */
 export interface PlayerHighlight {
@@ -82,6 +82,14 @@ export interface VideoPlayerProps {
   onPlay?: () => void
   /** 外挂字幕轨（detail.subtitles；缺省/空 = 无外挂字幕，仅内嵌轨可用） */
   subtitles?: ExternalSubtitle[]
+  /** 统一窗口全屏浏览态（D-20 #5 方案 A：控制网页全屏并与详情页双向同步） */
+  webFullscreen?: boolean
+  onWebFullscreenChange?: (open: boolean) => void
+  /** 网页全屏内切换上一件 / 下一件（由详情页按批次上下文注入） */
+  onPrev?: () => void
+  onNext?: () => void
+  /** 全屏序号指示（1 起）与上下文总数；缺省不渲染序号 */
+  position?: { index: number; total: number }
 }
 
 /** 运行时读主题 token */
@@ -146,15 +154,40 @@ export default function VideoPlayer({
   startTime = 0,
   highlights = [],
   subtitles = [],
+  webFullscreen = false,
+  onWebFullscreenChange,
+  onPrev,
+  onNext,
+  position,
   onTimeUpdate,
   onPause,
   onPlay,
 }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const artRef = useRef<Artplayer | null>(null)
+  const chromeRef = useRef<FullscreenChromeHandle | null>(null)
   const [initial] = useState({ src, poster, startTime, highlights, subtitles })
-  const handlersRef = useRef({ onTimeUpdate, onPause, onPlay })
+  const handlersRef = useRef({
+    onTimeUpdate,
+    onPause,
+    onPlay,
+    onWebFullscreenChange,
+    onPrev,
+    onNext,
+  })
+  const webFullscreenRef = useRef(Boolean(webFullscreen))
+  const positionRef = useRef(position)
   useEffect(() => {
-    handlersRef.current = { onTimeUpdate, onPause, onPlay }
+    handlersRef.current = {
+      onTimeUpdate,
+      onPause,
+      onPlay,
+      onWebFullscreenChange,
+      onPrev,
+      onNext,
+    }
+    webFullscreenRef.current = Boolean(webFullscreen)
+    positionRef.current = position
   })
   const playGateRef = useRef<PlayGateState>('idle')
 
@@ -797,10 +830,34 @@ export default function VideoPlayer({
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
 
     const detachSeekFix = attachProgressSeekFix(container, art)
-    const detachFullscreenChrome = attachFullscreenChrome(art)
+    const fullscreenChrome = attachFullscreenChrome(art, {
+      position: positionRef.current,
+      hasPrev: Boolean(handlersRef.current.onPrev),
+      hasNext: Boolean(handlersRef.current.onNext),
+      onPrev: () => handlersRef.current.onPrev?.(),
+      onNext: () => handlersRef.current.onNext?.(),
+      isMenuOpen: isOverlayOpen,
+    })
+    artRef.current = art
+    chromeRef.current = fullscreenChrome
+
+    // D-20 #5 双向同步网页全屏状态：切件销毁阶段 disposed=true，绝不把销毁复位误传为退出全屏
+    art.on('fullscreenWeb', (next) => {
+      if (disposed) return
+      const active = Boolean(next)
+      if (active !== webFullscreenRef.current) {
+        webFullscreenRef.current = active
+        handlersRef.current.onWebFullscreenChange?.(active)
+      }
+    })
+    if (webFullscreenRef.current && !art.fullscreenWeb) {
+      art.fullscreenWeb = true
+    }
 
     return () => {
       disposed = true
+      artRef.current = null
+      chromeRef.current = null
       autoHide.cancel()
       container.removeEventListener('mousemove', revealControls)
       container.removeEventListener('touchstart', revealControls)
@@ -809,11 +866,33 @@ export default function VideoPlayer({
       document.removeEventListener('keydown', onDocumentKeyDown)
       themeObserver.disconnect()
       detachSeekFix()
-      detachFullscreenChrome()
+      fullscreenChrome.destroy()
       detachExternalSubtitle()
       art.destroy()
     }
   }, [initial.src, initial.poster, initial.startTime, initial.highlights, initial.subtitles])
 
-  return <div className="video-player-box" ref={containerRef} />
+  useEffect(() => {
+    const art = artRef.current
+    if (!art) return
+    const target = Boolean(webFullscreen)
+    if (Boolean(art.fullscreenWeb) !== target) {
+      art.fullscreenWeb = target
+    }
+  }, [webFullscreen])
+
+  useEffect(() => {
+    chromeRef.current?.update({
+      position,
+      hasPrev: Boolean(onPrev),
+      hasNext: Boolean(onNext),
+    })
+  }, [position, onPrev, onNext])
+
+  return (
+    <div
+      className={webFullscreen ? 'video-player-box video-player-box--web-fullscreen' : 'video-player-box'}
+      ref={containerRef}
+    />
+  )
 }
