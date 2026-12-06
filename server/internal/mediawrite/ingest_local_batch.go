@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"qimeng-media/server/internal/authorattach"
+	"qimeng-media/server/internal/authoring"
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/scanner"
 	"qimeng-media/server/internal/store"
@@ -146,7 +147,7 @@ func (s *Service) IngestLocalBatch(ctx context.Context, req IngestLocalBatchRequ
 		res, err := s.IngestLocal(ctx, itemReq)
 		if err != nil {
 			out.Failed++
-			out.Items = append(out.Items, failedIngestBatchItem(i, item.SourcePath, item.FileName, err))
+			out.Items = append(out.Items, failedIngestBatchItem(i, item.SourcePath, item.FileName, res, err))
 			continue
 		}
 		switch res.Status {
@@ -282,6 +283,42 @@ func (s *Service) validateIngestInitialMetadata(ctx context.Context, lib db.Libr
 			return fail(InvalidIngestMetadata, "作者 ID 无效或指向非常规作者", err)
 		}
 	}
+	if len(meta.NewAuthorNames) > 0 {
+		if err := s.validateIngestNewAuthorNames(ctx, meta.NewAuthorNames); err != nil {
+			return err
+		}
+	}
+	if meta.hasAuthors() && s.attachAuthors == nil {
+		return fail(InternalFailure, "作者绑定服务未装配", errors.New("nil attachAuthors"))
+	}
+	return nil
+}
+
+func (s *Service) validateIngestNewAuthorNames(ctx context.Context, names []string) error {
+	ids := make([]string, 0, len(names))
+	for i, name := range names {
+		if reason := authoring.NewAuthorNameRejectReason(name); reason != "" {
+			return fail(InvalidIngestMetadata, fmt.Sprintf("newAuthorNames 第 %d 项非法：%s", i+1, reason), nil)
+		}
+		canonical := authoring.CanonicalAuthorNames(name)
+		if len(canonical) == 0 {
+			return fail(InvalidIngestMetadata, fmt.Sprintf("newAuthorNames 第 %d 项规范化后无有效别名", i+1), nil)
+		}
+		ids = append(ids, authoring.GenerateAuthorID(canonical[0]))
+	}
+	rows, err := s.q.ListAuthors(ctx)
+	if err != nil {
+		return fail(InternalFailure, "校验新建作者名冲突", err)
+	}
+	byID := make(map[string]db.ListAuthorsRow, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	for i, id := range ids {
+		if row, ok := byID[id]; ok && row.Type != authoring.AuthorTypeRegular {
+			return fail(InvalidIngestMetadata, fmt.Sprintf("newAuthorNames 第 %d 项与非 regular 类型作者冲突", i+1), authorattach.ErrAuthorIDConflict)
+		}
+	}
 	return nil
 }
 
@@ -387,13 +424,26 @@ func (s *Service) attachIngestTags(ctx context.Context, assetID string, rawTags 
 	return nil
 }
 
-func failedIngestBatchItem(index int, sourcePath, fileName string, err error) IngestLocalBatchItemResult {
+func failedIngestBatchItem(index int, sourcePath, fileName string, partial IngestLocalResult, err error) IngestLocalBatchItemResult {
 	item := IngestLocalBatchItemResult{
 		Index:      index,
 		SourcePath: sourcePath,
 		FileName:   fileName,
 		Status:     IngestLocalStatusFailed,
 		SourceKept: true,
+	}
+	if partial.AssetID != "" || partial.LibraryID != "" {
+		if partial.FileName != "" {
+			item.FileName = partial.FileName
+		}
+		item.AssetID = partial.AssetID
+		item.LibraryID = partial.LibraryID
+		item.RelPath = partial.RelPath
+		item.MediaType = partial.MediaType
+		item.SizeBytes = partial.SizeBytes
+		item.SHA256 = partial.SHA256
+		item.SourceKept = partial.SourceKept
+		item.DuplicateMatches = partial.DuplicateMatches
 	}
 	var disallowed *LibraryMediaTypeDisallowedError
 	if errors.As(err, &disallowed) {

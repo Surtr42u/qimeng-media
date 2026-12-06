@@ -164,7 +164,14 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 	asset, err := s.ingestPlaced(ctx, lib.ID, target, rel, name, mediaType, nil, false, digest.SHA256, intent.IntentID, "")
 	if err != nil {
 		// 索引失败保留意图与已落盘文件，供启动恢复自动补齐且不丢源。
-		return IngestLocalResult{}, fail(InternalFailure, "入库索引", err)
+		return IngestLocalResult{
+			LibraryID:  lib.ID,
+			RelPath:    rel,
+			FileName:   name,
+			MediaType:  mediaType,
+			SHA256:     digest.SHA256,
+			SourceKept: !moved,
+		}, fail(InternalFailure, "入库索引", err)
 	}
 	sourceKept := !req.Move
 	if req.Move && !moved {
@@ -174,10 +181,7 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 			sourceKept = true
 		}
 	}
-	if err := s.applyIngestInitialMetadata(ctx, asset.AssetID, req.InitialMetadata); err != nil {
-		return IngestLocalResult{}, err
-	}
-	return IngestLocalResult{
+	res := IngestLocalResult{
 		Status:           IngestLocalStatusIngested,
 		AssetID:          asset.AssetID,
 		LibraryID:        lib.ID,
@@ -188,7 +192,11 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		SHA256:           digest.SHA256,
 		SourceKept:       sourceKept,
 		DuplicateMatches: duplicates,
-	}, nil
+	}
+	if err := s.applyIngestInitialMetadata(ctx, asset.AssetID, req.InitialMetadata); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 // precheckIngestLocalDuplicates 实现 D-09 预检与 P4-3b 结构化防重：

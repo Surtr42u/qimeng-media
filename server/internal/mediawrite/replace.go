@@ -116,6 +116,13 @@ func (s *Service) StageReplaceFile(ctx context.Context, assetID string, contentL
 	if err != nil {
 		return nil, fail(InternalFailure, "查询待替换资产", err)
 	}
+	lib, err := s.q.GetLibrary(ctx, row.LibraryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fail(LibraryGone, "目标媒体库不存在", err)
+	}
+	if err != nil {
+		return nil, fail(InternalFailure, "查询目标媒体库", err)
+	}
 	origAbs := filepath.Join(row.RootPath, filepath.FromSlash(row.RelPath))
 	if !filing.PathWithinRoot(row.RootPath, origAbs) {
 		return nil, fail(InvalidAssetPath, "原资产路径不合法", nil)
@@ -134,14 +141,14 @@ func (s *Service) StageReplaceFile(ctx context.Context, assetID string, contentL
 			return nil, fail(InternalFailure, "准备替换暂存目录", err)
 		}
 	}
-	staged, err := s.receiveReplaceToRoot(ctx, root, row, dir, body)
+	staged, err := s.receiveReplaceToRoot(ctx, root, row, lib, dir, body)
 	if err != nil {
 		return nil, err
 	}
 	return staged, nil
 }
 
-func (s *Service) receiveReplaceToRoot(ctx context.Context, root *os.Root, row db.GetAssetWithLibraryRow, dir string, body io.Reader) (*StagedReplace, error) {
+func (s *Service) receiveReplaceToRoot(ctx context.Context, root *os.Root, row db.GetAssetWithLibraryRow, lib db.Library, dir string, body io.Reader) (*StagedReplace, error) {
 	stagingRel := path.Join(dir, UploadTmpPrefix+uuid.NewString()+uploadTmpSuffix)
 	stagingOS := filepath.FromSlash(stagingRel)
 	file, err := root.OpenFile(stagingOS, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -156,6 +163,13 @@ func (s *Service) receiveReplaceToRoot(ctx context.Context, root *os.Root, row d
 		return nil, fail(ReadStreamFailure, "读取替换文件流", readErr)
 	}
 	head = head[:n]
+	if cat, ok := filing.SniffMediaCategory(head); ok {
+		if err := s.checkLibraryAllowedMediaType(ctx, lib, cat); err != nil {
+			_ = file.Close()
+			s.cleanStaging(root, stagingOS)()
+			return nil, err
+		}
+	}
 	hasher := sha256.New()
 	var writeErr error
 	if n > 0 {
@@ -219,6 +233,20 @@ func (s *Service) CommitStagedReplace(ctx context.Context, staged *StagedReplace
 		return ReplaceAssetResult{}, err
 	}
 	if err := filing.ValidateUpload(targetName, staged.sizeBytes, math.MaxInt64, staged.head); err != nil {
+		return ReplaceAssetResult{}, err
+	}
+	lib, err := s.q.GetLibrary(ctx, staged.libraryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReplaceAssetResult{}, fail(LibraryGone, "目标媒体库不存在", err)
+	}
+	if err != nil {
+		return ReplaceAssetResult{}, fail(InternalFailure, "查询目标媒体库", err)
+	}
+	detectedCat := newMediaType
+	if cat, ok := filing.SniffMediaCategory(staged.head); ok {
+		detectedCat = cat
+	}
+	if err := s.checkLibraryAllowedMediaType(ctx, lib, detectedCat); err != nil {
 		return ReplaceAssetResult{}, err
 	}
 	targetRel := path.Join(staged.dir, targetName)

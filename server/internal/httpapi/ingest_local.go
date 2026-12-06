@@ -44,7 +44,7 @@ func (s *Server) PostApiV1LibrariesLibraryIdIngestLocal(w http.ResponseWriter, r
 		InitialMetadata: ingestInitialMetadataFromGen(req.Source, req.Characters, req.CharacterEntries, req.Tags, req.AuthorIds, req.NewAuthorNames),
 	})
 	if err != nil {
-		s.writeIngestLocalError(w, err)
+		s.writeIngestLocalError(w, result, err)
 		return
 	}
 	status := http.StatusCreated
@@ -115,7 +115,7 @@ func (s *Server) PostApiV1LibrariesLibraryIdIngestLocalBatch(w http.ResponseWrit
 	}
 	res, err := s.writes.IngestLocalBatch(r.Context(), batchReq)
 	if err != nil {
-		s.writeIngestLocalError(w, err)
+		s.writeIngestLocalError(w, mediawrite.IngestLocalResult{}, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ingestLocalBatchResultToGen(res))
@@ -229,8 +229,13 @@ func ingestLocalBatchResultToGen(res mediawrite.IngestLocalBatchResult) gen.Inge
 }
 
 // writeIngestLocalError 把本机入库的服务层错误映射为协议响应；内部路径与
-// 底层错误只进日志（SECURITY 红线 7 信息泄露）。
-func (s *Server) writeIngestLocalError(w http.ResponseWriter, err error) {
+// 底层错误只进日志（SECURITY 红线 7 信息泄露）。若文件已落盘/入库但后置元数据
+// 绑定失败，附带真实 assetId 与 sourceKept，绝不谎报源文件未动。
+func (s *Server) writeIngestLocalError(w http.ResponseWriter, partial mediawrite.IngestLocalResult, err error) {
+	if partial.AssetID != "" || partial.LibraryID != "" {
+		s.writeIngestLocalPostPlacementError(w, partial, err)
+		return
+	}
 	var disallowed *mediawrite.LibraryMediaTypeDisallowedError
 	if errors.As(err, &disallowed) {
 		writeLibraryMediaTypeDisallowed(w, disallowed)
@@ -297,6 +302,31 @@ func (s *Server) writeIngestLocalError(w http.ResponseWriter, err error) {
 		}
 	}
 	s.internalErr(w, "本机直接入库", err)
+}
+
+func (s *Server) writeIngestLocalPostPlacementError(w http.ResponseWriter, partial mediawrite.IngestLocalResult, err error) {
+	details := map[string]any{
+		"sourceKept": partial.SourceKept,
+	}
+	if partial.AssetID != "" {
+		details["assetId"] = partial.AssetID
+	}
+	if partial.LibraryID != "" {
+		details["libraryId"] = partial.LibraryID
+	}
+	if partial.RelPath != "" {
+		details["relPath"] = partial.RelPath
+	}
+	var failure *mediawrite.Failure
+	if errors.As(err, &failure) {
+		switch failure.Kind {
+		case mediawrite.InvalidIngestMetadata, mediawrite.UnsupportedLibraryKind:
+			writeErrWithDetails(w, http.StatusBadRequest, codeInvalidParam, failure.Op, details)
+			return
+		}
+	}
+	s.logger.Error("本机直接入库后置处理失败", "assetId", partial.AssetID, "libraryId", partial.LibraryID, "sourceKept", partial.SourceKept, "err", err)
+	writeErrWithDetails(w, http.StatusInternalServerError, codeInternal, "内部错误", details)
 }
 
 // optionalString 空串 → nil（协议可选字段缺省，避免下发空 sha256）。

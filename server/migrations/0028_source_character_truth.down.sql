@@ -17,8 +17,27 @@ SELECT asset_id, character_name, created_at, origin
 FROM asset_characters
 ORDER BY source_name, character_name;
 
+DROP VIEW IF EXISTS asset_search_text;
 DROP TABLE asset_characters;
 ALTER TABLE asset_characters_old RENAME TO asset_characters;
+
+CREATE VIEW asset_search_text AS
+SELECT
+    a.asset_id,
+    a.file_name || ' '
+    || trim(substr(a.rel_path, 1, length(a.rel_path) - length(a.file_name)), '/') || ' '
+    || COALESCE((SELECT group_concat(t.name, ' ')
+                 FROM asset_tags at JOIN tags t ON t.id = at.tag_id
+                 WHERE at.asset_id = a.asset_id), '') || ' '
+    || COALESCE((SELECT group_concat(c.character_name, ' ')
+                 FROM asset_characters c
+                 WHERE c.asset_id = a.asset_id), '') || ' '
+    || COALESCE((SELECT group_concat(au.display_name, ' ')
+                 FROM asset_authors aa JOIN authors au ON au.id = aa.author_id
+                 WHERE aa.asset_id = a.asset_id), '') || ' '
+    || COALESCE(a.source, '')
+    AS all_text
+FROM assets a;
 
 CREATE TRIGGER asset_characters_fts_ai AFTER INSERT ON asset_characters BEGIN
     DELETE FROM assets_fts WHERE rowid = (SELECT rowid FROM assets WHERE asset_id = NEW.asset_id);

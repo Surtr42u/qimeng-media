@@ -38,7 +38,6 @@ import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
-import coil3.request.networkCachePolicy
 import coil3.size.Size
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.awaitCancellation

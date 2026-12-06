@@ -3,6 +3,8 @@ package mediawrite
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path"
@@ -59,6 +61,29 @@ func (s *Service) moveSingleOrganizeItem(
 	plan plannedOrganizeMove,
 	res *BatchOrganizeItemResult,
 ) (executedOrganizeMove, bool) {
+	current, err := s.q.GetAssetWithLibrary(ctx, plan.row.AssetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "CONFLICT", "资产在整理执行前已不存在"
+		return executedOrganizeMove{}, false
+	}
+	if err != nil {
+		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "INTERNAL", "复核待整理资产失败"
+		return executedOrganizeMove{}, false
+	}
+	if current.LibraryID != plan.row.LibraryID || current.RelPath != plan.row.RelPath || current.RootPath != plan.row.RootPath {
+		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "CONFLICT", "资产位置在整理执行前已变化"
+		return executedOrganizeMove{}, false
+	}
+	curTargetLib, err := s.q.GetLibrary(ctx, plan.targetLib.ID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (curTargetLib.Enabled != 1 || curTargetLib.RootPath != plan.targetLib.RootPath || curTargetLib.Kind != plan.targetLib.Kind)) {
+		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "CONFLICT", "目标媒体库状态在整理执行前已变化"
+		return executedOrganizeMove{}, false
+	}
+	if err != nil {
+		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "INTERNAL", "复核目标媒体库失败"
+		return executedOrganizeMove{}, false
+	}
+
 	srcRoot, err := os.OpenRoot(plan.row.RootPath)
 	if err != nil {
 		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "INTERNAL", "打开源媒体库失败"
@@ -83,7 +108,16 @@ func (s *Service) moveSingleOrganizeItem(
 		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "INTERNAL", "创建目标目录失败"
 		return executedOrganizeMove{}, false
 	}
-	intent := s.newIntent(store.FileIntentMove, plan.targetLib.ID, plan.row.AssetID, plan.row.RelPath, plan.targetRel, "", "")
+	var payloadJSON string
+	if !plan.sameLibrary {
+		payloadBytes, err := json.Marshal(moveIntentPayload{SourceLibraryID: plan.row.LibraryID})
+		if err != nil {
+			res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "INTERNAL", "序列化整理意图失败"
+			return executedOrganizeMove{}, false
+		}
+		payloadJSON = string(payloadBytes)
+	}
+	intent := s.newIntent(store.FileIntentMove, plan.targetLib.ID, plan.row.AssetID, plan.row.RelPath, plan.targetRel, "", payloadJSON)
 	if err := store.CreateFileIntent(ctx, s.conn, intent); err != nil {
 		res.Status, res.ErrorCode, res.ErrorMessage = BatchOrganizeFailed, "INTERNAL", "记录整理意图失败"
 		return executedOrganizeMove{}, false

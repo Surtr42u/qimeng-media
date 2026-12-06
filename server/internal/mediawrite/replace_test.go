@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"qimeng-media/server/internal/authorattach"
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/store"
+	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/subtitle"
 )
 
@@ -287,6 +290,71 @@ func TestReplaceAssetContentRejectsInvalidFileType(t *testing.T) {
 	}
 	if entries, err := svc.ListTrash(); err != nil || len(entries) != 0 {
 		t.Fatalf("非法替换不应入回收站: entries=%d err=%v", len(entries), err)
+	}
+	assertNoUploadStaging(t, root)
+}
+
+func TestReplaceAssetContentAllowedMediaTypes(t *testing.T) {
+	svc, imgLibID, root, origPNG := uploadFixture(t)
+	ctx := context.Background()
+
+	// 限制当前库只允许静图，同时建一个允许视频的候选库用于返回建议。
+	if _, err := svc.q.UpdateLibraryAllowedMediaTypes(ctx, db.UpdateLibraryAllowedMediaTypesParams{
+		AllowedMediaTypes: `["image"]`,
+		ID:                imgLibID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vidLibID := uuid.NewString()
+	if _, err := svc.q.CreateLibrary(ctx, db.CreateLibraryParams{
+		ID: vidLibID, Name: "视频库", RootPath: t.TempDir(), Kind: "normal",
+		CreatedAt: store.FormatTimestamp(time.Now()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.q.UpdateLibraryAllowedMediaTypes(ctx, db.UpdateLibraryAllowedMediaTypesParams{
+		AllowedMediaTypes: `["video"]`,
+		ID:                vidLibID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	asset, err := svc.Direct(ctx, DirectUpload{
+		LibraryID: imgLibID, Filename: "orig.png",
+		ContentLength: int64(len(origPNG)), Body: bytes.NewReader(origPNG),
+	})
+	if err != nil {
+		t.Fatalf("预置资产失败: %v", err)
+	}
+
+	mp4Bytes := []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'i', 's', 'o', '2',
+	}
+	_, err = svc.ReplaceAssetContent(ctx, ReplaceAssetRequest{
+		AssetID:                asset.AssetID,
+		ExpectedContentVersion: 1,
+		Filename:               "clip.mp4",
+		ContentLength:          int64(len(mp4Bytes)),
+		Body:                   bytes.NewReader(mp4Bytes),
+	})
+	var disallowed *LibraryMediaTypeDisallowedError
+	if !errors.As(err, &disallowed) {
+		t.Fatalf("用 MP4 替换纯图片库资产应返回 LibraryMediaTypeDisallowedError, got %v", err)
+	}
+	if disallowed.DetectedMediaType != filing.MediaCategoryVideo ||
+		len(disallowed.SuggestedLibraries) != 1 || disallowed.SuggestedLibraries[0].ID != vidLibID {
+		t.Fatalf("白名单拦截详情异常: %+v", disallowed)
+	}
+	gotDisk, err := os.ReadFile(filepath.Join(root, "orig.png"))
+	if err != nil || !bytes.Equal(gotDisk, origPNG) {
+		t.Fatalf("白名单拦截后原件受损: err=%v", err)
+	}
+	if _, _, ver, err := store.GetAssetContentMeta(ctx, svc.conn, asset.AssetID); err != nil || ver != 1 {
+		t.Fatalf("白名单拦截后版本不应变更: ver=%d err=%v", ver, err)
+	}
+	if entries, err := svc.ListTrash(); err != nil || len(entries) != 0 {
+		t.Fatalf("白名单拦截不应移入回收站: entries=%d err=%v", len(entries), err)
 	}
 	assertNoUploadStaging(t, root)
 }

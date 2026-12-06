@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/store/db"
 )
 
 func buildReplaceMultipart(t *testing.T, fileFirst bool, fileNameField string, expectedVersion int64, fileBytes []byte) (string, *bytes.Buffer) {
@@ -178,5 +180,58 @@ func TestHTTPDirectUploadDuplicatePolicyAndReplaceFlow(t *testing.T) {
 	}
 	if verErr.Code != codeContentVersionConflict {
 		t.Fatalf("过期版本错误码 = %q, want %q", verErr.Code, codeContentVersionConflict)
+	}
+}
+
+func TestHTTPReplaceAssetAllowedMediaTypesDisallowed(t *testing.T) {
+	env := newTestEnv(t)
+	jpg := makeJPG(t, t.TempDir(), 120, 80)
+
+	respUp := env.uploadBytes(t, env.libID, "", "only_img.jpg", jpg)
+	defer func() { _ = respUp.Body.Close() }()
+	if respUp.StatusCode != http.StatusCreated {
+		t.Fatalf("预置直传状态码 = %d, want 201", respUp.StatusCode)
+	}
+	var uploaded gen.AssetDetail
+	if err := json.NewDecoder(respUp.Body).Decode(&uploaded); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := env.q.UpdateLibraryAllowedMediaTypes(context.Background(), db.UpdateLibraryAllowedMediaTypesParams{
+		AllowedMediaTypes: `["image"]`,
+		ID:                env.libID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mp4Bytes := []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'i', 's', 'o', '2',
+	}
+	ct, body := buildReplaceMultipart(t, true, "clip.mp4", 1, mp4Bytes)
+	req, err := http.NewRequest(http.MethodPost, env.ts.URL+"/api/v1/assets/"+uploaded.Id.String()+"/replace", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+env.token)
+	req.Header.Set("Content-Type", ct)
+	resp := env.doRaw(t, req)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("白名单拦截状态码 = %d, want 400, body=%s", resp.StatusCode, string(raw))
+	}
+	var errResp struct {
+		Code    string `json:"code"`
+		Details struct {
+			DetectedMediaType string   `json:"detectedMediaType"`
+			AllowedMediaTypes []string `json:"allowedMediaTypes"`
+		} `json:"details"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
+		t.Fatal(err)
+	}
+	if errResp.Code != codeLibraryMediaTypeDisallowed || errResp.Details.DetectedMediaType != "video" {
+		t.Fatalf("白名单拦截错误响应不符: %+v", errResp)
 	}
 }

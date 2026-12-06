@@ -66,6 +66,24 @@ type recoveredAssetRef struct {
 	assetID   string
 }
 
+type moveIntentPayload struct {
+	SourceLibraryID string `json:"sourceLibraryId,omitempty"`
+}
+
+func intentGateIDs(intent store.FileIntent) []string {
+	if intent.Kind == store.FileIntentMove && intent.PayloadJSON != "" {
+		var payload moveIntentPayload
+		if err := json.Unmarshal([]byte(intent.PayloadJSON), &payload); err == nil &&
+			payload.SourceLibraryID != "" && payload.SourceLibraryID != intent.LibraryID {
+			if payload.SourceLibraryID < intent.LibraryID {
+				return []string{payload.SourceLibraryID, intent.LibraryID}
+			}
+			return []string{intent.LibraryID, payload.SourceLibraryID}
+		}
+	}
+	return []string{intent.LibraryID}
+}
+
 func (s *Service) RecoverFileIntents(ctx context.Context) (IntentRecoveryReport, error) {
 	if s.conn == nil {
 		return IntentRecoveryReport{}, nil
@@ -80,7 +98,7 @@ func (s *Service) RecoverFileIntents(ctx context.Context) (IntentRecoveryReport,
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		if err := filing.WithLibraryGate(intent.LibraryID, func() error {
+		if err := withSortedLibraryGates(intentGateIDs(intent), func() error {
 			if ref, ok := s.recoverOneIntent(ctx, intent, &report); ok {
 				needEnrich = append(needEnrich, ref)
 			}
@@ -209,15 +227,50 @@ func (s *Service) recoverMoveIntent(
 	targetRel string,
 	report *IntentRecoveryReport,
 ) {
+	srcLib := lib
+	srcRoot := root
+	sameLibrary := true
+	if intent.PayloadJSON != "" {
+		var payload moveIntentPayload
+		if err := json.Unmarshal([]byte(intent.PayloadJSON), &payload); err != nil {
+			s.logger.Warn("移动意图恢复拦截：载荷解析失败（保留原件与意图）",
+				"intentId", intent.IntentID, "err", err)
+			report.Skipped++
+			return
+		}
+		if payload.SourceLibraryID != "" && payload.SourceLibraryID != lib.ID {
+			sameLibrary = false
+			var err error
+			srcLib, err = s.q.GetLibrary(ctx, payload.SourceLibraryID)
+			if err != nil {
+				s.logger.Warn("跨库移动意图恢复跳过：源媒体库不可用（保留原件与意图）",
+					"intentId", intent.IntentID, "sourceLibraryId", payload.SourceLibraryID, "err", err)
+				report.Skipped++
+				return
+			}
+		}
+	}
+
 	sourceRel, err := filing.NormalizeRelPath(intent.SourcePath)
-	if err != nil || !filing.PathWithinRoot(lib.RootPath, filepath.Join(lib.RootPath, filepath.FromSlash(sourceRel))) {
+	if err != nil || !filing.PathWithinRoot(srcLib.RootPath, filepath.Join(srcLib.RootPath, filepath.FromSlash(sourceRel))) {
 		s.logger.Warn("移动意图恢复拦截：源路径越界或不合法",
-			"intentId", intent.IntentID, "sourcePath", intent.SourcePath)
+			"intentId", intent.IntentID, "sourceLibraryId", srcLib.ID, "sourcePath", intent.SourcePath)
 		report.Skipped++
 		return
 	}
+	if !sameLibrary {
+		srcRoot, err = os.OpenRoot(srcLib.RootPath)
+		if err != nil {
+			s.logger.Warn("跨库移动意图恢复跳过：无法打开源库根（保留原件与意图）",
+				"intentId", intent.IntentID, "sourceLibraryId", srcLib.ID, "err", err)
+			report.Skipped++
+			return
+		}
+		defer filing.CloseRoot(srcRoot)
+	}
+
 	srcOS, dstOS := filepath.FromSlash(sourceRel), filepath.FromSlash(targetRel)
-	srcExists, srcSafe, srcErr := inspectRegularInRoot(root, srcOS)
+	srcExists, srcSafe, srcErr := inspectRegularInRoot(srcRoot, srcOS)
 	dstExists, dstSafe, dstErr := inspectRegularInRoot(root, dstOS)
 	if srcErr != nil || dstErr != nil || !srcSafe || !dstSafe {
 		s.logger.Warn("移动意图恢复拦截：源/目标为符号链接或检查失败",
@@ -246,15 +299,15 @@ func (s *Service) recoverMoveIntent(
 
 	// Windows / 不区分大小写文件系统上仅大小写改名崩溃时，srcExists 与 dstExists 均命中同一物理文件：
 	// 读取父目录真实目录项名判定磁盘处于源大小写还是目标大小写（P1-3）。
-	if srcExists && dstExists {
+	if sameLibrary && asset.LibraryID == lib.ID && srcExists && dstExists {
 		if same, caseErr := filing.IsCaseOnlySameFileInRoot(root, srcOS, dstOS); caseErr == nil && same {
 			s.recoverCaseOnlyMoveIntent(ctx, root, intent, asset, sourceRel, targetRel, srcOS, dstOS, report)
 			return
 		}
 	}
 
-	// 1) DB 已指向目标路径且目标在盘 → 事务已提交，幂等删意图。
-	if asset.RelPath == targetRel && dstExists {
+	// 1) DB 已指向目标库与目标路径且目标在盘 → 事务已提交，幂等删意图。
+	if asset.LibraryID == lib.ID && asset.RelPath == targetRel && dstExists {
 		if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr == nil {
 			report.Resolved++
 		} else {
@@ -262,8 +315,8 @@ func (s *Service) recoverMoveIntent(
 		}
 		return
 	}
-	// 2) DB 仍在源路径：若文件未动则删意图；若文件已移至目标且源已消失则安全回滚回原位。
-	if asset.RelPath == sourceRel {
+	// 2) DB 仍在源库与源路径：若文件未动则删意图；若文件已移至目标且源已消失则安全回滚回源库原位。
+	if asset.LibraryID == srcLib.ID && asset.RelPath == sourceRel {
 		if srcExists && !dstExists {
 			if delErr := store.DeleteFileIntent(ctx, s.conn, intent.IntentID); delErr == nil {
 				report.Resolved++
@@ -273,9 +326,23 @@ func (s *Service) recoverMoveIntent(
 			return
 		}
 		if !srcExists && dstExists {
-			if err := s.renameFile(root, dstOS, srcOS); err != nil {
+			var rbErr error
+			if sameLibrary {
+				rbErr = s.renameFile(root, dstOS, srcOS)
+			} else {
+				if srcDir := dirOfRelPath(sourceRel); srcDir != "" {
+					rbErr = srcRoot.MkdirAll(filepath.FromSlash(srcDir), dirPerm)
+				}
+				if rbErr == nil {
+					rbErr = s.moveBetweenRoots(root, dstOS, srcRoot, srcOS)
+					if rbErr != nil {
+						s.cleanupMoveResidueBetweenRoots(root, dstOS, srcRoot, srcOS)
+					}
+				}
+			}
+			if rbErr != nil {
 				s.logger.Error("移动意图启动回滚失败（保留原件与意图）",
-					"intentId", intent.IntentID, "from", targetRel, "to", sourceRel, "err", err)
+					"intentId", intent.IntentID, "fromLib", lib.ID, "from", targetRel, "toLib", srcLib.ID, "to", sourceRel, "err", rbErr)
 				report.Skipped++
 				return
 			}
@@ -288,7 +355,8 @@ func (s *Service) recoverMoveIntent(
 		}
 	}
 	s.logger.Warn("移动意图磁盘与库态不匹配，保守跳过（不删除任何原件）",
-		"intentId", intent.IntentID, "dbRel", asset.RelPath, "srcExists", srcExists, "dstExists", dstExists)
+		"intentId", intent.IntentID, "assetLib", asset.LibraryID, "srcLib", srcLib.ID, "targetLib", lib.ID,
+		"dbRel", asset.RelPath, "srcExists", srcExists, "dstExists", dstExists)
 	report.Skipped++
 }
 

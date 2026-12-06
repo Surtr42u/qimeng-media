@@ -43,10 +43,12 @@ func newSourceCharactersTestService(t *testing.T) (*Service, string, string) {
 		t.Fatalf("建 COS 库失败: %v", err)
 	}
 	cfg := &config.Config{DataDir: dir}
+	bus := events.NewBus(nil, 0)
+	t.Cleanup(bus.Close)
 	svc := New(Options{
 		Conn:    conn,
 		Queries: q,
-		Bus:     events.NewBus(nil),
+		Bus:     bus,
 		Config:  cfg,
 		Now:     func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) },
 	})

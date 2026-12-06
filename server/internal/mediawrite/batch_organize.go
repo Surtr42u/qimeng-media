@@ -191,6 +191,12 @@ func (s *Service) planSingleOrganizeItem(
 	}
 	res.FromLibraryID, res.FromRelPath = row.LibraryID, row.RelPath
 
+	srcLib, srcOK := libsByID[row.LibraryID]
+	if !srcOK {
+		res.ErrorCode, res.ErrorMessage = "LIBRARY_NOT_FOUND", "源媒体库不存在"
+		return res, plannedOrganizeMove{}, false
+	}
+
 	targetLibID := row.LibraryID
 	if item.TargetLibraryID != nil && strings.TrimSpace(*item.TargetLibraryID) != "" {
 		targetLibID = strings.TrimSpace(*item.TargetLibraryID)
@@ -202,6 +208,14 @@ func (s *Service) planSingleOrganizeItem(
 		return res, plannedOrganizeMove{}, false
 	}
 	res.ToLibraryID = targetLib.ID
+	if targetLib.Enabled != 1 {
+		res.ErrorCode, res.ErrorMessage = "LIBRARY_DISABLED", "目标媒体库已禁用"
+		return res, plannedOrganizeMove{}, false
+	}
+	if targetLib.Kind != srcLib.Kind {
+		res.ErrorCode, res.ErrorMessage = "CROSS_LIBRARY_KIND_FORBIDDEN", "不允许跨媒体库类型（normal 与 cos）迁移资产"
+		return res, plannedOrganizeMove{}, false
+	}
 
 	targetDir, err := resolveBatchTargetDir(row.RelPath, item.TargetDirectory)
 	if err != nil {

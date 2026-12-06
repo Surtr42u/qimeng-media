@@ -11,7 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"qimeng-media/server/internal/authoring"
 	"qimeng-media/server/internal/filing"
+	"qimeng-media/server/internal/scanner"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/subtitle"
@@ -204,5 +206,248 @@ func TestIngestLocalBatchAndInitialMetadata(t *testing.T) {
 	asset, err := svc.q.GetAsset(ctx, res.Items[0].AssetID)
 	if err != nil || asset.SourceOrigin != store.SourceOriginExplicit || !asset.Source.Valid || asset.Source.String != "守望先锋" {
 		t.Fatalf("初始显式出处未落库: asset=%+v err=%v", asset, err)
+	}
+}
+
+func TestBatchOrganizeRejectsDisabledAndCrossKind(t *testing.T) {
+	svc, normal1ID, normal1Root, _ := ingestLocalFixture(t, nil)
+	ctx := context.Background()
+	now := store.FormatTimestamp(time.Now())
+
+	normal2Root := t.TempDir()
+	normal2ID := uuid.NewString()
+	if _, err := svc.q.CreateLibrary(ctx, db.CreateLibraryParams{
+		ID: normal2ID, Name: "常规库2", RootPath: normal2Root, Kind: scanner.LibraryKindNormal, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	disabledRoot := t.TempDir()
+	disabledID := uuid.NewString()
+	if _, err := svc.q.CreateLibrary(ctx, db.CreateLibraryParams{
+		ID: disabledID, Name: "禁用库", RootPath: disabledRoot, Kind: scanner.LibraryKindNormal, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.q.SetLibraryEnabled(ctx, db.SetLibraryEnabledParams{Enabled: 0, ID: disabledID}); err != nil {
+		t.Fatal(err)
+	}
+	cosRoot := t.TempDir()
+	cosID := uuid.NewString()
+	if _, err := svc.q.CreateLibrary(ctx, db.CreateLibraryParams{
+		ID: cosID, Name: "COS库", RootPath: cosRoot, Kind: scanner.LibraryKindCos, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	seedAsset := func(libID, root, rel string) string {
+		t.Helper()
+		body := writePNG(t, filepath.Join(root, rel), 4)
+		id := uuid.NewString()
+		if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+			AssetID: id, LibraryID: libID, RelPath: rel, FileName: rel,
+			MediaType: filing.MediaCategoryImage, SizeBytes: int64(len(body)),
+			Mtime: now, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	aToDisabled := seedAsset(normal1ID, normal1Root, "to_disabled.png")
+	aToCos := seedAsset(normal1ID, normal1Root, "to_cos.png")
+	aCosToNormal := seedAsset(cosID, cosRoot, "cos_to_normal.png")
+	aAllowed := seedAsset(normal1ID, normal1Root, "allowed.png")
+
+	res, err := svc.BatchOrganize(ctx, BatchOrganizeRequest{
+		DryRun: false,
+		Items: []BatchOrganizeItem{
+			{AssetID: aToDisabled, TargetLibraryID: &disabledID},
+			{AssetID: aToCos, TargetLibraryID: &cosID},
+			{AssetID: aCosToNormal, TargetLibraryID: &normal1ID},
+			{AssetID: aAllowed, TargetLibraryID: &normal2ID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BatchOrganize 返回顶层错误: %v", err)
+	}
+	if res.Applied != 1 || res.Failed != 3 {
+		t.Fatalf("汇总统计异常: %+v", res)
+	}
+	if res.Items[0].Status != BatchOrganizeFailed || res.Items[0].ErrorCode != "LIBRARY_DISABLED" {
+		t.Fatalf("禁用目标库未拦截: %+v", res.Items[0])
+	}
+	if res.Items[1].Status != BatchOrganizeFailed || res.Items[1].ErrorCode != "CROSS_LIBRARY_KIND_FORBIDDEN" {
+		t.Fatalf("normal->cos 未拦截: %+v", res.Items[1])
+	}
+	if res.Items[2].Status != BatchOrganizeFailed || res.Items[2].ErrorCode != "CROSS_LIBRARY_KIND_FORBIDDEN" {
+		t.Fatalf("cos->normal 未拦截: %+v", res.Items[2])
+	}
+	if res.Items[3].Status != BatchOrganizeMoved {
+		t.Fatalf("同 kind 启用库迁移应成功: %+v", res.Items[3])
+	}
+	if _, err := os.Stat(filepath.Join(normal1Root, "to_disabled.png")); err != nil {
+		t.Fatalf("禁用库拦截项源文件不应移动: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(normal1Root, "to_cos.png")); err != nil {
+		t.Fatalf("跨 kind 拦截项源文件不应移动: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cosRoot, "cos_to_normal.png")); err != nil {
+		t.Fatalf("COS 跨 kind 拦截项源文件不应移动: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(normal2Root, "allowed.png")); err != nil {
+		t.Fatalf("合法同 kind 目标文件未落位: %v", err)
+	}
+}
+
+func TestBatchOrganizeTOCTOUConflictUnderLock(t *testing.T) {
+	svc, libID, libRoot, _ := ingestLocalFixture(t, nil)
+	ctx := context.Background()
+	now := store.FormatTimestamp(time.Now())
+
+	driftBody := writePNG(t, filepath.Join(libRoot, "drift.png"), 4)
+	goneBody := writePNG(t, filepath.Join(libRoot, "gone.png"), 4)
+	driftID := uuid.NewString()
+	goneID := uuid.NewString()
+	for _, seed := range []struct {
+		id, name string
+		size     int64
+	}{
+		{driftID, "drift.png", int64(len(driftBody))},
+		{goneID, "gone.png", int64(len(goneBody))},
+	} {
+		if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+			AssetID: seed.id, LibraryID: libID, RelPath: seed.name, FileName: seed.name,
+			MediaType: filing.MediaCategoryImage, SizeBytes: seed.size,
+			Mtime: now, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	libs, err := svc.q.ListLibraries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libsByID := make(map[string]db.Library, len(libs))
+	for _, l := range libs {
+		libsByID[l.ID] = l
+	}
+	newName1, newName2 := "drift_moved.png", "gone_moved.png"
+	results, plans := svc.planBatchOrganize(ctx, []BatchOrganizeItem{
+		{AssetID: driftID, NewName: &newName1},
+		{AssetID: goneID, NewName: &newName2},
+	}, libsByID)
+	if len(plans) != 2 {
+		t.Fatalf("规划条数 = %d, want 2", len(plans))
+	}
+
+	// 模拟规划与持锁执行之间并发发生路径漂移与资产删除。
+	if _, err := svc.q.MoveAssetPath(ctx, db.MoveAssetPathParams{
+		RelPath: "elsewhere.png", FileName: "elsewhere.png", UpdatedAt: now, AssetID: driftID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.conn.ExecContext(ctx, `DELETE FROM assets WHERE asset_id = ?`, goneID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.executeBatchOrganize(ctx, plans, results); err != nil {
+		t.Fatalf("executeBatchOrganize 返回错误: %v", err)
+	}
+	for i, wantID := range []string{driftID, goneID} {
+		if results[i].AssetID != wantID || results[i].Status != BatchOrganizeFailed || results[i].ErrorCode != "CONFLICT" {
+			t.Fatalf("TOCTOU 第 %d 项应标 CONFLICT: %+v", i, results[i])
+		}
+	}
+	if _, err := os.Stat(filepath.Join(libRoot, "drift.png")); err != nil {
+		t.Fatalf("TOCTOU 跳过后原文件不应被移动: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(libRoot, newName1)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("TOCTOU 跳过后不应生成目标文件 %s: err=%v", newName1, err)
+	}
+	assertZeroFileIntents(t, svc, "BatchOrganize(TOCTOU)")
+}
+
+func TestIngestLocalInitialMetadataPrecheckAndPostFailureTruth(t *testing.T) {
+	svc, libID, libRoot, sources := ingestLocalFixture(t, nil)
+	ctx := context.Background()
+	now := store.FormatTimestamp(time.Now())
+
+	// 预置一名 COS 作者，验证 newAuthorNames 撞名在前置阶段即拦截。
+	cosAuthorID := authoring.GenerateAuthorID("coser_dup")
+	if err := svc.q.UpsertAuthor(ctx, db.UpsertAuthorParams{
+		ID: cosAuthorID, DisplayName: "coser_dup", Type: authoring.AuthorTypeCos,
+		CreatedAt: now, Origin: store.OriginScanner,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srcBad := filepath.Join(sources, "precheck.png")
+	writePNG(t, srcBad, 4)
+
+	// 1) 非法 newAuthorNames（空串、控制字符、与 COS 作者冲突）均在触盘前拦截，源留在原地。
+	for _, badNames := range [][]string{{""}, {"bad\nname"}, {"coser_dup"}} {
+		_, err := svc.IngestLocal(ctx, IngestLocalRequest{
+			LibraryID: libID, SourcePath: srcBad, FileName: "precheck.png", Move: true,
+			InitialMetadata: &IngestInitialMetadata{NewAuthorNames: badNames},
+		})
+		if err == nil {
+			t.Fatalf("非法 newAuthorNames=%v 应在前置校验拦截", badNames)
+		}
+		if _, statErr := os.Stat(srcBad); statErr != nil {
+			t.Fatalf("前置拦截后源文件不应被移动(names=%v): %v", badNames, statErr)
+		}
+	}
+
+	// 2) attachAuthors 未装配时，合法 newAuthorNames 亦须在触盘前拦截。
+	_, err := svc.IngestLocal(ctx, IngestLocalRequest{
+		LibraryID: libID, SourcePath: srcBad, FileName: "precheck.png", Move: true,
+		InitialMetadata: &IngestInitialMetadata{NewAuthorNames: []string{"新画师甲"}},
+	})
+	if err == nil {
+		t.Fatal("attachAuthors=nil 时应在前置阶段拦截")
+	}
+	if _, statErr := os.Stat(srcBad); statErr != nil {
+		t.Fatalf("attachAuthors=nil 前置拦截后源文件不应被移动: %v", statErr)
+	}
+
+	// 3) 若文件已 Move 入库后 attachAuthors 运行期失败：单条与批量均须如实返回 assetId 且 SourceKept=false。
+	svc.attachAuthors = func(context.Context, string, []string, []string) error {
+		return errors.New("simulated attach failure")
+	}
+	resSingle, err := svc.IngestLocal(ctx, IngestLocalRequest{
+		LibraryID: libID, SourcePath: srcBad, FileName: "moved_then_fail.png", Move: true,
+		InitialMetadata: &IngestInitialMetadata{NewAuthorNames: []string{"新画师乙"}},
+	})
+	if err == nil {
+		t.Fatal("attachAuthors 失败时 IngestLocal 应返回错误")
+	}
+	if resSingle.AssetID == "" || resSingle.SourceKept {
+		t.Fatalf("后置失败不得丢失 assetId 或谎报 SourceKept=true: %+v", resSingle)
+	}
+	if _, statErr := os.Stat(filepath.Join(libRoot, "moved_then_fail.png")); statErr != nil {
+		t.Fatalf("已移动文件应存在于库根: %v", statErr)
+	}
+
+	srcBatch := filepath.Join(sources, "batch_post_fail.png")
+	writePNG(t, srcBatch, 4)
+	moveTrue := true
+	batchRes, err := svc.IngestLocalBatch(ctx, IngestLocalBatchRequest{
+		LibraryID: libID,
+		Move:      &moveTrue,
+		Items: []IngestLocalBatchItem{{
+			SourcePath: srcBatch,
+			FileName:   "batch_post_fail.png",
+			Metadata:   &IngestInitialMetadata{NewAuthorNames: []string{"新画师丙"}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("IngestLocalBatch 顶层不应失败: %v", err)
+	}
+	if batchRes.Failed != 1 || len(batchRes.Items) != 1 {
+		t.Fatalf("批量汇总异常: %+v", batchRes)
+	}
+	item := batchRes.Items[0]
+	if item.Status != IngestLocalStatusFailed || item.AssetID == "" || item.SourceKept {
+		t.Fatalf("批量后置失败必须如实回报 assetId 且 SourceKept=false: %+v", item)
 	}
 }

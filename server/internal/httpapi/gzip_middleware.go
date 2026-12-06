@@ -102,6 +102,18 @@ type gzipResponseWriter struct {
 
 func (w *gzipResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+func (w *gzipResponseWriter) Flush() {
+	if !w.decided {
+		_ = w.decideAndFlush(false)
+	}
+	if w.gz != nil {
+		_ = w.gz.Flush()
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
 func (w *gzipResponseWriter) WriteHeader(code int) {
 	if w.wroteHeader {
 		return
@@ -152,6 +164,7 @@ func (w *gzipResponseWriter) decideAndFlush(eof bool) error {
 		if eof && !w.wroteHeader {
 			return nil
 		}
+		w.wroteHeader = true
 		w.ResponseWriter.WriteHeader(w.status)
 		if w.buf.Len() > 0 {
 			_, err := w.ResponseWriter.Write(w.buf.Bytes())
@@ -162,6 +175,7 @@ func (w *gzipResponseWriter) decideAndFlush(eof bool) error {
 	}
 
 	w.compress = true
+	w.wroteHeader = true
 	hdr.Del("Content-Length")
 	hdr.Set("Content-Encoding", "gzip")
 	addVaryHeader(hdr, "Accept-Encoding")
