@@ -143,6 +143,11 @@ func writeUploadErr(w http.ResponseWriter, err error) {
 
 // 业务失败在这里一次映射为 HTTP；诊断 Op/底层路径只进入 internalErr 日志。
 func (s *Server) writeUploadServiceError(w http.ResponseWriter, err error) {
+	var disallowed *mediawrite.LibraryMediaTypeDisallowedError
+	if errors.As(err, &disallowed) {
+		writeLibraryMediaTypeDisallowed(w, disallowed)
+		return
+	}
 	var dupErr *mediawrite.DuplicateAssetError
 	if errors.As(err, &dupErr) {
 		writeErrWithDetails(w, http.StatusConflict, codeDuplicateAsset, "库内已存在同内容指纹资产", map[string]any{

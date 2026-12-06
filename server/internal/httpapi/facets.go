@@ -133,6 +133,7 @@ func newFacetFilters(params gen.GetApiV1AssetsFacetsParams) facetFilters {
 const facetQueryConcurrency = 4
 
 func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, params gen.GetApiV1AssetsFacetsParams) {
+	s.touchForeground()
 	f := newFacetFilters(params)
 	isCosPartition := params.Partition != nil && *params.Partition == gen.PartitionCos
 	isRegularPartition := params.Partition != nil && *params.Partition == gen.PartitionRegular

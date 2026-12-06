@@ -119,6 +119,13 @@ TXT 恒 keep（无人值守绝不 remove）、仅 UTF-8（剥 BOM）、10MB 护�
 - **`reject`**：命中同指纹时不落盘、不入库（`ingest-local` 不删源），返回 `409 Conflict`、`code=DUPLICATE_ASSET` 及 `details.duplicates`。
 - `ingest-local` 严格遵守 D-09 快路径：未撞 `size_bytes` 直接毫秒级 `rename` 不读全文件，仅撞 `size_bytes` 时计算源 SHA-256 并按 `duplicatePolicy` 执行精确防重。
 
+## 库级媒体类型白名单、编号序列、批量整理与批量入库（Phase 5 D-18 / D-19）
+
+- **库级允许媒体类型白名单（`PUT /api/v1/libraries/{libraryId}/allowed-media-types`）**：支持在 `POST /api/v1/libraries` 创建时或通过专用 `PUT` 配置 `allowedMediaTypes`（`image` / `animated_image` / `video`，空数组=不限制；`GET /api/v1/libraries` 回显）。直传、分片上传（创建前置扩展名拦截 + 完成终检魔数拦截）、本机入库及批量跨库整理在写入前均按文件头魔数强制校验（GIF 与带 `VP8X` ANIM 标志位的动态 WebP 归 `animated_image`），拦截时返回 `400 LIBRARY_MEDIA_TYPE_DISALLOWED` 并在 `details` 附 `detectedMediaType`、`allowedMediaTypes` 与按同类型优先排序的 `suggestedLibraries`。
+- **同作品/角色/目录编号序列与缺号分析（`GET /api/v1/assets/sequence-gaps`）**：按 `libraryId`（必填）与可选 `source`/`character`/`directory`/`mediaType`/`limit`（默认 100，最大 200）复用 `internal/filing` 既有作品编号与组图页码解析器返回 `existing`、`gaps`（上限 200 截断保护）、`next` 与各资产外挂字幕数量及规范 BCP 47 语言码（严格遵循 `<库根父目录>/5  字幕/<库文件夹名>/...` 拓扑，D-19）。
+- **批量移动/重命名/跨库整理（`POST /api/v1/assets/batch-organize`）**：单次 1..100 项，支持 `dryRun=true` 纯预演、跨库双 `os.Root` 校验移动、按库 ID 升序加锁防死锁、`namingPrefix` + `fillGaps` 顺序补号、目标库白名单校验、视频外挂字幕随迁（D-19，失败回滚）与单事务路径/作者 TXT 更新。
+- **本机入库初始元数据与批量本机入库（`POST /api/v1/libraries/{libraryId}/ingest-local/batch`）**：单条与批量（1..100 项，支持 `defaults` 共享默认值）均允许附带可选 `source`、`characters`/`characterEntries`（落库为 `source_origin='explicit'`）、`tags`、`authorIds`/`newAuthorNames`（仅常规库支持，COS 库传入拒绝）。批量接口逐项报告 `ingested`/`already_present`/`duplicate_skipped`/`failed`（单项命中 `LIBRARY_MEDIA_TYPE_DISALLOWED` 或目标冲突不中断整批，仍保留 D-09 未撞大小零读盘 `rename` 快路径）。
+
 ### 原件无损替换（`POST /api/v1/assets/{assetId}/replace`）
 
 - `AssetDetail` 新增可选字段 `contentSha256`（64 位小写 hex 或 `null`）与 `contentVersion`（正整数乐观锁版本号，初始 1，每次替换成功单调递增）。

@@ -98,7 +98,13 @@ func (s *Service) direct(ctx context.Context, input DirectUpload, receipt *db.Sa
 	if err := root.MkdirAll(filepath.FromSlash(path.Join(".", dir)), dirPerm); err != nil {
 		return UploadResult{}, fail(InternalFailure, "创建目标目录", err)
 	}
-	tmp, contentSHA256, err := s.receiveUploadToRoot(ctx, root, dir, input.Filename, input.Body, input.ContentLength, policy.MaxBytes)
+	tmp, contentSHA256, err := s.receiveUploadToRoot(ctx, root, dir, input.Filename, input.Body, input.ContentLength, policy.MaxBytes, func(head []byte) error {
+		detected := mediaType
+		if cat, ok := filing.SniffMediaCategory(head); ok {
+			detected = cat
+		}
+		return s.checkLibraryAllowedMediaType(ctx, lib, detected)
+	})
 	if err != nil {
 		return UploadResult{}, err
 	}

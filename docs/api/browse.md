@@ -4,7 +4,7 @@
 
 ## 库管理
 
-端点：GET/POST /libraries、DELETE /libraries/{id}、PUT /libraries/{id}/enabled、POST /libraries/{id}/scan
+端点：GET/POST /libraries、DELETE /libraries/{id}、PUT /libraries/{id}/enabled、PUT /libraries/{id}/allowed-media-types、POST /libraries/{id}/scan
 
 注册媒体目录、触发全量扫描（进度走 SSE）；
 POST 可选 `kind`（normal 默认 / cos——COS 作者库按 `作者/作品/文件` 目录结构扫描建 cos_ 作者，DOMAIN_RULES §6）；
@@ -32,6 +32,7 @@ SSE：scan.progress / library.changed / thumbnail.progress / upload.done / **fav
 **2026-09-09 协议批：`source`/`character`/`work` 多值化**——数组参数，**同维内 OR、与其余筛选维 AND**，`source` 可含「其他」桶，`character` 每元素仍为 `a+b` 组合出镜表达式，单值=单元素数组向后兼容；
 详见 DOMAIN_RULES §3 多值段）；
 2026-09-06 加 `directory` 目录过滤——库内相对目录精确匹配只含**直接子文件**（不含递归子目录），空串=库根、缺省=不过滤，文件管理页目录树「文件行」数据源，非法路径 400 INVALID_PARAM；
+Phase 5 D-18 加 `missingAuthor`（按是否缺少作者关联筛选，手机收件箱/AI 巡检）、`sourceOrigin`（`inferred`/`explicit`，按出处来源筛选）与 `recentDays`（1..365，按最近 N 天入库 `created_at` 筛选），三者均与既有筛选维 AND 叠加且在启用时回退完整查询路径；
 2026-09-03 加 `liked` 点赞筛选与 `sort=favoriteAt` 收藏时间排序、`cosOnly`/`work` 参数——COS 隔离升级三态开关，见「关键机制」；
 **2026-09-05 起 `favorite=true` 缺省含 COS**〔收藏流缺省=常规∪COS，1A 拍板；
 显式 includeCos=false 仍切常规、cosOnly 优先逻辑不变，非收藏流缺省排除不变〕）；
@@ -84,7 +85,7 @@ cursor 分页；
 端点：GET /media/orig、/media/thumb（size=sm/md/lg）
 
 HMAC 签名直链；
-原图/视频支持 Range，查看始终发送原件，不按需缩放。缩略图缓存和旧版本 URL 的行为见本页「缩略图表示版本」。`GET /media/orig/{assetId}`、`GET /media/thumb/{assetId}` 与 `GET /assets`、`GET /assets/{assetId}` 均在入口无锁刷新服务端 P0 前台活跃标记（Phase 4 D-08，`bgbudget`），促使后台缩略图预热（5s 窗）与存量 SHA-256 补算（10s 窗）自动让路，对响应契约零影响。
+原图/视频支持 Range，查看始终发送原件，不按需缩放。缩略图缓存和旧版本 URL 的行为见本页「缩略图表示版本」。`GET /media/orig/{assetId}`、`GET /media/thumb/{assetId}`、`GET /media/sub/{assetId}` 与 `GET /assets`、`GET /assets/{assetId}`、`GET /assets/facets` 均在入口无锁刷新服务端 P0 前台活跃标记（Phase 4 D-08 / Phase 5 D-20，`bgbudget`），促使后台缩略图预热（5s 窗）与存量 SHA-256 补算（10s 窗）自动让路，对响应契约零影响。API JSON/文本响应（≥1024 字节且客户端声明 `Accept-Encoding: gzip`）经服务端 `sync.Pool` gzip 中间件按需压缩并附 `Vary: Accept-Encoding`，`/media/*` 与 `/api/v1/events` 直通不压缩。
 
 ## 排序
 

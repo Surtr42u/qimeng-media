@@ -10,6 +10,9 @@ import (
 
 	sqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/mediawrite"
 )
 
 // maxJSONBody 是 JSON 请求体上限（1MB，SECURITY 红线 6：请求体滥用防御）。
@@ -80,6 +83,8 @@ const (
 	codeCrossLibraryKindMergeForbidden = "CROSS_LIBRARY_KIND_MERGE_FORBIDDEN"
 	codeContentHashMismatch            = "CONTENT_HASH_MISMATCH"
 	codeIdempotencyConflict            = "IDEMPOTENCY_CONFLICT"
+	// Phase 5 D-18：库级允许媒体类型白名单拦截错误码。
+	codeLibraryMediaTypeDisallowed = "LIBRARY_MEDIA_TYPE_DISALLOWED"
 )
 
 // contentTypeJSON 全部 JSON 响应的 Content-Type 唯一取值（charset 显式
@@ -109,6 +114,41 @@ func writeErrWithDetails(w http.ResponseWriter, status int, code, message string
 		"message": message,
 		"details": details,
 	})
+}
+
+// writeLibraryMediaTypeDisallowed 输出库级媒体类型白名单拦截 400 响应及建议目标库列表（Phase 5 D-18）。
+func writeLibraryMediaTypeDisallowed(w http.ResponseWriter, disallowed *mediawrite.LibraryMediaTypeDisallowedError) {
+	writeErrWithDetails(w, http.StatusBadRequest, codeLibraryMediaTypeDisallowed, "目标媒体库不允许此文件类型", map[string]any{
+		"libraryId":          disallowed.LibraryID,
+		"detectedMediaType":  disallowed.DetectedMediaType,
+		"allowedMediaTypes":  disallowed.AllowedMediaTypes,
+		"suggestedLibraries": suggestedLibrariesToGen(disallowed.SuggestedLibraries),
+	})
+}
+
+func suggestedLibrariesToGen(items []mediawrite.SuggestedLibrary) []gen.SuggestedLibrarySummary {
+	out := make([]gen.SuggestedLibrarySummary, 0, len(items))
+	for _, item := range items {
+		s := gen.SuggestedLibrarySummary{
+			Id:   item.ID,
+			Name: item.Name,
+			Kind: gen.SuggestedLibraryKind(item.Kind),
+		}
+		if len(item.AllowedMediaTypes) > 0 {
+			types := mediaTypesToGen(item.AllowedMediaTypes)
+			s.AllowedMediaTypes = &types
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func mediaTypesToGen(raw []string) []gen.MediaType {
+	out := make([]gen.MediaType, 0, len(raw))
+	for _, item := range raw {
+		out = append(out, gen.MediaType(item))
+	}
+	return out
 }
 
 // internalErr 记录服务端内部错误并输出统一 500 响应：what 是失败阶段名

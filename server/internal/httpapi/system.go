@@ -3,8 +3,10 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 
+	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/sysmon"
 )
@@ -26,7 +28,41 @@ func (s *Server) GetApiV1SystemStatus(w http.ResponseWriter, r *http.Request) {
 	result := toGenSystemStatus(st, s.cfg.AuthDevMode)
 	rx, tx := s.traffic.rx.Load(), s.traffic.tx.Load()
 	result.AppRxBytes, result.AppTxBytes = &rx, &tx
+	if progress, perr := s.queryHashBackfillProgress(r.Context()); perr != nil {
+		s.logger.Warn("查询内容指纹补算进度失败（降级省略字段）", "err", perr)
+	} else {
+		gp := toGenHashBackfillProgress(progress)
+		result.HashBackfill = &gp
+	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// GetApiV1SystemHashBackfill 返回存量 SHA-256 补算实时进度（只读，AI read scope 可访问）。
+func (s *Server) GetApiV1SystemHashBackfill(w http.ResponseWriter, r *http.Request) {
+	progress, err := s.queryHashBackfillProgress(r.Context())
+	if err != nil {
+		s.internalErr(w, "查询内容指纹补算进度", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toGenHashBackfillProgress(progress))
+}
+
+func (s *Server) queryHashBackfillProgress(ctx context.Context) (hashbackfill.Progress, error) {
+	if s.hashBackfill != nil {
+		return s.hashBackfill.Progress(ctx)
+	}
+	return hashbackfill.QueryProgress(ctx, s.conn, s.cfg.HashBackfill.RateMBps, false)
+}
+
+func toGenHashBackfillProgress(p hashbackfill.Progress) gen.HashBackfillProgress {
+	return gen.HashBackfillProgress{
+		TotalAssets:     p.TotalAssets,
+		HashedAssets:    p.HashedAssets,
+		PendingAssets:   p.PendingAssets,
+		ProgressPercent: p.ProgressPercent,
+		Running:         p.Running,
+		RateMBps:        p.RateMBps,
+	}
 }
 
 // GetMetrics 代理 Prometheus 文本输出。指标集的注册与命名全在 sysmon

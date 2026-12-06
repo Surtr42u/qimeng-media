@@ -245,6 +245,16 @@ WHERE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters: missing_author (1=no authors, 0=has author),
+    -- source_origin ('inferred' or 'explicit'), added_since (RFC3339-ms UTC floor).
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since))
     -- keyset cursor (DESC variant): strict (sort_key, asset_id) tuple
     -- comparison. The sort_key CASE repeats inline (parser rule 3).
     AND (sqlc.narg(cursor_key) IS NULL
@@ -410,6 +420,15 @@ WHERE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC variant above.
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since))
     -- keyset cursor (ASC variant).
     AND (sqlc.narg(cursor_key) IS NULL
         OR (CASE
@@ -563,7 +582,16 @@ WHERE
          OR a.rel_path = CASE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
-         END);
+         END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC/ASC variants above.
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since));
 
 -- name: CountAssetsByLocalDay :many
 -- Album date-group header counts (protocol GET /assets dateCounts=true): the
@@ -679,6 +707,15 @@ WHERE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with CountAssetsFiltered above.
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since))
 -- GROUP BY must reference the SELECT alias, never re-spell the date(...)
 -- expression: sqlc v1.31.1 only rewrites sqlc.arg macros in WHERE/SELECT/ON --
 -- inside GROUP BY the macro is SILENTLY passed through verbatim, leaving the

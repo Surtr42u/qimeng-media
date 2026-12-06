@@ -266,8 +266,18 @@ func main() {
 	ioBudget.SetScanProbe(scan.IsScanning)
 
 	revisionService := libraryrevision.NewService(queries, logger, time.Now)
+	// 作者编辑三服务显式装配（ADR-0019：DI 在 main）：attach/mirror 是无外部
+	// 依赖的低层原语宿主，authorEdit 在单事务内组合它们承接作者编辑类用例
+	//（Q1 事务下沉），供 mediawrite 初始入库绑定与 HTTP 共享同一实例。
+	attachService := &authorattach.Service{Logger: logger}
+	mirrorWriter := &authorattach.MirrorWriter{Logger: logger}
+	authorEditService := authoredit.New(authoredit.Options{
+		Conn: conn, Queries: queries, Attach: attachService, Mirror: mirrorWriter,
+		Now: time.Now, Logger: logger,
+	})
 	writeService := mediawrite.New(mediawrite.Options{Conn: conn, Queries: queries, Bus: bus,
-		Config: cfg, Thumbs: thumbs, Logger: logger, Now: time.Now, Enrich: scan.EnrichAsset, Revision: revisionService})
+		Config: cfg, Thumbs: thumbs, Logger: logger, Now: time.Now, Enrich: scan.EnrichAsset,
+		Revision: revisionService, AttachAuthors: authorEditService.ReplaceAssetAuthors})
 	// 启动崩溃意图恢复（Phase 4 D-10）：在扫描器与 HTTP 服务启动前同步收敛残留 in-flight
 	// file_intents，常态为空表零开销；失败记告警并保留原件，不阻断服务启动。
 	if report, err := writeService.RecoverFileIntents(context.Background()); err != nil {
@@ -279,14 +289,14 @@ func main() {
 			"rolledBack", report.RolledBack, "skipped", report.Skipped)
 	}
 	txtService := authorimport.New(conn, queries, time.Now, logger)
-	// 作者编辑三服务显式装配（ADR-0019：DI 在 main）：attach/mirror 是无外部
-	// 依赖的低层原语宿主，authorEdit 在单事务内组合它们承接作者编辑类用例
-	//（Q1 事务下沉），三者与 HTTP 共享同一实例，不建第二套状态。
-	attachService := &authorattach.Service{Logger: logger}
-	mirrorWriter := &authorattach.MirrorWriter{Logger: logger}
-	authorEditService := authoredit.New(authoredit.Options{
-		Conn: conn, Queries: queries, Attach: attachService, Mirror: mirrorWriter,
-		Now: time.Now, Logger: logger,
+	// P2 存量 SHA-256 后台单并发限速补算（Phase 4 D-08 / Phase 5 P5-3）：先构造并注入 HTTP
+	// 以暴露实时进度，在信号上下文就绪后启动后台循环。
+	hashBackfill := hashbackfill.New(hashbackfill.Options{
+		Conn:      conn,
+		Budget:    ioBudget,
+		RateMBps:  cfg.HashBackfill.RateMBps,
+		BootDelay: cfg.Thumbnail.WarmupDelay,
+		Logger:    logger,
 	})
 	creatorProfiles := creatorprofile.New(conn, queries, time.Now, logger)
 	// 媒体研究流水线（ADR-0053）：服务端 provider 网关 + 本机 Lens sidecar。
@@ -327,11 +337,12 @@ func main() {
 		// 上传挂靠编排 + 作者总表镜像 + 作者编辑用例（ADR-0019：DI 在
 		// main；三服务无额外外部依赖，缺省实例即生产实现，这里显式装配是
 		// 规范形态）。
-		Attach:     attachService,
-		Mirror:     mirrorWriter,
-		AuthorEdit: authorEditService,
-		Research:   researchService,
-		BgBudget:   ioBudget,
+		Attach:       attachService,
+		Mirror:       mirrorWriter,
+		AuthorEdit:   authorEditService,
+		Research:     researchService,
+		BgBudget:     ioBudget,
+		HashBackfill: hashBackfill,
 	})
 	if err != nil {
 		logger.Error("组装 HTTP 服务失败", "error", err)
@@ -385,14 +396,6 @@ func main() {
 	writeService.StartLibraryMetrics(ctx)
 	// 回填主管随进程取消；开机静默窗、变更通知及周期兜底由业务服务统一处理。
 	apiSrv.StartThumbnailWarmup(ctx)
-	// P2 存量 SHA-256 后台单并发限速补算（Phase 4 D-08）：复用开机静默窗并随库变更唤醒。
-	hashBackfill := hashbackfill.New(hashbackfill.Options{
-		Conn:      conn,
-		Budget:    ioBudget,
-		RateMBps:  cfg.HashBackfill.RateMBps,
-		BootDelay: cfg.Thumbnail.WarmupDelay,
-		Logger:    logger,
-	})
 	subscribeHashBackfillWake(bus, hashBackfill, logger)
 	safego.Go(logger, "存量 SHA-256 补算", func() { hashBackfill.Run(ctx) })
 

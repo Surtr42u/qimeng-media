@@ -39,6 +39,9 @@ type Options struct {
 	IngestRename func(string, string) error
 	// RenameFile 仅在已打开的库根内改名；隔离测试可注入失败，生产用 filing.RenameInRoot。
 	RenameFile func(*os.Root, string, string) error
+	// AttachAuthors 供本机入库初始元数据绑定常规作者（由组合根注入 authoredit.ReplaceAssetAuthors，
+	// 保持 mediawrite 与 authoredit 之间单向解耦）。
+	AttachAuthors func(ctx context.Context, assetID string, authorIDs, newAuthorNames []string) error
 }
 
 // Service 持有写入流程依赖，不持有请求/协议对象或第二份业务数据。
@@ -59,6 +62,7 @@ type Service struct {
 	ingestRename   func(string, string) error
 	libraryMetrics *libraryMetricsRefresher
 	renameFile     func(*os.Root, string, string) error
+	attachAuthors  func(context.Context, string, []string, []string) error
 }
 
 func New(opts Options) *Service {
@@ -86,7 +90,8 @@ func New(opts Options) *Service {
 	service := &Service{conn: opts.Conn, q: opts.Queries, bus: opts.Bus, cfg: opts.Config,
 		thumbs: opts.Thumbs, logger: opts.Logger, now: opts.Now, enrich: opts.Enrich,
 		uploads: manager, revision: opts.Revision,
-		moveFile: opts.MoveFile, customMoveFile: customMove, ingestRename: opts.IngestRename, renameFile: opts.RenameFile}
+		moveFile: opts.MoveFile, customMoveFile: customMove, ingestRename: opts.IngestRename,
+		renameFile: opts.RenameFile, attachAuthors: opts.AttachAuthors}
 	service.libraryMetrics = newLibraryMetricsRefresher(service.refreshLibraryFileMetrics, opts.Logger)
 	return service
 }

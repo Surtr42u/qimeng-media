@@ -44,6 +44,15 @@ SET rel_path = ?, file_name = ?, updated_at = ?
 WHERE asset_id = ?
 RETURNING *;
 
+-- MoveAssetLibraryAndPath: cross-library move write (Phase 5 D-18
+-- batch-organize). Preserves asset identity and associations while updating
+-- library_id, rel_path, and file_name atomically inside the caller tx.
+-- name: MoveAssetLibraryAndPath :one
+UPDATE assets
+SET library_id = ?, rel_path = ?, file_name = ?, updated_at = ?
+WHERE asset_id = ?
+RETURNING *;
+
 -- ListLibraryRelinkSamples: fingerprint samples for auto-relink (ADR-0025).
 -- When a library root disappears from disk, the scanner compares a handful
 -- of known assets (relative path + exact byte size) against candidate
