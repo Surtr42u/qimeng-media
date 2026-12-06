@@ -53,7 +53,7 @@ func (q *Queries) CountAllLibrariesMedia(ctx context.Context) ([]CountAllLibrari
 const createLibrary = `-- name: CreateLibrary :one
 
 INSERT INTO libraries (id, name, root_path, kind, created_at) VALUES (?, ?, ?, ?, ?)
-RETURNING id, name, root_path, created_at, kind, enabled
+RETURNING id, name, root_path, created_at, kind, enabled, allowed_media_types
 `
 
 type CreateLibraryParams struct {
@@ -84,6 +84,7 @@ func (q *Queries) CreateLibrary(ctx context.Context, arg CreateLibraryParams) (L
 		&i.CreatedAt,
 		&i.Kind,
 		&i.Enabled,
+		&i.AllowedMediaTypes,
 	)
 	return i, err
 }
@@ -102,7 +103,7 @@ func (q *Queries) DeleteLibrary(ctx context.Context, id string) error {
 }
 
 const getLibrary = `-- name: GetLibrary :one
-SELECT id, name, root_path, created_at, kind, enabled FROM libraries WHERE id = ?
+SELECT id, name, root_path, created_at, kind, enabled, allowed_media_types FROM libraries WHERE id = ?
 `
 
 func (q *Queries) GetLibrary(ctx context.Context, id string) (Library, error) {
@@ -115,12 +116,13 @@ func (q *Queries) GetLibrary(ctx context.Context, id string) (Library, error) {
 		&i.CreatedAt,
 		&i.Kind,
 		&i.Enabled,
+		&i.AllowedMediaTypes,
 	)
 	return i, err
 }
 
 const listLibraries = `-- name: ListLibraries :many
-SELECT id, name, root_path, created_at, kind, enabled FROM libraries ORDER BY created_at DESC
+SELECT id, name, root_path, created_at, kind, enabled, allowed_media_types FROM libraries ORDER BY created_at DESC
 `
 
 func (q *Queries) ListLibraries(ctx context.Context) ([]Library, error) {
@@ -139,6 +141,7 @@ func (q *Queries) ListLibraries(ctx context.Context) ([]Library, error) {
 			&i.CreatedAt,
 			&i.Kind,
 			&i.Enabled,
+			&i.AllowedMediaTypes,
 		); err != nil {
 			return nil, err
 		}
@@ -170,7 +173,7 @@ func (q *Queries) SetLibraryEnabled(ctx context.Context, arg SetLibraryEnabledPa
 const updateLibrary = `-- name: UpdateLibrary :one
 
 UPDATE libraries SET name = ?, root_path = ? WHERE id = ?
-RETURNING id, name, root_path, created_at, kind, enabled
+RETURNING id, name, root_path, created_at, kind, enabled, allowed_media_types
 `
 
 type UpdateLibraryParams struct {
@@ -192,6 +195,27 @@ func (q *Queries) UpdateLibrary(ctx context.Context, arg UpdateLibraryParams) (L
 		&i.CreatedAt,
 		&i.Kind,
 		&i.Enabled,
+		&i.AllowedMediaTypes,
 	)
 	return i, err
+}
+
+const updateLibraryAllowedMediaTypes = `-- name: UpdateLibraryAllowedMediaTypes :execrows
+UPDATE libraries SET allowed_media_types = ? WHERE id = ?
+`
+
+type UpdateLibraryAllowedMediaTypesParams struct {
+	AllowedMediaTypes string
+	ID                string
+}
+
+// Library-level media type allowlist (migration 0028, Phase 5 D-18).
+// Empty string = unrestricted; non-empty stores normalized JSON array or
+// comma-separated allowlist consumed by upload/ingest magic-byte guard.
+func (q *Queries) UpdateLibraryAllowedMediaTypes(ctx context.Context, arg UpdateLibraryAllowedMediaTypesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateLibraryAllowedMediaTypes, arg.AllowedMediaTypes, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

@@ -129,6 +129,7 @@ func (q *Queries) FacetAuthorCounts(ctx context.Context, arg FacetAuthorCountsPa
 
 const facetCharacterCounts = `-- name: FacetCharacterCounts :many
 SELECT ac.character_name AS character_name,
+       ac.source_name AS source_name,
        COUNT(DISTINCT a.asset_id) AS file_count
 FROM assets a
 JOIN asset_characters ac ON ac.asset_id = a.asset_id
@@ -167,8 +168,8 @@ WHERE
     AND (?9 = 0 OR EXISTS (
         SELECT 1 FROM view_events veh
         WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
-GROUP BY ac.character_name
-ORDER BY file_count DESC, ac.character_name
+GROUP BY ac.character_name, ac.source_name
+ORDER BY file_count DESC, ac.character_name, ac.source_name
 `
 
 type FacetCharacterCountsParams struct {
@@ -185,12 +186,14 @@ type FacetCharacterCountsParams struct {
 
 type FacetCharacterCountsRow struct {
 	CharacterName string
+	SourceName    string
 	FileCount     int64
 }
 
-// Character-row REGULAR buckets: canonical names produced by the source
-// matcher (asset_characters). character/work filters excluded (self row).
-// The source filter applies (author row selection, other dimension).
+// Character-row REGULAR buckets: canonical names grouped with their
+// source_name (migration 0028, Phase 5 D-12) so clients can disambiguate
+// homonymous characters spanning >= 2 sources as "character (source)".
+// character/work filters excluded (self row); source filter applies.
 func (q *Queries) FacetCharacterCounts(ctx context.Context, arg FacetCharacterCountsParams) ([]FacetCharacterCountsRow, error) {
 	rows, err := q.db.QueryContext(ctx, facetCharacterCounts,
 		arg.IncludeCos,
@@ -210,7 +213,7 @@ func (q *Queries) FacetCharacterCounts(ctx context.Context, arg FacetCharacterCo
 	var items []FacetCharacterCountsRow
 	for rows.Next() {
 		var i FacetCharacterCountsRow
-		if err := rows.Scan(&i.CharacterName, &i.FileCount); err != nil {
+		if err := rows.Scan(&i.CharacterName, &i.SourceName, &i.FileCount); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

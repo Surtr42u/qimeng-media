@@ -110,6 +110,15 @@ WHERE
              WHEN ?23 = '' THEN a.file_name
              ELSE ?23 || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with CountAssetsFiltered above.
+    AND (?24 IS NULL OR (
+        CASE WHEN ?24 = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (?25 IS NULL OR a.source_origin = ?25)
+    AND (?26 IS NULL OR a.created_at >= ?26)
 GROUP BY local_day
 ORDER BY local_day DESC
 `
@@ -138,6 +147,9 @@ type CountAssetsByLocalDayParams struct {
 	SizeRange      interface{}
 	QJson          interface{}
 	Directory      interface{}
+	MissingAuthor  interface{}
+	SourceOrigin   interface{}
+	AddedSince     interface{}
 }
 
 type CountAssetsByLocalDayRow struct {
@@ -191,6 +203,9 @@ func (q *Queries) CountAssetsByLocalDay(ctx context.Context, arg CountAssetsByLo
 		arg.SizeRange,
 		arg.QJson,
 		arg.Directory,
+		arg.MissingAuthor,
+		arg.SourceOrigin,
+		arg.AddedSince,
 	)
 	if err != nil {
 		return nil, err
@@ -331,6 +346,15 @@ WHERE
              WHEN ?22 = '' THEN a.file_name
              ELSE ?22 || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC/ASC variants above.
+    AND (?23 IS NULL OR (
+        CASE WHEN ?23 = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (?24 IS NULL OR a.source_origin = ?24)
+    AND (?25 IS NULL OR a.created_at >= ?25)
 `
 
 type CountAssetsFilteredParams struct {
@@ -356,6 +380,9 @@ type CountAssetsFilteredParams struct {
 	SizeRange      interface{}
 	QJson          interface{}
 	Directory      interface{}
+	MissingAuthor  interface{}
+	SourceOrigin   interface{}
+	AddedSince     interface{}
 }
 
 // Same filter matrix minus cursor/order/limit (totalMatched field of
@@ -385,6 +412,9 @@ func (q *Queries) CountAssetsFiltered(ctx context.Context, arg CountAssetsFilter
 		arg.SizeRange,
 		arg.QJson,
 		arg.Directory,
+		arg.MissingAuthor,
+		arg.SourceOrigin,
+		arg.AddedSince,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -397,6 +427,7 @@ SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
     a.size_bytes, a.mtime, a.duration_ms, a.width, a.height,
     a.video_codec, a.audio_codec, a.last_position_seconds, a.source,
+    a.source_origin,
     a.created_at, a.updated_at, l.root_path
 FROM assets a
 JOIN libraries l ON l.id = a.library_id
@@ -418,6 +449,7 @@ type GetAssetWithLibraryRow struct {
 	AudioCodec          sql.NullString
 	LastPositionSeconds sql.NullFloat64
 	Source              sql.NullString
+	SourceOrigin        string
 	CreatedAt           string
 	UpdatedAt           string
 	RootPath            string
@@ -444,6 +476,7 @@ func (q *Queries) GetAssetWithLibrary(ctx context.Context, assetID string) (GetA
 		&i.AudioCodec,
 		&i.LastPositionSeconds,
 		&i.Source,
+		&i.SourceOrigin,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RootPath,
@@ -518,7 +551,7 @@ func (q *Queries) ListAssetAuthorRefs(ctx context.Context, assetID string) ([]Li
 
 const listAssetCharacterNames = `-- name: ListAssetCharacterNames :many
 
-SELECT character_name FROM asset_characters
+SELECT DISTINCT character_name FROM asset_characters
 WHERE asset_id = ?
 ORDER BY character_name
 `
@@ -537,6 +570,50 @@ func (q *Queries) ListAssetCharacterNames(ctx context.Context, assetID string) (
 			return nil, err
 		}
 		items = append(items, character_name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssetCharacters = `-- name: ListAssetCharacters :many
+SELECT source_name, character_name, origin, created_at
+FROM asset_characters
+WHERE asset_id = ?
+ORDER BY character_name, source_name
+`
+
+type ListAssetCharactersRow struct {
+	SourceName    string
+	CharacterName string
+	Origin        string
+	CreatedAt     sql.NullString
+}
+
+// Full source-attributed character rows for an asset (migration 0028,
+// Phase 5 D-12). Ordered deterministically by character_name, source_name.
+func (q *Queries) ListAssetCharacters(ctx context.Context, assetID string) ([]ListAssetCharactersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetCharacters, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetCharactersRow
+	for rows.Next() {
+		var i ListAssetCharactersRow
+		if err := rows.Scan(
+			&i.SourceName,
+			&i.CharacterName,
+			&i.Origin,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -731,8 +808,17 @@ WHERE
              WHEN ?23 = '' THEN a.file_name
              ELSE ?23 || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC variant above.
+    AND (?24 IS NULL OR (
+        CASE WHEN ?24 = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (?25 IS NULL OR a.source_origin = ?25)
+    AND (?26 IS NULL OR a.created_at >= ?26)
     -- keyset cursor (ASC variant).
-    AND (?24 IS NULL
+    AND (?27 IS NULL
         OR (CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN a.file_name
@@ -741,7 +827,7 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) > ?24
+            END) > ?27
         OR ((CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN a.file_name
@@ -750,14 +836,14 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) = ?24
-            AND a.asset_id > ?25))
+            END) = ?27
+            AND a.asset_id > ?28))
 ORDER BY sort_key ASC, a.asset_id ASC
-LIMIT ?26
+LIMIT ?29
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source,
+    a.created_at, a.source, a.source_origin,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -789,23 +875,27 @@ type ListAssetsFilteredAscParams struct {
 	SizeRange      interface{}
 	QJson          interface{}
 	Directory      interface{}
+	MissingAuthor  interface{}
+	SourceOrigin   interface{}
+	AddedSince     interface{}
 	CursorKey      interface{}
 	CursorID       sql.NullString
 	RowLimit       int64
 }
 
 type ListAssetsFilteredAscRow struct {
-	AssetID    string
-	FileName   string
-	MediaType  string
-	SizeBytes  int64
-	Mtime      string
-	CreatedAt  string
-	Source     sql.NullString
-	IsFavorite bool
-	LikeCount  int64
-	DurationMs sql.NullInt64
-	SortKey    interface{}
+	AssetID      string
+	FileName     string
+	MediaType    string
+	SizeBytes    int64
+	Mtime        string
+	CreatedAt    string
+	Source       sql.NullString
+	SourceOrigin string
+	IsFavorite   bool
+	LikeCount    int64
+	DurationMs   sql.NullInt64
+	SortKey      interface{}
 }
 
 func (q *Queries) ListAssetsFilteredAsc(ctx context.Context, arg ListAssetsFilteredAscParams) ([]ListAssetsFilteredAscRow, error) {
@@ -833,6 +923,9 @@ func (q *Queries) ListAssetsFilteredAsc(ctx context.Context, arg ListAssetsFilte
 		arg.SizeRange,
 		arg.QJson,
 		arg.Directory,
+		arg.MissingAuthor,
+		arg.SourceOrigin,
+		arg.AddedSince,
 		arg.CursorKey,
 		arg.CursorID,
 		arg.RowLimit,
@@ -852,6 +945,7 @@ func (q *Queries) ListAssetsFilteredAsc(ctx context.Context, arg ListAssetsFilte
 			&i.Mtime,
 			&i.CreatedAt,
 			&i.Source,
+			&i.SourceOrigin,
 			&i.IsFavorite,
 			&i.LikeCount,
 			&i.DurationMs,
@@ -1048,9 +1142,19 @@ WHERE
              WHEN ?23 = '' THEN a.file_name
              ELSE ?23 || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters: missing_author (1=no authors, 0=has author),
+    -- source_origin ('inferred' or 'explicit'), added_since (RFC3339-ms UTC floor).
+    AND (?24 IS NULL OR (
+        CASE WHEN ?24 = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (?25 IS NULL OR a.source_origin = ?25)
+    AND (?26 IS NULL OR a.created_at >= ?26)
     -- keyset cursor (DESC variant): strict (sort_key, asset_id) tuple
     -- comparison. The sort_key CASE repeats inline (parser rule 3).
-    AND (?24 IS NULL
+    AND (?27 IS NULL
         OR (CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN a.file_name
@@ -1059,7 +1163,7 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) < ?24
+            END) < ?27
         OR ((CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN a.file_name
@@ -1068,14 +1172,14 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) = ?24
-            AND a.asset_id < ?25))
+            END) = ?27
+            AND a.asset_id < ?28))
 ORDER BY sort_key DESC, a.asset_id DESC
-LIMIT ?26
+LIMIT ?29
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source,
+    a.created_at, a.source, a.source_origin,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -1107,23 +1211,27 @@ type ListAssetsFilteredDescParams struct {
 	SizeRange      interface{}
 	QJson          interface{}
 	Directory      interface{}
+	MissingAuthor  interface{}
+	SourceOrigin   interface{}
+	AddedSince     interface{}
 	CursorKey      interface{}
 	CursorID       sql.NullString
 	RowLimit       int64
 }
 
 type ListAssetsFilteredDescRow struct {
-	AssetID    string
-	FileName   string
-	MediaType  string
-	SizeBytes  int64
-	Mtime      string
-	CreatedAt  string
-	Source     sql.NullString
-	IsFavorite bool
-	LikeCount  int64
-	DurationMs sql.NullInt64
-	SortKey    interface{}
+	AssetID      string
+	FileName     string
+	MediaType    string
+	SizeBytes    int64
+	Mtime        string
+	CreatedAt    string
+	Source       sql.NullString
+	SourceOrigin string
+	IsFavorite   bool
+	LikeCount    int64
+	DurationMs   sql.NullInt64
+	SortKey      interface{}
 }
 
 // browse queries (M1 httpapi browse loop: filtered/sorted/paginated asset
@@ -1222,6 +1330,9 @@ func (q *Queries) ListAssetsFilteredDesc(ctx context.Context, arg ListAssetsFilt
 		arg.SizeRange,
 		arg.QJson,
 		arg.Directory,
+		arg.MissingAuthor,
+		arg.SourceOrigin,
+		arg.AddedSince,
 		arg.CursorKey,
 		arg.CursorID,
 		arg.RowLimit,
@@ -1241,6 +1352,7 @@ func (q *Queries) ListAssetsFilteredDesc(ctx context.Context, arg ListAssetsFilt
 			&i.Mtime,
 			&i.CreatedAt,
 			&i.Source,
+			&i.SourceOrigin,
 			&i.IsFavorite,
 			&i.LikeCount,
 			&i.DurationMs,

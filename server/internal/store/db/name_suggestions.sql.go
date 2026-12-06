@@ -9,6 +9,77 @@ import (
 	"context"
 )
 
+const listAssetsForSequenceGaps = `-- name: ListAssetsForSequenceGaps :many
+SELECT a.asset_id, a.rel_path, a.file_name, a.media_type
+FROM assets a
+WHERE a.library_id = ?1
+  AND (?2 IS NULL OR a.source = ?2)
+  AND (?3 IS NULL OR a.media_type = ?3)
+  AND (?4 IS NULL OR EXISTS (
+      SELECT 1 FROM asset_characters ac
+      WHERE ac.asset_id = a.asset_id AND ac.character_name = ?4))
+  AND (?5 IS NULL
+       OR a.rel_path = CASE
+           WHEN ?5 = '' THEN a.file_name
+           ELSE ?5 || '/' || a.file_name
+       END)
+ORDER BY a.file_name ASC, a.asset_id ASC
+LIMIT ?6
+`
+
+type ListAssetsForSequenceGapsParams struct {
+	LibraryID string
+	Source    interface{}
+	MediaType interface{}
+	Character interface{}
+	Directory interface{}
+	RowLimit  int64
+}
+
+type ListAssetsForSequenceGapsRow struct {
+	AssetID   string
+	RelPath   string
+	FileName  string
+	MediaType string
+}
+
+// ListAssetsForSequenceGaps: bounded asset list for sequence gap analysis
+// (GET /api/v1/assets/sequence-gaps, Phase 5 D-18).
+func (q *Queries) ListAssetsForSequenceGaps(ctx context.Context, arg ListAssetsForSequenceGapsParams) ([]ListAssetsForSequenceGapsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetsForSequenceGaps,
+		arg.LibraryID,
+		arg.Source,
+		arg.MediaType,
+		arg.Character,
+		arg.Directory,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetsForSequenceGapsRow
+	for rows.Next() {
+		var i ListAssetsForSequenceGapsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.RelPath,
+			&i.FileName,
+			&i.MediaType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFileNamesForSuggestions = `-- name: ListFileNamesForSuggestions :many
 SELECT file_name FROM assets WHERE library_id = ?
 `
