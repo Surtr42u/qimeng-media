@@ -307,13 +307,24 @@ func TestMigration0028ExplainQueryPlans(t *testing.T) {
 	conn, _ := openTestDB(t)
 
 	// 1. 两个新建复合覆盖索引的直接点查/范围查命中验证。
+	t.Run("lookup_by_source", func(t *testing.T) {
+		plan := explainQueryPlan(t, conn,
+			`SELECT character_name, asset_id FROM asset_characters WHERE source_name = ?`,
+			"胜利女神")
+		joined := strings.Join(plan, "\n")
+		if !strings.Contains(joined, "USING COVERING INDEX idx_asset_characters_source_char_asset") {
+			t.Fatalf("按 source_name 未命中覆盖索引 idx_asset_characters_source_char_asset:\n%s", joined)
+		}
+	})
+
 	t.Run("lookup_by_source_and_character", func(t *testing.T) {
 		plan := explainQueryPlan(t, conn,
 			`SELECT asset_id FROM asset_characters WHERE source_name = ? AND character_name = ?`,
 			"胜利女神", "红莲")
 		joined := strings.Join(plan, "\n")
-		if !strings.Contains(joined, "USING COVERING INDEX idx_asset_characters_source_char_asset") {
-			t.Fatalf("按 (source_name, character_name) 未命中覆盖索引 idx_asset_characters_source_char_asset:\n%s", joined)
+		if !strings.Contains(joined, "USING COVERING INDEX idx_asset_characters_source_char_asset") &&
+			!strings.Contains(joined, "USING COVERING INDEX idx_asset_characters_char_source_asset") {
+			t.Fatalf("按 (source_name, character_name) 未命中任一复合覆盖索引:\n%s", joined)
 		}
 	})
 

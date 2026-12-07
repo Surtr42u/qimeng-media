@@ -102,7 +102,7 @@ func genericDatePage(t *testing.T, q *Queries, asc bool, p ListAssetsFileDateDes
 	for i, row := range raw {
 		result[i] = ListAssetsFileDateDescRow{AssetID: row.AssetID, FileName: row.FileName, MediaType: row.MediaType,
 			SizeBytes: row.SizeBytes, Mtime: row.Mtime, DurationMs: row.DurationMs, Source: row.Source,
-			CreatedAt: row.CreatedAt, IsFavorite: row.IsFavorite, LikeCount: row.LikeCount}
+			SourceOrigin: row.SourceOrigin, CreatedAt: row.CreatedAt, IsFavorite: row.IsFavorite, LikeCount: row.LikeCount}
 	}
 	return result
 }
@@ -124,8 +124,8 @@ func TestFileDatePageUsesIndexBeforeEnrichment(t *testing.T) {
 
 func TestGenericBrowseEnrichesOnlySelectedPage(t *testing.T) {
 	conn := openMigratedDB(t)
-	args := make([]any, 26)
-	args[0], args[4], args[5], args[6], args[24], args[25] = "fileDate", int64(0), int64(1), int64(0), sql.NullString{}, int64(61)
+	args := make([]any, 29)
+	args[0], args[4], args[5], args[6], args[23], args[27], args[28] = "fileDate", int64(0), int64(1), int64(0), int64(0), sql.NullString{}, int64(61)
 	for _, query := range []string{listAssetsFilteredAsc, listAssetsFilteredDesc} {
 		plan := explainPlan(t, conn, query, args...)
 		joined := strings.Join(plan, "\n")

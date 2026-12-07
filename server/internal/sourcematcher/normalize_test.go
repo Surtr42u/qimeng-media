@@ -85,9 +85,10 @@ func TestMatchAllEntries(t *testing.T) {
 	if src != "甲作+乙作" {
 		t.Fatalf("多出处 src = %q, want 甲作+乙作", src)
 	}
+	// matchMultiSourceEntries 按 (CharacterName, SourceName) 字典序输出：'乙'(U+4E59) < '甲'(U+7532)。
 	wantMulti := []CharacterMatch{
-		{SourceName: "甲作", CharacterName: "小雪"},
 		{SourceName: "乙作", CharacterName: "小雪"},
+		{SourceName: "甲作", CharacterName: "小雪"},
 	}
 	if !reflect.DeepEqual(entries, wantMulti) {
 		t.Fatalf("多出处 entries = %+v, want %+v", entries, wantMulti)
