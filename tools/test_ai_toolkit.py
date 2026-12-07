@@ -248,47 +248,27 @@ class OpenApiParserTest(unittest.TestCase):
 class CapabilityTest(unittest.TestCase):
     def test_synthetic_document_only_degrades_tools_that_depend_on_missing_capability(self):
         document = openapi.parse(SYNTHETIC_OPENAPI)
-        profile_update = registry.get("author.profile.update")
-        library_query = registry.get("library.query")
-        merge_tool = registry.get("author.merge")
-        update_status = registry.tool_status(profile_update, document)
-        self.assertIn(update_status["status"], ("unavailable", "incompatible"))
-        self.assertEqual("unavailable", registry.tool_status(library_query, document)["status"])
-        self.assertEqual("unavailable", registry.tool_status(merge_tool, document)["status"])
+        author_upsert = registry.get("author.upsert")
+        library_manage = registry.get("library.manage")
+        author_query = registry.get("author.query")
+        self.assertEqual("unavailable", registry.tool_status(author_upsert, document)["status"])
+        self.assertEqual("unavailable", registry.tool_status(library_manage, document)["status"])
+        self.assertEqual("supported", registry.tool_status(author_query, document)["status"])
 
     def test_real_openapi_keeps_implemented_tools_supported(self):
         document, _raw = openapi.parse_file(OPENAPI)
-        for tool_id in ("project.context", "health.check", "library.query", "asset.query",
-                        "author.query", "author.profile.read", "author.profile.prepare",
-                        "author.profile.update", "author.cleanup.prepare",
-                        "author.cleanup.apply", "author.merge", "asset.authors.prepare",
-                        "asset.authors.apply", "maintenance.inventory", "maintenance.status"):
-            spec = registry.get(tool_id)
-            self.assertIsNotNone(spec, tool_id)
-            self.assertEqual("supported", registry.tool_status(spec, document)["status"], tool_id)
-
-    def test_external_tool_platform_tools_are_supported(self):
-        # 执行器/研究/回收站/标签工具均已实现（退役的 backup.export 与 device.apply.* 已在 Phase 1 移除）。
-        document, _raw = openapi.parse_file(OPENAPI)
-        for tool_id in ("maintenance.claim",
-                        "maintenance.heartbeat", "maintenance.step.record",
-                        "maintenance.artifact.record", "maintenance.complete",
-                        "research.image.pipeline", "research.image.search",
-                        "research.author.probe", "research.media.probe",
-                        "research.avatar.fetch", "trash.list", "trash.restore",
-                        "asset.trash", "asset.tags.replace"):
-            self.assertEqual("supported", registry.tool_status(registry.get(tool_id), document)["status"],
-                             tool_id)
+        self.assertEqual(19, len(registry.TOOLS))
+        for spec in registry.TOOLS:
+            self.assertEqual("supported", registry.tool_status(spec, document)["status"], spec.id)
 
 
 class RulepackTest(unittest.TestCase):
     def test_version_separation_and_stability(self):
-        with temp_dir() as directory:
-            first = rulepack.build_rulepack()
-            second = rulepack.build_rulepack()
-        self.assertEqual(first["platformVersion"], "2.0.0")
-        self.assertEqual(first["toolContractVersion"], "3.0.0")
-        self.assertEqual(first["rulepackVersion"], "2026-11-30.1")
+        first = rulepack.build_rulepack()
+        second = rulepack.build_rulepack()
+        self.assertEqual(first["platformVersion"], "3.0.0")
+        self.assertEqual(first["toolContractVersion"], "4.0.0")
+        self.assertEqual(first["rulepackVersion"], "2026-12-06.1")
         self.assertNotEqual(first["platformVersion"], first["rulepackVersion"])
         self.assertEqual(rulepack.dumps_pack(first), rulepack.dumps_pack(second))
         self.assertEqual(len(first["tools"]), len(registry.TOOLS))
@@ -313,37 +293,19 @@ class RulepackTest(unittest.TestCase):
         first_status = {tool["id"]: tool["status"] for tool in first["tools"]}
         second_status = {tool["id"]: tool["status"] for tool in second["tools"]}
         self.assertEqual(first_status, second_status)
-        self.assertTrue(all(status == "supported" for tool_id, status in second_status.items()
-                            if not tool_id.startswith(("media.organize.", "backup.", "device."))))
+        self.assertTrue(all(status == "supported" for status in second_status.values()))
 
-    def test_optional_rename_field_is_required_by_tool_but_not_by_api(self):
+    def test_missing_endpoint_only_degrades_dependent_tools(self):
         with temp_dir() as directory:
             path = directory / "openapi.yaml"
-            path.write_text(OPENAPI.read_text(encoding="utf-8").replace("newName:", "otherName:"), encoding="utf-8")
-            pack = rulepack.build_rulepack(openapi_path=path)
-        statuses = {tool["id"]: tool["status"] for tool in pack["tools"]}
-        self.assertEqual("incompatible", statuses["asset.rename.prepare"])
-        self.assertEqual("incompatible", statuses["asset.rename.apply"])
-        self.assertEqual("supported", statuses["asset.query"])
-
-    def test_changed_required_field_only_degrades_dependent_write_tools(self):
-        with temp_dir() as directory:
-            path = directory / "openapi.yaml"
-            text = OPENAPI.read_text(encoding="utf-8")
-            needle = ("required: [revision, nickname, biography, avatarUrl, homepageUrl, "
-                      "evidenceUrls, status, autoRefresh, feedUrl, trackUpdates]")
-            self.assertIn(needle, text)
-            text = text.replace(needle, needle.replace("homepageUrl, ", ""), 1)
+            text = OPENAPI.read_text(encoding="utf-8").replace(
+                "/api/v1/assets/batch-organize:", "/api/v1/assets/removed-organize:", 1)
             path.write_text(text, encoding="utf-8")
             pack = rulepack.build_rulepack(openapi_path=path)
         statuses = {tool["id"]: tool["status"] for tool in pack["tools"]}
-        self.assertEqual("incompatible", statuses["author.profile.update"])
-        self.assertEqual("supported", statuses["author.profile.prepare"])
-        self.assertEqual("supported", statuses["author.merge"])
-        self.assertEqual("supported", statuses["asset.authors.apply"])
-        update_tool = next(tool for tool in pack["tools"] if tool["id"] == "author.profile.update")
-        self.assertTrue(any(check["code"] in ("required_field_missing", "required_field_not_in_properties")
-                            for check in update_tool["checks"]))
+        self.assertEqual("unavailable", statuses["asset.organize"])
+        self.assertEqual("supported", statuses["asset.query"])
+        self.assertEqual("supported", statuses["author.upsert"])
 
 
 # --------------------------------------------------------------------------- #
@@ -353,10 +315,11 @@ class RulepackTest(unittest.TestCase):
 class RegistryTest(StubServerTest):
     def test_listing_exposes_contract_and_schema(self):
         listing = execution.tool_listing(self.config())
-        self.assertEqual("2.0.0", listing["platformVersion"])
+        self.assertEqual("3.0.0", listing["platformVersion"])
+        self.assertEqual("4.0.0", listing["toolContractVersion"])
         by_id = {tool["id"]: tool for tool in listing["tools"]}
         self.assertEqual(set(by_id), set(registry.tool_ids()))
-        sample = by_id["author.profile.update"]
+        sample = by_id["author.upsert"]
         for key in ("version", "status", "permission", "readOnly", "sideEffects",
                     "requiresConfirmation", "timeoutSeconds", "inputSchema",
                     "outputSchema", "errorCodes", "checks"):
@@ -365,16 +328,16 @@ class RegistryTest(StubServerTest):
         self.assertTrue(sample["sideEffects"])
         self.assertTrue(sample["requiresConfirmation"])
         self.assertEqual("object", sample["inputSchema"]["type"])
-        self.assertEqual("object", by_id["project.context"]["inputSchema"]["type"])
+        self.assertEqual("object", by_id["guide"]["inputSchema"]["type"])
 
     def test_disable_by_environment_and_rules(self):
-        config = self.config(QIMENG_AI_DISABLED_TOOLS="library.query")
+        config = self.config(QIMENG_AI_DISABLED_TOOLS="library.manage")
         listing = execution.tool_listing(config)
-        entry = next(tool for tool in listing["tools"] if tool["id"] == "library.query")
+        entry = next(tool for tool in listing["tools"] if tool["id"] == "library.manage")
         self.assertFalse(entry["enabled"])
         self.assertIn("禁用", entry["disabledReason"])
         with self.assertRaises(errors.ToolError) as caught:
-            self.call("library.query", {}, config=config)
+            self.call("library.manage", {"action": "list"}, config=config)
         self.assertEqual("TOOL_DISABLED", caught.exception.code)
         with self.assertRaisesRegex(errors.ToolError, "未知工具"):
             execution.load_config(dict(self.env(), QIMENG_AI_DISABLED_TOOLS="no.such.tool"))
@@ -382,21 +345,22 @@ class RegistryTest(StubServerTest):
     def test_readonly_mode_blocks_side_effects_but_allows_reads(self):
         config = self.config(QIMENG_AI_READONLY="1")
         with self.assertRaises(errors.ToolError) as caught:
-            self.call("author.profile.update", {"plan": {}, "confirm": True}, config=config)
+            self.call("author.upsert", {"action": "create", "displayName": "x"}, config=config)
         self.assertEqual("TOOL_DISABLED", caught.exception.code)
         StubHandler.routes[("GET", "/api/v1/healthz")] = (200, {"status": "alive"})
+        StubHandler.routes[("GET", "/api/v1/system/hash-backfill")] = (200, {"pending": 0})
         _spec, result = execution.execute_tool("health.check", {}, env=self.env(), config=config)
-        self.assertEqual({"status": "alive"}, result)
+        self.assertEqual({"status": "alive"}, result["service"])
 
     def test_rules_file_disabled_list(self):
         with temp_dir() as directory:
             rules = json.loads(RULES.read_text(encoding="utf-8"))
-            rules["toolConfig"]["disabled"] = ["author.merge"]
+            rules["toolConfig"]["disabled"] = ["author.upsert"]
             path = directory / "rules.json"
             path.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
             config = execution.load_config(dict(self.env(), QIMENG_AI_RULES=str(path)))
             listing = execution.tool_listing(config)
-            entry = next(tool for tool in listing["tools"] if tool["id"] == "author.merge")
+            entry = next(tool for tool in listing["tools"] if tool["id"] == "author.upsert")
             self.assertFalse(entry["enabled"])
 
     def test_input_schema_rejects_wrong_type_and_extra_fields(self):
@@ -412,11 +376,13 @@ class RegistryTest(StubServerTest):
             self.call("no.such.tool", {})
         self.assertEqual("UNKNOWN_TOOL", caught.exception.code)
         with self.assertRaises(errors.ToolError) as caught:
-            self.call("maintenance.claim", {})
+            self.call("author.upsert", {})
         self.assertEqual("INVALID_INPUT", caught.exception.code)
+        StubHandler.routes[("GET", "/api/v1/assets/a1")] = (
+            200, {"id": "a1", "fileName": "a.jpg", "libraryId": "lib-1", "relPath": "a.jpg", "sizeBytes": 10})
         with self.assertRaises(errors.ToolError) as caught:
-            self.call("author.profile.update", {"plan": {}, "confirm": False})
-        self.assertEqual("NOT_CONFIRMED", caught.exception.code)
+            self.call("asset.trash", {"action": "trash", "assetId": "a1", "confirm": False})
+        self.assertEqual("CONFIRM_REQUIRED", caught.exception.code)
 
     def test_schema_validator_supports_nested_arrays_and_enums(self):
         payload = {"items": [{"action": "delete"}], "mode": "x"}
@@ -477,284 +443,6 @@ class PlanTest(unittest.TestCase):
         self.assertEqual("PLAN_INVALID", caught.exception.code)
 
 
-# --------------------------------------------------------------------------- #
-# 作者档案 prepare / update
-# --------------------------------------------------------------------------- #
-
-class AuthorProfileFlowTest(StubServerTest):
-    def routes_for(self, profile_sequence, put_status=200, put_response=None, authors=None):
-        """profile_sequence：每次 GET profile 依次返回的档案；PUT 固定同一响应。"""
-        StubHandler.routes[("GET", "/api/v1/authors")] = (200, authors or [AUTHOR])
-        StubHandler.routes[("GET", "/api/v1/authors/a1/profile")] = [
-            (200, item) for item in profile_sequence]
-        if put_status == 200:
-            response = put_response or {
-                "authorId": "a1", "revision": profile_sequence[0]["revision"] + 1}
-            StubHandler.routes[("PUT", "/api/v1/authors/a1/profile")] = (200, response)
-        else:
-            StubHandler.routes[("PUT", "/api/v1/authors/a1/profile")] = (
-                put_status, {"code": "CONFLICT", "message": "revision changed"})
-
-    def prepare(self, changes, **payload):
-        _spec, result = self.call("author.profile.prepare",
-                                  dict({"authorId": "a1", "changes": changes}, **payload))
-        return result["plan"]
-
-    def test_prepare_builds_plan_without_writing(self):
-        current = profile()
-        self.routes_for([current])
-        plan = self.prepare({"nickname": "Synthetic New"})
-        self.assertEqual("author.profile.update", plan["tool"])
-        self.assertEqual("3.0.0", plan["versions"]["toolContractVersion"])
-        self.assertEqual(plan["planFingerprint"], plans.compute_fingerprint(plan))
-        self.assertEqual(["nickname"], [change["field"] for change in plan["changes"]])
-        self.assertEqual(0, plan["preconditions"]["revision"])
-        self.assertFalse([item for item in StubHandler.seen if item["method"] == "PUT"])
-
-    def test_update_executes_confirmed_plan_and_reads_back(self):
-        current = profile()
-        readback = profile(revision=1, nickname="Synthetic New", biography="Bio")
-        # prepare 读 1 次 profile；update 读 1 次；PUT 后回读 1 次。
-        self.routes_for([current, current, readback])
-        plan = self.prepare({"nickname": "Synthetic New", "biography": "Bio"})
-        _spec, result = self.call("author.profile.update", {"plan": plan, "confirm": True})
-        self.assertEqual("applied", result["status"])
-        self.assertEqual(1, result["revision"])
-        put = next(item for item in StubHandler.seen if item["method"] == "PUT")
-        body = json.loads(put["body"])
-        self.assertEqual(0, body["revision"])
-        self.assertEqual("Synthetic New", body["nickname"])
-        self.assertEqual("Bio", body["biography"])
-        self.assertNotIn("candidate", body)
-
-    def test_manual_field_is_protected_unless_explicitly_allowed(self):
-        current = profile(nickname="Human Nickname")
-        self.routes_for([current])
-        plan = self.prepare({"nickname": "AI Nickname", "homepageUrl": "https://example.com/a"})
-        self.assertEqual(["nickname"], [change["field"] for change in plan["protectedFields"]])
-        self.assertEqual(["homepageUrl"], [change["field"] for change in plan["changes"]])
-        self.assertTrue(plan["impact"]["writes"])
-        self.routes_for([current])
-        allowed = self.prepare({"nickname": "AI Nickname"}, allowProtectedOverwrite=True)
-        self.assertEqual([], allowed["protectedFields"])
-        self.assertEqual(["nickname"], [change["field"] for change in allowed["changes"]])
-
-    def test_conflicting_revision_or_409_is_not_overwritten(self):
-        current = profile(revision=0)
-        self.routes_for([current])
-        plan = self.prepare({"nickname": "Synthetic New"})
-        changed = profile(revision=3, nickname="Human Edit")
-        self.routes_for([changed])
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("author.profile.update", {"plan": plan, "confirm": True})
-        self.assertEqual("CONFLICT", caught.exception.code)
-        self.assertFalse([item for item in StubHandler.seen if item["method"] == "PUT"])
-        # 服务端 409 原样传播，不静默重试
-        self.routes_for([current])
-        plan = self.prepare({"nickname": "Synthetic New"})
-        self.routes_for([current], put_status=409)
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("author.profile.update", {"plan": plan, "confirm": True})
-        self.assertEqual("CONFLICT", caught.exception.code)
-        self.assertEqual(1, len([item for item in StubHandler.seen if item["method"] == "PUT"]))
-
-    def test_replay_of_already_applied_plan_is_detected_without_second_write(self):
-        current = profile()
-        self.routes_for([current])
-        plan = self.prepare({"nickname": "Synthetic New"})
-        applied = profile(revision=1, nickname="Synthetic New")
-        self.routes_for([applied])
-        _spec, result = self.call("author.profile.update", {"plan": plan, "confirm": True})
-        self.assertEqual("already_applied", result["status"])
-        self.assertFalse([item for item in StubHandler.seen if item["method"] == "PUT"])
-
-    def test_invalid_profile_fields_are_rejected_before_network_write(self):
-        for changes in ({"nickname": "x" * 201}, {"status": "verified"},
-                        {"evidenceUrls": ["http://insecure.example/x"]},
-                        {"homepageUrl": "https://example.com/ok", "status": "verified"},
-                        {"xProfile": {"url": "https://x.com/search", "biography": "b"}}):
-            self.routes_for([profile()])
-            with self.assertRaises(errors.ToolError) as caught:
-                self.prepare(changes)
-            self.assertEqual("INVALID_INPUT", caught.exception.code)
-
-
-# --------------------------------------------------------------------------- #
-# 作者清理 prepare / apply
-# --------------------------------------------------------------------------- #
-
-class CleanupFlowTest(StubServerTest):
-    ACTIVE = {"id": "a2", "displayName": "Active", "type": "regular", "fileCount": 3,
-              "txtOrder": 2}
-    ORPHAN = {"id": "a1", "displayName": "Orphan", "type": "regular", "fileCount": 0}
-    COS = {"id": "cos_x", "displayName": "Cos", "type": "cos", "fileCount": 0}
-
-    def routes(self):
-        StubHandler.routes[("GET", "/api/v1/authors")] = (200, [self.ACTIVE, self.ORPHAN, self.COS])
-        StubHandler.routes[("GET", "/api/v1/authors/a1/profile")] = (200, profile("a1"))
-        StubHandler.routes[("GET", "/api/v1/authors/a1/sources")] = (200, {"sources": []})
-        StubHandler.routes[("GET", "/api/v1/authors/a2/profile")] = (
-            200, profile("a2", nickname="Active"))
-        StubHandler.routes[("GET", "/api/v1/authors/a2/sources")] = (200, {"sources": ["站A"]})
-
-    def test_scan_is_read_only_multi_signal_and_never_deletes(self):
-        self.routes()
-        _spec, result = self.call("author.cleanup.prepare", {"scan": {"maxAuthors": 5}})
-        self.assertIsNone(result["plan"])
-        by_id = {candidate["author"]["id"]: candidate for candidate in result["candidates"]}
-        self.assertEqual(["zeroAssociations", "emptyProfile", "noSources", "notInTxt"],
-                         [name for name, value in by_id["a1"]["signals"].items() if value])
-        self.assertEqual("delete_candidate", by_id["a1"]["suggestedAction"])
-        # a2 只有 2 个信号，不得给删除建议
-        self.assertNotEqual("delete_candidate", by_id["a2"]["suggestedAction"])
-        self.assertFalse(by_id["a2"]["signals"]["noSources"])
-        self.assertFalse([item for item in StubHandler.seen if item["method"] in ("PUT", "DELETE", "POST")])
-        self.assertTrue(any("零关联" in note for note in result["diagnostics"]["notices"]))
-
-    def test_actions_plan_has_fingerprint_and_apply_deletes_with_readback(self):
-        self.routes()
-        _spec, prepared = self.call("author.cleanup.prepare",
-                                    {"actions": [{"action": "delete", "authorId": "a1"}]})
-        plan = prepared["plan"]
-        self.assertEqual("high", plan["confirmation"]["risk"])
-        self.assertEqual(1, plan["impact"]["deleteAuthors"])
-        StubHandler.routes[("GET", "/api/v1/authors")] = [
-            (200, [self.ACTIVE, self.ORPHAN, self.COS]),
-            (200, [self.ACTIVE, self.COS]),
-        ]
-        StubHandler.routes[("DELETE", "/api/v1/authors/a1")] = (204, {})
-        _spec, result = self.call("author.cleanup.apply", {"plan": plan, "confirm": True})
-        self.assertEqual("applied", result["status"])
-        self.assertEqual("applied", result["executedActions"][0]["status"])
-        self.assertFalse(result["readback"]["authors"][0]["present"])
-
-    def test_stale_snapshot_blocks_apply(self):
-        self.routes()
-        _spec, prepared = self.call("author.cleanup.prepare",
-                                    {"actions": [{"action": "delete", "authorId": "a1"}]})
-        changed = dict(self.ORPHAN, fileCount=5)
-        StubHandler.routes[("GET", "/api/v1/authors")] = (200, [self.ACTIVE, changed, self.COS])
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("author.cleanup.apply", {"plan": prepared["plan"], "confirm": True})
-        self.assertEqual("PRECONDITION_FAILED", caught.exception.code)
-        self.assertFalse([item for item in StubHandler.seen if item["method"] == "DELETE"])
-
-
-# --------------------------------------------------------------------------- #
-# 原子合并
-# --------------------------------------------------------------------------- #
-
-class MergeFlowTest(StubServerTest):
-    SOURCE = {"id": "s1", "displayName": "Dup", "type": "regular", "fileCount": 1,
-              "followed": True}
-    TARGET = {"id": "t1", "displayName": "Keep", "type": "regular", "fileCount": 2}
-
-    def routes(self):
-        StubHandler.routes[("GET", "/api/v1/authors")] = [
-            (200, [self.SOURCE, self.TARGET]),
-            (200, [self.SOURCE, self.TARGET]),
-            (200, [self.TARGET]),
-        ]
-        StubHandler.routes[("GET", "/api/v1/authors/s1/profile")] = (200, profile("s1", nickname="Dup"))
-        StubHandler.routes[("GET", "/api/v1/authors/t1/profile")] = (200, profile("t1", nickname="Keep"))
-        StubHandler.routes[("GET", "/api/v1/authors/s1/sources")] = (200, {"sources": ["A"]})
-        StubHandler.routes[("GET", "/api/v1/authors/t1/sources")] = (200, {"sources": ["B"]})
-        StubHandler.routes[("POST", "/api/v1/authors/merge")] = (
-            200, {"sourceAuthorId": "s1", "targetAuthorId": "t1", "deletedSource": True,
-                  "assetsMoved": 1, "associationsDeduped": 0})
-
-    def test_dry_run_returns_high_risk_plan_without_writing(self):
-        self.routes()
-        _spec, result = self.call("author.merge", {"sourceAuthorId": "s1", "targetAuthorId": "t1",
-                                                   "confirm": False})
-        plan = result["plan"]
-        self.assertEqual("high", plan["confirmation"]["risk"])
-        self.assertIn("不可撤销", plan["confirmation"]["reason"])
-        self.assertTrue(plan["impact"]["irreversible"])
-        self.assertFalse([item for item in StubHandler.seen if item["method"] == "POST"])
-
-    def test_confirm_requires_matching_fingerprint_then_executes_and_reads_back(self):
-        self.routes()
-        _spec, dry = self.call("author.merge", {"sourceAuthorId": "s1", "targetAuthorId": "t1",
-                                                "confirm": False})
-        fingerprint = dry["plan"]["planFingerprint"]
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("author.merge", {"sourceAuthorId": "s1", "targetAuthorId": "t1",
-                                       "confirm": True, "planFingerprint": "wrong"})
-        self.assertEqual("PRECONDITION_FAILED", caught.exception.code)
-        self.routes()
-        _spec, result = self.call("author.merge", {"sourceAuthorId": "s1", "targetAuthorId": "t1",
-                                                   "confirm": True,
-                                                   "planFingerprint": fingerprint})
-        self.assertEqual("applied", result["status"])
-        self.assertEqual("absent", result["readback"]["source"])
-        self.assertEqual(1, len([item for item in StubHandler.seen if item["method"] == "POST"]))
-
-    def test_cos_and_same_identity_are_rejected(self):
-        StubHandler.routes[("GET", "/api/v1/authors")] = (
-            200, [{"id": "cos_1", "displayName": "COS", "type": "cos", "fileCount": 0},
-                  self.TARGET])
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("author.merge", {"sourceAuthorId": "cos_1", "targetAuthorId": "t1",
-                                       "confirm": False})
-        self.assertEqual("INVALID_INPUT", caught.exception.code)
-        with self.assertRaises(errors.ToolError):
-            self.call("author.merge", {"sourceAuthorId": "t1", "targetAuthorId": "t1",
-                                       "confirm": False})
-
-
-# --------------------------------------------------------------------------- #
-# 资产作者关联
-# --------------------------------------------------------------------------- #
-
-class AssetAuthorsFlowTest(StubServerTest):
-    ASSET = {"id": "asset-1", "fileName": "a.png", "libraryId": "lib-1",
-             "relPath": "dir/a.png", "authors": [{"id": "a1", "displayName": "One"}]}
-    AUTHOR = {"id": "a1", "displayName": "One", "type": "regular", "fileCount": 1}
-    AUTHOR2 = {"id": "a2", "displayName": "Two", "type": "regular", "fileCount": 0}
-
-    def routes(self, author_attach=True, readback=None):
-        readback = readback or dict(self.ASSET, authors=[
-            {"id": "a1", "displayName": "One"}, {"id": "a2", "displayName": "Two"}])
-        StubHandler.routes[("GET", "/api/v1/assets/asset-1")] = [
-            (200, self.ASSET), (200, self.ASSET), (200, readback)]
-        StubHandler.routes[("GET", "/api/v1/authors")] = (200, [self.AUTHOR, self.AUTHOR2])
-        StubHandler.routes[("GET", "/api/v1/libraries")] = (
-            200, [{"id": "lib-1", "name": "合成库",
-                   "capabilities": {"authorAttach": author_attach}}])
-        StubHandler.routes[("PUT", "/api/v1/assets/asset-1/authors")] = (200, readback)
-
-    def test_prepare_and_apply_replaces_authors_with_readback(self):
-        self.routes()
-        _spec, prepared = self.call("asset.authors.prepare",
-                                    {"assetId": "asset-1", "authorIds": ["a1", "a2"]})
-        plan = prepared["plan"]
-        self.assertEqual(1, plan["impact"]["associationsAdded"])
-        self.assertEqual(0, plan["impact"]["associationsRemoved"])
-        self.assertTrue(plan["target"]["library"]["id"] == "lib-1")
-        _spec, result = self.call("asset.authors.apply", {"plan": plan, "confirm": True})
-        self.assertEqual("applied", result["status"])
-        self.assertEqual(["a1", "a2"], result["authorIds"])
-        put = next(item for item in StubHandler.seen if item["method"] == "PUT")
-        self.assertEqual({"authorIds": ["a1", "a2"]}, json.loads(put["body"]))
-
-    def test_library_without_author_attach_is_unavailable(self):
-        self.routes(author_attach=False)
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("asset.authors.prepare", {"assetId": "asset-1", "authorIds": []})
-        self.assertEqual("CAPABILITY_UNAVAILABLE", caught.exception.code)
-
-    def test_cos_author_is_rejected(self):
-        StubHandler.routes[("GET", "/api/v1/assets/asset-1")] = [
-            (200, self.ASSET), (200, self.ASSET), (200, self.ASSET)]
-        StubHandler.routes[("GET", "/api/v1/authors")] = (
-            200, [self.AUTHOR, {"id": "cos_1", "displayName": "COS", "type": "cos"}])
-        StubHandler.routes[("GET", "/api/v1/libraries")] = (
-            200, [{"id": "lib-1", "name": "库", "capabilities": {"authorAttach": True}}])
-        with self.assertRaises(errors.ToolError) as caught:
-            self.call("asset.authors.prepare", {"assetId": "asset-1", "authorIds": ["cos_1"]})
-        self.assertEqual("INVALID_INPUT", caught.exception.code)
-
 
 # --------------------------------------------------------------------------- #
 # CLI：version / tools / tool call / 脱敏
@@ -772,8 +460,8 @@ class CliToolTest(StubServerTest):
         status, stdout, stderr = self.run_cli(["version"])
         self.assertEqual(0, status)
         payload = json.loads(stdout)
-        self.assertEqual("2.0.0", payload["platformVersion"])
-        self.assertEqual("2026-11-30.1", payload["rulepackVersion"])
+        self.assertEqual("3.0.0", payload["platformVersion"])
+        self.assertEqual("2026-12-06.1", payload["rulepackVersion"])
         self.assertIn("sha256", payload["openapi"])
         status, stdout, stderr = self.run_cli(["tools", "list", "--json"])
         self.assertEqual(0, status)
@@ -783,23 +471,24 @@ class CliToolTest(StubServerTest):
         self.assertNotIn(TOKEN, stdout + stderr)
 
     def test_tools_show_and_unknown_tool(self):
-        status, stdout, _stderr = self.run_cli(["tools", "show", "author.merge"])
+        status, stdout, _stderr = self.run_cli(["tools", "show", "author.upsert"])
         self.assertEqual(0, status)
         payload = json.loads(stdout)
-        self.assertEqual("author.merge", payload["id"])
+        self.assertEqual("author.upsert", payload["id"])
         status, stdout, stderr = self.run_cli(["tools", "show", "no.such.tool"])
         self.assertEqual(2, status)
         self.assertEqual("UNKNOWN_TOOL", json.loads(stderr)["error"])
 
     def test_tool_call_reads_input_and_returns_envelope(self):
         StubHandler.routes[("GET", "/api/v1/healthz")] = (200, {"status": "alive"})
+        StubHandler.routes[("GET", "/api/v1/system/hash-backfill")] = (200, {"pending": 0})
         status, stdout, stderr = self.run_cli(
             ["tool", "call", "health.check", "--input-json", '{"ready": false}'])
         self.assertEqual(0, status)
         payload = json.loads(stdout)
         self.assertEqual("health.check", payload["tool"])
         self.assertEqual("ok", payload["status"])
-        self.assertEqual({"status": "alive"}, payload["result"])
+        self.assertEqual({"status": "alive"}, payload["result"]["service"])
         self.assertNotIn(TOKEN, stdout + stderr)
 
     def test_tool_call_input_file_and_invalid_payload(self):
@@ -807,6 +496,7 @@ class CliToolTest(StubServerTest):
             path = directory / "input.json"
             path.write_text(json.dumps({"ready": False}), encoding="utf-8")
             StubHandler.routes[("GET", "/api/v1/healthz")] = (200, {"status": "alive"})
+            StubHandler.routes[("GET", "/api/v1/system/hash-backfill")] = (200, {"pending": 0})
             status, stdout, stderr = self.run_cli(
                 ["tool", "call", "health.check", "--input-file", str(path)])
             self.assertEqual(0, status)
@@ -818,7 +508,7 @@ class CliToolTest(StubServerTest):
             self.assertEqual("usage_error", json.loads(stderr)["error"])
 
     def test_tool_call_reports_invalid_and_disabled(self):
-        status, stdout, stderr = self.run_cli(["tool", "call", "maintenance.claim", "--input-json", "{}"])
+        status, stdout, stderr = self.run_cli(["tool", "call", "author.upsert", "--input-json", "{}"])
         self.assertEqual(2, status)
         self.assertEqual("INVALID_INPUT", json.loads(stderr)["error"])
         env = dict(self.env(), QIMENG_AI_DISABLED_TOOLS="health.check")
@@ -837,132 +527,7 @@ class CliToolTest(StubServerTest):
         self.assertIn("<redacted>", stderr)
 
 
-# --------------------------------------------------------------------------- #
-# 组图命名集成（media_naming 引擎已安装）
-# --------------------------------------------------------------------------- #
-
-MEDIA_FAMILY = "守望先锋 朱诺"
-MEDIA_EXISTING = [f"{MEDIA_FAMILY} {number}.png" for number in range(1, 11)]
-MEDIA_RAW = ["browser_download_7f3a.png", "browser_download_7f3b.png",
-             "browser_download_7f3c.png", "browser_download_7f3d.png"]
 
 
-class MediaOrganizeTest(StubServerTest):
-    FAMILY = MEDIA_FAMILY
-    EXISTING = MEDIA_EXISTING
-    RAW = MEDIA_RAW
-    ASSET_IDS = {name: f"asset-{index}" for index, name in enumerate(RAW, start=1)}
-
-    def page(self, names):
-        items = []
-        for name in names:
-            items.append({"id": self.ASSET_IDS.get(name, "asset-" + name.replace(" ", "-")),
-                          "fileName": name, "relPath": name, "libraryId": "lib-1"})
-        return {"items": items, "nextCursor": None}
-
-    def groups(self):
-        return [{
-            "family": self.FAMILY,
-            "files": [{"name": name} for name in self.RAW],
-            "confidence": 1.0,
-            "confirmed": True,
-            "evidence": ["同一下载批次 + 同目录"],
-        }]
-
-    def routes(self, pages):
-        StubHandler.routes[("GET", "/api/v1/assets")] = [(200, page) for page in pages]
-        StubHandler.routes[("GET", "/api/v1/libraries")] = (
-            200, [{"id": "lib-1", "name": "合成库", "capabilities": {"authorAttach": True}}])
-        for asset_id in self.ASSET_IDS.values():
-            StubHandler.routes[("POST", f"/api/v1/assets/{asset_id}/move")] = (200, {})
-
-    def prepare(self):
-        _spec, result = self.call("media.organize.prepare",
-                                  {"libraryId": "lib-1", "groups": self.groups()})
-        return result
-
-    def test_prepare_assigns_one_work_number_for_a_whole_group(self):
-        self.routes([self.page(self.EXISTING + self.RAW)])
-        prepared = self.prepare()
-        plan = prepared["plan"]
-        self.assertEqual("ready", plan["status"])
-        self.assertEqual([11], plan["impact"]["workNumbers"])
-        self.assertEqual(4, plan["impact"]["groupedFiles"])
-        targets = [page["targetName"] for group in plan["groups"] for page in group["pages"]]
-        self.assertEqual([
-            f"{self.FAMILY} 11 (1).png",
-            f"{self.FAMILY} 11 (2).png",
-            f"{self.FAMILY} 11 (3).png",
-            f"{self.FAMILY} 11 (4).png",
-        ], targets)
-        self.assertTrue(any("11" in line for line in prepared["diagnostics"]["preview"]))
-        # prepare 只读：没有移动/写入请求
-        self.assertFalse([item for item in StubHandler.seen
-                          if item["method"] in ("POST", "PUT", "DELETE")])
-
-    def test_apply_moves_with_lock_and_verifies_readback(self):
-        after = self.page(self.EXISTING + [
-            f"{self.FAMILY} 11 (1).png", f"{self.FAMILY} 11 (2).png",
-            f"{self.FAMILY} 11 (3).png", f"{self.FAMILY} 11 (4).png"])
-        self.routes([self.page(self.EXISTING + self.RAW),
-                     self.page(self.EXISTING + self.RAW), after])
-        plan = self.prepare()["plan"]
-        with temp_dir() as lock_parent:
-            lock_root = lock_parent / "locks"
-            with patch.object(tools_media, "_resolve_lock_dir",
-                              return_value=str(lock_root)):
-                _spec, result = self.call("media.organize.apply",
-                                          {"plan": plan, "confirm": True})
-        self.assertEqual("applied", result["status"])
-        self.assertEqual(4, result["stepCount"])
-        self.assertTrue(all(step["status"] == "committed"
-                            for step in result["executedSteps"]))
-        self.assertTrue(result["readback"]["ok"])
-        moves = [item for item in StubHandler.seen if item["method"] == "POST"]
-        self.assertEqual(4, len(moves))
-        bodies = [json.loads(item["body"]) for item in moves]
-        self.assertEqual(sorted(f"{self.FAMILY} 11 ({index}).png" for index in range(1, 5)),
-                         sorted(body["newName"] for body in bodies))
-        self.assertFalse([item for item in moves if not item["path"].endswith("/move")])
-
-    def test_apply_rejects_stale_plan_after_directory_changes(self):
-        after_change = self.page(self.EXISTING + self.RAW + ["new_unrelated.png"])
-        self.routes([self.page(self.EXISTING + self.RAW), after_change])
-        plan = self.prepare()["plan"]
-        with temp_dir() as lock_parent, patch.object(
-                tools_media, "_resolve_lock_dir", return_value=str(lock_parent / "locks")):
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("media.organize.apply", {"plan": plan, "confirm": True})
-        self.assertEqual("PRECONDITION_FAILED", caught.exception.code)
-        self.assertFalse([item for item in StubHandler.seen if item["method"] == "POST"])
-
-    def test_tampered_plan_is_rejected(self):
-        self.routes([self.page(self.EXISTING + self.RAW)])
-        plan = self.prepare()["plan"]
-        tampered = json.loads(json.dumps(plan))
-        tampered["changes"][0]["targetName"] = "被篡改.png"
-        with temp_dir() as lock_parent, patch.object(
-                tools_media, "_resolve_lock_dir", return_value=str(lock_parent / "locks")):
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("media.organize.apply", {"plan": tampered, "confirm": True})
-        self.assertEqual("PLAN_FINGERPRINT_MISMATCH", caught.exception.code)
-        self.assertFalse([item for item in StubHandler.seen if item["method"] == "POST"])
-
-    def test_engine_missing_keeps_tools_planned(self):
-        # 惰性加载后引擎存在性由 registry 的 find_spec 探测；mock 探测函数即可模拟未安装。
-        with patch.object(registry, "_engine_available", return_value=False), \
-                patch.object(registry, "_engine_version", return_value=""):
-            document, _raw = openapi.parse_file(OPENAPI)
-            for tool_id in ("media.organize.prepare", "media.organize.apply"):
-                self.assertEqual("planned",
-                                 registry.tool_status(registry.get(tool_id), document)["status"])
-            with self.assertRaises(errors.ToolError) as caught:
-                self.call("media.organize.prepare", {"libraryId": "lib-1", "groups": []})
-            self.assertEqual("TOOL_NOT_IMPLEMENTED", caught.exception.code)
-
-    def test_engine_installed_marks_tools_supported_with_engine_version(self):
-        document, _raw = openapi.parse_file(OPENAPI)
-        for tool_id in ("media.organize.prepare", "media.organize.apply"):
-            summary = registry.tool_summary(registry.get(tool_id), document)
-            self.assertEqual("supported", summary["status"])
-            self.assertEqual("1.1.0", summary["implementationVersion"])
+if __name__ == "__main__":
+    unittest.main()

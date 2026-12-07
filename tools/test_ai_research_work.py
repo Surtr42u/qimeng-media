@@ -557,13 +557,13 @@ class ResearchWorkTests(unittest.TestCase):
         old = recipes.get_recipe("author.discover", {})
         self.assertEqual(["nameHint", "profileChanges"],
                          old["inputs"].get("required"))
-        self.assertTrue(any(step.get("tool") == "author.create"
+        self.assertTrue(any(step.get("tool") == "author.upsert"
                             for step in old["steps"]))
         self.assertTrue(any(step.get("gate") for step in old["steps"]))
 
         recipe = recipes.get_recipe("work.research", {})
         self.assertEqual("work.research", recipe["id"])
-        self.assertEqual(["research.context", "research.work"],
+        self.assertEqual(["research.tool", "research.work"],
                          [step.get("tool") for step in recipe["steps"]])
         self.assertFalse(any(step.get("gate") for step in recipe["steps"]))
         self.assertNotIn("profileChanges",
@@ -573,10 +573,8 @@ class ResearchWorkTests(unittest.TestCase):
         self.assertIsNotNone(spec)
         self.assertEqual("research", spec.domain)
         self.assertEqual("research", spec.permission)
-        self.assertFalse(spec.read_only)
-        self.assertTrue(spec.side_effects)
-        # 只写本地抽帧/证据，不进入业务未决写入，失败不应阻断后续业务写。
-        self.assertFalse(spec.business_side_effects)
+        self.assertTrue(spec.read_only)
+        self.assertFalse(spec.side_effects)
         self.assertTrue(spec.network)
         self.assertIn("research", registry.TOOL_RULES_REFS.get("research.work", ()))
 

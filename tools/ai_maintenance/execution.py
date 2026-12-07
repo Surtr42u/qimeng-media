@@ -374,7 +374,11 @@ def execute_tool(tool_id: str, payload, *, env=None, config: RuntimeConfig | Non
     if spec is not None:
         _, _, action_side_fx, _ = registry.effective_policy(spec, payload)
         dry_run = isinstance(payload, dict) and payload.get("dryRun") is True
-        effective_side_fx = bool(action_side_fx and spec.business_side_effects and not dry_run)
+        unconfirmed_preview = registry.is_unconfirmed_preview(spec, payload)
+        effective_side_fx = bool(
+            action_side_fx and spec.business_side_effects
+            and not dry_run and not unconfirmed_preview
+        )
 
     result = controlled_action(
         tool_id, payload, operation, env=env, config=config,

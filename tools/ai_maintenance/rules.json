@@ -164,7 +164,7 @@
       "rules": [
         "先调 duplicate.manage(action='list') 查看同 SHA-256 分组、每项资产库类型、字幕数、crossKind 与 mergeable 标记。",
         "同 kind 铁律：仅允许同 library.kind 资产合并（normal↔normal 或 cos↔cos）；跨 kind（normal↔cos）仅只读提示，服务端强制拒绝合并。",
-        "高危确认门禁：duplicate.manage(action='merge', keepAssetId=..., mergeAssetIds=[...], confirm=true) 必须先向用户展示保留/移入回收站清单获确认。",
+        "高危确认与权限红线：duplicate.manage(action='merge', keepAssetId=..., mergeAssetIds=[...], confirm=true) 须先展示预览获确认且仅限管理员会话（AI 客户端凭据 fail-closed 返 403 FORBIDDEN_SCOPE）。",
         "合并事务效果：保留主资产合并浏览事件与标签，其余副本安全移入回收站（可经 asset.trash(restore) 恢复），不冲突外挂字幕自动随迁，冲突留 warnings 绝不覆盖。"
       ]
     },

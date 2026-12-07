@@ -290,7 +290,7 @@ def _legacy_tool_call(args) -> tuple[str, dict]:
         }
         return "asset.query", {key: value for key, value in payload.items() if value is not None}
     if args.command == "authors":
-        payload = {"page": args.page, "size": args.size}
+        payload = {"page": args.page, "limit": args.size}
         return "author.query", {key: value for key, value in payload.items() if value is not None}
     if args.command == "author-profile":
         return "author.query", {"authorId": _author_id(args)}

@@ -163,7 +163,7 @@ class McpResearchTest(unittest.TestCase):
         self._synthetic_media(video=True)
         response = self._call(2, "research.work", {
             "path": str(self.inputs / "synthetic.mp4"),
-            "frames": "15,50,85",
+            "framePercentages": [15, 50, 85],
         })
         self.assertFalse(response["isError"])
         result = self._tool_response(response)
@@ -182,18 +182,18 @@ class McpResearchTest(unittest.TestCase):
         self.assertNotIn(str(self.root), encoded)
         self.assertNotIn(TOKEN, encoded)
 
-        # platform.artifact.read：证据文本可续读，帧图片走标准 MCP image content。
-        evidence = self._call(3, "platform.artifact.read",
-                              {"artifactRef": result["evidenceRef"], "limit": 4096})
+        # read_ref：证据文本可续读，帧图片走标准 MCP image content。
+        evidence = self._call(3, "read_ref",
+                              {"ref": result["evidenceRef"], "limit": 4096})
         self.assertFalse(evidence["isError"])
         evidence_result = self._tool_response(evidence)
         self.assertEqual("text", evidence_result["contentType"])
         self.assertIn("businessWrites", evidence_result["text"])
         self.assertNotIn(str(self.root), evidence_result["text"])
 
-        frame = self._call(4, "platform.artifact.read", {
-            "artifactRef": result["frameRefs"][0]["artifactRef"],
-            "includeContent": True,
+        frame = self._call(4, "read_ref", {
+            "ref": result["frameRefs"][0]["artifactRef"],
+            "includeImage": True,
         })
         self.assertFalse(frame["isError"])
         content = frame["content"]
@@ -203,9 +203,9 @@ class McpResearchTest(unittest.TestCase):
         structured = json.dumps(frame["structuredContent"], ensure_ascii=False)
         self.assertNotIn('"imageBase64"', structured)
 
-        # research.lens 直接接受帧 artifactRef；不得回显本机路径。
-        lens = self._call(5, "research.lens",
-                          {"artifactRef": result["frameRefs"][0]["artifactRef"]})
+        # research.tool(action='lens') 直接接受帧 artifactRef；不得回显本机路径。
+        lens = self._call(5, "research.tool",
+                          {"action": "lens", "artifactRef": result["frameRefs"][0]["artifactRef"]})
         self.assertFalse(lens["isError"])
         lens_result = self._tool_response(lens)
         self.assertEqual("ok", lens_result.get("status"))

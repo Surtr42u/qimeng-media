@@ -167,6 +167,8 @@ class ToolSpec:
     # 多动作工具策略映射：action -> (permission, side_effects, network)
     action_policies: dict = field(default_factory=dict)
     default_action: str = ""
+    # confirmation_mode == "action" 时需要 confirm=true 的高危动作集合
+    confirm_actions: frozenset[str] = frozenset()
 
 
 def _obj(props: dict, req=(), additional: bool = False) -> dict:
@@ -256,12 +258,15 @@ TOOLS: tuple[ToolSpec, ...] = (
         network=False,
         input_schema=_obj({
             "ref": _str("resultRef 或 artifactRef"),
+            "resultRef": _str("兼容别名：大结果引用"),
+            "artifactRef": _str("兼容别名：研究产物引用"),
             "kind": _str("", enum=("auto", "result", "artifact")),
             "path": _str(),
-            "cursor": _int("", min_v=0),
+            "cursor": {"type": ["string", "integer"]},
             "offset": _int("", min_v=0),
             "limit": _int("", min_v=1),
             "includeImage": _bool(),
+            "includeContent": _bool(),
         }),
         handler_ref="ai_maintenance.tools_core:read_ref",
     ),
@@ -413,6 +418,8 @@ TOOLS: tuple[ToolSpec, ...] = (
             "storageId": _str(),
             "recursive": _bool(),
             "items": _arr({"type": "object"}, "逐项覆盖对象列表", max_items=100),
+            "defaults": {"type": "object"},
+            "operationId": _str("", max_len=128),
             "path": _str(),
             "fileRef": _str(),
             "fileName": _str(),
@@ -497,6 +504,7 @@ TOOLS: tuple[ToolSpec, ...] = (
             "confirm": _bool(),
         }, req=("action",)),
         default_action="list",
+        confirm_actions=frozenset({"trash"}),
         action_policies={
             "list": ("read", False, True),
             "trash": ("asset.delete", True, True),
@@ -510,12 +518,13 @@ TOOLS: tuple[ToolSpec, ...] = (
         version="1.0.0",
         kind="mixed",
         domain="media",
-        description="同指纹重复资产体检(list)与事务合并(merge，同 kind 红线，高危需 confirm=true)。",
+        description="同指纹重复资产体检(list)与事务合并(merge，同 kind 红线，需管理员会话与 confirm=true，AI 凭据返 403)。",
         permission="read",
         read_only=False,
         side_effects=True,
         requires_confirmation=True,
         confirmation_mode="action",
+        confirm_actions=frozenset({"merge"}),
         requirements=(
             _req("/api/v1/duplicates", "GET"),
             _req("/api/v1/duplicates/merge", "POST"),
@@ -575,6 +584,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         side_effects=True,
         requires_confirmation=True,
         confirmation_mode="action",
+        confirm_actions=frozenset({"merge"}),
         requirements=(
             _req("/api/v1/authors", "POST"),
             _req("/api/v1/authors/{authorId}/profile", "PUT"),
@@ -713,7 +723,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         version="1.0.0",
         kind="mixed",
         domain="media",
-        description="原生 X/Twitter COS 博主归档（status 自检环境；抓取引擎由 P5-4b 接入）。",
+        description="原生 X/Twitter COS 博主归档（status/fetch/review/reject/push，仅经 Go 批量入电脑 COS 库）。",
         permission="read",
         read_only=False,
         side_effects=True,
@@ -723,6 +733,8 @@ TOOLS: tuple[ToolSpec, ...] = (
             "handle": _str(),
             "maxTweets": _int("", min_v=1, max_v=500),
             "libraryId": _str(),
+            "mediaKeys": _arr(_str()),
+            "filenames": _arr(_str()),
             "dryRun": _bool(),
         }),
         default_action="status",
@@ -816,6 +828,24 @@ def effective_policy(spec: ToolSpec, payload=None) -> tuple[str, bool, bool, boo
             perm, side_fx, net = entry
             return perm, (not side_fx), side_fx, net
     return spec.permission, spec.read_only, spec.side_effects, spec.network
+
+
+def is_unconfirmed_preview(spec: ToolSpec, payload=None) -> bool:
+    """高危确认动作在未传 confirm=true 时仅执行只读预览并抛出 CONFIRM_REQUIRED。"""
+    if not spec.requires_confirmation:
+        return False
+    if isinstance(payload, dict) and payload.get("confirm") is True:
+        return False
+    if spec.confirmation_mode == "always":
+        return True
+    if spec.confirmation_mode == "action":
+        action = ""
+        if isinstance(payload, dict) and isinstance(payload.get("action"), str):
+            action = payload["action"].strip()
+        if not action:
+            action = spec.default_action
+        return action in spec.confirm_actions
+    return False
 
 
 def tool_ids() -> list[str]:

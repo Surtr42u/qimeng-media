@@ -79,7 +79,9 @@ RESEARCH_KIT_SCRIPTS = (
 
 CORE_REQUIRED = (
     "tools/ai_maintenance/cli.py",
+    "tools/ai_maintenance/env_paths.py",
     "tools/ai_maintenance/execution.py",
+    "tools/ai_maintenance/guides.py",
     "tools/ai_maintenance/registry.py",
     "tools/ai_maintenance/rulepack.py",
     "tools/ai_maintenance/recipes.py",
@@ -88,7 +90,10 @@ CORE_REQUIRED = (
     "tools/ai_maintenance/versions.py",
     "tools/ai_maintenance/package.py",
     "tools/ai_maintenance/mcp_server.py",
+    "tools/ai_maintenance/tools_twitter.py",
+    "tools/ai_maintenance/twitter_engine.py",
     "tools/ai_maintenance/recipes",
+    "tools/ai_maintenance/recipes/pack.ingest.json",
     "api/openapi.yaml",
     "qai",
     "qai.cmd",
@@ -195,8 +200,9 @@ def _excluded(rel: PurePosixPath, extra_dirs: frozenset[str]) -> bool:
         return True
     if name.startswith(".env") or name.startswith(".coverage.") \
             or ".local." in name or name.endswith(LOCAL_CONFIG_SUFFIXES) \
-            or name.lower().endswith(".log"):
-        return True  # 本机配置/凭据/日志/覆盖率文件不进分发物
+            or name.lower().endswith(".log") \
+            or ".bak-" in name or name.lower().endswith(".bak"):
+        return True  # 本机配置/凭据/日志/备份/覆盖率文件不进分发物
     return False
 
 

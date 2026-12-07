@@ -48,34 +48,34 @@ class TrustedGrantTests(unittest.TestCase):
             {"QIMENG_AI_GRANTED_PERMISSIONS": "read,author.profile.write"}).granted_permissions)
 
     def test_grant_binds_target_action_arguments_and_expiry(self):
-        spec = registry.get("author.create")
+        spec = registry.get("author.upsert")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "grant.json"
             grant = {"version": 1, "apiBase": "http://127.0.0.1:18568", "expiresAt": time.time() + 60,
-                     "allow": [{"tool": spec.id, "arguments": {"displayName": "authorized"}}]}
+                     "allow": [{"tool": spec.id, "arguments": {"action": "create", "displayName": "authorized"}}]}
             path.write_text(json.dumps(grant), encoding="utf-8")
             env = {"QIMENG_API_BASE": grant["apiBase"], "QIMENG_AI_AUTHORIZATION_FILE": str(path)}
-            task_controls.authorize(spec, {"displayName": "authorized", "confirm": True}, env)
-            for payload, override in [({"displayName": "other", "confirm": True}, {}),
-                                      ({"displayName": "authorized"}, {"QIMENG_API_BASE": "http://127.0.0.1:18569"})]:
+            task_controls.authorize(spec, {"action": "create", "displayName": "authorized", "confirm": True}, env)
+            for payload, override in [({"action": "create", "displayName": "other", "confirm": True}, {}),
+                                      ({"action": "create", "displayName": "authorized"}, {"QIMENG_API_BASE": "http://127.0.0.1:18569"})]:
                 with self.assertRaises(errors.ToolError) as caught:
                     task_controls.authorize(spec, payload, {**env, **override})
                 self.assertEqual("AUTHORIZATION_MISMATCH", caught.exception.code)
             grant["expiresAt"] = time.time() - 1
             path.write_text(json.dumps(grant), encoding="utf-8")
             with self.assertRaises(errors.ToolError) as caught:
-                task_controls.authorize(spec, {"displayName": "authorized"}, env)
+                task_controls.authorize(spec, {"action": "create", "displayName": "authorized"}, env)
             self.assertEqual("AUTHORIZATION_EXPIRED", caught.exception.code)
 
     def test_missing_and_malformed_grants_fail_closed(self):
-        spec = registry.get("author.create")
+        spec = registry.get("author.upsert")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "grant.json"
             for content in (None, "not json", "[]", '{"version":1,"expiresAt":true}'):
                 if content is not None:
                     path.write_text(content, encoding="utf-8")
                 with self.assertRaises(errors.ToolError):
-                    task_controls.authorize(spec, {"confirm": True},
+                    task_controls.authorize(spec, {"action": "create", "confirm": True},
                         {"QIMENG_AI_AUTHORIZATION_FILE": str(path)})
 
 
@@ -174,7 +174,9 @@ class BudgetTests(unittest.TestCase):
         for _ in range(2):
             with patch.object(tools_research, "_input_path", side_effect=errors.path_not_authorized("files[]")):
                 with self.assertRaises(errors.ToolError) as caught:
-                    execution.execute_tool("research.media.probe", {"files": ["synthetic-denied"]},
+                    execution.execute_tool(
+                        "research.tool",
+                        {"action": "media_probe", "files": ["synthetic-denied"]},
                         env={}, config=config)
             self.assertEqual("PATH_NOT_AUTHORIZED", caught.exception.code)
             self.assertEqual(0, config.budget.report()["pendingWrites"])
@@ -295,19 +297,20 @@ class PendingWriteRecoveryTests(unittest.TestCase):
 
 class LazyDiscoveryTests(unittest.TestCase):
     def test_long_original_rule_is_readable_beyond_excerpt(self):
+        from ai_maintenance import catalog as catalog_mod
+        from ai_maintenance.runtime import ToolContext
         config = execution.load_config({})
         original = {"text": "规则后半段也必须可读取" * 500}
         config.rules["syntheticLongRule"] = original
-        _, excerpt = execution.execute_tool("platform.rules", {"sections": ["syntheticLongRule"]},
-                                             env={}, config=config)
+        ctx = ToolContext(client=None, rules=config.rules, env={})
+        excerpt = catalog_mod.platform_rules(ctx, {"sections": ["syntheticLongRule"]})
         self.assertTrue(excerpt["truncated"])
         self.assertIn("continuation", excerpt["sections"]["syntheticLongRule"])
         fragments = []
         offset = 0
         while offset is not None:
-            _, page = execution.execute_tool("platform.rules",
-                {"sections": ["syntheticLongRule"], "offset": offset, "limit": 1000},
-                env={}, config=config)
+            page = catalog_mod.platform_rules(
+                ctx, {"sections": ["syntheticLongRule"], "offset": offset, "limit": 1000})
             self.assertLess(len(json.dumps(page, ensure_ascii=False).encode()), 12288)
             fragments.append(page["fragment"])
             offset = page["nextOffset"]
@@ -320,26 +323,26 @@ class LazyDiscoveryTests(unittest.TestCase):
         full = mcp_server.McpServer(env={"QIMENG_AI_MCP_DISCOVERY": "full"})._tools_list()["tools"]
         self.assertLess(len(json.dumps(cold)), len(json.dumps(full)) / 2)
         self.assertNotIn("author.query", {item["name"] for item in cold})
-        result = server._tools_call(1, {"name": "platform.tool.describe",
-                                     "arguments": {"toolId": "author.query"}}, set())
+        result = server._tools_call(1, {"name": "guide",
+                                     "arguments": {"scene": "author"}}, set())
         self.assertFalse(result["result"]["isError"])
         self.assertIn("author.query", {item["name"] for item in server._tools_list()["tools"]})
         self.assertEqual("notifications/tools/list_changed", json.loads(output.getvalue())["method"])
 
     def test_discovery_does_not_expand_domain_or_grant_permission(self):
         server = mcp_server.McpServer(env={"QIMENG_AI_MCP_DOMAINS": "media"}, stdout=io.StringIO())
-        server._publish_discovered("platform.tool.describe", {"tool": {"id": "author.create"}})
-        self.assertNotIn("author.create", {spec.id for spec in server._visible_tools()})
-        self.assertIn("platform.result.read", {spec.id for spec in server._visible_tools()})
+        server._publish_discovered("guide", {"tools": ["author.upsert"]})
+        self.assertNotIn("author.upsert", {spec.id for spec in server._visible_tools()})
+        self.assertIn("read_ref", {spec.id for spec in server._visible_tools()})
         description = server._scope_discovery_result("platform.tool.describe",
-            {"tool": {"id": "author.create", "enabled": True}})
+            {"tool": {"id": "author.upsert", "enabled": True}})
         self.assertFalse(description["tool"]["exposedInConnection"])
         self.assertTrue(description["tool"]["disabled"])
         context = server._scope_discovery_result("platform.context",
-            {"tools": [{"id": "author.create"}], "next": ["author.create"]})
+            {"tools": [{"id": "author.upsert"}], "next": ["author.upsert"]})
         self.assertEqual([], context["next"])
         with self.assertRaises(errors.ToolError) as caught:
-            execution.execute_tool("author.create", {"displayName": "synthetic", "confirm": True}, env={})
+            execution.execute_tool("author.upsert", {"action": "create", "displayName": "synthetic"}, env={})
         self.assertEqual("PERMISSION_DENIED", caught.exception.code)
 
 

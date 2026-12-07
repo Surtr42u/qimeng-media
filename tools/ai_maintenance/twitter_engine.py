@@ -29,7 +29,7 @@ from typing import Any, Iterator
 from urllib.parse import quote, urlsplit
 
 from . import client as http_client
-from . import env_paths, errors
+from . import env_paths, errors, pathguard
 
 MEDIA_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".webm"})
 LEDGER = "归档账本.json"
@@ -444,7 +444,10 @@ def _resolve_target_from_server(client, handle: str, cos_lib: dict | None) -> di
                 continue
             local_dir = ""
             if isinstance(cos_lib, dict) and isinstance(cos_lib.get("rootPath"), str) and cos_lib["rootPath"].strip():
-                local_dir = str(Path(cos_lib["rootPath"]) / display_name)
+                try:
+                    local_dir = str(_safe_author_subdir(Path(cos_lib["rootPath"]), display_name, label="服务端 COS 目录名"))
+                except errors.ToolError:
+                    local_dir = ""
             return {
                 "name": display_name,
                 "author_handle": chosen_handle,
@@ -487,6 +490,28 @@ def _load_registry_safe(reg_path: Path | None) -> dict:
     return data
 
 
+def _safe_author_subdir(root: Path, name: Any, *, label: str = "博主目录名") -> Path:
+    """校验单段博主目录名无路径分隔符/穿越，并限制在 root 内部。"""
+    text = str(name or "").strip()
+    if (
+        not text
+        or text in {".", ".."}
+        or "/" in text
+        or "\\" in text
+        or ":" in text
+        or any(ord(ch) < 32 for ch in text)
+    ):
+        raise errors.path_unsafe(f"{label} 非法或包含路径分隔符")
+    try:
+        return inside(root, text)
+    except ValueError as exc:
+        raise errors.path_unsafe(f"{label} 越界：{exc}") from None
+
+
+def _is_safe_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink() and not pathguard.is_linkish(path)
+
+
 def _resolve_target_local_dir(target: dict, cos_lib: dict | None) -> Path | None:
     raw = str(target.get("local_dir") or "").strip()
     if raw:
@@ -494,7 +519,7 @@ def _resolve_target_local_dir(target: dict, cos_lib: dict | None) -> Path | None
     if isinstance(cos_lib, dict) and isinstance(cos_lib.get("rootPath"), str) and cos_lib["rootPath"].strip():
         name = str(target.get("name") or "").strip()
         if name:
-            return (Path(cos_lib["rootPath"]) / name).resolve()
+            return _safe_author_subdir(Path(cos_lib["rootPath"]), name, label="正式 COS 目录名")
     return None
 
 
@@ -863,8 +888,8 @@ def action_status(ctx) -> dict:
 
     stage_root = _try_stage_dir(env)
     staged_summary: list[dict] = []
-    if stage_root is not None and stage_root.is_dir():
-        for author_dir in sorted(p for p in stage_root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+    if stage_root is not None and _is_safe_dir(stage_root):
+        for author_dir in sorted(p for p in stage_root.iterdir() if _is_safe_dir(p) and not p.name.startswith(".")):
             meta_file = author_dir / STAGING
             counts = {"staged": 0, "pc_archived": 0, "rejected": 0, "failed": 0, "pending": 0}
             if meta_file.is_file():
@@ -966,7 +991,7 @@ def action_fetch(ctx, *, handle: str | None = None, max_tweets: int | None = Non
         aliases = [str(a).strip().lstrip("@") for a in (target.get("aliases") or []) if str(a).strip()]
         handles = [primary, *[a for a in aliases if a.casefold() != primary.casefold()]]
         formal_dir = _resolve_target_local_dir(target, cos_lib)
-        author_stage = (stage_root / str(target["name"])).resolve()
+        author_stage = _safe_author_subdir(stage_root, target["name"], label="暂存博主目录名")
         per_handle = []
         for h in handles:
             run = _fetch_single_handle(
@@ -1009,9 +1034,9 @@ def _select_stage_authors(stage_root: Path, registry: dict, handle: str | None) 
         if isinstance(t, dict) and t.get("name")
     }
     selected: list[tuple[Path, dict | None]] = []
-    if not stage_root.is_dir():
+    if not _is_safe_dir(stage_root):
         return selected
-    for author_dir in sorted(p for p in stage_root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+    for author_dir in sorted(p for p in stage_root.iterdir() if _is_safe_dir(p) and not p.name.startswith(".")):
         target = lookup_by_name.get(author_dir.name)
         if not handle:
             selected.append((author_dir, target))
@@ -1376,7 +1401,7 @@ def action_push(
 
             for (key, rec, src, digest), outcome in zip(chunk, resp_items):
                 st_out = str((outcome or {}).get("status") or "").lower()
-                if st_out in {"ingested", "ok", "created", "already_present", "skipped"}:
+                if st_out in {"ingested", "ok", "created", "already_present", "skipped", "duplicate_skipped"}:
                     asset_id = (outcome or {}).get("assetId") or (outcome or {}).get("id")
                     rel_path = (outcome or {}).get("relPath") or f"{cos_directory}/{src.name}".strip("/")
                     if asset_id:
@@ -1388,7 +1413,7 @@ def action_push(
                         target_filename=rel_path,
                     )
                     formal_records[key] = dict(rec, filename=rel_path, status="archived")
-                    if st_out in {"already_present", "skipped"}:
+                    if st_out in {"already_present", "skipped", "duplicate_skipped"}:
                         author_already += 1
                     else:
                         author_ingested += 1
@@ -1398,9 +1423,18 @@ def action_push(
                             src.unlink()
                 else:
                     author_failed += 1
-                    err_code = (outcome or {}).get("code") or (outcome or {}).get("error") or "INGEST_FAILED"
+                    err_code = (
+                        (outcome or {}).get("errorCode")
+                        or (outcome or {}).get("code")
+                        or (outcome or {}).get("error")
+                        or "INGEST_FAILED"
+                    )
+                    err_msg = str((outcome or {}).get("errorMessage") or "").strip()
                     rec["lastPushError"] = str(err_code)
-                    failed_details.append({"mediaKey": key, "fileName": src.name, "error": str(err_code)})
+                    detail = {"mediaKey": key, "fileName": src.name, "error": str(err_code)}
+                    if err_msg:
+                        detail["message"] = err_msg
+                    failed_details.append(detail)
             atomic_json(meta_path, meta)
 
         # 3) 同步正式账本与注册表断点

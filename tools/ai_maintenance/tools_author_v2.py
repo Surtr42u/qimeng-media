@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from pathlib import Path
 from urllib.parse import quote
 
 from . import errors, fileref, pathguard, tools_author, validation
@@ -274,11 +275,33 @@ def _load_avatar_bytes(ctx: ToolContext, payload: dict) -> tuple[bytes, str, str
     if kind == "fileRef":
         resolved = fileref.resolve_input(None, file_ref, env=ctx.env)
     else:
-        # 优先按授权存储根/fileRef 解析，退化到 pathguard 授权读根（如研究工作根/QIMENG_AI_READ_ROOTS）。
+        # 优先按 pathguard 授权读根解析；若配置了 QIMENG_AI_STORAGES 亦允许存储根内安全文件。
         try:
-            resolved = fileref.resolve_input(raw_path, None, env=ctx.env)
-        except errors.ToolError:
-            resolved = pathguard.validate_read_path(raw_path, env=ctx.env, kind="avatarPath")
+            resolved = pathguard.resolve_local_path(
+                raw_path, env=ctx.env, must_exist=True, kind="avatarPath", mode="read"
+            )
+        except errors.ToolError as first_err:
+            roots = fileref.storages(dict(ctx.env or {}))
+            if not roots or not isinstance(raw_path, str) or not raw_path.strip():
+                raise first_err
+            candidate = Path(raw_path.strip())
+            if not candidate.is_absolute() or ".." in candidate.parts:
+                raise first_err
+            cand_resolved = candidate.resolve(strict=False)
+            matched_root = None
+            for root in roots.values():
+                try:
+                    cand_resolved.relative_to(root)
+                    matched_root = root
+                    break
+                except ValueError:
+                    continue
+            if matched_root is None:
+                raise first_err
+            pathguard.assert_no_link_segments(cand_resolved, matched_root, kind="avatarPath")
+            if pathguard.is_linkish(candidate) or not candidate.is_file():
+                raise errors.path_unsafe("avatarPath 不能是符号链接或非普通文件")
+            resolved = cand_resolved
 
     try:
         size = resolved.stat().st_size

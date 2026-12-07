@@ -312,7 +312,11 @@ class McpServer:
         outcome: queue.Queue = queue.Queue(maxsize=1)
 
         _, _, action_side_fx, _ = registry.effective_policy(spec, arguments)
-        is_write_call = bool(action_side_fx and arguments.get("dryRun") is not True)
+        unconfirmed_preview = registry.is_unconfirmed_preview(spec, arguments)
+        is_write_call = bool(
+            action_side_fx and arguments.get("dryRun") is not True
+            and not unconfirmed_preview
+        )
 
         def worker():
             try:

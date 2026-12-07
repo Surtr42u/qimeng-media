@@ -424,18 +424,12 @@ class RecipeGuardTests(unittest.TestCase):
         env["QIMENG_AI_RECIPE_DIR"] = str(ROOT / "tools" / "ai_maintenance" / "recipes")
         recipe = recipes.get_recipe("media.batch", env)
         required = recipes._required_step_permissions(
-            recipe, {"scan": {"root": "/tmp/scan"}})
-        self.assertNotIn("media.organize", required)
-        self.assertIn("local.files.write", required)
+            recipe, {"libraryId": "lib-1", "items": [{"assetId": "a1", "newName": "n.png"}]})
         self.assertIn("read", required)
-        full = recipes._required_step_permissions(recipe, {
-            "scan": {"root": "/tmp/scan"},
-            "libraryId": "lib-1",
-            "groups": [{"family": "测试  角色", "files": [{"name": "a.png"}]}],
-            "transferItems": [{"source": "/a", "target": "/b"}],
-        })
-        self.assertIn("media.organize", full)
-        self.assertIn("local.files.write", full)
+        self.assertIn("media.organize", required)
+        # 仅查看任务卡不需要写入权限
+        card = recipes.task_card("media.batch", env)
+        self.assertEqual("media.batch", card.get("recipe") or card.get("id"))
 
     def test_recipe_permissions_must_cover_primitive_steps(self):
         recipe_id = self._transfer_recipe(permissions=["read"])
@@ -698,10 +692,11 @@ class ExistingContractTests(unittest.TestCase):
         self.assertEqual(2, result["summary"]["fileCount"])
 
     def test_research_media_probe_schema_keeps_files_and_adds_file_refs(self):
-        spec = registry.get("research.media.probe")
+        spec = registry.get("research.tool")
         self.assertIsNotNone(spec)
         problems = __import__("ai_maintenance.schema", fromlist=["validate"]).validate(
-            {"files": [str(self.work.storage / "x.png")]}, spec.input_schema)
+            {"action": "media_probe", "files": [str(self.work.storage / "x.png")]},
+            spec.input_schema)
         self.assertEqual([], problems)
         self.assertIn("fileRefs", spec.input_schema.get("properties", {}))
 

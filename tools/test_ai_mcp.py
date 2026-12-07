@@ -16,7 +16,7 @@ from dataclasses import replace
 from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from ai_maintenance import mcp_server, model_output, registry, tools_research
+from ai_maintenance import mcp_server, model_output, registry, tools_research, versions
 
 TOKEN = "-".join(("synthetic", "mcp", "credential"))
 
@@ -71,7 +71,7 @@ class McpProtocolTest(unittest.TestCase):
         client.request({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                         "params": {"protocolVersion": "2025-06-18"}})
         response = client.request({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                   "params": {"name": "author.profile.read",
+                                   "params": {"name": "author.query",
                                               "arguments": {"authorId": "synthetic-http-error"}}})["result"]
         self.assertTrue(response["isError"])
         self.assertEqual(403, response["structuredContent"]["status"])
@@ -103,7 +103,7 @@ class McpProtocolTest(unittest.TestCase):
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-             "params": {"name": "project.context", "arguments": {"markdown": True}}},
+             "params": {"name": "guide", "arguments": {"scene": "overview"}}},
             {"jsonrpc": "2.0", "id": 4, "method": "ping"},
         ])
         self.assertEqual(4, len(responses))
@@ -117,22 +117,29 @@ class McpProtocolTest(unittest.TestCase):
         self.assertIn("tools", initialize["result"]["capabilities"])
         tool_names = [tool["name"] for tool in listing["result"]["tools"]]
         self.assertEqual([spec.id for spec in registry.TOOLS], tool_names)
-        context_tool = next(tool for tool in listing["result"]["tools"]
-                            if tool["name"] == "author.profile.update")
-        self.assertEqual(registry.get("author.profile.update").input_schema,
-                         context_tool["inputSchema"])
-        self.assertFalse(context_tool["annotations"]["readOnlyHint"])
+        self.assertEqual(19, len(tool_names))
+        upsert_tool = next(tool for tool in listing["result"]["tools"]
+                           if tool["name"] == "author.upsert")
+        self.assertEqual(registry.get("author.upsert").input_schema,
+                         upsert_tool["inputSchema"])
+        self.assertFalse(upsert_tool["annotations"]["readOnlyHint"])
         content = call["result"]["content"][0]
         self.assertEqual("text", content["type"])
         self.assertFalse(call["result"]["isError"])
-        context_result = call["result"]["structuredContent"]["result"]
-        self.assertTrue(context_result["truncated"])
-        self.assertIn("resultRef", context_result)
-        self.assertNotIn("markdown", context_result)
-        encoded_result = json.dumps(context_result, ensure_ascii=True, separators=(",", ":"))
-        self.assertLessEqual(len(encoded_result.encode("ascii")), model_output.DEFAULT_OUTPUT_BUDGET)
+        guide_result = call["result"]["structuredContent"]["result"]
+        self.assertEqual("overview", guide_result["scene"])
+        self.assertFalse(guide_result.get("truncated", False))
+        self.assertLessEqual(
+            len(json.dumps(guide_result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")),
+            2048,
+        )
 
-        # The full legacy Markdown remains available through bounded local continuation.
+        # 大结果续读：通过 model_output 落盘后用 read_ref 分页续读。
+        big_payload = {"markdown": "工具状态：" + ("合成长内容\n" * 600)}
+        presented = model_output.present_result(
+            "guide", big_payload, env=self.env(), rulepack_version=versions.RULEPACK_VERSION)
+        self.assertTrue(presented["truncated"])
+        self.assertIn("resultRef", presented)
         reader = DirectMcpClient(self.env())
         reader.request({"jsonrpc": "2.0", "id": 9, "method": "initialize",
                         "params": {"protocolVersion": "2025-06-18"}})
@@ -140,13 +147,13 @@ class McpProtocolTest(unittest.TestCase):
         cursor = None
         for index in range(100):
             arguments = {
-                "resultRef": context_result["resultRef"], "path": "/markdown", "limit": 500,
+                "ref": presented["resultRef"], "path": "/markdown", "limit": 500,
             }
             if cursor is not None:
                 arguments["cursor"] = cursor
             read_call = reader.request({
                 "jsonrpc": "2.0", "id": 10 + index, "method": "tools/call",
-                "params": {"name": "platform.result.read", "arguments": arguments},
+                "params": {"name": "read_ref", "arguments": arguments},
             })["result"]
             self.assertFalse(read_call["isError"], read_call)
             page = read_call["structuredContent"]["result"]
@@ -159,13 +166,14 @@ class McpProtocolTest(unittest.TestCase):
             if cursor is None:
                 break
         else:
-            self.fail("result.read 未在 100 页内完成")
+            self.fail("read_ref 未在 100 页内完成")
         self.assertIn("工具状态", "".join(markdown_parts))
         self.assertEqual({}, ping["result"])
         self.assertNotIn(TOKEN, json.dumps(responses, ensure_ascii=False))
 
     def test_direct_client_dispatch_and_protocol_errors(self):
         StubHandler.routes["/api/v1/healthz"] = (200, {"status": "alive"})
+        StubHandler.routes["/api/v1/system/hash-backfill"] = (200, {"pending": 0, "done": 1})
         client = DirectMcpClient(self.env())
         initialized = client.request({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                                       "params": {"protocolVersion": "2025-06-18"}})
@@ -173,7 +181,9 @@ class McpProtocolTest(unittest.TestCase):
         called = client.request({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                                  "params": {"name": "health.check",
                                             "arguments": {"ready": False}}})
-        self.assertEqual({"status": "alive"}, called["result"]["structuredContent"]["result"])
+        health_res = called["result"]["structuredContent"]["result"]
+        self.assertEqual({"status": "alive"}, health_res["service"])
+        self.assertEqual("/api/v1/healthz", health_res["probe"])
         unknown_method = client.request({"jsonrpc": "2.0", "id": 3, "method": "no/such"})
         self.assertEqual(-32601, unknown_method["error"]["code"])
         unknown_tool = client.request({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
@@ -190,15 +200,18 @@ class McpProtocolTest(unittest.TestCase):
                          invalid_schema["result"]["structuredContent"]["error"])
 
     def test_write_tool_without_confirmation_is_error_result(self):
+        StubHandler.routes["/api/v1/assets/asset-1"] = (
+            200, {"id": "asset-1", "fileName": "a.jpg", "libraryId": "lib-1", "relPath": "a.jpg", "sizeBytes": 10},
+        )
         client = DirectMcpClient(self.env())
         response = client.request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                   "params": {"name": "author.profile.update",
-                                              "arguments": {"plan": {}, "confirm": False}}})
+                                   "params": {"name": "asset.trash",
+                                              "arguments": {"action": "trash", "assetId": "asset-1", "confirm": False}}})
         self.assertTrue(response["result"]["isError"])
-        self.assertEqual("NOT_CONFIRMED",
+        self.assertEqual("CONFIRM_REQUIRED",
                          response["result"]["structuredContent"]["error"])
         invalid = client.request({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                  "params": {"name": "maintenance.claim", "arguments": {}}})
+                                  "params": {"name": "author.upsert", "arguments": {}}})
         self.assertTrue(invalid["result"]["isError"])
         self.assertEqual("INVALID_INPUT",
                          invalid["result"]["structuredContent"]["error"])
@@ -230,13 +243,13 @@ class McpProtocolTest(unittest.TestCase):
         self.assertEqual(before, server._tools_list()["tools"])
 
     def test_default_deadline_covers_long_handler_and_explicit_limit_still_applies(self):
-        original = registry.get("research.media.probe")
+        original = registry.get("asset.ingest")
         spec = replace(original, timeout_seconds=.3)
         def execute(name, args):
             time.sleep(.12)
-            return spec, {"exitCode": 0, "artifacts": []}
+            return spec, {"status": "applied"}
         packet = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                  "params": {"name": spec.id, "arguments": {}}}
+                  "params": {"name": spec.id, "arguments": {"libraryId": "lib-1"}}}
         with patch.object(mcp_server, "DEFAULT_CALL_TIMEOUT_SECONDS", .02), \
              patch.object(mcp_server, "HANDLER_COMPLETION_GRACE_SECONDS", .01), \
              patch.object(registry, "get", return_value=spec):
@@ -249,7 +262,7 @@ class McpProtocolTest(unittest.TestCase):
 
     def test_declared_research_budget_includes_completion_time(self):
         server = mcp_server.McpServer(env={})
-        spec = registry.get("research.media.probe")
+        spec = registry.get("research.tool")
         self.assertGreater(server._call_timeout(spec, {"timeoutSeconds": 900}), 900)
         self.assertLess(server._call_timeout(spec, {"timeoutSeconds": 100000}), 100000)
 
@@ -264,8 +277,8 @@ class McpProtocolTest(unittest.TestCase):
                 run = {"exitCode": code, "timedOut": code == 124, "elapsedMs": 1,
                        "stdout": b"", "stderr": b"synthetic diagnostic"}
                 with patch.object(tools_research, "_execute", return_value=run):
-                    response = server._tools_call(code, {"name": "research.media.probe",
-                        "arguments": {"files": [str(source)]}}, set())["result"]
+                    response = server._tools_call(code, {"name": "research.tool",
+                        "arguments": {"action": "media_probe", "files": [str(source)]}}, set())["result"]
                 self.assertEqual(code != 0, response["isError"])
                 self.assertEqual(response["structuredContent"]["status"],
                                  json.loads(response["content"][0]["text"])["status"])
@@ -277,19 +290,20 @@ class McpProtocolTest(unittest.TestCase):
     def test_tool_call_timeout(self):
         def slow_execute(tool_id, payload):
             time.sleep(0.3)
-            return registry.get("project.context"), {"ok": True}
+            return registry.get("guide"), {"ok": True}
 
         server = mcp_server.McpServer(env=self.env(), execute=slow_execute,
                                       timeout_seconds=0.05)
         response = server.handle_message(
             {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
-             "params": {"name": "project.context", "arguments": {}}}, set())
+             "params": {"name": "guide", "arguments": {"scene": "overview"}}}, set())
         self.assertEqual(mcp_server.CALL_TIMEOUT, response["error"]["code"])
+        self.assertFalse(response["error"]["data"]["operationMayHaveCompleted"])
 
     def test_tool_call_cancellation_is_best_effort(self):
         def slow_execute(tool_id, payload):
             time.sleep(0.4)
-            return registry.get("project.context"), {"ok": True}
+            return registry.get("guide"), {"ok": True}
 
         server = mcp_server.McpServer(env=self.env(), execute=slow_execute,
                                       timeout_seconds=5)
@@ -299,7 +313,7 @@ class McpProtocolTest(unittest.TestCase):
         def run():
             result.update(server.handle_message(
                 {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-                 "params": {"name": "project.context", "arguments": {}}}, cancelled))
+                 "params": {"name": "guide", "arguments": {"scene": "overview"}}}, cancelled))
 
         thread = threading.Thread(target=run)
         thread.start()
@@ -326,7 +340,7 @@ class McpProtocolTest(unittest.TestCase):
         stdout = io.StringIO()
         stdin = TimedStdin([
             json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-                        "params": {"name": "project.context", "arguments": {}}}) + "\n",
+                        "params": {"name": "guide", "arguments": {"scene": "overview"}}}) + "\n",
             json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
                         "params": {"requestId": 7}}) + "\n",
         ], delay=0.05)
@@ -359,7 +373,7 @@ class McpProtocolTest(unittest.TestCase):
         stdout = io.StringIO()
         stdin = TimedStdin([
             json.dumps({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
-                        "params": {"name": "media.organize.apply", "arguments": {}}}) + "\n",
+                        "params": {"name": "asset.organize", "arguments": {}}}) + "\n",
             json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
                         "params": {"requestId": 8}}) + "\n",
         ], delay=0.03)
@@ -391,9 +405,9 @@ class McpProtocolTest(unittest.TestCase):
         stdout = io.StringIO()
         stdin = io.StringIO(
             json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
-                        "params": {"name": "media.organize.apply", "arguments": {}}}) + "\n" +
+                        "params": {"name": "asset.organize", "arguments": {}}}) + "\n" +
             json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
-                        "params": {"name": "media.organize.apply", "arguments": {}}}) + "\n")
+                        "params": {"name": "asset.organize", "arguments": {}}}) + "\n")
         server = mcp_server.McpServer(stdin=stdin, stdout=stdout, env=self.env(),
                                       execute=slow_execute, timeout_seconds=5)
         server.serve_forever()

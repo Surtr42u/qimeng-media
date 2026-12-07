@@ -57,7 +57,8 @@
 | [test_media_naming.py](../test_media_naming.py) | 命名引擎纯函数回归（工作编号/页码/补图/缺页/锁/回读）。 |
 | [test_ai_platform_20261108.py](../test_ai_platform_20261108.py) | 外部 AI 工具平台回归：执行器 200/204/409、研究 argv/边界/超时、回收站与标签。 |
 | [test_ai_platform_20261110.py](../test_ai_platform_20261110.py) | 规则漂移（endpoint+method+必需字段、apiStatus/实现状态分离）、`platform.context` 输出/权限/CLI+MCP 一致性、media.organize scan 的对齐/去重/序号/越界与 apply planned。 |
-| [test_ai_platform_20261128.py](../test_ai_platform_20261128.py) | 本机直接入库（30 项）：注册/目录可见性、入参与数量/总字节上限、`..`/符号链接逃逸/库根内源拒绝、计划预期状态、确认/指纹/实例、already_present 幂等、回读不一致、服务端错误映射与部分失败上报。 |
+| [test_ai_mcp_v4_contract.py](../test_ai_mcp_v4_contract.py) | Phase 5 v4 契约回归：19 工具清单与 token 预算、11 场景 `guide(scene)`、`env_paths` 全脱敏、高危确认护栏、§19 COS/本机入库与 §21 离线头像校验。 |
+| [test_ai_twitter_archive.py](../test_ai_twitter_archive.py) | 原生 `twitter.archive` 全 5 动作（`status`/`fetch`/`review`/`reject`/`push`）单测：置顶乱序、SHA-256 去重、别名匹配、`[撤回珍藏]` 保护、`rejected_hashes`、401/403/429 保断点与 Go COS 批量入库。 |
 | [test_ai_recipes.py](../test_ai_recipes.py) | recipe/原语回归：任务卡边界、工具引用、门禁与续跑、条件跳过、能力缺失、author.create、name 查重、视频抽帧/dHash 缓存与拼图。 |
 | [test_ai_files_refs.py](../test_ai_files_refs.py) | 本地执行域回归（39 项）：读写根授权、未授权/穿越/链接/junction 拒绝、fileRef 生成/失效/替换、原语只读/权限/门禁、transfer 覆盖与恢复幂等、产物篡改/running 步骤/版本变化、研究结果脱敏。 |
 | [test_ai_contract_consistency.py](../test_ai_contract_consistency.py) | 契约一致性：领域发现与 MCP 元工具可见性、工具状态维度、规则点路径/截断、示例 Schema、playbook/recipe 引用、files 工具契约、版本同源。 |

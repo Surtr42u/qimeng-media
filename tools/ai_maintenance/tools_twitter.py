@@ -64,7 +64,7 @@ def twitter_archive(ctx: ToolContext, payload: dict) -> dict:
     except twitter_engine.DependencyMissingError as exc:
         raise errors.configuration_error(
             str(exc),
-            {"missingDependencies": exc.missing_packages},
+            details={"missingDependencies": exc.missing_packages},
             mutation_rejected=True,
         ) from None
     except twitter_engine.MediaAccessBlocked as exc:

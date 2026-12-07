@@ -98,7 +98,7 @@ def platform_catalog(ctx, payload: dict) -> dict:
         domain_rows.append({
             "id": meta["id"],
             "label": meta["label"],
-            "description": meta["description"],
+            "description": meta.get("description") or meta.get("summary") or "",
             "toolCount": len(ids),
             "tools": ids,
         })

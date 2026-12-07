@@ -58,8 +58,8 @@ class RecipeCatalogTests(unittest.TestCase):
     def test_author_discover_declares_create_and_gate(self):
         recipe = recipes.get_recipe("author.discover", {})
         tools = [step.get("tool") for step in recipe["steps"]]
-        self.assertIn("author.create", tools)
-        self.assertIn("author.profile.update", tools)
+        self.assertIn("author.upsert", tools)
+        self.assertIn("author.avatar.update", tools)
         self.assertTrue(any(step.get("gate") for step in recipe["steps"]))
 
 
@@ -89,10 +89,10 @@ class RecipeRunnerTests(unittest.TestCase):
                 {"id": "gate", "gate": True, "message": "确认写入"},
                 {
                     "id": "create",
-                    "tool": "author.create",
+                    "tool": "author.upsert",
                     "confirm": True,
                     "when": {"truthy": "$inputs.doWrite"},
-                    "input": {"displayName": "$inputs.name", "confirm": True},
+                    "input": {"action": "create", "displayName": "$inputs.name"},
                 },
             ],
         }
@@ -107,8 +107,8 @@ class RecipeRunnerTests(unittest.TestCase):
         if tool_id == "author.query":
             return (None, {"items": [{"id": "a1", "displayName": payload.get("name")}],
                            "nextCursor": None})
-        if tool_id == "author.create":
-            return (None, {"status": "ok", "authorId": "a1"})
+        if tool_id == "author.upsert":
+            return (None, {"status": "applied", "author": {"id": "a1"}})
         raise AssertionError("unexpected tool " + tool_id)
 
     def test_gate_blocks_then_resumes_with_confirm(self):
@@ -122,7 +122,7 @@ class RecipeRunnerTests(unittest.TestCase):
                 "test.flow", {"name": "Alice"}, env=self.env, state_dir=str(run_dir),
                 confirm=True, resume=True)
         self.assertEqual("completed", result["status"])
-        self.assertEqual(["author.query", "author.create"], [item[0] for item in self.calls])
+        self.assertEqual(["author.query", "author.upsert"], [item[0] for item in self.calls])
         self.assertTrue((run_dir / "state.json").is_file())
         artifacts = list((run_dir / "artifacts").glob("*.json"))
         self.assertEqual(3, len(artifacts))  # lookup + gate + create
@@ -140,8 +140,8 @@ class RecipeRunnerTests(unittest.TestCase):
             "steps": [
                 {"id": "lookup", "tool": "author.query", "input": {"name": "$inputs.name"}},
                 {"id": "gateOne", "gate": True, "message": "第一道门"},
-                {"id": "create", "tool": "author.create", "confirm": True,
-                 "input": {"displayName": "$inputs.name"}},
+                {"id": "create", "tool": "author.upsert", "confirm": True,
+                 "input": {"action": "create", "displayName": "$inputs.name"}},
                 {"id": "gateTwo", "gate": True, "message": "第二道门"},
             ],
         }
@@ -157,7 +157,7 @@ class RecipeRunnerTests(unittest.TestCase):
             result = recipes.run_recipe("test.two-gates", {"name": "Alice"}, env=self.env,
                                         state_dir=str(run_dir), confirm=True, resume=True)
         self.assertEqual("completed", result["status"])
-        self.assertEqual(["author.query", "author.create"], [item[0] for item in self.calls])
+        self.assertEqual(["author.query", "author.upsert"], [item[0] for item in self.calls])
 
     def test_skipped_step_does_not_call_tool(self):
         run_dir = Path(self.temp.name) / "skip"
@@ -216,17 +216,17 @@ class McpDomainFilterTests(unittest.TestCase):
         visible = server._visible_tools()
         ids = {spec.id for spec in visible}
         self.assertTrue(visible)
-        # 业务工具按领域收窄；安全发现元工具（platform.* 与 files.storages）始终可见，
-        # 否则 MCP 客户端在过滤后无法读取上下文/规则。它们不扩大执行权限。
-        self.assertTrue(all(spec.domain == "author" or spec.id.startswith("platform.")
-                            or spec.id == "files.storages" for spec in visible))
+        # 业务工具按领域收窄；安全发现元工具（guide/read_ref/files.browse/health.check）始终可见，
+        # 否则 MCP 客户端在过滤后无法读取导游/续读/健康自检。它们不扩大执行权限。
+        self.assertTrue(all(spec.domain == "author"
+                            or spec.id in mcp_server.DISCOVERY_META_TOOLS for spec in visible))
         self.assertIn("author.query", ids)
-        self.assertIn("platform.catalog", ids)
-        self.assertIn("platform.context", ids)
-        self.assertIn("platform.rules", ids)
-        self.assertIn("files.storages", ids)
-        self.assertNotIn("files.search", ids)
-        self.assertNotIn("media.organize.prepare", ids)
+        self.assertIn("author.upsert", ids)
+        self.assertIn("guide", ids)
+        self.assertIn("read_ref", ids)
+        self.assertIn("files.browse", ids)
+        self.assertNotIn("asset.query", ids)
+        self.assertNotIn("asset.organize", ids)
         unfiltered = mcp_server.McpServer(env={"QIMENG_AI_MCP_DISCOVERY": "full"})._visible_tools()
         self.assertGreater(len(unfiltered), len(visible))
 
@@ -239,38 +239,34 @@ class AuthorToolTests(unittest.TestCase):
 
             def get(self, path, query=None):
                 self.calls.append((path, query))
-                return {"items": [{"id": "a1", "displayName": "Alice", "type": "regular"}],
-                        "nextCursor": None}
+                return [{"id": "a1", "displayName": "Alice", "type": "regular"}]
 
         client = Client()
         ctx = type("Ctx", (), {"client": client})()
 
         result = tools_query.author_query(ctx, {"name": "ali"})
-        self.assertEqual({"items": [{"id": "a1", "displayName": "Alice", "type": "regular"}],
-                          "nextCursor": None}, result)
-        self.assertEqual([("/api/v1/authors/query", {"limit": 20, "q": "ali"})], client.calls)
+        self.assertEqual([{"id": "a1", "displayName": "Alice", "type": "regular"}], result["items"])
+        self.assertEqual(1, result["totalMatched"])
+        self.assertFalse(result["hasMore"])
+        self.assertEqual([("/api/v1/authors", {"q": "ali"})], client.calls)
 
     def test_author_query_page_convenience_follows_server_cursor(self):
         class Client:
             def __init__(self):
                 self.calls = []
-                self.pages = [
-                    {"items": [{"id": "a1"}], "nextCursor": "cursor-1"},
-                    {"items": [{"id": "a2"}], "nextCursor": None},
-                ]
 
             def get(self, path, query=None):
                 self.calls.append((path, query))
-                return self.pages.pop(0)
+                return [{"id": "a1"}, {"id": "a2"}]
 
         client = Client()
         ctx = type("Ctx", (), {"client": client})()
         result = tools_query.author_query(ctx, {"q": "name", "page": 2, "size": 1})
-        self.assertEqual({"items": [{"id": "a2"}], "nextCursor": None}, result)
-        self.assertEqual([
-            ("/api/v1/authors/query", {"limit": 1, "q": "name"}),
-            ("/api/v1/authors/query", {"limit": 1, "q": "name", "cursor": "cursor-1"}),
-        ], client.calls)
+        self.assertEqual([{"id": "a2"}], result["items"])
+        self.assertEqual(2, result["totalMatched"])
+        self.assertEqual(1, result["offset"])
+        self.assertFalse(result["hasMore"])
+        self.assertEqual([("/api/v1/authors", {"q": "name"})], client.calls)
 
     def test_author_query_rejects_unbounded_or_ambiguous_paging(self):
         class Client:
@@ -278,8 +274,8 @@ class AuthorToolTests(unittest.TestCase):
                 raise AssertionError("invalid input must not call the API")
 
         ctx = type("Ctx", (), {"client": Client()})()
-        for payload in ({"limit": 1000}, {"page": 2, "cursor": "cursor"},
-                        {"q": "a", "name": "b"}):
+        for payload in ({"limit": 1000}, {"page": 2, "offset": 1},
+                        {"q": "a", "name": "b"}, {"limit": 5, "size": 5}):
             with self.subTest(payload=payload), self.assertRaises(errors.ToolError):
                 tools_query.author_query(ctx, payload)
 
