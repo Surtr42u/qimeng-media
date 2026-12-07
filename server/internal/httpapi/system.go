@@ -8,6 +8,7 @@ import (
 
 	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/phashbackfill"
 	"qimeng-media/server/internal/sysmon"
 )
 
@@ -34,6 +35,12 @@ func (s *Server) GetApiV1SystemStatus(w http.ResponseWriter, r *http.Request) {
 		gp := toGenHashBackfillProgress(progress)
 		result.HashBackfill = &gp
 	}
+	if pProgress, perr := s.queryPhashBackfillProgress(r.Context()); perr != nil {
+		s.logger.Warn("查询感知哈希补算进度失败（降级省略字段）", "err", perr)
+	} else {
+		gp := toGenPerceptualHashProgress(pProgress)
+		result.PhashBackfill = &gp
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -47,11 +54,28 @@ func (s *Server) GetApiV1SystemHashBackfill(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, toGenHashBackfillProgress(progress))
 }
 
+// GetApiV1SystemPhashBackfill 返回感知哈希（dHash/pHash）后台补算实时进度（只读，AI read scope 可访问）。
+func (s *Server) GetApiV1SystemPhashBackfill(w http.ResponseWriter, r *http.Request) {
+	progress, err := s.queryPhashBackfillProgress(r.Context())
+	if err != nil {
+		s.internalErr(w, "查询感知哈希补算进度", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toGenPerceptualHashProgress(progress))
+}
+
 func (s *Server) queryHashBackfillProgress(ctx context.Context) (hashbackfill.Progress, error) {
 	if s.hashBackfill != nil {
 		return s.hashBackfill.Progress(ctx)
 	}
 	return hashbackfill.QueryProgress(ctx, s.conn, s.cfg.HashBackfill.RateMBps, false)
+}
+
+func (s *Server) queryPhashBackfillProgress(ctx context.Context) (phashbackfill.Progress, error) {
+	if s.phashBackfill != nil {
+		return s.phashBackfill.Progress(ctx)
+	}
+	return phashbackfill.QueryProgress(ctx, s.conn, s.cfg.DataDir, s.thumbs, false)
 }
 
 func toGenHashBackfillProgress(p hashbackfill.Progress) gen.HashBackfillProgress {
@@ -62,6 +86,18 @@ func toGenHashBackfillProgress(p hashbackfill.Progress) gen.HashBackfillProgress
 		ProgressPercent: p.ProgressPercent,
 		Running:         p.Running,
 		RateMBps:        p.RateMBps,
+	}
+}
+
+func toGenPerceptualHashProgress(p phashbackfill.Progress) gen.PerceptualHashProgress {
+	return gen.PerceptualHashProgress{
+		TotalAssets:        p.TotalAssets,
+		HashedAssets:       p.HashedAssets,
+		PendingAssets:      p.PendingAssets,
+		MissingThumbAssets: p.MissingThumbAssets,
+		ProgressPercent:    p.ProgressPercent,
+		Running:            p.Running,
+		AlgoVersion:        p.AlgoVersion,
 	}
 }
 

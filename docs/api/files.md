@@ -140,3 +140,11 @@ TXT 恒 keep（无人值守绝不 remove）、仅 UTF-8（剥 BOM）、10MB 护�
 
 - **`GET /api/v1/duplicates`**（`listDuplicateGroups`，支持 `limit` 1–200、`offset`、`libraryId`、`kind`）：按启用库非空 `content_sha256`（组内 ≥ 2 条）返回重复分组及总组数/可释放字节数；每条成员附库名/库类型/路径/大小/版本/标签数/作者名/点赞收藏/浏览统计与外挂字幕数量及语言列表；跨 `normal`/`cos` 组标记 `crossKind=true`，仅组内存在 ≥ 2 条同 `library.kind` 资产时 `mergeable=true`。AI 客户端持 `read` scope 可只读核查。
 - **`POST /api/v1/duplicates/merge`**（`mergeDuplicateAssets`，仅管理员会话）：请求体 `{keepAssetId, mergeAssetIds, idempotencyKey?}`（亦支持 `Idempotency-Key` 请求头兜底）。强制所有资产属启用库、哈希非空且一致、且同属相同 `library.kind`（跨 kind 返回 `409 CROSS_LIBRARY_KIND_MERGE_FORBIDDEN`，哈希缺失或不一致返回 `409 CONTENT_HASH_MISMATCH`，幂等键参数不一致返回 `409 IDEMPOTENCY_CONFLICT`）；同键重放返回 `200` 且 `replayed=true`。单写事务内并集全部关联、按 [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md) 归并 `view_events` 并重算 `asset_daily_stats`、同步作者 TXT、写不可篡改 `asset_merges` 审计；副本原件必经双 `os.Root` 移入回收站，同茎不冲突外挂字幕随动迁移（冲突写入 `warnings`）。
+
+## 视觉相似候选体检与感知哈希补算进度（Phase 6 D-13 / P6-1）
+
+- **`GET /api/v1/duplicates/similar`**（`listSimilarDuplicateGroups`，只读，AI `read` scope 可访问）：
+  - 查询参数：`limit`（1–100，默认 30）、`offset`（≥0，默认 0）、`libraryId`、`kind`（`normal`/`cos`）、`mediaType`（`image`/`animated_image`/`video`）、`maxDhashDistance`（0–20，默认 8）、`maxPhashDistance`（0–20，默认 10）、`includeExact`（布尔，默认 `false` 跳过全组共享同一非空 `content_sha256` 的精确同指纹组）。
+  - 响应 `SimilarDuplicateGroupList` 返回 `totalGroups`、`truncated`（超出 50,000 候选上限标记）、`scannedAssets`、`progress`（`PerceptualHashProgress`）与 `groups`（`SimilarDuplicateGroup[]`，含确定性 `groupId`、相对锚点的 `min/max` dHash/pHash 距离、`libraryKinds`、`crossKind`、`recommendedKeepAssetId` 只读启发式建议与 `items`；每条成员附 `width`/`height`、`contentSha256`、复用 Phase 2 `v5` 策略的签名 `thumbUrl`、相对推荐锚点的 `dhashDistance`/`phashDistance`、关联计数与遵循 D-19 `5  字幕` 拓扑的外挂字幕摘要）。
+  - 严守红线：本端点仅提供人工审阅对比建议，绝不自动删除原件，也不放宽 `POST /api/v1/duplicates/merge` 的同 SHA-256（`CONTENT_HASH_MISMATCH`）与管理员会话限制。
+- **`GET /api/v1/system/phash-backfill`**（`getApiV1SystemPhashBackfill`，只读，AI `read` scope 可访问）：返回 `PerceptualHashProgress`（`totalAssets`、`hashedAssets`、`pendingAssets`、`missingThumbAssets`、`progressPercent`、`running`、`algoVersion`）；同时以可选字段 `phashBackfill` 透出至 `GET /api/v1/system/status`。

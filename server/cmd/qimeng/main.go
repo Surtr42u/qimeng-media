@@ -38,6 +38,7 @@ import (
 	"qimeng-media/server/internal/landiscovery"
 	"qimeng-media/server/internal/libraryrevision"
 	"qimeng-media/server/internal/mediawrite"
+	"qimeng-media/server/internal/phashbackfill"
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/scanner"
@@ -298,6 +299,19 @@ func main() {
 		BootDelay: cfg.Thumbnail.WarmupDelay,
 		Logger:    logger,
 	})
+	// P2 感知哈希（dHash/pHash）后台单并发补算（Phase 6 D-13）：仅经 os.Root(dataDir/thumbs)
+	// 纯 Go 解码 1024px 缩略图，绝不重解码原件或启动 ffmpeg；进度查询启用 15s 短缓存降低轮询开销。
+	const phashProgressCacheTTL = 15 * time.Second
+	phashBackfill := phashbackfill.New(phashbackfill.Options{
+		Conn:             conn,
+		DataDir:          cfg.DataDir,
+		Thumbs:           thumbs,
+		Budget:           ioBudget,
+		RateMBps:         cfg.HashBackfill.RateMBps,
+		BootDelay:        cfg.Thumbnail.WarmupDelay,
+		ProgressCacheTTL: phashProgressCacheTTL,
+		Logger:           logger,
+	})
 	creatorProfiles := creatorprofile.New(conn, queries, time.Now, logger)
 	// 媒体研究流水线（ADR-0053）：服务端 provider 网关 + 本机 Lens sidecar。
 	// 默认关闭（嵌入式/Android 同样默认关闭，不新增监听面）；启用时 provider
@@ -337,12 +351,13 @@ func main() {
 		// 上传挂靠编排 + 作者总表镜像 + 作者编辑用例（ADR-0019：DI 在
 		// main；三服务无额外外部依赖，缺省实例即生产实现，这里显式装配是
 		// 规范形态）。
-		Attach:       attachService,
-		Mirror:       mirrorWriter,
-		AuthorEdit:   authorEditService,
-		Research:     researchService,
-		BgBudget:     ioBudget,
-		HashBackfill: hashBackfill,
+		Attach:        attachService,
+		Mirror:        mirrorWriter,
+		AuthorEdit:    authorEditService,
+		Research:      researchService,
+		BgBudget:      ioBudget,
+		HashBackfill:  hashBackfill,
+		PhashBackfill: phashBackfill,
 	})
 	if err != nil {
 		logger.Error("组装 HTTP 服务失败", "error", err)
@@ -398,6 +413,8 @@ func main() {
 	apiSrv.StartThumbnailWarmup(ctx)
 	subscribeHashBackfillWake(bus, hashBackfill, logger)
 	safego.Go(logger, "存量 SHA-256 补算", func() { hashBackfill.Run(ctx) })
+	subscribePhashBackfillWake(bus, phashBackfill, logger)
+	safego.Go(logger, "感知哈希后台补算", func() { phashBackfill.Run(ctx) })
 
 	// 动态管理库监听与轮询兜底；事件新增/删除/改名合并后整库对账，
 	// 保留移动身份；后台全扫跨库串行，避免启动时争抢磁盘与大快照内存。
@@ -468,6 +485,11 @@ func main() {
 		logger.Warn("等待存量 SHA-256 补算退出超时", "error", err)
 	}
 	hashWaitCancel()
+	phashWaitCtx, phashWaitCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	if err := phashBackfill.Wait(phashWaitCtx); err != nil {
+		logger.Warn("等待感知哈希后台补算退出超时", "error", err)
+	}
+	phashWaitCancel()
 	thumbs.Close()
 	// 在途上传会话与临时分片文件的关停清理（ADR-0028）：尽力而为，删不掉
 	// 的遗留由下轮孤儿清理兜底；须在 HTTP 已 Shutdown（无在途 PATCH）后执行。

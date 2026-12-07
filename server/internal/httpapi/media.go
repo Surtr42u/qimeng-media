@@ -199,6 +199,8 @@ func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, as
 		writeErr(w, http.StatusNotFound, codeThumbnailFailed, "缩略图不可用")
 		return
 	}
+	// 懒生成缩略图就绪后温和唤醒感知哈希后台补算器（5s 防抖合并，非阻塞）。
+	s.phashBackfill.Notify()
 	key := thumbnail.CacheKey(row.AssetID, size, version)
 	// 扩展名与生成侧同源（StillFormat 单点）：磁盘扩展名 = 输出封装 = Content-Type。
 	ext := s.thumbs.StillFormat().Ext()

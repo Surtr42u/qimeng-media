@@ -99,8 +99,10 @@
 | `scanner` | 全量/增量扫描、变更检测、移动合并、动态监听生命周期及后台全扫跨库限并发；配置/成本边界见 server README | 直接写库（经 store） |
 | `thumbnail` | 缩略图生成队列（256 表示预算、服务级关闭收齐续生、有界工作池、前台优先准入/同任务提升、懒生成、策略 `v5` 单档 `1024px` WebP 85 + 4 KiB 容器魔数探测，缺失 libwebp 降级 mjpeg q2） | 无界接纳；后台Submit阻塞业务请求（前台图片请求可限时等待自身生成） |
 | `thumbnailwarmup` | 开机/库变更/周期回填（低并发 `warmup_concurrency=2`）、缺失图片尺寸的有界测量与版本条件写入、`EstimateOrphans`/`ReconcileOrphans` 全量孤儿缓存对账清理，游标批读与版本缓存覆盖进度；接入 `bgbudget` P1 前台活跃窗退避；HTTP 仅通知及协议映射 | 媒体出口授权、原件变化发现、无界候选/缺图清单 |
-| `bgbudget` | 进程内后台 I/O 三级让路调度器与流式读限速（Phase 4 D-08）：P0 前台无锁原子记录、P1 缩略图预热 5s 活跃窗降并发 1 + 步进退避、P2 存量 SHA-256 补算限速及扫描/缩略图/10s 前台活跃让路 | HTTP/业务包反向依赖（仅依赖标准库与外部只读探针闭包） |
+| `bgbudget` | 进程内后台 I/O 三级让路调度器与流式读限速（Phase 4 D-08）：P0 前台无锁原子记录、P1 缩略图预热 5s 活跃窗降并发 1 + 步进退避、P2 存量 SHA-256 与感知哈希补算限速及扫描/缩略图/10s 前台活跃让路 | HTTP/业务包反向依赖（仅依赖标准库与外部只读探针闭包） |
 | `hashbackfill` | P2 存量资产 SHA-256 后台单并发限速补算 Worker（游标 ≤256/页、`os.Root` 拒符号链接/非普通文件、写回前版本复核与 SQL 条件更新、停机 Wait 收敛） | HTTP 依赖、并发扇出、绕过 `bgbudget` 让路或覆盖已有哈希 |
+| `perceptualhash` | 纯 Go 缩略图感知哈希（dHash64/pHash64，WebP/JPEG/PNG `DecodeConfig` 像素上限保护）与有界防链式漂移视觉相似聚类（鸽笼多索引 MIH + 锚点星型聚类，Phase 6 D-13） | HTTP/DB 依赖、调用 ffmpeg、触碰原件或自动删除 |
+| `phashbackfill` | P2 感知哈希后台单并发补算 Worker：仅经 `os.Root(dataDir/thumbs)` 只读打开 Phase 2 `1024px` 缩略图补算 `asset_perceptual_hashes`（256 游标、防抖唤醒、15m 兜底、停机 Wait 收敛） | HTTP 依赖、读取媒体原件、启动 ffmpeg 或绕过 `bgbudget` 让路 |
 | `search` | FTS5 索引维护与查询 | — |
 | `recommend` | 推荐/排行算法 | **任何 IO**（纯函数，输入输出领域结构体） |
 | `recommendfeed` | 推荐输入装载、启动多 seed 复用本轮输入及 seed 无关准备并独立评分、有限不同键准入/服务级计算生命周期、可取消等待、限容量短期 ID 顺序快照及当前页资格/元数据装载 | HTTP/协议对象、写入业务数据、修改评分公式 |
@@ -158,6 +160,7 @@
 - **变更检测 = size + mtime**，不一致即重新探测元数据并清空旧 `content_sha256`（由后台补算重算）
 - **内容哈希（Migration `0027`，Phase 4 D-08/D-09）**：`assets.content_sha256`（64 位小写 hex + 索引 `idx_assets_content_sha256` / `idx_assets_size_bytes`）与 `assets.content_version`（默认 1，乐观锁）；直传与分片上传在写暂存流时边写边算（零二次读盘），`ingest-local` 同盘移动按 `size_bytes` 预检撞表才算、未撞表毫秒级 rename 留 `NULL`，存量缺失项由 `hashbackfill` 单并发限速后台补算；同迁移预置 `file_intents`（in-flight 物理文件意图恢复表，D-10）与 `asset_merges`（同指纹合并审计/幂等回执表，D-11）
 - **出处/角色真相化与库级媒体类型白名单（Migration `0028`，Phase 5 D-12/D-18）**：`assets.source_origin`（`inferred`/`explicit` 约束，默认 `inferred`）使人工/AI 显式标注在重扫、改名与引擎自愈中免疫覆盖；`asset_characters` 在迁移事务内升级为非空 `source_name TEXT NOT NULL DEFAULT ''`（存量回填 `COALESCE(assets.source, '')`）与复合主键 `(asset_id, source_name, character_name)`，重建 FTS 触发器并新增两组复合覆盖索引 `idx_asset_characters_source_char_asset` / `idx_asset_characters_char_source_asset`（由 `store/migration_0028_test.go` EXPLAIN 计划断言锁定）；同批为 `libraries` 新增可选列 `allowed_media_types`（`TEXT NOT NULL DEFAULT ''`，空=不限制，供上传/入库魔数硬拦截）
+- **视觉感知哈希（Migration `0029`，Phase 6 D-13）**：独立新建 `asset_perceptual_hashes(asset_id PRIMARY KEY ON DELETE CASCADE, thumb_rel_path, dhash64, phash64, algo_version, computed_at)` 及索引 `idx_asset_phash_algo_asset`，不修改 `assets` 表；由 `phashbackfill` 仅经 `os.Root(dataDir/thumbs)` 纯 Go 解码 `1024px` 缩略图后台补算，供 `GET /api/v1/duplicates/similar` 只读聚类审阅
 - **移动合并**：
   - App/API 主动移动 → 服务端直接改路径属性，标签/作者/统计/收藏全部无感保留
   - 用户绕过系统直接在 NAS 文件管理器移动 → 扫描器发现「旧路径消失 + 新路径出现 + size/mtime 一致」→ 自动判定移动并合并（启发式，可配置关闭）
