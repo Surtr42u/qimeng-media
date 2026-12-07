@@ -315,12 +315,18 @@ def controlled_action(tool_id, payload, operation, *, env, config, side_effects=
     try:
         result = operation(mark_started)
     except Exception as exc:
-        # INVALID_INPUT is the handler's explicit rejection contract, before mutation.
-        # Entering a handler alone must not turn a correctable input error into an
-        # unresolved write; unexpected/remote failures remain conservative.
+        # INVALID_INPUT / mutation_rejected 是明确的写前拒绝；
+        # 服务端显式返回的 4xx（408 Request Timeout 除外，如 400/403/404/409/413/422）
+        # 表示服务端已同步拒单，不应锁死后续写预算（如 409 乐观锁冲突或 400 换库重试）；
+        # 408 / 5xx / 网络中断 / 超时 / 未知异常保持保守（uncertain=True）。
         rejected_input = isinstance(exc, errors.ToolError) and (
             exc.code == "INVALID_INPUT" or exc.mutation_rejected)
-        uncertain = side_effects and started and not rejected_input
+        rejected_http = (
+            isinstance(exc, http_client.HTTPStatusError)
+            and 400 <= exc.status < 500
+            and exc.status != 408
+        )
+        uncertain = side_effects and started and not (rejected_input or rejected_http)
         config.budget.fail(request_key, {"error": getattr(exc, "code", type(exc).__name__),
                                          "status": getattr(exc, "status", None)}, uncertain=uncertain)
         if uncertain:

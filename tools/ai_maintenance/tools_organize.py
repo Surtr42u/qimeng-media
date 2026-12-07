@@ -6,13 +6,37 @@
 """
 from __future__ import annotations
 
+import os
+
 from . import errors
 from .runtime import ToolContext
+from .tools_media import _directory as normalize_directory
 
 MAX_ORGANIZE_ITEMS = 100
 MAX_GAPS_LIMIT = 200
+MAX_FILENAME_CHARS = 255
 _VALID_MEDIA_TYPES = ("image", "animated_image", "video")
 _SINGLE_ITEM_KEYS = ("assetId", "targetLibraryId", "targetDirectory", "newName", "namingPrefix", "fillGaps")
+_ILLEGAL_FILENAME_CHARS = set(':*?"<>|')
+
+
+def _validate_filename_fragment(value: str, label: str, *, allow_empty: bool = False) -> str:
+    """严格拦截路径穿越、分隔符、控制字符与非法文件名字符，避免下游静默清洗。"""
+    if not value:
+        if allow_empty:
+            return ""
+        raise errors.invalid_input(f"{label} 不能为空")
+    if len(value) > MAX_FILENAME_CHARS:
+        raise errors.invalid_input(f"{label} 超过 {MAX_FILENAME_CHARS} 字符上限")
+    if "\ufffd" in value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise errors.invalid_input(f"{label} 包含控制字符或编码替换符")
+    if "/" in value or "\\" in value or os.path.basename(value) != value:
+        raise errors.invalid_input(f"{label} 不能包含路径分隔符或目录穿越段")
+    if value in (".", "..") or value.strip(" .") == "":
+        raise errors.invalid_input(f"{label} 不能为相对目录段或纯空白/点")
+    if any(ch in _ILLEGAL_FILENAME_CHARS for ch in value):
+        raise errors.invalid_input(f"{label} 包含非法文件名字符（:*?\"<>|）")
+    return value
 
 
 def asset_sequence_gaps(ctx: ToolContext, payload: dict) -> dict:
@@ -60,7 +84,20 @@ def _normalize_organize_items(payload: dict) -> list[dict]:
             if key in entry and entry[key] is not None:
                 if not isinstance(entry[key], str):
                     raise errors.invalid_input(f"items[{idx}].{key} 必须是字符串")
-                item[key] = entry[key]
+                val = entry[key]
+                if key == "newName":
+                    val = _validate_filename_fragment(val, f"items[{idx}].newName", allow_empty=False)
+                elif key == "namingPrefix":
+                    val = _validate_filename_fragment(val, f"items[{idx}].namingPrefix", allow_empty=True)
+                elif key == "targetDirectory":
+                    if "\ufffd" in val or any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+                        raise errors.invalid_input(f"items[{idx}].targetDirectory 包含控制字符或编码替换符")
+                    val = normalize_directory({"directory": val})
+                elif key == "targetLibraryId":
+                    if not val.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+                        raise errors.invalid_input(f"items[{idx}].targetLibraryId 非法")
+                    val = val.strip()
+                item[key] = val
         if "fillGaps" in entry and entry["fillGaps"] is not None:
             if not isinstance(entry["fillGaps"], bool):
                 raise errors.invalid_input(f"items[{idx}].fillGaps 必须是布尔值")
@@ -78,5 +115,14 @@ def asset_organize(ctx: ToolContext, payload: dict) -> dict:
     result = ctx.client.post("/api/v1/assets/batch-organize", json_body=body, timeout=timeout)
     if not isinstance(result, dict):
         raise errors.internal_error("batch-organize 响应不是对象")
-    status = "dry_run" if dry_run else ("applied" if result.get("failed", 0) == 0 else "partial")
+    failed = int(result.get("failed", 0) or 0)
+    applied = int(result.get("applied", 0) or 0)
+    if dry_run:
+        status = "dry_run"
+    elif failed == 0:
+        status = "applied"
+    elif applied == 0:
+        status = "failed"
+    else:
+        status = "partial"
     return {"status": status, **result}
