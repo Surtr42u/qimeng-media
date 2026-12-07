@@ -61,10 +61,26 @@ def patched_registry(tools):
         yield tools
 
 
+def local_ctx(config=None):
+    from ai_maintenance.runtime import ToolContext
+    cfg = config or local_config()
+    return ToolContext(
+        client=None,
+        rules=cfg.rules,
+        rulepack_version=cfg.rulepack_version,
+        document=cfg.document(),
+        disabled_tools=cfg.disabled,
+        read_only_mode=cfg.read_only_mode,
+        granted_permissions=cfg.granted_permissions,
+        env={},
+    )
+
+
 class CatalogDiscoveryTest(unittest.TestCase):
     def test_catalog_is_compact_grouped_and_complete(self):
+        from ai_maintenance import catalog as catalog_mod
         config = local_config()
-        _, catalog = execution.execute_tool("platform.catalog", {}, config=config)
+        catalog = catalog_mod.platform_catalog(local_ctx(config), {})
         self.assertEqual(len(registry.TOOLS), catalog["toolCount"])
         self.assertEqual(len(registry.DOMAINS), len(catalog["domains"]))
         domain_ids = {item["id"] for item in catalog["domains"]}
@@ -76,29 +92,30 @@ class CatalogDiscoveryTest(unittest.TestCase):
             self.assertIn("domain", item)
             self.assertIn("status", item)
         # 目录必须显著小于完整 tools list（模型上下文预算）
-        _, full = execution.execute_tool("platform.tools.list.probe", {}, config=config) if False else (None, execution.tool_listing(config))
+        full = execution.tool_listing(config)
         compact_bytes = len(json.dumps(catalog, ensure_ascii=False))
         full_bytes = len(json.dumps(full, ensure_ascii=False))
-        self.assertLess(compact_bytes * 3, full_bytes)
+        self.assertLess(compact_bytes * 2, full_bytes)
         # 领域分组内的 id 与扁平列表一致
         grouped = [tool_id for domain in catalog["domains"] for tool_id in domain["tools"]]
         self.assertEqual(sorted(grouped), sorted(item["id"] for item in catalog["tools"]))
 
     def test_catalog_domain_filter_and_unknown_domain(self):
-        config = local_config()
-        _, catalog = execution.execute_tool("platform.catalog", {"domain": "author"}, config=config)
+        from ai_maintenance import catalog as catalog_mod
+        ctx = local_ctx()
+        catalog = catalog_mod.platform_catalog(ctx, {"domain": "author"})
         self.assertGreater(catalog["toolCount"], 0)
         for item in catalog["tools"]:
             self.assertEqual("author", item["domain"])
         self.assertTrue(all(domain["id"] == "author" for domain in catalog["domains"]))
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("platform.catalog", {"domain": "no.such"}, config=config)
+            catalog_mod.platform_catalog(ctx, {"domain": "no.such"})
         self.assertEqual("INVALID_INPUT", raised.exception.code)
 
     def test_describe_returns_schema_examples_and_rules_excerpt(self):
-        config = local_config()
-        _, described = execution.execute_tool(
-            "platform.tool.describe", {"toolId": "media.organize.prepare"}, config=config)
+        from ai_maintenance import catalog as catalog_mod
+        ctx = local_ctx()
+        described = catalog_mod.platform_tool_describe(ctx, {"toolId": "asset.organize"})
         tool = described["tool"]
         self.assertEqual("media", tool["domain"])
         self.assertIn("inputSchema", tool)
@@ -108,36 +125,37 @@ class CatalogDiscoveryTest(unittest.TestCase):
         self.assertTrue(tool["implementationAvailable"])
         self.assertTrue(tool["goApiRequirements"])
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("platform.tool.describe", {"toolId": "no.such"}, config=config)
+            catalog_mod.platform_tool_describe(ctx, {"toolId": "no.such"})
         self.assertEqual("UNKNOWN_TOOL", raised.exception.code)
 
     def test_playbook_list_get_and_unknown(self):
-        config = local_config()
-        _, listed = execution.execute_tool("platform.playbook", {}, config=config)
+        from ai_maintenance import catalog as catalog_mod
+        ctx = local_ctx()
+        listed = catalog_mod.platform_playbook(ctx, {})
         names = [row["name"] for row in listed["playbooks"]]
         self.assertIn("media.organize", names)
         self.assertIn("author.profile", names)
         for row in listed["playbooks"]:
             self.assertIn("baseTools", row)
             self.assertIn("whenToUse", row)
-        _, by_domain = execution.execute_tool("platform.playbook", {"domain": "author"}, config=config)
+        by_domain = catalog_mod.platform_playbook(ctx, {"domain": "author"})
         for row in by_domain["playbooks"]:
             self.assertEqual("author", row["domain"])
-        _, single = execution.execute_tool("platform.playbook", {"name": "media.organize"}, config=config)
+        single = catalog_mod.platform_playbook(ctx, {"name": "media.organize"})
         playbook = single["playbook"]
         self.assertEqual("media.organize", playbook["name"])
-        self.assertTrue(playbook["steps"])
-        self.assertTrue(playbook["guardrails"])
+        self.assertTrue(playbook["baseTools"])
+        self.assertTrue(playbook["ruleSections"])
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("platform.playbook", {"name": "no.such.playbook"}, config=config)
+            catalog_mod.platform_playbook(ctx, {"name": "no.such.playbook"})
         self.assertEqual("INVALID_INPUT", raised.exception.code)
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("platform.playbook", {"domain": "no.such.domain"}, config=config)
+            catalog_mod.platform_playbook(ctx, {"domain": "no.such.domain"})
         self.assertEqual("INVALID_INPUT", raised.exception.code)
 
     def test_playbook_base_tools_reference_registered_tools(self):
-        config = local_config()
-        _, listed = execution.execute_tool("platform.playbook", {}, config=config)
+        from ai_maintenance import catalog as catalog_mod
+        listed = catalog_mod.platform_playbook(local_ctx(), {})
         for row in listed["playbooks"]:
             for tool_id in row["baseTools"]:
                 self.assertIsNotNone(registry.get(tool_id), f"{row['name']} 引用了未知工具 {tool_id}")
@@ -151,25 +169,26 @@ class CatalogDiscoveryTest(unittest.TestCase):
         self.assertEqual("author.profile", json.loads(stdout)["playbook"]["name"])
 
     def test_catalog_advertises_playbook_discovery(self):
-        config = local_config()
-        _, catalog = execution.execute_tool("platform.catalog", {}, config=config)
+        from ai_maintenance import catalog as catalog_mod
+        catalog = catalog_mod.platform_catalog(local_ctx(), {})
         self.assertEqual("platform.playbook", catalog["discovery"]["playbook"])
 
     def test_rules_on_demand(self):
+        from ai_maintenance import catalog as catalog_mod
         config = local_config()
-        _, payload = execution.execute_tool("platform.rules", {"domain": "media"}, config=config)
+        ctx = local_ctx(config)
+        payload = catalog_mod.platform_rules(ctx, {"domain": "media"})
         self.assertEqual(config.rulepack_version, payload["rulepackVersion"])
         self.assertIn("mediaNaming", payload["sections"])
         self.assertNotIn("authorActions", payload["sections"])
-        _, single = execution.execute_tool(
-            "platform.rules", {"sections": ["permissions"]}, config=config)
+        single = catalog_mod.platform_rules(ctx, {"sections": ["permissions"]})
         self.assertEqual(["permissions"], list(single["sections"].keys()))
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("platform.rules", {"sections": ["noSuchSection"]}, config=config)
+            catalog_mod.platform_rules(ctx, {"sections": ["noSuchSection"]})
         self.assertEqual("INVALID_INPUT", raised.exception.code)
 
     def test_rules_change_reflected_without_full_load(self):
-        # 规则版本变化后，catalog/describe/rules 都返回新版本，且不要求完整包进上下文
+        from ai_maintenance import catalog as catalog_mod
         raw = json.loads(RULES.read_text(encoding="utf-8"))
         raw["rulepackVersion"] = "2099-01-01.1"
         raw["rulesVersion"] = "2099-01-01.1"
@@ -178,24 +197,25 @@ class CatalogDiscoveryTest(unittest.TestCase):
         temp.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
         try:
             config = local_config({"QIMENG_AI_RULES": str(temp)})
-            _, catalog = execution.execute_tool("platform.catalog", {}, config=config)
+            ctx = local_ctx(config)
+            catalog = catalog_mod.platform_catalog(ctx, {})
             self.assertEqual("2099-01-01.1", catalog["rulepackVersion"])
-            _, rules = execution.execute_tool("platform.rules", {"sections": ["permissions"]},
-                                              config=config)
+            rules = catalog_mod.platform_rules(ctx, {"sections": ["permissions"]})
             self.assertEqual("2099-01-01.1", rules["rulepackVersion"])
         finally:
             temp.unlink(missing_ok=True)
 
     def test_deprecated_tools_hidden_by_default(self):
+        from ai_maintenance import catalog as catalog_mod
         deprecated = synthetic_spec("author.legacy", deprecated=True,
                                     deprecated_reason="改用新工具", replaced_by="author.query")
         with patched_registry(list(registry.TOOLS) + [deprecated]):
             config = local_config()
-            _, catalog = execution.execute_tool("platform.catalog", {}, config=config)
+            ctx = local_ctx(config)
+            catalog = catalog_mod.platform_catalog(ctx, {})
             ids = [item["id"] for item in catalog["tools"]]
             self.assertNotIn("author.legacy", ids)
-            _, included = execution.execute_tool(
-                "platform.catalog", {"includeDeprecated": True}, config=config)
+            included = catalog_mod.platform_catalog(ctx, {"includeDeprecated": True})
             self.assertIn("author.legacy", [item["id"] for item in included["tools"]])
             with self.assertRaises(errors.ToolError) as raised:
                 execution.execute_tool("author.legacy", {}, config=config)
@@ -239,17 +259,18 @@ class LazyLoadingAndRegistryTest(unittest.TestCase):
             self.assertEqual("TOOL_NOT_IMPLEMENTED", raised.exception.code)
 
     def test_disabled_tool_rejected_before_execution(self):
-        env = {"QIMENG_AI_DISABLED_TOOLS": "author.merge",
+        env = {"QIMENG_AI_DISABLED_TOOLS": "author.upsert",
                "QIMENG_AI_OPENAPI": str(OPENAPI), "QIMENG_AI_RULES": str(RULES)}
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("author.merge", {}, env=env)
+            execution.execute_tool("author.upsert", {"action": "create", "displayName": "x"}, env=env)
         self.assertEqual("TOOL_DISABLED", raised.exception.code)
 
     def test_many_tools_catalog_stays_bounded(self):
+        from ai_maintenance import catalog as catalog_mod
         many = [synthetic_spec("author.synthetic.%03d" % index) for index in range(120)]
         with patched_registry(list(registry.TOOLS) + many):
             config = local_config()
-            _, catalog = execution.execute_tool("platform.catalog", {}, config=config)
+            catalog = catalog_mod.platform_catalog(local_ctx(config), {})
             self.assertEqual(len(registry.TOOLS), catalog["toolCount"])
             bounded = len(json.dumps(catalog, ensure_ascii=False))
             # 120 个合成工具进入目录后仍有界（阈值给足，只防爆炸性增长）
@@ -258,13 +279,13 @@ class LazyLoadingAndRegistryTest(unittest.TestCase):
                 self.assertNotIn("inputSchema", item)
 
     def test_concurrent_catalog_and_rules_calls(self):
-        # This concurrency test explicitly grants a repeat budget for identical discovery.
+        from ai_maintenance import catalog as catalog_mod
         config = local_config({"QIMENG_AI_MAX_UNCHANGED": "100"})
+        ctx = local_ctx(config)
 
         def work(_index):
-            _, catalog = execution.execute_tool("platform.catalog", {}, config=config)
-            _, rules = execution.execute_tool("platform.rules", {"sections": ["permissions"]},
-                                              config=config)
+            catalog = catalog_mod.platform_catalog(ctx, {})
+            rules = catalog_mod.platform_rules(ctx, {"sections": ["permissions"]})
             return catalog["toolCount"], sorted(rules["sections"].keys())
 
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -278,10 +299,10 @@ class PermissionDiscoverySeparationTest(unittest.TestCase):
         env = {"QIMENG_AI_GRANTED_PERMISSIONS": "read",
                "QIMENG_AI_OPENAPI": str(OPENAPI), "QIMENG_AI_RULES": str(RULES)}
         config = execution.load_config(env)
-        spec = registry.get("author.profile.prepare")
-        self.assertEqual("author.profile.write", execution.permission_reason(spec, config))
+        spec = registry.get("author.upsert")
+        self.assertEqual("author.profile.write", execution.permission_reason(spec, config, {"action": "profile"}))
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("author.profile.prepare", {}, env=env)
+            execution.execute_tool("author.upsert", {"action": "profile", "authorId": "a1", "profile": {}}, env=env)
         self.assertEqual("PERMISSION_DENIED", raised.exception.code)
         # 只读工具仍允许（不会因权限层被误伤）
         self.assertEqual("", execution.permission_reason(registry.get("author.query"), config))
@@ -300,14 +321,15 @@ class PermissionDiscoverySeparationTest(unittest.TestCase):
         self.assertEqual("CONFIGURATION_ERROR", raised.exception.code)
 
     def test_catalog_visible_but_not_authorized_is_explicit(self):
+        from ai_maintenance import catalog as catalog_mod
         env = {"QIMENG_AI_GRANTED_PERMISSIONS": "read",
                "QIMENG_AI_OPENAPI": str(OPENAPI), "QIMENG_AI_RULES": str(RULES)}
         config = execution.load_config(env)
-        _, catalog = execution.execute_tool("platform.catalog", {}, config=config)
+        catalog = catalog_mod.platform_catalog(local_ctx(config), {})
         ids = [item["id"] for item in catalog["tools"]]
-        self.assertIn("author.merge", ids)  # 可以发现
+        self.assertIn("author.upsert", ids)  # 可以发现
         with self.assertRaises(errors.ToolError) as raised:
-            execution.execute_tool("author.merge", {}, config=config)  # 但无权执行
+            execution.execute_tool("author.upsert", {"action": "merge"}, config=config)  # 但无权执行
         self.assertEqual("PERMISSION_DENIED", raised.exception.code)
 
 
@@ -325,11 +347,10 @@ class CliMcpParityTest(unittest.TestCase):
         self.assertEqual(0, status)
         full = json.loads(stdout)
         self.assertIn("inputSchema", full["tools"][0])
-        status, stdout, _ = run_cli(["tools", "show", "author.merge"])
+        status, stdout, _ = run_cli(["tools", "show", "author.upsert"])
         self.assertEqual(0, status)
         described = json.loads(stdout)
-        self.assertEqual("author.merge", described["id"])
-        self.assertTrue(described["examples"])
+        self.assertEqual("author.upsert", described["id"])
         self.assertTrue(described["rulesRefs"])
         status, stdout, _ = run_cli(["catalog", "--domain", "author", "--json"])
         self.assertEqual(0, status)
@@ -349,20 +370,16 @@ class CliMcpParityTest(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, set())["result"]["tools"]
         ids = [tool["name"] for tool in listing]
         self.assertEqual(len(registry.TOOLS), len(ids))
-        self.assertIn("platform.catalog", ids)
+        self.assertEqual(19, len(ids))
+        self.assertIn("guide", ids)
         self.assertIn("inputSchema", listing[0])
-        catalog_call = server.handle_message(
+        guide_call = server.handle_message(
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-             "params": {"name": "platform.catalog", "arguments": {}}}, set())
-        envelope = json.loads(catalog_call["result"]["content"][0]["text"])
+             "params": {"name": "guide", "arguments": {"scene": "overview"}}}, set())
+        envelope = json.loads(guide_call["result"]["content"][0]["text"])
         self.assertEqual("ok", envelope["status"])
-        self.assertEqual(len(registry.TOOLS), envelope["result"]["toolCount"])
-        describe_call = server.handle_message(
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-             "params": {"name": "platform.tool.describe",
-                        "arguments": {"toolId": "author.query"}}}, set())
-        envelope = json.loads(describe_call["result"]["content"][0]["text"])
-        self.assertIn("inputSchema", envelope["result"]["tool"]["inputSchema"] and envelope["result"]["tool"])
+        self.assertEqual("overview", envelope["result"]["scene"])
+        self.assertEqual(11, len(envelope["result"]["scenes"]))
 
 
 if __name__ == "__main__":

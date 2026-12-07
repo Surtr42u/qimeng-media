@@ -168,33 +168,24 @@ class IdentityAndReportTests(unittest.TestCase):
             env = task_env(directory, base="http://127.0.0.1:18568")
             env["QIMENG_AI_GRANTED_PERMISSIONS"] = "all"
             config = execution.load_config(env)
-            plan = {
-                "planFingerprint": "c" * 64,
-                "tool": "asset.upload",
-                "kind": "asset.upload",
-                "operationId": UPLOAD_ID,
-                "target": {"instance": "127.0.0.1:18568",
-                           "library": {"id": "lib-synthetic"}, "objects": []},
-                "changes": [{"fileName": "synthetic.jpg", "directory": "dir", "bytes": 12}],
-                "sourceMtime": SOURCE_MTIME,
-            }
 
             def interrupted(_tool_id, _payload, *, env, config, skip_capability,
                             mark_started):
                 mark_started()
                 raise RuntimeError("synthetic disconnect after reservation")
 
-            with patch.object(model_output, "resolve_plan_ref", return_value=plan), \
-                    patch.object(execution, "_execute_tool", side_effect=interrupted):
+            with patch.object(execution, "_execute_tool", side_effect=interrupted):
                 with self.assertRaises(RuntimeError):
                     execution.execute_tool(
-                        "asset.upload",
-                        {"planRef": "p1_0123456789abcdef0123456789abcdef",
-                         "confirm": True},
+                        "asset.ingest",
+                        {"libraryId": "lib-synthetic",
+                         "operationId": UPLOAD_ID,
+                         "fileName": "synthetic.jpg",
+                         "paths": ["/tmp/synthetic.jpg"]},
                         env=env, config=config)
             pending = config.budget.report()["pending"]
             self.assertEqual(1, len(pending))
-            self.assertEqual(UPLOAD_ID, pending[0]["identity"]["uploadId"])
+            self.assertEqual(UPLOAD_ID, pending[0]["identity"].get("operationId") or pending[0]["identity"].get("uploadId"))
             self.assertIn("operationStartedAt", pending[0]["identity"])
             self.assertEqual(1, config.budget.report()["pendingWrites"])
 

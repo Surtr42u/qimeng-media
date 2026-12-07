@@ -170,7 +170,8 @@ class LocalFileRefIntegrationTest(unittest.TestCase):
         env["QIMENG_AI_RESEARCH_DIR"] = str(self.temp / "research")
         config = execution.load_config(env)
         _spec, probe = execution.execute_tool(
-            "research.media.probe", {"fileRefs": [reference]}, env=env, config=config)
+            "research.tool", {"action": "media_probe", "fileRefs": [reference]},
+            env=env, config=config)
         encoded = json.dumps(probe, ensure_ascii=False)
         self.assertEqual(0, probe["exitCode"], probe["summary"].get("stderrTail"))
         self.assertNotIn(str(self.storage), encoded)
@@ -190,27 +191,29 @@ class LocalFileRefIntegrationTest(unittest.TestCase):
     def test_mcp_domain_filter_keeps_discovery_meta_tools(self):
         media = mcp_server.McpServer(env={**self.env, "QIMENG_AI_MCP_DOMAINS": "media"})
         ids = {spec.id for spec in media._visible_tools()}
-        self.assertIn("files.search", ids)
-        self.assertIn("files.storages", ids)
-        self.assertIn("platform.catalog", ids)
-        self.assertIn("platform.rules", ids)
+        self.assertIn("files.browse", ids)
+        self.assertIn("asset.query", ids)
+        self.assertIn("guide", ids)
+        self.assertIn("read_ref", ids)
         author = mcp_server.McpServer(env={**self.env, "QIMENG_AI_MCP_DOMAINS": "author"})
         author_ids = {spec.id for spec in author._visible_tools()}
-        self.assertNotIn("files.search", author_ids)
-        self.assertIn("files.storages", author_ids)
-        self.assertIn("platform.rules", author_ids)
+        self.assertNotIn("asset.query", author_ids)
+        self.assertIn("author.query", author_ids)
+        self.assertIn("files.browse", author_ids)
+        self.assertIn("guide", author_ids)
+        self.assertIn("read_ref", author_ids)
         response = author.handle_message(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-             "params": {"name": "platform.rules",
-                        "arguments": {"sections": ["localFiles"]}}}, set())
+             "params": {"name": "guide",
+                        "arguments": {"scene": "author"}}}, set())
         self.assertIn("result", response)
         payload = response["result"]["structuredContent"]["result"]
-        self.assertIn("localFiles", payload["sections"])
-        search_response = author.handle_message(
+        self.assertEqual("author", payload["scene"])
+        asset_response = author.handle_message(
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-             "params": {"name": "files.search",
-                        "arguments": {"storageId": "downloads"}}}, set())
-        self.assertEqual(-32602, search_response["error"]["code"])
+             "params": {"name": "asset.query",
+                        "arguments": {"limit": 5}}}, set())
+        self.assertEqual(-32602, asset_response["error"]["code"])
 
 
 if __name__ == "__main__":

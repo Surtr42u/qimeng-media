@@ -278,8 +278,8 @@ class ArtifactRefTests(unittest.TestCase):
             execute=lambda name, _arguments: (registry.get(name), dict(fake)))
         server.config = _Config()
         response = server._tools_call(
-            1, {"name": "platform.artifact.read",
-                "arguments": {"artifactRef": meta["artifactRef"], "includeContent": True}},
+            1, {"name": "read_ref",
+                "arguments": {"ref": meta["artifactRef"], "includeImage": True}},
             set())
         content = response["result"]["content"]
         self.assertEqual("text", content[0]["type"])
@@ -333,7 +333,7 @@ class ArtifactRefTests(unittest.TestCase):
         self.assertEqual("available", presented["artifactRefStatus"]["status"])
 
     def test_tool_registration_and_rules_reference(self):
-        spec = registry.get("platform.artifact.read")
+        spec = registry.get("read_ref")
         self.assertIsNotNone(spec)
         self.assertEqual("read", spec.permission)
         self.assertTrue(spec.read_only)
@@ -341,11 +341,15 @@ class ArtifactRefTests(unittest.TestCase):
         self.assertEqual("system", spec.domain)
         rules = json.loads(RULES.read_text(encoding="utf-8"))
         self.assertIn("researchArtifacts", rules)
-        self.assertIn("researchArtifacts", registry.TOOL_RULES_REFS["platform.artifact.read"])
+        self.assertIn("researchArtifacts", registry.TOOL_RULES_REFS["research.work"])
         problems = schema.validate(
-            {"artifactRef": "a1_0123456789abcdef0123456789abcdef"},
+            {"ref": "a1_0123456789abcdef0123456789abcdef", "includeImage": True},
             spec.input_schema)
         self.assertEqual([], problems)
+        problems_alias = schema.validate(
+            {"artifactRef": "a1_0123456789abcdef0123456789abcdef"},
+            spec.input_schema)
+        self.assertEqual([], problems_alias)
 
 
 class ProbeHandoffTests(unittest.TestCase):

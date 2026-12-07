@@ -395,7 +395,7 @@ def recipe_artifact_tampered(step_id: str, details=None) -> ToolError:
     )
 
 
-def configuration_error(message: str, *, mutation_rejected: bool = False) -> ToolError:
+def configuration_error(message: str, *, details=None, mutation_rejected: bool = False) -> ToolError:
     """配置/凭据问题。调用方确认尚未写入时传 mutation_rejected=True（不进入未决写入）。"""
     return ToolError(
         "CONFIGURATION_ERROR",
@@ -403,6 +403,7 @@ def configuration_error(message: str, *, mutation_rejected: bool = False) -> Too
         category="config",
         exit_code=2,
         recovery="检查 QIMENG_API_BASE / QIMENG_API_TOKEN / QIMENG_AI_* 环境变量；不回显或记录 token。",
+        details=details,
         mutation_rejected=mutation_rejected,
     )
 

@@ -23,9 +23,14 @@ def read_ref(ctx: ToolContext, payload: dict) -> dict:
     ):
         target_ref = art_ref or ref
         art_payload = {"artifactRef": target_ref}
-        for key in ("offset", "limit", "includeImage"):
+        for key in ("offset", "limit"):
             if key in payload and payload[key] is not None:
                 art_payload[key] = payload[key]
+        include_img = payload.get("includeImage")
+        if include_img is None:
+            include_img = payload.get("includeContent")
+        if include_img is not None:
+            art_payload["includeContent"] = include_img
         result = artifact_ref.read_artifact(ctx, art_payload)
         if isinstance(result, dict):
             result.setdefault("refKind", "artifact")

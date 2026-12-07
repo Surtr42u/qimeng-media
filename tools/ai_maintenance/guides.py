@@ -202,7 +202,7 @@ SCENE_CARDS: dict[str, dict] = {
         "rules": [
             "先 duplicate.manage(action='list') 查看同 SHA-256 分组、字幕数与 crossKind/mergeable 标记。",
             "红线：仅允许同 library.kind 合并（normal↔normal / cos↔cos），跨 kind 仅只读展示。",
-            "高危确认：duplicate.manage(action='merge') 必须 confirm=true，副本移入回收站并迁移不冲突字幕。",
+            "高危确认与权限红线：duplicate.manage(action='merge') 必须 confirm=true 且仅限管理员会话（AI 客户端凭据 fail-closed 返 403 FORBIDDEN_SCOPE）；副本移入回收站并迁移不冲突字幕。",
         ],
     },
     "author": {

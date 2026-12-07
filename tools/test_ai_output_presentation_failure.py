@@ -14,7 +14,7 @@ from ai_maintenance import cli, execution, mcp_server, model_output, registry  #
 
 class OutputPresentationFailureTests(unittest.TestCase):
     def setUp(self):
-        self.spec = registry.get("asset.upload")
+        self.spec = registry.get("asset.ingest")
         self.operation_result = {
             "status": "applied", "assetId": "asset-synthetic-1", "uploadId": "upload-synthetic-1",
         }
@@ -32,8 +32,8 @@ class OutputPresentationFailureTests(unittest.TestCase):
         server = mcp_server.McpServer(env=env, execute=execute)
         message = {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "asset.upload", "arguments": {
-                "planRef": "p1_" + "0" * 32, "confirm": True,
+            "params": {"name": "asset.ingest", "arguments": {
+                "libraryId": "lib-1", "paths": ["/tmp/a.jpg"],
             }},
         }
         with mock.patch.object(model_output, "present_result", side_effect=self.present_error):
@@ -61,9 +61,9 @@ class OutputPresentationFailureTests(unittest.TestCase):
                     calls.append(args)
                     return self.spec, result
 
-                args = SimpleNamespace(tool_id="asset.upload")
+                args = SimpleNamespace(tool_id="asset.ingest")
                 with (
-                    mock.patch.object(cli, "_tool_payload", return_value={"planRef": "ref", "confirm": True}),
+                    mock.patch.object(cli, "_tool_payload", return_value={"libraryId": "lib-1", "paths": ["/tmp/a.jpg"]}),
                     mock.patch.object(cli, "_runtime_config", return_value=config),
                     mock.patch.object(cli.execution, "execute_tool", side_effect=execute),
                     mock.patch.object(model_output, "present_result", side_effect=self.present_error),
