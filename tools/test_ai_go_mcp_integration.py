@@ -19,7 +19,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
-from urllib import error, request
+from urllib import error, parse, request
 
 from ai_maintenance import recipes, registry
 
@@ -397,7 +397,10 @@ class GoMcpIntegration(unittest.TestCase):
         self.assertNotIn(PNG_B64, json.dumps(applied, ensure_ascii=False))
 
         # 直接 HTTP GET /profile/avatar 验证字节完全一致
-        status, ctype, raw_bytes = self.http_bytes(f"/api/v1/authors/{author_id}/profile/avatar", self.admin)
+        encoded_author = parse.quote(author_id, safe="")
+        status, ctype, raw_bytes = self.http_bytes(
+            f"/api/v1/authors/{encoded_author}/profile/avatar", self.admin
+        )
         self.assertEqual(200, status)
         self.assertTrue(ctype.startswith("image/png"))
         self.assertEqual(PNG, raw_bytes)
