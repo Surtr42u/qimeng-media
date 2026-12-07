@@ -2946,7 +2946,7 @@ components:
       required: [totalGroups, truncated, scannedAssets, progress, groups]
       properties:
         totalGroups:   { type: integer, minimum: 0, description: 符合筛选条件的相似候选组总数 }
-        truncated:     { type: boolean, description: 候选资产是否超出单次聚类上限（50,000）被截断 }
+        truncated:     { type: boolean, description: "候选资产是否超出单次聚类上限（50,000）被截断" }
         scannedAssets: { type: integer, minimum: 0, description: 本次实际参与聚类的已算感知哈希资产数 }
         progress:      { $ref: "#/components/schemas/PerceptualHashProgress", description: 当前感知哈希后台补算进度快照 }
         groups:
