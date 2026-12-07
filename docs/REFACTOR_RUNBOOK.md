@@ -65,12 +65,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 5 Wave 2a 已启动（小卡切分防顶满：`P5-3c` 作者头像离线缓存 + `maintenance.sql.go` 清理 ‖ `P5-5b-web` Web 协议消费与任务中心拆除），分支 `refactor/phase-5-metadata-ai`** |
-| **当前活跃分支 / PR** | `refactor/phase-5-metadata-ai`（已推送至 `2c1eefab`，含 Wave 1/1.5 与 `codegen 47623851405` ✓） |
+| **当前阶段** | **Phase 5 全部代码实现、两轮 `p5-verifier` 独立只读审查（终轮 `0 P0–P2`）与文档台账收口完成，进入 Draft PR #81 终推 17/17 云端 CI 与合并验收阶段** |
+| **当前活跃分支 / PR** | `refactor/phase-5-metadata-ai`（代码至 `edd882ba`，含收口分支 `p5/docs-ledger`；[Draft PR #81](https://github.com/Surtr42u/qimeng-media/pull/81)） |
 | **最近一次 `master` 绿灯基线** | `ed2c970a`（PR #78 蓝图文档定稿；最近代码基线 `3954fa33` 含 Phase 4 PR #77 17/17 全绿，schema `0027`） |
-| **当前并行执行模块** | `p5-avatar-cleanup`（`Neon 高`：`P5-3c`）‖ `p5-web-5b`（`HY 极高`：`P5-5b-web`）；严格 ≤2 活跃并发 |
-| **当前已占用的最新 Migration** | `0028_source_character_truth`（已落盘且通过云端 `sqlc` + `go build` 校验；下一可用编号：`0029`） |
-| **下一跳动作 / 换班接手点** | `P5-3c` 落盘后补跑 1 次云端 `codegen.yml` → Wave 2b：`P5-4a`/`P5-4b`（MCP 两层漏斗 + 原生 `twitter.archive` + `author.avatar.update` + §20 `bot_purge_groups` 收敛 + `QIMENG_*` 零硬编码 + 吸纳并脱敏清理本地未提交改动）‖ `P5-5b-android`（Android 角色消歧胶囊）→ Wave 3：`p5-verifier` 独立只读审查 → 17/17 云端 CI 全绿 |
+| **当前并行执行模块** | `P5-1`–`P5-6`（含 `p5-fix-r1` `88053887`、`642b11a7`、`44fbce04`）全部代码已完成；`p5-docs-ledger`（Gemini 4 Hydrogen（极高思考强度））完成台账/交接/CHANGELOG 收口 |
+| **当前已占用的最新 Migration** | `0028_source_character_truth`（已通过 Windows Go CI `642b11a7` `47752653906` + `sqlc` 校验，含无 `RENAME` 暂存表 `asset_characters_staging` 重建与 `VIEW asset_search_text` 重建；下一可用编号：`0029`） |
+| **下一跳动作 / 换班接手点** | 主控合入 `p5/docs-ledger` → 推送 `refactor/phase-5-metadata-ai` 至 PR #81 触发最终 17/17 云端全量门禁（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）并回填 Run URL → 请用户审阅并批准合并 PR #81 → 启动 **Phase 6**（`P6-1` Migration `0029` 感知哈希） |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -97,14 +97,18 @@
 | `P4-3` | Phase 4 | 扫描按哈希保身份（`reconcile` 升级）+ 上传/入库防重 + 原件无损替换端点 | `P4-2` | `G4-C` | `DONE` | `master` (PR #77) | `c8d6660b` / `8f9c72f7` / `8758299c` / `3954fa33` | `codegen` `46696911646` / `46702457330` ✓ / `ci` `46703317922` ✓ / `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 已合入 `master@3954fa33`；搬家改名哈希保身份、三通道 `duplicatePolicy`、乐观锁 `content_version` 无损替换（旧原件入回收站） |
 | `P4-4` | Phase 4 | 同指纹重复体检只读接口 + 事务合并端点（含 `view_events` ADR 例外、字幕提示与回收站）+ Web 体检页 | `P4-2`, `P4-3` | `G4-D` | `DONE` | `master` (PR #77) | `a19ec74f` / `60d544f7` / `ccaafe1d` / `8f9c72f7` / `8758299c` / `3954fa33` | `codegen` `46696911646` / `46702457330` ✓ / `ci` `46703317922`（`web` + `sdk-chain` + `android` + `server` ✓）/ `docs` `46703312388` ✓ / `security` `46703312419` ✓ | 已合入 `master@3954fa33`；ADR-0059、强制同 `library.kind` 合并、重算 `asset_daily_stats`、Web `/maintenance/duplicates` 体检页（`D-11`） |
 | `P4-5` | Phase 4 | Phase 4 云端 Linux race + Windows 原生文件 CI + 独立只读审查 + 收口汇报 | `P4-1..P4-4` | 串行收口 | `DONE` | `master` (PR #77) | `8758299c` / `0c7b1753` / `3954fa33` | 代码基线 `8758299c` 与终稿 `0c7b1753` 均 17/17 云端 CI 全绿：`ci.yml` `46706514709`（7/7 ✓）/ `docs.yml` `46706514763`（2/2 ✓）/ `security.yml` `46706514732`（7/7 ✓）/ `ai-api-pilot.yml` `46706514997`（1/1 ✓）/ `codegen.yml` `46702457330` ✓ | 已合入 `master@3954fa33`；2026-12-02 已完成 PC/Android 静默装机（均保持未启动待用户自行启机验收） |
-| `P5-1` | Phase 5 | Migration `0028`：出处/角色真相化（`source_origin` + `asset_characters.source_name` 复合主键/FTS/覆盖索引 EXPLAIN 断言）+ `libraries.allowed_media_types` | Phase 4 `DONE` | `G5-A` | `CI_PENDING` | `refactor/phase-5-metadata-ai` | `c11c61fb` | `codegen` `47623851405` ✓（待 PR CI） | 已合入并推送；非空 `source_name DEFAULT ''`，双覆盖索引 + EXPLAIN 断言（见 `D-12`/`D-18`） |
-| `P5-2` | Phase 5 | 显式出处/角色标注 API、重扫防覆盖、词表降级为“兜底+别名归一”、Web/Android 跨出处同名角色消歧胶囊 | `P5-1` | `G5-B` | `IN_PROGRESS` | `refactor/phase-5-metadata-ai` | `86315865`（服务端） | `codegen` `47623851405` ✓（待 PR CI） | 服务端+OpenAPI 已合入并过 `go build`；Web/Android 消歧胶囊并入 Wave 2 `P5-5b`（见 `D-12`） |
-| `P5-3` | Phase 5 | Go 服务端 AI/整理原语与瘦身（按 `D-02` 拆除 `maintenance` 队列；`allowed_media_types` 魔数拦截与 `suggestedLibraries`、`sequence-gaps`、`batch-organize`、整批 `ingest-local` 一步带初始元数据、`GET /api/v1/assets` 手机收件箱与 `cosOnly`/`includeCos` 核查、作者 `type`/X handle 查询、`hashbackfill` 进度、JSON `gzip` 与 `bgbudget` 心跳核查） | `P5-2` | `G5-C` | `CI_PENDING` | `refactor/phase-5-metadata-ai` | `1404488b` / `da240c22` / `782c3cf3` | `codegen` `47623851405` ✓（待 PR CI） | 已合入并过 `go build`（`0023` 保留，旧 `maintenance.*` scope 平滑忽略） |
-| `P5-3c` | Phase 5 | 新作者头像离线缓存写入端点 `PUT /api/v1/authors/{authorId}/profile/avatar`（解决任务书 §21 TUN fake-IP 502 缺口）+ 清理残留 `store/db/maintenance.sql.go` 与 `store/maintenance_test.go` | `P5-3` | `G5-D` | `IN_PROGRESS` | `refactor/phase-5-metadata-ai` | — | — | `p5-avatar-cleanup`（`Neon 高`）小卡实施中；校验 PNG/JPEG/GIF/WebP ≤2MiB，复用 `storedProfile.avatarData` |
-| `P5-4` | Phase 5 | MCP 两层漏斗架构瘦身、原生内建 `twitter.archive`、头像缓存写入与外部 TG 机器人桥梁（上层任务族隔离 `guide(scene)` 含 `cos_pack_ingest`/`x_cos_archive`/`av_library`/`external_tg_inbox` 收敛 §20 `bot_purge_groups` + 底层 Go 原语统一 + `QIMENG_*` 零硬编码；56→~18 工具 / ≤4.5k tokens、一步直执行、吸纳全部本地改动与 §19–§21 缺口） | `P5-3c` | `G5-E` | `TODO` | — | — | — | 拆 `P5-4a`（核心工具集+§19/§21）/ `P5-4b`（隔离导游+原生 `twitter.archive`+§20 收敛+测试）控上下文 ≤250k |
-| `P5-5a` | Phase 5 | Web 6 项体验修复（#1 收藏四维筛选胶囊、#2 复制文件名紧凑单行胶囊、#3/#6 标签与作者仅显示时间去来源词、#4 收藏与历史详情上一件/下一件、#5 图片↔视频统一窗口全屏方案 A） | 无（独立于 `0028`） | `G5-A` | `CI_PENDING` | `refactor/phase-5-metadata-ai` | `e4fd34f0` | 待 CI + `verifier` | 已快进合入特性分支（28 文件，`check_docs`/`check_privacy` 0 错，见 `D-20`） |
-| `P5-5b` | Phase 5 | Web/Android Phase 5 协议消费补齐（删 Web 任务中心 7 文件、状态页 SHA-256 补算进度、详情页无损替换、上传页 `duplicatePolicy`、Web/Android 跨出处消歧胶囊）+ Phase 5 收口验收 | `P5-3`, `P5-5a`, `P5-6` | `G5-D` / 收口 | `IN_PROGRESS` | `refactor/phase-5-metadata-ai` | — | — | `P5-5b-web` 由 `p5-web-5b`（`HY 极高`）实施中；Android 消歧胶囊拆小卡 `P5-5b-android` 紧接推进 |
-| `P5-6` | Phase 5 | Android 原图秒开、加大缓存与内网传输优化（`1024px` 缩略图瞬时垫底、静态图硬件位图、有界原图临时 LRU 盘缓存与缩略图档位扩容、OkHttp 并发/连接池扩容、进详情暂停网格预热、Wi-Fi 2 路预载与减少 `origUrl` RTT、轻量阶段耗时日志） | Phase 4 `DONE` | `G5-C` | `CI_PENDING` | `refactor/phase-5-metadata-ai` | `daab4454` | 待 CI + `verifier` | 已快进合入特性分支（39 文件，双池隔离 `image_cache_nas` 最大 10GB + `image_cache_original_nas` OFF/512MB–4GB，见 `D-20`） |
+| `P5-1` | Phase 5 | Migration `0028`：出处/角色真相化（`source_origin` + `asset_characters` 无 `RENAME` 重建与复合主键/FTS/`VIEW asset_search_text`/覆盖索引 EXPLAIN 断言）+ `libraries.allowed_media_types` | Phase 4 `DONE` | `G5-A` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `c11c61fb` / `642b11a7` / `44fbce04` | `codegen` `47623851405` ✓ / `ci` `47752653906`（6/7 通过含 Android 与 Windows Go；终推 17/17 待回填） | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；无 `RENAME` 暂存表重建 + 双复合覆盖索引断言（`D-12`/`D-18`） |
+| `P5-2` | Phase 5 | 显式出处/角色标注 API（`PUT /assets/{id}/source-characters`）、重扫/改名防覆盖、词表降级为“兜底+别名归一” | `P5-1` | `G5-B` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `86315865` / `44fbce04` | `codegen` `47623851405` ✓ / 终推 17/17 CI 待 PR #81 验收回填 | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；服务端+OpenAPI（双端消歧胶囊见 `P5-5b-web`/`P5-5b-android`） |
+| `P5-3a` | Phase 5 | 按 `D-02` 拆除 `maintenance` 外部执行器队列（移除 `server/internal/maintenance/`、HTTP 路由、SQL 与配置）+ `aiauth` 平滑退役旧 scope（`D-01`） | `P5-2` | `G5-C` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `1404488b` | `codegen` `47623851405` ✓ / 终推 17/17 CI 待 PR #81 验收回填 | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；`server/` 全阶段净删减 421 行（拆除队列含生成物与测试共删 6,945 行），`0023` 原样保留 |
+| `P5-3b` | Phase 5 | `D-18` Go 服务端原语（`allowed_media_types` 魔数拦截与 `suggestedLibraries`、`sequence-gaps`、`batch-organize`、整批 `ingest-local/batch` 一步带初始元数据、收件箱/COS 与作者 `type`/`q`）+ `hashbackfill` 进度 + JSON `gzip` | `P5-3a` | `G5-C` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `da240c22` / `782c3cf3` / `2c1eefab` / `88053887` | `codegen` `47623851405` ✓ / 终推 17/17 CI 待 PR #81 验收回填 | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；`p5-fix-r1`（`88053887`）已闭环跨库崩溃恢复、`LIBRARY_DISABLED`/跨 `kind` 拦截、TOCTOU、`ingest-local` 校验与 `replace` 白名单 5 项审查缺陷 |
+| `P5-3c` | Phase 5 | 作者离线头像缓存写入端点 `PUT /api/v1/authors/{authorId}/profile/avatar`（§21 TUN fake-IP 502 闭环）+ 清理残留 `maintenance.sql.go` 与 `maintenance_test.go` | `P5-3a`, `P5-3b` | `G5-D` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `dc973e8e` / `f7f8bec8` / `642b11a7` | `codegen` `47669692620` ✓ / `ci` `47752653906`（6/7 通过含 Android 与 Windows Go；终推待回填） | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；魔数 ≤2MiB、`expectedAvatarUrl`/`expectedRevision` 乐观锁、清除残留生成物 934 行 |
+| `P5-4a` | Phase 5 | MCP 核心工具面两层漏斗重构（56→19 工具、`tools/list` ~13.6KB / ≤4,500 tokens、一步直执行 + `dryRun` / 3 项高危 `confirm:true`、`env_paths.py` 零硬编码 `QIMENG_*`、`guides.py`、§19/§21 接线） | `P5-3c` | `G5-E` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `d1691da8` | `P5-4c` 本地 481 项单测通过；终推 17/17 CI 待 PR #81 验收回填 | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；版本 `3.0.0`/`4.0.0`/`2026-12-06.1`，去 `unavailable` 噪声，零硬编码 `QIMENG_*` 抽象路径 |
+| `P5-4b` | Phase 5 | 11 场景隔离 `guide(scene)` 规则包（`rules.json` 139,965B → 33,965B 缩减 75.7%、11 场景 `sceneGuides` ≤1,221B）+ 原生自包含 `twitter.archive` 引擎（零 ADB）+ `AI_PLATFORM_TASKBOOK.md` §19–§21 脱敏落地 | `P5-4a` | `G5-E` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `1753edd9` | `P5-4c` 本地 481 项单测通过；终推 17/17 CI 待 PR #81 验收回填 | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；原生 `twitter.archive` 零 ADB 仅入电脑 COS 库，§20 收敛 `shiguang-bot` 四件套 |
+| `P5-4c` | Phase 5 | 19 工具 MCP 测试套件对齐（增 2 / 删 1 / 改 19）、`package.py` 清单更新与 `*.bak-*` 排除、§19–§21 / `twitter.archive` 单测 + `#30`/`#32` 审查项收口 | `P5-4b` | `G5-E` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `0676c497` | 本地 `tools/test_*.py` 481 项纯 Python 单测通过（7 项无 Go 二进制按设计跳过）；终推 17/17 CI 待 PR #81 验收回填 | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；`tools/list` 补全 Schema 后 14,029B（仍 ≤4,500 tokens）、`rules.json` 34,024B，`p5-verifier` Round 2b-2 确认 `0 P0–P2` |
+| `P5-5a` | Phase 5 | Web 6 项体验修复（`D-20` #1–#6：收藏四维筛选胶囊、紧凑复制文件名胶囊、标签/作者纯时间注记去来源词、收藏与历史详情上一件/下一件、图片↔视频统一窗口全屏方案 A） | 无（独立于 `0028`） | `G5-A` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `e4fd34f0` | `ci` `47752653906`（6/7 通过含 `web`/Android/Windows Go；终推待回填） | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；28 文件、`p5-verifier` 0 P0–P2 |
+| `P5-5b-web` | Phase 5 | Web 拆除维护任务中心（删 6 文件 + 剥离挂载）+ 状态页 SHA-256 补算进度 + 详情页无损替换 + 上传 `duplicatePolicy` + 跨出处同名角色消歧胶囊（`D-12`） | `P5-3b`, `P5-5a` | `G5-D` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `2a62b1be` | `ci` `47752653906`（6/7 通过含 `web`/Android/Windows Go；终推待回填） | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；35 文件、`p5-verifier` 0 P0–P2 |
+| `P5-5b-android` | Phase 5 | Android 跨出处同名角色消歧胶囊（`D-12`）+ Phase 5 Kotlin SDK 签名兼容核查 | `P5-2`, `P5-6` | `G5-D` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `5dff40d2` | `ci` `47752653906`（6/7 通过含 Android 与 Windows Go；终推待回填） | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；14 文件、`p5-verifier` 0 P0–P2 |
+| `P5-6` | Phase 5 | Android 原图秒开、双池扩展缓存与内网传输优化（`D-20` #8：瞬时 `1024px` 垫底、静态图硬件位图、双池 LRU、OkHttp 并发与预取让路、Wi-Fi 2 路预载、耗时日志） | Phase 4 `DONE` | `G5-C` | `CI_PENDING` | PR #81 (`refactor/phase-5-metadata-ai`) | `daab4454` / `88053887` | `ci` `47752653906`（6/7 通过含 Android 与 Windows Go；终推待回填） | 代码完成，待 PR #81 终推 17/17 CI 与用户批准合并；双池隔离 `image_cache_nas`（≤10GB）+ `image_cache_original_nas`（OFF/512MB–4GB），`88053887` 删 2 处多余 import |
 | `P6-1` | Phase 6 | Migration `0029`：感知哈希（dHash/pHash）基于 `1024px` 缩略图纯 Go 后台补算与聚类 API（同步暴露 MCP `duplicate.list` 视觉相似候选只读审阅） | Phase 5 `DONE` | `G6-A` | `TODO` | — | — | — | 零重解码原件、静图+视频统一覆盖，永不自动删原件（见 `D-13`/`D-19`） |
 | `P6-2` | Phase 6 | Web 重复体检页「相似图候选」视图 + MCP 视觉相似只读审阅联调 + Phase 6 验收收口 | `P6-1` | 串行收口 | `TODO` | — | — | — | 仅人工审阅合并/替换建议，严守 `D-13`/`D-19` |
 | `P7-1` | Phase 7 | 服务端包结构务实收口 + `httpapi` 残余编排下沉 | Phase 6 `DONE` | `G7-A` | `TODO` | — | — | — | 守住 `purity_test.go` 与 `depguard`，无未授权功能/协议/Schema 变动（见 `D-14`/`D-19`） |
@@ -253,59 +257,72 @@
 
 ---
 
-### Phase 5：出处/角色真相化 + 词表降级 + AI 工具层与 Go 整理原语重构（分支 `refactor/phase-5-metadata-ai`）
+### Phase 5：出处/角色真相化 + 词表降级 + AI 工具层与 Go 整理原语重构（分支 `refactor/phase-5-metadata-ai` / PR #81）
 
-> **Phase 5 执行波次与并发调度（严格 ≤2 活跃并发、对齐 Google Gemini 4 Orchestrator 分工）**：
-> - **Wave 1（双线并行启动）**：`p5-core`（`Neon 高`，`share`）承接 `P5-1`（Migration `0028`）→ `P5-2` 服务端 + OpenAPI ‖ `p5-web-ux`（`HY 极高`，`share`）并行承接 **`P5-5a`（Web 6 项体验修复 #1–#6，零协议依赖）**。
-> - **Wave 1.5（无缝接力，仍 ≤2 并发）**：`p5-core`（`Neon 高`，热复用）续接 `P5-3`（拆 `maintenance` 队列 + Go 硬兜底/批量/缺号/COS 与收件箱透传/JSON gzip 核查）‖ `p5-android-perf`（`HY 极高`，`share`；遇阻塞原地升档 `Neon 高`）承接 **`P5-6`（Android 原图秒开、加大缓存与内网提速）**；`p5-core` 完成后统一跑 **1 次云端 `codegen.yml`** 回收 `api/sdk.lock` 与 `store/db/`。
-> - **Wave 2（双线并行）**：`p5-mcp`（`Neon 高`，`share`）承接 `P5-4`（两层漏斗 MCP 56→~18 工具 + 原生 `twitter.archive` + `av_library`/`cos_pack_ingest` + 外部 TG 机器人 + §19 缺口 + 吸纳本地改动）‖ 复用 `p5-web-ux` / `p5-android-perf`（`HY 极高`）补齐 **`P5-5b`**（SHA-256 进度/无损替换/上传 `duplicatePolicy` + 双端跨出处消歧胶囊）。
-> - **Wave 3（合批验收收口）**：`p5-verifier`（`Neon 高`，`inherit`）错峰独立只读审查 → 合批推 PR 跑 17/17 云端 CI → 台账文档收尾 → 汇报用户审批放行 Phase 6。
+> **Phase 5 执行总结与当前收口状态（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）**：
+> - **Wave 1（`b893cf6e` 冻结裁决后双线启动）**：`p5-core`（Gemini 4 Neon（高思考强度））完成 `P5-1`（`c11c61fb`）与 `P5-2` 服务端+OpenAPI（`86315865`）‖ `p5-web-ux`（Gemini 4 Hydrogen（极高思考强度））完成 `P5-5a` Web 6 项 UX `#1–#6`（`e4fd34f0`）。
+> - **Wave 1.5（无缝接力）**：`p5-core`（Gemini 4 Neon（高思考强度））完成 `P5-3a`（`1404488b` 拆 `maintenance` 队列）与 `P5-3b`（`da240c22` `D-18` 服务端原语、`782c3cf3`）‖ `p5-android-perf`（Gemini 4 Hydrogen（极高思考强度））完成 `P5-6`（`daab4454` 原图秒开、双池缓存与内网优化）；合批回收云端 `codegen.yml` `47623851405`（`2c1eefab`）。
+> - **Wave 2a/2b（小卡并行收尾）**：`p5-avatar-cleanup`（Gemini 4 Neon（高思考强度））完成 `P5-3c`（`dc973e8e` 离线头像端点 + 清理残留 `maintenance.sql.go`，`codegen 47669692620` → `f7f8bec8`）‖ `p5-web-5b`（Gemini 4 Hydrogen（极高思考强度））完成 `P5-5b-web`（`2a62b1be`）；`p5-android-5b`（Gemini 4 Hydrogen（极高思考强度））完成 `P5-5b-android`（`5dff40d2`）；`p5-mcp-core` / `p5-mcp-guides` / `p5-mcp-tests`（Gemini 4 Neon（高思考强度））依次完成 `P5-4a`（`d1691da8`）/ `P5-4b`（`1753edd9`）/ `P5-4c`（`0676c497`）。
+> - **Wave 3（独立审查、先行修复与文档收口）**：`p5-verifier`（Gemini 4 Neon（高思考强度））两轮只读审查收口——Round 1（`#23`）5 项服务端缺陷及 3 项先行 CI 由 `p5-fix-r1`（`88053887`）+ 协调修复（`642b11a7` / `44fbce04`）闭环；Round 2a/2b-1（`#29`/`#31`）6 项 MCP 小修由 `P5-4c`（`0676c497`）闭环，Round 2b-2（`#37`）确认 **`0 P0–P2`**；`p5-docs-ledger`（Gemini 4 Hydrogen（极高思考强度））完成台账/交接/CHANGELOG 收口，待 PR #81 终推 17/17 CI 全绿与用户批准合并。
 
-#### `P5-1`：Migration `0028`（出处/角色显式真相 + 库级媒体类型白名单）
+#### `P5-1`：Migration `0028`（出处/角色显式真相 + 库级媒体类型白名单）——`c11c61fb` / `642b11a7` / `44fbce04`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
 - **改动范围**：`server/migrations/0028_source_character_truth.{up,down}.sql`、`server/internal/store/queries/`、`server/internal/store/`（索引 EXPLAIN 断言测试）、`docs/domain/matching.md`、`docs/ARCHITECTURE.md`
-- **核心任务**：按 `D-12` 落地 `assets.source_origin` 与 `asset_characters(asset_id, source_name, character_name)` 复合主键、重建 FTS 触发器及覆盖索引（带 EXPLAIN 计划断言，验证 6 路 facets 与 browse 查询无退化）；按 `D-18` 同批为 `libraries` 增加可选列 `allowed_media_types`（JSON 数组或逗号白名单，空=不限制）。
+- **交付成果**：按 `D-12` 落地 `assets.source_origin` 与 `asset_characters(asset_id, source_name, character_name)` 复合主键（`642b11a7` 改用暂存表 `asset_characters_staging` 无 `RENAME` 重建并先删后重建 `VIEW asset_search_text`）、FTS 触发器与双复合覆盖索引（含 6 路 facets/browse EXPLAIN 断言，`44fbce04` 对齐计划测试）；按 `D-18` 同批为 `libraries` 新增 `allowed_media_types`（空=不限制）；历史迁移 `0001`–`0027` 零改动。
 
-#### `P5-2`：显式标注 API、重扫防覆盖、词表降级与跨出处同名消歧胶囊
+#### `P5-2`：显式标注 API、重扫防覆盖与词表降级——`86315865` / `44fbce04`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
 - **依赖**：`P5-1`
-- **改动范围**：`api/openapi.yaml`、`server/internal/scanner/enrich.go`、`server/internal/sourcematcher/`、`server/internal/httpapi/`、`web/src/`、`android/`、`docs/domain/matching.md`、`docs/api/authors.md`、`docs/GUIDE_UI.md`
-- **核心任务**：`explicit` 出处/角色在重扫、改名与引擎自愈中永不被覆盖（支持显式清空回退 `inferred`）；词表降级为“兜底 + 别名自动归一”；Web/Android 胶囊按 `D-12` 仅在同角色名跨 ≥2 个出处时显示 `角色 (出处)` 消歧。
+- **改动范围**：`api/openapi.yaml`、`server/internal/scanner/enrich.go`、`server/internal/sourcematcher/`、`server/internal/mediawrite/source_characters.go`、`server/internal/httpapi/`、`docs/domain/matching.md`、`docs/api/browse.md`、`docs/api/authors.md`
+- **交付成果**：新增 `PUT /api/v1/assets/{assetId}/source-characters`（支持显式清空与 `resetToInferred`）；`explicit` 出处/角色在重扫、改名与引擎自愈中永不被覆盖；词表降级为“兜底 + 别名自动归一”（`NormalizeSource`/`NormalizeCharacter`/`MatchAllEntries`，`44fbce04` 对齐字典序单测）；跨出处同名角色消歧胶囊落地于 `P5-5b-web` 与 `P5-5b-android`。
 
-#### `P5-3`：Go 服务端 AI/整理原语与瘦身（拆除 `maintenance` 队列 + 硬兜底 + 批量/缺号原语）
+#### `P5-3a`：按 `D-02` 拆除 `maintenance` 外部执行器队列——`1404488b`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
 - **依赖**：`P5-2`
-- **改动范围**：`api/openapi.yaml`、`server/internal/maintenance/`（整件拆除）、`server/internal/aiauth/`、`server/internal/mediawrite/`、`server/internal/filing/`、`server/internal/subtitle/`、`server/internal/httpapi/`、`web/src/`（移除退役任务中心入口）、`docs/SECURITY.md`、`docs/api/`、`docs/domain/files.md`
-- **核心任务**：
-  1. 按 `D-02` 正式拆除重型 `maintenance` 外部执行器队列（移除 `server/internal/maintenance/` 约 1,507 行 Go 代码、对应 HTTP 路由与 Web 任务中心入口；历史迁移 `0023` 按 ADR-0011 保持原样不改不删）。
-  2. 按 `D-18` 落地库级 `allowed_media_types` 魔数头硬拦截（全端生效：MCP / Web / 手机上传），越界拒绝返回 `LIBRARY_MEDIA_TYPE_DISALLOWED`（附 `detectedMediaType`、`allowedMediaTypes`、`suggestedLibraries`）。
-  3. 新增 `GET /api/v1/assets/sequence-gaps`（按库 + `{出处}` / `{角色}` 或目录返回 `existing`、`gaps`、`next` 与条目/字幕摘要）。
-  4. 新增 `POST /api/v1/assets/batch-organize`（单次请求批量改名/移动/按缺口顺延命名，经 `os.Root` + Windows 大小写保护原子完成，同步 DB、作者 TXT 作品行与外挂字幕，失败回滚；保留 `library.scan` 走 Phase 4 SHA-256 保身份兼容兜底）。
-  5. 增强 `ingest-local` 与上传端点支持整批高吞吐入库（单批 50–100 项）+ 一步携带初始元数据（`authors`/`tags`/`source`/`characters`/`duplicatePolicy`），大批量同盘移动走 Phase 4 `D-09` 毫秒级 `rename` + 无撞大小零读盘快路径，返回逐项结构化汇总；为 `GET /api/v1/assets` 补轻量手机收件箱筛选（`missingAuthor=true`、`sourceOrigin=inferred`、`recentDays`）；补齐 `hashbackfill` 后台补算进度只读查询接口。
-  6. 所有文件导出备份与外挂字幕联动严格遵守 `D-19`（沿用既有 `<库根父目录>` 同级编号目录结构，严禁另建分散或隐藏根路径）。
+- **改动范围**：`api/openapi.yaml`、`server/internal/maintenance/`（整件拆除 11 文件 / 4,506 行）、`server/internal/httpapi/maintenance*.go`（删）、`server/internal/store/queries/maintenance.sql`（删）、`server/internal/aiauth/scope.go`、`docs/api/maintenance.md`、`docs/SECURITY.md`
+- **交付成果**：按 `D-02` 整件移除 `maintenance` 外部执行器队列与全部 `/api/v1/maintenance/*` HTTP 端点（`server/` 全阶段合计实现净删减 421 行，拆除队列含生成物与测试共删除 6,945 行）；历史迁移 `0023` 按 ADR-0011 保持原样；按 `D-01` 将存量 `maintenance.*` AI scope 移入 `retiredScopes` 平滑剥离并记 Warn，不阻断旧凭据。
 
-#### `P5-4`：MCP 彻底瘦身、原生内建 `twitter.archive` 与外部 TG 机器人桥梁（严格落实 `D-18`）
-- **依赖**：`P5-3`
-- **改动范围**：`tools/ai_maintenance/`、`tools/test_ai_*.py`、`docs/AI_PLATFORM_TASKBOOK.md`、`tools/ai_maintenance/README.md`、`tools/README.md`
-- **核心任务**：
-  1. **核对并吸纳本地改动**：实施前先向用户核对主工作区未提交的 `tools/ai_maintenance/` 改动（含 `library.audit` 与 `asset.subtitles.query`），将库类型策略升格由 Go 服务端硬拦截，将字幕查询并入 `asset.detail` / `subtitle.manage` 并清理残留脏文件。
-  2. **极简工具集与轻导游**：移除 7 个 `maintenance.*` MCP 工具；56 个工具（~17.4k tokens）压至 ~18 个高内聚工具（`tools/list` ≤4–4.5k tokens）；9 个重叠元发现工具合并为唯一按需导游 `guide(scene)`（覆盖 `overview`/`ingest`/`author`/`organize`/`subtitles`/`duplicates`/`phone_inbox`/`batch_intake`/`external_inbox`/`twitter_archive` 场景，每次 ≤1–2 KB 中文清单）+ `read_ref(ref, offset, limit)`；9 个研究工具合并为 `research.work` + `research.tool`；清除描述尾部 `（当前状态：unavailable）` 噪声与冗余 120 KB `rules.json` 膨胀。
-  3. **一步直执行**：取消普通写操作强制 `prepare → planFingerprint → apply` 两段式审批，改为单工具一步直执行 + 可选 `dryRun: true`；仅高危删除/合并（移入回收站、合并作者、合并重复资产）保留 `confirm: true`。
-  4. **原生内建推特抓取 + 松耦合外部 TG 机器人桥梁**：① 将推特通用抓取引擎与账本能力（时间轴全量/增量、推文 ID+图序账本、置顶乱序断点、待审暂存、拒收防复活、`[撤回珍藏]` 保护、SHA-256 复用，固定仅入电脑库不再跑老式 ADB 同步手机）原生整合进 `tools/ai_maintenance/`（MCP 原生工具 `twitter.archive` + `guide("twitter_archive")`），彻底告别外部 Skill 目录；Cookie 仅通过本机环境变量（如 `QIMENG_TWITTER_COOKIES_FILE`）读取，严禁入库/打印/写日志，博主档案与库路径直接复用 Go 服务端（严禁带入外部私人 Cookie、历史一次性脚本或私人配置）；② 外部 TG 机器人保持独立长驻进程松耦合对接（环境变量挂接待整理区与手动中转目录，严禁源码/Token/本机绝对路径入库），支持全自动与混合手动中转流，且严格遵守“Go 服务端实际入库成功返回真实 `assetId` 后才安全清理已消费记录”（实施前先核对外部机器人数据锁/安全清理方式，叠加 SHA-256 防重）。
+#### `P5-3b`：Go 服务端 `D-18` 硬兜底与批量/缺号/传输原语——`da240c22` / `782c3cf3` / `2c1eefab` / `88053887`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：`P5-3a`
+- **改动范围**：`api/openapi.yaml`、`server/internal/mediawrite/`、`server/internal/filing/`、`server/internal/hashbackfill/`、`server/internal/httpapi/`、`server/internal/store/queries/`、`docs/SECURITY.md`、`docs/OBSERVABILITY.md`、`docs/api/`
+- **交付成果**：落地库级 `allowed_media_types` 魔数拦截与 `suggestedLibraries`（覆盖直传/分片/`ingest-local`/`batch-organize` 及 `replace`）、`GET /api/v1/assets/sequence-gaps`（含 `5  字幕` 摘要，严守 `D-19`）、`POST /api/v1/assets/batch-organize`（≤100 项、`dryRun`、双 `os.Root`/Windows 大小写两步改名/字幕随迁与失败回滚）、整批 `ingest-local/batch` 一步带初始元数据与 COS `authorAttach=false` 门禁、`GET /api/v1/assets` 手机收件箱（`missingAuthor`/`sourceOrigin`/`recentDays`）与 `cosOnly`/`includeCos`、`GET /api/v1/authors` `type`/`q` 检索、`GET /api/v1/system/hash-backfill` 进度、按需 JSON `gzip` 中间件（绕过 `/media/*`/SSE/206）与 `bgbudget` 前台心跳；`88053887`（`p5-fix-r1`）闭环跨库恢复 `payload_json`、`LIBRARY_DISABLED`/跨 `kind` 拦截、锁内 TOCTOU 复核、后置元数据失败 `assetId`/`sourceKept` 如实回报与 `replace` 白名单 5 项审查缺陷。
 
-> **2026-12-06 外部拾光 TG 机器人先行现状**：外部 `shiguang-bot` MCP 已新增 `bot_purge_groups`（硬删账本，先备份、默认 dry-run、待传组需 `force`），机器人菜单已加“清理”（先预览再确认，后台删聊天卡片，受 Telegram 48h 限制）。实施 `external_tg_inbox` / P5-4 时按 `docs/AI_PLATFORM_TASKBOOK.md` §20 的语义收敛，不要另造第二套 purge 路径，也不要把外部 bot 源码/Token/绝对路径写入本仓。
+#### `P5-3c`：新作者头像离线缓存写入端点（§21）+ 清理残留生成物——`dc973e8e` / `f7f8bec8` / `642b11a7`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：`P5-3a`, `P5-3b`
+- **改动范围**：`api/openapi.yaml`、`server/internal/creatorprofile/`、`server/internal/httpapi/creator_profile*.go`、`server/internal/httpapi/aiclient*.go`、`server/internal/store/db/maintenance.sql.go`（删）、`server/internal/store/maintenance_test.go`（删）、`docs/api/authors.md`、`docs/SECURITY.md`
+- **交付成果**：新增 `PUT /api/v1/authors/{authorId}/profile/avatar`（校验 PNG/JPEG/GIF/WebP 魔数 ≤2 MiB、`expectedAvatarUrl`/`expectedRevision` 乐观锁、3 MiB body 上限、写入 `storedProfile.AvatarData`，解决 TUN fake-IP 502 缺口，复用 `author.write` scope）；删除残留 `maintenance.sql.go` 与 `maintenance_test.go`（934 行）；云端 `codegen 47669692620` 已回收 `api/sdk.lock`（`f7f8bec8`）。
 
-#### `P5-5a`：Web 6 项体验修复（`D-20` #1–#6，零协议依赖，Wave 1 并行）
+#### `P5-4a`：MCP 核心工具面两层漏斗重构——`d1691da8`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：`P5-3c`
+- **改动范围**：`tools/ai_maintenance/*.py`（删除 `tools_maintenance.py`，新增 `env_paths.py`、`guides.py`、`tools_twitter.py` 占位等，共 25 文件）
+- **交付成果**：版本升级 `3.0.0` / `4.0.0` / `2026-12-06.1`；工具面由 56 压至 **19** 个高内聚工具，移除 `unavailable` 噪声，`tools/list` 体积压至 **~13.6KB**（`13,600 B`；`P5-4c` 补全 Schema 后 `14,029 B`，均 **≤4,500 tokens**，较原 17.4k tokens 节省约 77%+）；`env_paths.py` 集中抽象 `QIMENG_TWITTER_*` / `QIMENG_TG_*` / `SHIGUANG_BOT_ROOT` / `QIMENG_AV_LIBRARY_DIR` / `QIMENG_AI_STORAGES` 实现**零硬编码 `QIMENG_*` 抽象路径**且全脱敏；普通写改一步直执行 + `dryRun`，仅 3 项高危保留 `confirm: true`；完整接线 §19 与 §21.4。
+
+#### `P5-4b`：11 场景隔离 `guide(scene)` 规则包与原生 `twitter.archive` 引擎——`1753edd9`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：`P5-4a`
+- **改动范围**：`tools/ai_maintenance/{twitter_engine.py,tools_twitter.py,guides.py,rulepack.py,rules.json,recipes/,INSTALL_TEMPLATE.md,README.md}`、`tools/README.md`、`docs/AI_PLATFORM_TASKBOOK.md`、`docs/CAPABILITY_MAP.md`
+- **交付成果**：`rules.json` 由 `139,965 B`（本地备份）/ `115,422 B`（`master` 基线）瘦身至 **`33,965 B`**（缩减 **75.7%**，清除全部硬编码库 UUID/私人 handle/本机路径/`maintenance.*`/退役 v2 头像导入表述）；注入 **11 场景隔离 `sceneGuides`**（每张严格 ≤2,048 B UTF-8，实测最大 **`1,221 B`**，0 截断）；原生自包含 `twitter.archive` 引擎（全 5 动作：置顶乱序防断、SHA-256、12-03 别名、`[撤回珍藏]`、`rejected_hashes`、固定经 Go `ingest-local/batch` 仅入电脑 COS 库、**零 ADB**）；脱敏合入 `AI_PLATFORM_TASKBOOK.md` §19–§21 并收敛 §20 `shiguang-bot` 清理语义，补齐 `INSTALL_TEMPLATE.md` `QIMENG_*` 对照表。
+
+#### `P5-4c`：19 工具 MCP 测试套件对齐、打包清单与审查修复收口——`0676c497`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：`P5-4b`
+- **改动范围**：`tools/test_ai*.py`（增 2 / 删 1 / 改 19）、`tools/ai_maintenance/package.py` 及 15 份测试暴露小修与 `#30`/`#32` 闭环修复（共 38 文件）
+- **交付成果**：`package.py` 纳入新模块与 `pack.ingest.json` 并排除 `*.bak-*`；移除退役 `test_ai_platform_20261128.py` 并对齐 19 份旧测试（含 `test_ai_go_mcp_integration.py` 真实 Go §19/§21 往返），新增 `test_ai_mcp_v4_contract.py`（15 项）与 `test_ai_twitter_archive.py`（9 项）；闭环 `#30`/`#32` 全部 6 项修复（`read_ref`/`asset.ingest`/`twitter.archive` Schema、未确认预览免写锁预算、`duplicate.manage` 管理员会话说明、`action_push` `duplicate_skipped` 与 `errorCode`/`errorMessage`、`_safe_author_subdir` 与 `_is_safe_dir` 防穿越/符号链接）；本地 `tools/test_*.py` **481 项通过（7 项无 Go 二进制按预期跳过）**，`p5-verifier` Round 2b-2（`#37`）确认 `0 P0–P2`。
+
+#### `P5-5a`：Web 6 项体验修复（`D-20` #1–#6，零协议依赖）——`e4fd34f0`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
 - **依赖**：无
-- **改动范围**：`web/src/pages/MinePage.tsx`、`web/src/hooks/use-mine-workspace.ts`、`web/src/components/detail/AssetFileName.tsx`、`web/src/lib/provenance.ts`、`web/src/lib/provenance.test.ts`、`web/src/pages/AssetDetailPage.tsx`、`web/src/components/media/video-player.tsx`、`web/src/lib/player-fullscreen.ts`、`web/src/styles/glass.css`、可复用筛选胶囊组件、`docs/GUIDE_UI.md`
-- **核心任务**：严格落实 `D-20` 第 1–4 条：① Web 收藏作品补四维筛选胶囊（URL query 持久化）；② 复制文件名改为单行紧凑胶囊；③ 标签与作者下方去掉来源词、仅保留有效时间（不动后端 `origin`）；④ 收藏与浏览历史打开详情补 `{ ids, index, backdrop }` 上一件/下一件批次导航；⑤ 图片↔视频统一窗口全屏（**方案 A**）。
+- **改动范围**：`web/src/`（26 文件，新增 `FourDimFilterBar.tsx`/`use-four-dim-filters.ts`/`four-dim-filters.ts`/`FullscreenTransition.tsx`/`fullscreen-nav.ts`/`desktop-window.ts` 等）、`docs/GUIDE_UI.md`、`web/README.md`
+- **交付成果**：落实用户 UX `#1–#6`：① 收藏四维筛选胶囊（URL query 持久化，`regular` 分区显式 `includeCos:false`）；② 复制文件名紧凑单行胶囊；③ 标签/作者下方去来源词仅保留有效时间；④ 收藏与浏览历史打开详情补 `{ ids, index, backdrop }` 批次导航与 `MINE_PATH` 底衬保态；⑤ 图片↔视频统一窗口全屏（**方案 A**，双向同步、过渡舞台防闪回小窗、全屏键盘切件与 `Shift+←/→` 5 秒快进保留）。
 
-#### `P5-5b`：Web/Android Phase 5 协议消费补齐与收口验收
-- **依赖**：`P5-1`..`P5-4`、`P5-5a`、`P5-6`
-- **改动范围**：`web/src/`、`android/`（消歧胶囊）、`docs/GUIDE_UI.md`、`docs/CAPABILITY_MAP.md`、`docs/HANDOVER.md`、`docs/REFACTOR_RUNBOOK.md`
-- **核心任务**：Web 系统状态页展示 SHA-256 后台补算进度；资产详情页接入「无损替换原件」；上传页接入 `duplicatePolicy` 开关；双端落地 `D-12` 跨出处同名角色消歧胶囊；触发云端 `codegen.yml` 核对 `api/sdk.lock` 与 `store/db/`，确认 `ci.yml` + `docs.yml` + `security.yml` + `ai-api-pilot.yml`（17/17）全绿 + 独立只读审查过审 → 汇报用户放行 Phase 6。
+#### `P5-5b-web`：Web 任务中心拆除、Phase 5 协议消费与角色消歧胶囊——`2a62b1be`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：`P5-3b`, `P5-5a`
+- **改动范围**：`web/src/`（33 文件：删 6 个退役任务中心文件、新增 `ReplaceAssetDialog.tsx` 与单测）、`docs/GUIDE_UI.md`、`web/README.md`
+- **交付成果**：按 `D-02` 彻底删除 Web 维护任务中心 6 文件并剥离 `MaintenancePage.tsx`/样式引用；系统状态页展示 `hashBackfill` SHA-256 补算进度；详情页接入「替换原件」（携带 `expectedContentVersion` 乐观锁与 `409` 刷新引导）；上传配置卡接入 `duplicatePolicy`（`skip`/`allow`/`reject`）贯通直传与分片结果提示；跨出处同名角色胶囊按 `D-12` 仅在同角色跨 `>= 2` 非空 `sourceName` 时显示 `角色 (出处)` 并精确联动 `character`+`source` URL 态。
 
-#### `P5-6`：Android 原图秒开、加大缓存与内网传输优化（`D-20` #8）
-- **依赖**：Phase 4 `DONE`（服务端 JSON `gzip` 与 `bgbudget` 心跳在 `P5-3` 协同核查）
-- **改动范围**：`android/core/data/`（`CoilModule.kt`、缓存管理、预取协调）、`android/core/network/`（`NetworkModule.kt` 并发与连接池）、`android/core/model/`（缓存档位枚举）、`android/feature/detail/`（`ZoomableOriginalImage.kt`、`DetailScreen.kt`、`DetailPreloadQueue.kt`、`DetailViewModel.kt`）、`android/feature/settings/`（原图缓存档位/清理入口）、`android/README.md`、`docs/GUIDE_UI.md`
-- **核心任务**：严格落实 `D-20` 第 5 条（100% 保持原图不降画质）：`1024px` 已缓存缩略图瞬时垫底、静态图恢复 `allowHardware(true)`（动图/超大图保留软解）、新增有界原图临时 LRU 盘缓存（默认 512 MB 可配更大档位）与缩略图档位扩容、OkHttp `maxRequestsPerHost` 与连接池扩容、进详情暂停后台网格预热、Wi-Fi 受控 2 路预载与减少 `origUrl` 串行 RTT、轻量阶段耗时诊断日志。
+#### `P5-5b-android`：Android 跨出处同名角色消歧胶囊与 SDK 签名兼容核查——`5dff40d2`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：`P5-2`, `P5-6`
+- **改动范围**：`android/core/model/`、`android/core/data/`、`android/feature/`（`AllScreen.kt` / `AuthorCollectionFilter.kt` / `HistoryViewModel.kt` 等，12 文件含 5 份单测）、`android/README.md`、`docs/GUIDE_UI.md`
+- **交付成果**：`FacetOption` / `SdkMappers` / `FourDimPills` / `AlbumFilter` 统一按 `D-12` 实现同常规角色跨 `>= 2` 不同非空 `sourceName` 时展示 `角色 (出处)`（保留退化后已选出处的反选能力），`AllScreen` 分组计数按出处去重；全量核对 Phase 5 Kotlin SDK 签名兼容且 `android/` 源码对 `Maintenance` 零残留引用。
+
+#### `P5-6`：Android 原图秒开、双池扩展缓存与内网传输优化（`D-20` #8）——`daab4454` / `88053887`（代码完成，待 PR #81 终推 17/17 CI 与用户批准合并）
+- **依赖**：Phase 4 `DONE`
+- **改动范围**：`android/core/model/`、`android/core/network/`、`android/core/data/`、`android/core/ui/`、`android/feature/detail/`、`android/feature/manage/`、`android/README.md`、`docs/GUIDE_UI.md`
+- **交付成果**：100% 保持原图不降画质——详情加载先以本地缓存 `1024px` 缩略图瞬时垫底（零额外流量）再无缝升级 `Size.ORIGINAL`；主 `ImageLoader` 静态缩略图恢复 `allowHardware(true)` 并严格隔离 `ZoomImageView`/`StatusBarLuminance.getPixel`/动图走 `allowHardware(false)`；双池磁盘隔离 `image_cache_nas`（最高 `10GB`）+ 原图临时 LRU 盘缓存 `image_cache_original_nas`（`OFF`/512MB–4GB，设置页独立管理清空且视频绝不落盘）；OkHttp `Dispatcher(maxRequests=64, maxRequestsPerHost=16)` + `ConnectionPool(16, 5min)`、`DetailViewModel` 接入 `ThumbnailPrefetchThrottle` 让路、邻位并发详情预取 + Wi-Fi 2 路预载、Media3 `DefaultLoadControl` 与脱敏耗时日志 `DetailImageMetrics`；`88053887` 清理 2 处多余 `networkCachePolicy` import。
 
 ---
 

@@ -1,3 +1,25 @@
+## refactor(all): Phase 5 出处角色真相化、MCP 两层漏斗重构、原生推特归档与双端体验性能收口（2026-12-07 第七百四十九笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度，协调与小修）+ Gemini 4 Neon（高思考强度，服务端核心/头像/MCP 重构与独立审查）+ Gemini 4 Hydrogen（极高思考强度，Web/Android 体验与性能及文档台账）
+
+- 交付范围（[PR #81](https://github.com/Surtr42u/qimeng-media/pull/81)，分支 `refactor/phase-5-metadata-ai`，基于 `master@ed2c970a` 到代码 HEAD `edd882ba`，含蓝图定稿 `b893cf6e`，共 289 files changed, +19701 / -16044；历史迁移 `0001`–`0027` 零改动）：
+  - `P5-1`（`c11c61fb` / `642b11a7` / `44fbce04`，`D-12`/`D-18`）：新增 Migration `0028_source_character_truth`（`assets.source_origin`、`asset_characters` 改用暂存表无 `RENAME` 重建并携带非空 `source_name` 与复合主键/FTS 触发器/重立 `VIEW asset_search_text`/双复合覆盖索引 EXPLAIN 断言、`libraries.allowed_media_types`）。
+  - `P5-2`（`86315865` / `44fbce04`，`D-12`）：新增 `PUT /api/v1/assets/{assetId}/source-characters` 显式标注与 `resetToInferred`；`explicit` 出处/角色在重扫、改名与自愈中永不被覆盖；词表降级为“兜底 + 别名自动归一”（`NormalizeSource`/`NormalizeCharacter`/`MatchAllEntries`）。
+  - `P5-3a` / `P5-3b` / `P5-3c`（`1404488b` / `da240c22` / `782c3cf3` / `2c1eefab` / `dc973e8e` / `f7f8bec8` / `88053887`，`D-01`/`D-02`/`D-18`/`D-19`/`D-20` #8）：
+    - **破坏性/退役**：按 `D-02` 整件拆除 `server/internal/maintenance/`、移除全部 `/api/v1/maintenance/*` HTTP 端点、SQL 查询与配置，并清理残留 `maintenance.sql.go` 与 `maintenance_test.go`（`server/` 整阶段净删减 421 行，拆除队列含测试与生成物共删 6,945 行）；历史迁移 `0023` 原样保留，存量 `maintenance.*` AI scope 按 `D-01` 移入 `retiredScopes` 平滑剥离并记 Warn 不阻断；
+    - 落地库级 `allowed_media_types` 魔数拦截与 `suggestedLibraries`（含无损替换端）、`GET /api/v1/assets/sequence-gaps`、`POST /api/v1/assets/batch-organize`（≤100 项、`dryRun`、双 `os.Root`/跨库恢复/`LIBRARY_DISABLED`/跨 `kind` 拦截/TOCTOU/`5  字幕` 随迁与回滚）、整批 `ingest-local/batch` 一步带初始元数据与 COS `authorAttach=false` 门禁、`GET /api/v1/assets` 手机收件箱（`missingAuthor`/`sourceOrigin`/`recentDays`）与 `cosOnly`/`includeCos`、`GET /api/v1/authors` `type`/`q` 检索、`GET /api/v1/system/hash-backfill` 进度、按需 JSON `gzip` 与 `bgbudget` 心跳，以及 `PUT /api/v1/authors/{authorId}/profile/avatar` 离线头像缓存写入（魔数 ≤2MiB，解决 TUN fake-IP 502 缺口）；两批云端 `codegen`（`47623851405` / `47669692620`）回收 `api/sdk.lock` 与 `store/db/`。
+  - `P5-4a` / `P5-4b` / `P5-4c`（`d1691da8` / `1753edd9` / `0676c497`，`D-16`/`D-18`）：
+    - **破坏性/升级**：MCP 工具平台升级 **`3.0.0` / 契约 `4.0.0` / 规则 `2026-12-06.1`**，移除 7 个已退役 `maintenance.*` 工具与旧强制两阶段壳，56→**19** 个高内聚工具（`tools/list` ~13.6KB / `13,600 B`，`P5-4c` 补全 Schema 后 `14,029 B`、≤4,500 tokens，清除 `unavailable` 噪声）；
+    - `rules.json` 由 `139,965 B`（本地备份）/ `115,422 B`（基线）缩减至 **`33,965 B`**（缩减 **75.7%**，`P5-4c` 补注后 `34,024 B`）；注入 **11 场景隔离 `guide(scene)`**（`sceneGuides` 均 ≤**1,221 B**，0 截断）；`env_paths.py` 7 个 `QIMENG_*`/`SHIGUANG_BOT_ROOT` 抽象路径零硬编码与全脱敏；普通写一步直执行 + `dryRun`（3 项高危保留 `confirm:true`，未确认预览免写锁预算）；原生自包含 `twitter.archive` 引擎（5 动作、置顶乱序防断、SHA-256、12-03 别名、`[撤回珍藏]`、`rejected_hashes`，固定经 Go `ingest-local/batch` 仅入电脑 COS 库，零 ADB）；`author.avatar.update` 离线写入与回读；
+    - 脱敏落地 `AI_PLATFORM_TASKBOOK.md` §19（任务族分层）、§20（收敛外部 `shiguang-bot` `bot_archive_group`/`bot_purge_groups` 先入库再清理四件套）与 §21（离线头像缓存写入）；同步 `INSTALL_TEMPLATE.md`、`package.py` 与 `tools/test_*.py`（增 `test_ai_mcp_v4_contract.py` 15 项、`test_ai_twitter_archive.py` 9 项，删退役 `test_ai_platform_20261128.py`，对齐 19 份测试）。
+  - `P5-5a` / `P5-5b-web`（`e4fd34f0` / `2a62b1be`，`D-20` #1–#6、`D-12`、`D-02`）：落地用户 UX `#1–#6`（收藏四维筛选胶囊与 URL query 持久化、紧凑复制文件名胶囊、标签/作者纯时间注记去来源词、收藏/历史详情上一件下一件批次导航与 `MINE_PATH` 底衬保态、图片↔视频统一窗口全屏方案 A），拆除 Web 维护任务中心（删 6 文件 + 剥离挂载），补齐状态页 SHA-256 进度、详情页无损替换（409 乐观锁）、上传 `duplicatePolicy` 与跨出处同名角色消歧胶囊（`角色 (出处)`）。
+  - `P5-6` / `P5-5b-android`（`daab4454` / `88053887` / `5dff40d2`，`D-20` #8、`D-04`/`D-12`）：落地用户需求 `#8`（详情原图到达前 `1024px` 本地缓存缩略图瞬时垫底、静态图 `allowHardware(true)` 并隔离 `ZoomImageView`/`getPixel`/动图、双池盘缓存 `image_cache_nas` 扩至 10GB + 隔离原图池 `image_cache_original_nas` OFF/512MB–4GB、OkHttp `maxRequestsPerHost=16`/`ConnectionPool(16, 5m)`、详情页让路 `ThumbnailPrefetchThrottle`、Wi-Fi 2 路预载与并发 `origUrl` 预取、Media3 `DefaultLoadControl` 与脱敏耗时日志），并落地跨出处同名角色消歧胶囊与 Kotlin SDK 签名兼容核查。
+- 审查与验证现状（不提前宣称终推 17/17）：
+  - `p5-verifier` 两轮独立只读审查已收口：Round 1（`#23`）5 项服务端缺陷经 `p5-fix-r1`（`88053887`）闭环，Round 2a/2b-1（`#29`/`#31`）6 项 MCP 小修经 `P5-4c`（`0676c497`）闭环，Round 2b-2（`#37`）确认 **`0 P0–P2`**；
+  - `642b11a7` 云端 `ci.yml` [Run `47752653906`](https://github.com/Surtr42u/qimeng-media/actions/runs/47752653906) 已 `6/7` 通过（含 `android` 与 `server-windows-filing`，`44fbce04` 对齐 3 处 Go 单测）；`codegen.yml` `47623851405` / `47669692620` 已回收；`P5-4c`（`0676c497`）本地纯 Python `tools/test_*.py` **481 项通过（7 项无预编译 Go 二进制按设计跳过）**；本批文档收口已通过 `check_docs.py --base origin/master`（0 错）与 `check_privacy.py --mode staged`（0 命中）。
+  - **未完成/边界**：终推 `17/17` 全量云端门禁（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）待本批文档合入后在 Draft PR #81 验收并回填；当前 PR #81 尚未合并 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`。
+- 同步文档与归档：前序提交已同步 `api/openapi.yaml`、`docs/ARCHITECTURE.md`、`docs/SECURITY.md`、`docs/OBSERVABILITY.md`、`docs/GUIDE_UI.md`、`docs/CAPABILITY_MAP.md`、`docs/AI_PLATFORM_TASKBOOK.md`、`docs/domain/matching.md`、`docs/api/{authors,browse,files,maintenance}.md`、`web/README.md`、`android/README.md`、`tools/README.md`、`tools/ai_maintenance/{README,INSTALL_TEMPLATE}.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`；本收尾提交同步 `docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CHANGELOG.md`，并将第七百一十九笔（2026-11-08）原样归档至 `docs/history/CHANGELOG-20261108.md`（维持最近 30 笔）。
+
 ## refactor(all): Phase 4 内容 SHA-256 指纹、文件安全机制、原件无损替换与同指纹重复体检合并（2026-12-02 第七百四十八笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度主控）+ Gemini 4 Neon (High) / Gemini 4 Hydrogen (High)
@@ -298,14 +320,6 @@
 - 本机单机模式新增「生成本机设备令牌」：用内嵌实例管理员会话先 `GET /ai-clients` 复用/轮换，必要时创建 `android-local-<device>`（device.apply + deviceIds 绑定），明文 token 只写设置存储，不回填 UI/日志/state；远端模式不提供该入口。
 - 设置页新增只读「最近设备任务」卡（20 条，设备令牌），不参与领取/应用；README 同步边界。
 - 验证：`:core:data` device/token 测试 50 项通过，`:feature:manage`/`:app` `compileDebugKotlin` + `hiltJavaCompileDebug` 成功。未安装、未真机/模拟器验证；Doze/FGS/SAF 仍未验。
-
-## feat(server): 设备结果包服务端权威状态校验（2026-11-08 第七百一十九笔）
-
-执行 AI：DeepSeek V4.1 Flash（主代理：合并/Go 权限/执行器/设备核验/集成；子代理：AI 工具平台、Android、文档）
-
-- manifest 新增可选 `expectedState`（assets/authors/assetAuthorRefs/tags/assetTagRefs/viewEvents，非负整数；未知键/负数 400）；回传结果时服务端读库内绝对计数逐键比较，并核对 `deviceLocalHashes` 与登记段摘要（少报/不符记 `hashVerified=false`，不改变回传状态码）。
-- 结果新增 `authoritativeState`/`expectedStateMatches`/`expectedStateDiff`/`hashVerified`；migration `0026_device_apply_verification` 只增 nullable `verification_json`，`result_json` 仍是幂等重放比较基准，相同结果重放不重算、不产生 409，旧行保持 NULL。
-- 文档：`docs/api/device.md`、OpenAPI/SDK 由同批提交维护。验证：deviceapply/httpapi 定向测试（临时 SQLite、合成包）。未安装、未真机、未向真实库回传。
 
 # CHANGELOG - 变更历史
 
