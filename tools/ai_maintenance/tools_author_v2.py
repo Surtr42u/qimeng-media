@@ -77,10 +77,11 @@ def _upsert_profile(ctx: ToolContext, payload: dict) -> dict:
     encoded = quote(author_id, safe="")
     current_raw = ctx.client.get(f"/api/v1/authors/{encoded}/profile")
     current = tools_author._normalize_profile(current_raw)
-    merged, changed_fields = tools_author._merge_profile(current, changes)
+    merged, notices = tools_author._merge_profile(current, changes)
     diff = tools_author._diff_profile(current, merged)
+    changed_fields = [item["field"] for item in diff]
     if payload.get("dryRun") is True:
-        return {
+        res: dict = {
             "action": "profile",
             "status": "dry_run",
             "dryRun": True,
@@ -89,6 +90,9 @@ def _upsert_profile(ctx: ToolContext, payload: dict) -> dict:
             "changedFields": changed_fields,
             "diff": diff,
         }
+        if notices:
+            res["notices"] = notices
+        return res
     if not diff:
         return {
             "action": "profile",
@@ -99,13 +103,16 @@ def _upsert_profile(ctx: ToolContext, payload: dict) -> dict:
         }
     submission = tools_author._submission(merged)
     updated = ctx.client.put(f"/api/v1/authors/{encoded}/profile", submission)
-    return {
+    res = {
         "action": "profile",
         "status": "applied",
         "authorId": author_id,
         "changedFields": changed_fields,
         "profile": updated,
     }
+    if notices:
+        res["notices"] = notices
+    return res
 
 
 def _upsert_sources(ctx: ToolContext, payload: dict) -> dict:
@@ -298,7 +305,12 @@ def _load_avatar_bytes(ctx: ToolContext, payload: dict) -> tuple[bytes, str, str
                     continue
             if matched_root is None:
                 raise first_err
-            pathguard.assert_no_link_segments(cand_resolved, matched_root, kind="avatarPath")
+            try:
+                candidate.relative_to(matched_root)
+                link_target = candidate
+            except ValueError:
+                link_target = cand_resolved
+            pathguard.assert_no_link_segments(link_target, matched_root, kind="avatarPath")
             if pathguard.is_linkish(candidate) or not candidate.is_file():
                 raise errors.path_unsafe("avatarPath 不能是符号链接或非普通文件")
             resolved = cand_resolved

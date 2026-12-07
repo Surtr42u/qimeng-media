@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import http.server
 import io
 import json
 import os
@@ -27,6 +28,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib import parse as urlparse
 
 from ai_maintenance import (
     client as http_client,
@@ -36,11 +38,13 @@ from ai_maintenance import (
     fileref,
     guides,
     mcp_server,
+    recipes,
     registry,
     rulepack,
     schema,
     tools_author_v2,
     tools_ingest_v2,
+    tools_organize,
     tools_query,
     versions,
 )
@@ -654,6 +658,360 @@ class Section21AvatarUpdateTests(unittest.TestCase):
                     ctx, {"authorId": "au-2", "avatarPath": str(bad), "dryRun": True}
                 )
             self.assertEqual("INVALID_INPUT", caught.exception.code)
+
+
+def _start_loopback_stub(handler_cls):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _make_mcp_server(env: dict):
+    server = mcp_server.McpServer(stdin=io.StringIO(), stdout=io.StringIO(), env=env)
+    server.handle_message(
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+        set(),
+    )
+    return server
+
+
+def _call_mcp_tool(server, name: str, arguments: dict) -> dict:
+    resp = server.handle_message(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+        set(),
+    )
+    return resp["result"]
+
+
+class PilotRegressionTests(unittest.TestCase):
+    """覆盖 ai-api-pilot 联调暴露的 3 类根因回归（纯 Python，零 Go 构建）。"""
+
+    def test_recipe_media_ingest_omits_unset_optional_inputs_and_resumes(self):
+        uploaded_records = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_GET(self):
+                parsed = urlparse.urlsplit(self.path)
+                if parsed.path == "/api/v1/libraries":
+                    body = json.dumps([
+                        {
+                            "id": "lib-1",
+                            "name": "合成常规库",
+                            "kind": "normal",
+                            "rootPath": "/synth/lib",
+                            "allowedMediaTypes": ["image", "video"],
+                            "capabilities": {"authorAttach": True},
+                        }
+                    ]).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                parsed = urlparse.urlsplit(self.path)
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length) if length > 0 else b""
+                if parsed.path == "/api/v1/assets/upload":
+                    qs = urlparse.parse_qs(parsed.query)
+                    uploaded_records.append({"query": qs, "bytes": raw})
+                    body = json.dumps({
+                        "id": "asset-recipe-1",
+                        "libraryId": qs.get("libraryId", [""])[0],
+                        "relPath": qs.get("filename", [""])[0],
+                        "sizeBytes": len(raw),
+                    }).encode("utf-8")
+                    self.send_response(201)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv, base_url = _start_loopback_stub(Handler)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "sources"
+            src_dir.mkdir()
+            src_file = src_dir / "source.png"
+            src_file.write_bytes(PNG_BYTES)
+            state_dir = root / "recipe_state"
+            env = {
+                "QIMENG_API_BASE": base_url,
+                "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+                "QIMENG_AI_STORAGES": f"sources={src_dir}",
+                "QIMENG_AI_READ_ROOTS": str(src_dir),
+                "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+            }
+            inputs = {
+                "libraryId": "lib-1",
+                "mode": "upload",
+                "path": str(src_file),
+                "fileName": "配方 1.png",
+            }
+            with self.assertRaises(recipes.RecipeError) as gate:
+                recipes.run_recipe("media.ingest", inputs, env=env, state_dir=state_dir)
+            self.assertEqual("RECIPE_CONFIRMATION_REQUIRED", gate.exception.code)
+            self.assertEqual([], uploaded_records, "dryRun 阶段不得触发实际上传")
+
+            state = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual("ok", state["steps"]["dryRun"]["status"])
+            ingest_recipe = recipes.get_recipe("media.ingest", env)
+            self.assertFalse(recipes._step_side_effects(ingest_recipe["steps"][0], {"dryRun": True}))
+            self.assertTrue(recipes._step_side_effects(ingest_recipe["steps"][2], {"dryRun": False}))
+
+            done = recipes.run_recipe(
+                "media.ingest", inputs, env=env, state_dir=state_dir, confirm=True, resume=True
+            )
+            self.assertEqual("completed", done["status"])
+            self.assertEqual(1, len(uploaded_records))
+            self.assertEqual(["配方 1.png"], uploaded_records[0]["query"]["filename"])
+            self.assertEqual(PNG_BYTES, uploaded_records[0]["bytes"])
+
+        # 同时核验 media.batch 省略可选 source/character 时解析结果通过 asset.sequence_gaps Schema
+        batch_recipe = recipes.get_recipe("media.batch", {})
+        filled = recipes._fill_defaults(
+            {"libraryId": "lib-1", "items": [{"assetId": "a-1", "newName": "新名 1.png"}]},
+            batch_recipe["inputs"],
+        )
+        ctx = recipes.RunContext({}, Path("."), capabilities={})
+        gaps_payload = recipes._resolve_step_input(
+            batch_recipe["steps"][0]["input"], filled, {}, ctx, omit_none_refs=True
+        )
+        self.assertEqual({"libraryId": "lib-1"}, gaps_payload)
+        self.assertEqual([], schema.validate(gaps_payload, registry.get("asset.sequence_gaps").input_schema))
+
+    def test_asset_organize_rejects_path_traversal_and_maps_failed_status(self):
+        client = _StubClient(
+            post_map={
+                "/api/v1/assets/batch-organize": lambda _p, body: {
+                    "dryRun": body["dryRun"],
+                    "applied": 1,
+                    "skipped": 0,
+                    "failed": 0,
+                    "items": [{"assetId": body["items"][0]["assetId"], "status": "applied"}],
+                }
+            }
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+
+        # 1) 路径穿越、路径分隔符、控制字符、\ufffd、Windows 非法字符与越界 targetDirectory 全部在本地拒绝，零 HTTP 调用
+        for bad_payload in (
+            {"assetId": "a-1", "newName": "../逃逸.png"},
+            {"assetId": "a-1", "newName": "..\\逃逸.png"},
+            {"assetId": "a-1", "newName": "sub/escape.png"},
+            {"assetId": "a-1", "newName": ".."},
+            {"assetId": "a-1", "newName": "bad\ufffd.png"},
+            {"assetId": "a-1", "newName": "bad:name.png"},
+            {"assetId": "a-1", "newName": "bad\x00.png"},
+            {"assetId": "a-1", "newName": "   "},
+            {"assetId": "a-1", "targetDirectory": "../outside"},
+            {"assetId": "a-1", "targetDirectory": "/abs/dir"},
+            {"assetId": "a-1", "namingPrefix": "bad/prefix"},
+        ):
+            with self.assertRaises(errors.ToolError) as caught:
+                tools_organize.asset_organize(ctx, bad_payload)
+            self.assertEqual("INVALID_INPUT", caught.exception.code)
+        self.assertEqual([], client.calls)
+
+        # 2) 合法带双空格正式文件名正常放行
+        ok = tools_organize.asset_organize(ctx, {"assetId": "a-1", "newName": "精确  名称 1.png"})
+        self.assertEqual("applied", ok["status"])
+        self.assertEqual(1, len(client.calls))
+
+        # 3) 通过真实 MCPServer：非法改名返回 isError=True + INVALID_INPUT；服务端 failed>0 返回 isError=True
+        env = {
+            "QIMENG_API_BASE": "http://127.0.0.1:18080",
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        }
+        server = _make_mcp_server(env)
+        bad_resp = _call_mcp_tool(server, "asset.organize", {"assetId": "a-1", "newName": "../逃逸.png"})
+        self.assertTrue(bad_resp["isError"])
+        self.assertEqual("INVALID_INPUT", bad_resp["structuredContent"]["error"])
+
+        partial_client = _StubClient(
+            post_map={
+                "/api/v1/assets/batch-organize": {
+                    "dryRun": False,
+                    "applied": 0,
+                    "skipped": 0,
+                    "failed": 1,
+                    "items": [{"assetId": "a-1", "status": "failed", "errorCode": "INVALID_FILENAME"}],
+                }
+            }
+        )
+        failed_res = tools_organize.asset_organize(
+            ToolContext(client=partial_client, rules={}, env={}),
+            {"assetId": "a-1", "newName": "valid.png"},
+        )
+        self.assertEqual("failed", failed_res["status"])
+
+    def test_author_upsert_profile_preserves_revision_and_avatar_roundtrip_via_real_http(self):
+        state = {
+            "profile": {
+                "authorId": "au-1",
+                "revision": 0,
+                "nickname": "原昵称",
+                "biography": "",
+                "avatarUrl": "",
+                "homepageUrl": "",
+                "evidenceUrls": [],
+                "status": "empty",
+                "autoRefresh": False,
+                "feedUrl": "",
+                "trackUpdates": False,
+                "lastCheckedAt": "",
+                "lastSuccessAt": "",
+                "lastError": "",
+                "candidate": {"nickname": "", "biography": "", "avatarUrl": "", "homepageUrl": "", "evidenceUrls": []},
+                "updates": [],
+            },
+            "avatar_bytes": None,
+            "put_profile_bodies": [],
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def _send_json(self, code: int, payload: dict):
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/v1/authors/au-1/profile":
+                    self._send_json(200, state["profile"])
+                    return
+                if self.path == "/api/v1/authors/au-1/profile/avatar":
+                    if not state["avatar_bytes"]:
+                        self._send_json(404, {"code": "NOT_FOUND", "message": "no avatar"})
+                        return
+                    raw = state["avatar_bytes"]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self._send_json(404, {"code": "NOT_FOUND"})
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if self.path == "/api/v1/authors/au-1/profile":
+                    state["put_profile_bodies"].append(body)
+                    if body.get("revision") != state["profile"]["revision"]:
+                        self._send_json(409, {"code": "CONFLICT", "message": "revision mismatch"})
+                        return
+                    for key in ("nickname", "biography", "avatarUrl", "homepageUrl", "evidenceUrls",
+                                "status", "autoRefresh", "feedUrl", "trackUpdates"):
+                        if key not in body:
+                            self._send_json(400, {"code": "INVALID_PARAM", "message": f"missing {key}"})
+                            return
+                        state["profile"][key] = body[key]
+                    state["profile"]["revision"] += 1
+                    self._send_json(200, state["profile"])
+                    return
+                if self.path == "/api/v1/authors/au-1/profile/avatar":
+                    if "expectedRevision" in body and body["expectedRevision"] != state["profile"]["revision"]:
+                        self._send_json(409, {"code": "CONFLICT", "message": "revision conflict"})
+                        return
+                    if "expectedAvatarUrl" in body and body["expectedAvatarUrl"] != state["profile"]["avatarUrl"]:
+                        self._send_json(409, {"code": "CONFLICT", "message": "avatarUrl conflict"})
+                        return
+                    raw = base64.b64decode(body["avatarDataBase64"], validate=True)
+                    state["avatar_bytes"] = raw
+                    state["profile"]["revision"] += 1
+                    self._send_json(200, {
+                        "authorId": "au-1",
+                        "revision": state["profile"]["revision"],
+                        "avatarUrl": state["profile"]["avatarUrl"],
+                        "contentType": "image/png",
+                        "sizeBytes": len(raw),
+                        "updated": True,
+                    })
+                    return
+                self._send_json(404, {"code": "NOT_FOUND"})
+
+        srv, base_url = _start_loopback_stub(Handler)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        env = {
+            "QIMENG_API_BASE": base_url,
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        }
+        server = _make_mcp_server(env)
+        avatar_url = "https://example.invalid/synth-avatar.png"
+
+        # 1) author.upsert(action="profile") 保留 revision 与未改动字段，不报 KeyError/INTERNAL_ERROR
+        prof_resp = _call_mcp_tool(server, "author.upsert", {
+            "action": "profile",
+            "authorId": "au-1",
+            "profile": {"biography": "合成简介", "avatarUrl": avatar_url},
+        })
+        self.assertFalse(prof_resp["isError"], prof_resp)
+        prof_result = prof_resp["structuredContent"]["result"]
+        self.assertEqual("applied", prof_result["status"])
+        self.assertEqual(["biography", "avatarUrl"], prof_result["changedFields"])
+        self.assertEqual(1, prof_result["profile"]["revision"])
+        self.assertEqual(0, state["put_profile_bodies"][0]["revision"])
+        self.assertEqual("原昵称", state["put_profile_bodies"][0]["nickname"])
+
+        # 2) author.avatar.update 走真实 ApiClient PUT + GET get_binary_meta 往返校验
+        b64_png = base64.b64encode(PNG_BYTES).decode("ascii")
+        av_resp = _call_mcp_tool(server, "author.avatar.update", {
+            "authorId": "au-1",
+            "avatarDataBase64": b64_png,
+            "expectedAvatarUrl": avatar_url,
+            "expectedRevision": 1,
+            "verifyReadback": True,
+        })
+        self.assertFalse(av_resp["isError"], av_resp)
+        av_result = av_resp["structuredContent"]["result"]
+        self.assertEqual("applied", av_result["status"])
+        self.assertTrue(av_result["readback"]["ok"])
+        self.assertEqual("image/png", av_result["readback"]["contentType"])
+        self.assertEqual(len(PNG_BYTES), av_result["readback"]["sizeBytes"])
+        self.assertNotIn(b64_png, json.dumps(av_result, ensure_ascii=False))
+
+        # 3) 409 CONFLICT 透传 status=409
+        stale_rev = _call_mcp_tool(server, "author.avatar.update", {
+            "authorId": "au-1",
+            "avatarDataBase64": b64_png,
+            "expectedRevision": 99,
+        })
+        self.assertTrue(stale_rev["isError"])
+        self.assertEqual(409, stale_rev["structuredContent"]["status"])
+
+        wrong_url = _call_mcp_tool(server, "author.avatar.update", {
+            "authorId": "au-1",
+            "avatarDataBase64": b64_png,
+            "expectedAvatarUrl": "https://example.invalid/other.png",
+        })
+        self.assertTrue(wrong_url["isError"])
+        self.assertEqual(409, wrong_url["structuredContent"]["status"])
 
 
 if __name__ == "__main__":
