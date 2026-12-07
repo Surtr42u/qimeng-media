@@ -2,24 +2,48 @@
 
 > 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-07。
 
-## 0.0b 2026-12-07 Phase 5 代码收口与待合并交接（分支 `refactor/phase-5-metadata-ai` / PR #81）
+## 0.0c 2026-12-07 Phase 5 合入 `master` 与 Phase 6 `P6-1` 暂停断点交接（分支 `refactor/phase-6-perceptual-hash`）
 
-Phase 5（`P5-1`–`P5-6` 全部模块与两轮 `p5-verifier` 独立只读审查）已完成源码交付与本地轻量校验，现进入终推 17/17 云端门禁与用户审阅合并阶段：
+- **Phase 5（[PR #81](https://github.com/Surtr42u/qimeng-media/pull/81)）已全绿合入 `master@fe7afaae`**：
+  - **收口修正与独立审查**：`p5-mcp-tests` 提交 `975686be`（`ai-api-pilot` 4 项真实联调根因修复：`recipes.py` 可选 `None` 引用、`tools_organize.py` `../` 本地拦截、`tools_author._merge_profile` 透传 `revision`、`execution.py` 4xx 不误锁 `pendingWrites`、`_load_avatar_bytes` 链接段校验关闭 P3）与 `72e95f93`（`test_ai_go_mcp_integration.py` 非 ASCII `author_id` URL 编码），`p5-verifier` `#45` 复核确认 **`0 P0–P2`**。
+  - **PR #81 最终验证 SHA `dc2dbb1f`（`dc2dbb1f1cf956fb13f491f0c398b60c62ddb814`）17/17 全绿**：
+    - `ci.yml`（7/7 ✓）：[`47759502314`](https://github.com/Surtr42u/qimeng-media/actions/runs/47759502314)
+    - `docs.yml`（2/2 ✓，含 484 项纯 Python 单测）：[`47759502342`](https://github.com/Surtr42u/qimeng-media/actions/runs/47759502342)
+    - `security.yml`（7/7 ✓）：[`47759502298`](https://github.com/Surtr42u/qimeng-media/actions/runs/47759502298)
+    - `ai-api-pilot.yml`（1/1 ✓，真实 Go 7 项 MCP 闭环联调含 §19 COS 与 §21 离线头像往返 + 409 乐观锁）：[`47759502312`](https://github.com/Surtr42u/qimeng-media/actions/runs/47759502312)
+  - **合入后 `master` Merge Commit `fe7afaae`（`fe7afaae7209426c9ec443654486de1f83f493c5`）CI 全绿**：`ci.yml` [`47763376396`](https://github.com/Surtr42u/qimeng-media/actions/runs/47763376396)、`docs.yml` [`47763376509`](https://github.com/Surtr42u/qimeng-media/actions/runs/47763376509)、`security.yml` [`47763376391`](https://github.com/Surtr42u/qimeng-media/actions/runs/47763376391)。
+- **仓库分支与工作区清理一致**：
+  - 已删除 `origin/refactor/phase-5-metadata-ai`、全部 11 个 `p5/*`、`refactor/phase-3-ux-polish`，以及经核验已被覆盖的 `local/wip-twitter-cox`（`5a3fe0e5`）、`docs/refactor-runbook-20261130`（`fcad4c24`）与 `origin/docs/refactor-runbook-20261130`（两个旧分支 patch 归档在忽略目录 `build/local-uncommitted-backup-20261206.local/archived-branches/`）；
+  - 原始 24 个本地未提交文件完整备份在忽略目录 `build/local-uncommitted-backup-20261206.local/`；本机忽略文件 `tools/twitter_skill/targets_registry.json` 原样保留。
+- **Phase 6 `P6-1` 暂停断点（分支 `refactor/phase-6-perceptual-hash`，代码基线 `5e8e0b0d` + `p6/docs-align`）**：
+  - `3c418c92`（`p6-core`，Gemini 4 Neon 高思考强度）：完成 30 文件——Migration `0029_asset_perceptual_hash` 独立表、纯 Go `perceptualhash` + `golang.org/x/image v0.48.0` 仅解码 `1024px` 缩略图（WebP/JPEG/PNG）、`phashbackfill` `os.Root(dataDir/thumbs)` P2 后台补算（15s 进度短缓存）、`store/perceptual_hash.go`、`mediawrite/dedup_similar.go`、`GET /api/v1/duplicates/similar`、`GET /api/v1/system/phash-backfill` 与可选 `SystemStatus.phashBackfill`（AI `read` scope 放行，严守 `POST /api/v1/duplicates/merge` 同 SHA-256 与管理员会话红线）；同步 `docs/api/files.md`、`docs/domain/files.md`、`docs/OBSERVABILITY.md`、`docs/ARCHITECTURE.md`、`server/README.md`；
+  - `47184fde`：修复 `api/openapi.yaml:2949` `SimilarDuplicateGroupList.truncated` 描述 YAML 引号；
+  - `5e8e0b0d`：回收云端 `codegen.yml` [Run `47771575820`](https://github.com/Surtr42u/qimeng-media/actions/runs/47771575820)（PASS，含 `sqlc` + `oapi-codegen` + 三端 SDK + `go build ./...`）产物至 `api/sdk.lock` 与 `server/internal/store/db/models.go`（三端生成物副本留存于忽略目录 `build/codegen-47771575820.local/`）；
+  - `p6/docs-align`（Gemini 4 Hydrogen，极高思考强度）：将 Antigravity 官方调度经验与「禁止人为上下文/Token 限额」规范写入 `AI_README_FIRST.md` 与 `docs/REFACTOR_RUNBOOK.md`，对齐 `REFACTOR_RUNBOOK.md`、`HANDOVER.md`、`CHANGELOG.md` 并交叉核查 `P6-1` 同步文档。
+- **尚未完成与真实边界（禁止误报）**：
+  - `P6-1` 的 Draft PR 全量 `ci.yml`/`docs.yml`/`security.yml` 门禁正在进行中，`P6-1` 尚未经独立只读 `@verifier` 审查；
+  - **`P6-2`（Web「相似图候选」标签页 + MCP `duplicate.manage(action="similar")` + Phase 6 终审）尚未开始**；
+  - **Phase 5 与 Phase 6 均未装机部署到 PC 8420 / Android 真机 / Windows 桌面壳 / 未来 NAS**，未向 8420 写测试数据、未触碰 `emulator-5554`。
+- **新会话 / 加额度后接手清单**：
+  1. 阅读 [`AGENTS.md`](../AGENTS.md)、[`AI_README_FIRST.md`「多代理协同与子代理规范」](../AI_README_FIRST.md#多代理协同与子代理规范) 与 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md) `§2` / `§3` (`D-11`/`D-13`/`D-15`/`D-19`) / `§4` (`P6-1`–`P6-2`)；
+  2. 核对 `refactor/phase-6-perceptual-hash` Draft PR 上 `P6-1` 的全量云端 `ci.yml`/`docs.yml`/`security.yml` 门禁状态，并派发独立只读 `@verifier` 审查 `P6-1`（如有 P0–P2 先修复闭环）；
+  3. 派发 **`P6-2`**：Web 复用 [`DuplicatesPage.tsx`](../web/src/pages/DuplicatesPage.tsx)（`/app/maintenance/duplicates`）与 `use-duplicates.ts` 增加「相似图候选」标签页（仅人工审阅对比/引导替换或同指纹合并，绝不自动删重），MCP 扩展 [`tools_duplicates.py`](../tools/ai_maintenance/tools_duplicates.py) / `registry.py` / `guides.py` / `rules.json` 支持 `duplicate.manage(action="similar")` 只读审阅并补齐单测；
+  4. 完成 Phase 6 终审 `@verifier` 与 17/17 云端全量门禁，经用户批准合并至 `master` 后按需发包或启动 Phase 7。
 
-- **当前分支与 PR**：分支 `refactor/phase-5-metadata-ai`（代码至 `edd882ba`，待合入本收口分支 `p5/docs-ledger`），[Draft PR #81](https://github.com/Surtr42u/qimeng-media/pull/81)（基于 `master@ed2c970a`，schema 演进至 `0028`；历史迁移 `0001`–`0027` 零改动）。
+## 0.0b 2026-12-07 Phase 5 交付与归档记录（已随 PR #81 全绿合入 `master@fe7afaae`，见 §0.0c）
+
+Phase 5（`P5-1`–`P5-6` 全部模块、`p5-verifier` 三轮独立只读审查及 `975686be`/`72e95f93` 联调收口）已于终推 SHA `dc2dbb1f` 取得 **17/17** 云端全绿并合入 `master@fe7afaae`（当前交接与 Phase 6 `P6-1` 断点见上节 §0.0c）：
+
+- **合入分支与 PR**：原分支 `refactor/phase-5-metadata-ai` 已随 [PR #81](https://github.com/Surtr42u/qimeng-media/pull/81)（最终验证 SHA `dc2dbb1f`，基于 `master@ed2c970a`，schema 演进至 `0028`；历史迁移 `0001`–`0027` 零改动）合入 `master@fe7afaae`，`p5/*` 与 `origin/refactor/phase-5-metadata-ai` 已清理。
 - **核心源码交付摘要**：
   - **服务端与 OpenAPI**：Migration `0028`（`source_origin`、`asset_characters.source_name` 无 `RENAME` 重建与双覆盖索引、`libraries.allowed_media_types`）、显式出处/角色标注与防覆盖、按 `D-02` 拆除重型 `maintenance` 队列（`server/` 整阶段净删减 421 行，拆除队列含生成物与测试共删 6,945 行；保留 `0023` 迁移与平滑剥离旧 scope）、`D-18` 魔数拦截与 `suggestedLibraries`/`sequence-gaps`/`batch-organize`/整批 `ingest-local/batch`/收件箱与作者 `type`/`q` 筛选、`hashbackfill` 进度、按需 JSON `gzip`、`PUT /api/v1/authors/{authorId}/profile/avatar` 离线头像缓存写入（§21）；`codegen.yml` `47623851405` 与 `47669692620` 已回收 `api/sdk.lock` 与 `store/db/`。
   - **AI 工具平台（`3.0.0 / 4.0.0 / 2026-12-06.1`）**：MCP 56→**19** 工具（`tools/list` ~13.6KB–14.0KB / ≤4,500 tokens，清除 `unavailable` 噪声）、`rules.json` 139,965B（本地备份）/ 115,422B（基线）→ **33,965B**（缩减 75.7%；`P5-4c` 补注后 34,024B）、**11 场景隔离 `guide(scene)` ≤1,221B**、`env_paths.py` 7 个 `QIMENG_*` 环境变量零硬编码与全脱敏、一步直执行（3 项高危保留 `confirm: true`）、原生自包含 `twitter.archive` 引擎（零 ADB、仅入电脑 COS 库）、`AI_PLATFORM_TASKBOOK.md` §19–§21 脱敏落地与 §20 外部机器人清理收敛。
   - **Web & Android**：Web 6 项 UX `#1–#6`（`P5-5a`）、拆除维护任务中心、状态页 SHA-256 补算进度、详情页无损替换（409 乐观锁）、上传 `duplicatePolicy`；Android 原图秒开（`1024px` 瞬时垫底）、双池缓存隔离（`image_cache_nas` 最高 10GB + `image_cache_original_nas` OFF/512MB–4GB）与内网并发优化（`P5-6`）；双端跨出处同名角色消歧胶囊（`P5-5b-web` / `P5-5b-android`）。
 - **主工作区洁净与本地备份**：主工作区已 100% 干净对齐当前分支，原用户未提交本地改动已吸纳有效规则与脚本修复并完整备份在忽略目录 `build/local-uncommitted-backup-20261206.local/`（保护本地未提交资产与用户配置）。
-- **验证现状与未完成边界（不编造终推 17/17）**：
-  - `p5-verifier` 两轮独立只读审查收口：Round 1（`#23`）5 项服务端缺陷经 `p5-fix-r1`（`88053887`）闭环；Round 2a（`#29`）与 Round 2b-1（`#31`）6 项 MCP 小修经 `P5-4c`（`0676c497`）闭环；Round 2b-2（`#37`）确认 **`0 P0–P2` 阻断问题**。
-  - 中间节点 `642b11a7` `ci.yml` [Run `47752653906`](https://github.com/Surtr42u/qimeng-media/actions/runs/47752653906) 已 6/7 通过（含 `android` 与 `server-windows-filing`，`44fbce04` 对齐 3 处 Go 单测）；`P5-4c`（`0676c497`）本地纯 Python `tools/test_*.py` **481 项通过（7 项无预编译 Go 二进制按设计跳过）**；本次收口通过 `check_docs.py --base origin/master` 与 `check_privacy.py --mode staged`。
-  - **尚未完成**：终推 `17/17` 全量云端门禁（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）待本批文档合入后由主控推送并回填 Run URL / 在 Draft PR #81 验收；Phase 5 代码**尚未合并 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰 `emulator-5554`**。
-- **下一步**：
-  1. 主控合入 `p5/docs-ledger` 并推送 `refactor/phase-5-metadata-ai` 跑完 Draft PR #81 最终 `17/17` CI；
-  2. 等待用户审阅并批准合并 PR #81 至 `master`；
-  3. 合入后按需发包或直接基于新 `master` 启动 **Phase 6**（`P6-1` Migration `0029` 感知哈希 dHash/pHash + `P6-2` Web 相似图候选）。
+- **验证现状与未装机边界**：
+  - `p5-verifier` 三轮独立只读审查收口：Round 1（`#23`）5 项服务端缺陷经 `p5-fix-r1`（`88053887`）闭环；Round 2a/2b-1（`#29`/`#31`）6 项 MCP 小修经 `P5-4c`（`0676c497`）闭环；Round 2b-2（`#37`）与收口增量复核（`#45`）确认 **`0 P0–P2`**。
+  - PR #81 最终验证 SHA `dc2dbb1f` 通过 17/17 全量门禁并已合并 `master@fe7afaae`（Run IDs 见 §0.0c）；Phase 5/6 仍**未装机 8420 PC / Android 真机 / Windows 桌面壳 / 未来 NAS、未向 8420 写测试数据、未触碰 `emulator-5554`**。
+- **Phase 6 接续**：见上节 `§0.0c` 与 `docs/REFACTOR_RUNBOOK.md` `§2.1`。
 
 ## 0.0a 2026-12-02 跨会话交接（Phases 1–4 全绿收口 + 双端静默装机 + Phase 5 蓝图定稿）
 
