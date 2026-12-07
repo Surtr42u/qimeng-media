@@ -919,6 +919,24 @@ def resolve_value(value, inputs: dict, outputs: dict, ctx: RunContext):
     return value
 
 
+def _resolve_step_input(value, inputs: dict, outputs: dict, ctx: RunContext, *,
+                        omit_none_refs: bool = False):
+    """解析步骤输入；工具步骤中未提供的可选 $inputs/$steps 引用（解析为 None）不作为 null 字段透传。"""
+    if isinstance(value, dict):
+        resolved = {}
+        for key, item in value.items():
+            is_ref = isinstance(item, str) and item.startswith("$")
+            out = _resolve_step_input(item, inputs, outputs, ctx, omit_none_refs=omit_none_refs)
+            if omit_none_refs and is_ref and out is None:
+                continue
+            resolved[key] = out
+        return resolved
+    if isinstance(value, list):
+        return [_resolve_step_input(item, inputs, outputs, ctx, omit_none_refs=omit_none_refs)
+                for item in value]
+    return resolve_value(value, inputs, outputs, ctx)
+
+
 def evaluate_condition(condition, inputs: dict, outputs: dict, ctx: RunContext) -> bool:
     if isinstance(condition, str):
         return bool(_resolve_reference(condition, inputs, outputs, ctx))
@@ -1113,7 +1131,10 @@ def _run_step(step: dict, recipe: dict, ctx: RunContext, inputs: dict,
             )
         return {"status": "confirmed", "step": step["id"]}
     if payload is None:
-        payload = resolve_value(step.get("input") or {}, inputs, outputs, ctx)
+        payload = _resolve_step_input(
+            step.get("input") or {}, inputs, outputs, ctx,
+            omit_none_refs="tool" in step,
+        )
     if not isinstance(payload, dict):
         raise RecipeError("步骤输入解析后不是对象", code="RECIPE_INVALID")
     allowed = gate_confirmed if authorized is None else authorized
@@ -1181,7 +1202,12 @@ def _step_side_effects(step: dict, payload=None) -> bool:
         return False
     if "tool" in step:
         spec = registry.get(step["tool"])
-        return bool(spec and (spec.side_effects or not spec.read_only))
+        if spec is None:
+            return False
+        if isinstance(payload, dict) and payload.get("dryRun") is True:
+            return False
+        _perm, read_only, side_effects, _net = registry.effective_policy(spec, payload)
+        return bool(side_effects or not read_only)
     primitive_id = step.get("primitive")
     spec = PRIMITIVE_SPECS.get(primitive_id)
     if spec is None:
@@ -1499,7 +1525,10 @@ def run_recipe(recipe_id: str, inputs=None, *, env=None, state_dir=None,
             ctx.current_step = step_id
             resolved_payload = None
             if not step.get("gate"):
-                resolved_payload = resolve_value(step.get("input") or {}, inputs, outputs, ctx)
+                resolved_payload = _resolve_step_input(
+                    step.get("input") or {}, inputs, outputs, ctx,
+                    omit_none_refs="tool" in step,
+                )
                 if not isinstance(resolved_payload, dict):
                     raise RecipeError("步骤输入解析后不是对象", code="RECIPE_INVALID")
             previous_output = None

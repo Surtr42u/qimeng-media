@@ -2,6 +2,7 @@ package media.qimeng.app.core.data.repository
 
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.LikeToggleResult
+import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
 import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
@@ -14,6 +15,18 @@ interface DetailRepository {
 
     /** 资产详情（GET /assets/{id}；tags 服务端按关联时间倒序——「最近添加置顶」，LEGACY §A） */
     suspend fun assetDetail(assetId: String): AssetDetail
+
+    /**
+     * 读取邻位预载刚获取过的短时详情快照（未过期且同服务域返回，否则 null）。
+     * 仅供邻位预载复用以减少连滑重复 RTT；主详情页仍始终调用 [assetDetail] 取权威实时态。
+     */
+    fun cachedDetailSnapshot(assetId: String): AssetDetail? = null
+
+    /**
+     * 读取当前已知的首帧本地缓存预览线索（来自列表页已加载缩略图或近期详情快照）。
+     * 仅供加载期垫底显示，不替代 [assetDetail]。
+     */
+    fun previewThumbHint(assetId: String): PreviewMediaHint? = null
 
     /** 点赞 toggle（PUT /assets/{id}/like → LikeState；语义=每资产每日一次，服务端判定） */
     suspend fun toggleLike(assetId: String): LikeToggleResult

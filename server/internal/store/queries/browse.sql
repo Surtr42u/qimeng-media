@@ -245,6 +245,16 @@ WHERE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters: missing_author (1=no authors, 0=has author),
+    -- source_origin ('inferred' or 'explicit'), added_since (RFC3339-ms UTC floor).
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since))
     -- keyset cursor (DESC variant): strict (sort_key, asset_id) tuple
     -- comparison. The sort_key CASE repeats inline (parser rule 3).
     AND (sqlc.narg(cursor_key) IS NULL
@@ -272,7 +282,7 @@ LIMIT sqlc.arg(row_limit)
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source,
+    a.created_at, a.source, a.source_origin,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -410,6 +420,15 @@ WHERE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC variant above.
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since))
     -- keyset cursor (ASC variant).
     AND (sqlc.narg(cursor_key) IS NULL
         OR (CASE
@@ -436,7 +455,7 @@ LIMIT sqlc.arg(row_limit)
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source,
+    a.created_at, a.source, a.source_origin,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -563,7 +582,16 @@ WHERE
          OR a.rel_path = CASE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
-         END);
+         END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC/ASC variants above.
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since));
 
 -- name: CountAssetsByLocalDay :many
 -- Album date-group header counts (protocol GET /assets dateCounts=true): the
@@ -679,6 +707,15 @@ WHERE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
              ELSE sqlc.narg(directory) || '/' || a.file_name
          END)
+    -- Phase 5 D-18 inbox/AI filters -- keep in sync with CountAssetsFiltered above.
+    AND (sqlc.narg(missing_author) IS NULL OR (
+        CASE WHEN sqlc.narg(missing_author) = 1 THEN
+            NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        ELSE
+            EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
+        END))
+    AND (sqlc.narg(source_origin) IS NULL OR a.source_origin = sqlc.narg(source_origin))
+    AND (sqlc.narg(added_since) IS NULL OR a.created_at >= sqlc.narg(added_since))
 -- GROUP BY must reference the SELECT alias, never re-spell the date(...)
 -- expression: sqlc v1.31.1 only rewrites sqlc.arg macros in WHERE/SELECT/ON --
 -- inside GROUP BY the macro is SILENTLY passed through verbatim, leaving the
@@ -698,6 +735,7 @@ SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
     a.size_bytes, a.mtime, a.duration_ms, a.width, a.height,
     a.video_codec, a.audio_codec, a.last_position_seconds, a.source,
+    a.source_origin,
     a.created_at, a.updated_at, l.root_path
 FROM assets a
 JOIN libraries l ON l.id = a.library_id
@@ -706,9 +744,17 @@ WHERE a.asset_id = ?;
 -- Detail assembly queries (tags / authors / characters / stats).
 
 -- name: ListAssetCharacterNames :many
-SELECT character_name FROM asset_characters
+SELECT DISTINCT character_name FROM asset_characters
 WHERE asset_id = ?
 ORDER BY character_name;
+
+-- name: ListAssetCharacters :many
+-- Full source-attributed character rows for an asset (migration 0028,
+-- Phase 5 D-12). Ordered deterministically by character_name, source_name.
+SELECT source_name, character_name, origin, created_at
+FROM asset_characters
+WHERE asset_id = ?
+ORDER BY character_name, source_name;
 
 -- name: ListAssetTagRefs :many
 -- Detail-assembly tag list: NEWEST ASSOCIATION FIRST (LEGACY_REQUIREMENTS A:

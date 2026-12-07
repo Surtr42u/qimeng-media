@@ -1,6 +1,6 @@
 /** 维护页展示模型与有界网络采样；只转换系统快照，不读取 API 或持有业务状态。 */
-import type { SystemStatus } from '@/api/generated'
-import { STATUS_POLL_INTERVAL_MS } from './constants'
+import type { HashBackfillProgress, SystemStatus } from '@/api/generated'
+import { LOCALE_ZH, STATUS_POLL_INTERVAL_MS } from './constants'
 import { formatBytes, formatDurationSeconds } from './format'
 
 /** 两分钟窗口与既有 2s 轮询同源；缺帧按实际时间差计算，最多保留 60 个采样点。 */
@@ -59,5 +59,60 @@ export function describeSystem(status?: SystemStatus) {
     })),
     uptime: uptime == null ? '—' : `${days > 0 ? `${days} 天 ` : ''}${formatDurationSeconds(uptime % SECONDS_PER_DAY)}`,
     version: status?.version || '版本未提供',
+  }
+}
+
+interface HashBackfillView {
+  percent: number | null
+  percentLabel: string
+  stateLabel: string
+  caption: string
+  rateLabel: string
+}
+
+/** 存量 SHA-256 后台补算进度展示模型（Phase 5 P5-5b）；未返回或全算完时友好展示。 */
+export function describeHashBackfill(status?: SystemStatus): HashBackfillView {
+  if (!status) {
+    return {
+      percent: null,
+      percentLabel: '—',
+      stateLabel: '等待状态',
+      caption: '暂未取得指纹补算进度',
+      rateLabel: '—',
+    }
+  }
+  const hb: HashBackfillProgress | undefined = status.hashBackfill
+  if (!hb) {
+    return {
+      percent: null,
+      percentLabel: '—',
+      stateLabel: '未提供',
+      caption: '当前服务端未返回补算进度（可能需升级服务端）',
+      rateLabel: '—',
+    }
+  }
+  const percent = Number.isFinite(hb.progressPercent)
+    ? Math.min(100, Math.max(0, hb.progressPercent))
+    : null
+  const total = Math.max(0, hb.totalAssets)
+  const hashed = Math.max(0, hb.hashedAssets)
+  const pending = Math.max(0, hb.pendingAssets)
+  const stateLabel =
+    total === 0 ? '暂无资产'
+    : pending === 0 ? '已完成'
+    : hb.running ? '补算中'
+    : '等待让路'
+  const caption =
+    total === 0
+      ? '启用媒体库暂无资产，无需补算'
+      : pending === 0
+        ? `全部 ${total.toLocaleString(LOCALE_ZH)} 项已完成 SHA-256 指纹索引`
+        : `已算 ${hashed.toLocaleString(LOCALE_ZH)} / ${total.toLocaleString(LOCALE_ZH)} · 待算 ${pending.toLocaleString(LOCALE_ZH)}`
+  return {
+    percent,
+    percentLabel: percent == null ? '—' : Number.isInteger(percent) ? `${percent}%` : `${percent.toFixed(1)}%`,
+    stateLabel,
+    caption,
+    rateLabel: hb.rateMBps > 0 ? `${hb.rateMBps} MB/s` : '不限速',
   }
 }

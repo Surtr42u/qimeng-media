@@ -7,11 +7,11 @@ class DetailPreloadQueueTest {
     private val a = DetailPreloadTarget("a", "a.orig", false)
     private val b = DetailPreloadTarget("b", "b.orig", false)
 
-    private class Requests {
+    private class Requests(initialConcurrency: Int = 1) {
         val started = mutableListOf<DetailPreloadTarget>()
         val cancelled = mutableListOf<DetailPreloadTarget>()
         val callbacks = mutableListOf<() -> Unit>()
-        val queue = DetailPreloadQueue { target, finished ->
+        val queue = DetailPreloadQueue(initialMaxConcurrency = initialConcurrency) { target, finished ->
             started += target
             callbacks += finished
             val cancel: () -> Unit = { cancelled += target }
@@ -95,5 +95,39 @@ class DetailPreloadQueueTest {
         queue.update(listOf(a, b), true)
         assertEquals(listOf(a, b), started)
         assertEquals(setOf(a, b), released.toSet())
+    }
+
+    @Test
+    fun twoSlotConcurrencyRunsTwoTasksInParallelAndAdvances() {
+        val c = DetailPreloadTarget("c", "c.orig", false)
+        val r = Requests(initialConcurrency = 2)
+        r.queue.update(listOf(a, b, c), true)
+        assertEquals(listOf(a, b), r.started)
+        r.callbacks[1]()
+        assertEquals(listOf(a, b, c), r.started)
+        r.callbacks[0]()
+        r.callbacks[2]()
+        r.queue.update(listOf(a, b, c), true)
+        assertEquals(listOf(a, b, c), r.started)
+    }
+
+    @Test
+    fun dynamicConcurrencyUpgradeAndDowngradeRespectsInFlight() {
+        val c = DetailPreloadTarget("c", "c.orig", false)
+        val r = Requests(initialConcurrency = 1)
+        r.queue.update(listOf(a, b, c), true, maxConcurrency = 1)
+        assertEquals(listOf(a), r.started)
+
+        // 切至非计费 Wi-Fi：升级并发度 2，立即补起第二路而不取消在途 a
+        r.queue.update(listOf(a, b, c), true, maxConcurrency = 2)
+        assertEquals(listOf(a, b), r.started)
+        assertEquals(emptyList<DetailPreloadTarget>(), r.cancelled)
+
+        // 退回蜂窝 1 路：保留已在途的 a/b，完成后仅单路接续 c
+        r.queue.update(listOf(a, b, c), true, maxConcurrency = 1)
+        r.callbacks[0]()
+        assertEquals(listOf(a, b), r.started)
+        r.callbacks[1]()
+        assertEquals(listOf(a, b, c), r.started)
     }
 }

@@ -1,6 +1,6 @@
 /** 上传表单单一目标草稿；库失效时停止新入队，不修改已经冻结的队列目标。 */
 import { useState } from 'react'
-import type { Library } from '@/api/generated'
+import type { DuplicatePolicy, Library } from '@/api/generated'
 import type { AuthorAttachValue } from '@/components/manage/AuthorSuggestField'
 import { LEGACY_UNLIMITED_UPLOAD_MB, mergeClientConfig, useConfig } from './use-config'
 
@@ -9,6 +9,7 @@ export function useUploadTarget(libraries: Library[], targetsReady: boolean) {
   const [dir, setDir] = useState('')
   const [batchAuthor, setBatchAuthor] = useState<AuthorAttachValue | null>(null)
   const [batchSources, setBatchSources] = useState<string[]>([])
+  const [duplicatePolicy, setDuplicatePolicy] = useState<DuplicatePolicy>('skip')
   const config = useConfig()
   const upload = config.data ? mergeClientConfig(config.data).upload : null
   const library = libraries.find(item => item.id === libId)
@@ -23,7 +24,7 @@ export function useUploadTarget(libraries: Library[], targetsReady: boolean) {
               : !upload.autoAccept ? '服务器已暂停接收上传，请先在设置中开启'
                 : canAttach && batchAuthor && !batchAuthor.authorId ? '作者尚未选定，请从联想结果选择，或清空作者后上传' : null
   return {
-    libId, dir, setDir, batchAuthor, batchSources, setBatchSources, enabled, canAttach, targetsReady,
+    libId, dir, setDir, batchAuthor, batchSources, setBatchSources, duplicatePolicy, setDuplicatePolicy, enabled, canAttach, targetsReady,
     canAdd: blockedReason === null, blockedReason,
     maxBytesMb: upload && upload.maxBytesMb < LEGACY_UNLIMITED_UPLOAD_MB ? upload.maxBytesMb : null,
     libraryName: library?.name ?? '尚未选择目标库',

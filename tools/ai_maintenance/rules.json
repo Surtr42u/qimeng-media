@@ -1,1858 +1,543 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-11-30.1",
+  "rulesVersion": "2026-12-06.1",
+  "rulepackVersion": "2026-12-06.1",
+  "platform": {
+    "platformVersion": "3.0.0",
+    "toolContractVersion": "4.0.0",
+    "planVersion": "1.0"
+  },
   "source": {
     "openapi": "api/openapi.yaml",
     "taskbook": "docs/AI_PLATFORM_TASKBOOK.md",
     "adr": "docs/adr/0056-独立AI接入平台架构.md",
-    "legacyTaskbook": "docs/AI_MAINTENANCE_TASKBOOK.md",
-    "note": "权威关系：协议以 api/openapi.yaml 为准；现行执行清单以 AI_PLATFORM_TASKBOOK.md 与 ADR-0056 为准；本文件是 AI 工具平台唯一手写规则源。旧任务书仅作历史需求与设计来源。规则包运行时自包含，不依赖仓库文档。"
+    "note": "协议以 api/openapi.yaml 为准；本文件是 Phase 5 精简规则源（19 工具、11 场景隔离导游、零硬编码本机路径/UUID/私人账号）。"
+  },
+  "toolConfig": {
+    "disabled": [],
+    "readOnlyMode": false,
+    "notes": [
+      "单独禁用工具：加入 toolConfig.disabled 或 QIMENG_AI_DISABLED_TOOLS。",
+      "只读模式：readOnlyMode=true 或 QIMENG_AI_READONLY=1 时拒绝全部有副作用调用。",
+      "权限默认仅 read；写权限须由可信执行端经 QIMENG_AI_GRANTED_PERMISSIONS 显式授予，并受 Go 服务端 AI scope 再次约束。"
+    ]
   },
   "guide": {
-    "title": "绮梦影库 AI 工具平台规则包（R3+：查询、计划、受控写入与按需上下文）",
-    "summary": "面向外部 AI 的机器可读规则与中文指南。工具包按显式注册表提供只读查询、本机研究工具包（Lens 优先）、受控写入（作者档案/清理/合并、资产作者关联、组图命名、本机直接入库）、外部执行器受控领取与按需任务上下文（platform.context）；所有写入必须先查询现状、生成计划、校验前置版本与指纹、确认后执行并回读。媒体批次整理按内容指纹对齐、保留最大文件、序号延顺并目检拼图；仍为 planned 的能力（如本地内容扫描的受控合并）不得假装执行。",
+    "title": "绮梦影库 AI 维护规则包（Phase 5 两层漏斗）",
+    "summary": "上层按 11 个隔离场景经 guide(scene) 懒加载中文作战清单（单次 ≤2KB），底层收敛至 19 个高内聚 MCP/CLI 工具与 Go 服务端权威接口。",
     "sections": [
       {
-        "heading": "先看边界与版本",
+        "heading": "核心红线",
         "points": [
-          "版本分离：platformVersion（工具包）、toolContractVersion（工具契约）、rulepackVersion（本规则）、openapiSha256（来源/构建追踪）。openapi 字节变化不自动让全部工具失效，每个工具按自身端点/方法/必需字段独立核对。",
-          "工具状态由能力核对决定：supported/unavailable/incompatible/planned；unavailable/incompatible 的工具在发起网络请求前失败，禁止 AI 猜测旧参数继续执行。",
-          "写入只经正式 API 与领域服务；禁止直连 SQLite/TXT，禁止把多次删除/改挂拼成事务冒充合并。",
-          "所有写入走：查询现状 → 生成计划 → 校验前置 revision/版本/授权 → 确认 → 正式 API 执行 → 回读 → 结构化报告。未确认计划不得执行。",
-          "8420 真库禁止测试写入；验证只用隔离实例、临时目录、127.0.0.1 stub 与合成数据。",
-          "工具注册表可由 rules.json toolConfig.disabled 或 QIMENG_AI_DISABLED_TOOLS 单独禁用；QIMENG_AI_READONLY=1 关闭全部副作用工具。"
-        ]
-      },
-      {
-        "heading": "工具入口与版本查询",
-        "points": [
-          "统一入口：python -X utf8 tools/ai_maintenance/cli.py。保留既有只读子命令（context/health/libraries/assets/authors/author-profile/author-sources/research），新增 version、tools list [--json]、tools show <id>、task-context <--task|--domain>、tool call <id>。",
-          "任务开始先用 platform.context（CLI task-context）：按 task/domain 只返回相关工具、Schema 摘要、规则节、playbook、示例、权限与确认要求；不返回全量规则包或全部工具 Schema。",
-          "机器可读调用：tool call <toolId> --input-json '<json>' 或 --input-file <path>；成功输出 {tool,toolVersion,status,result}，写入结果含 planFingerprint/idempotencyKey/steps/readback。",
-          "tools list 输出每个工具的 version/status/checks/permission/readOnly/sideEffects/requiresConfirmation/timeoutSeconds/inputSchema/outputSchema/errorCodes；inputSchema 与 MCP tools/list 完全一致。",
-          "退出码：0 成功；1 远程失败/冲突/前置条件变化/回读不一致；2 用法/配置/Schema/能力/未确认。错误输出为结构化 JSON，不回显 token。",
-          "MCP stdio 适配器使用同一注册表与 dispatch；工具参数中不允许出现 token，凭据只来自 QIMENG_API_BASE/QIMENG_API_TOKEN 环境变量。"
-        ]
-      },
-      {
-        "heading": "计划与受控写入（R3）",
-        "points": [
-          "prepare 工具只读：读取现状、校验字段、生成 plan 与计划指纹，不写业务数据。apply/update 工具只接受 prepare 返回的计划原样传入，并重新校验指纹、toolContractVersion、rulepackVersion 与前置摘要。",
-          "计划包含：目标实例/库/对象、变更字段与旧值/新值、影响数量、证据来源、前置 revision/摘要、计划指纹、幂等键、权限与确认要求、可恢复步骤、预期回读。",
-          "apply 必须 confirm=true；计划指纹不符（PLAN_FINGERPRINT_MISMATCH）或版本过期（PLAN_VERSION_MISMATCH）直接拒绝，不绕过执行。",
-          "apply 先重新读取现状：profile revision 变化 → 409/CONFLICT 重新 prepare；作者快照/资产作者集合/目录文件名摘要变化 → PRECONDITION_FAILED；禁止静默覆盖。",
-          "执行失败立即停止后续动作并保留已执行步骤与回读结果；删除/合并没有撤销端点，执行前应在服务端做好 SQLite 热备快照。",
-          "写工具状态与权限：author.profile.update（author.profile.write）、author.cleanup.apply/author.merge（author.cleanup，高风险）、asset.authors.apply（asset.authors.write）、media.organize.apply（media.organize，需确认）。"
-        ]
-      },
-      {
-        "heading": "只读查询",
-        "points": [
-          "context 纯本地，不联网、不要求 token；version/tools list/tools show 也只读本地规则与 OpenAPI。",
-          "网络查询工具：health.check、library.query、asset.query、author.query、author.profile.read、author.sources.read、maintenance.inventory、maintenance.status、research.context/provider.query/lens；需要 QIMENG_API_BASE 与 QIMENG_API_TOKEN。",
-          "assets 使用 cursor+limit；CLI 的 --page 只是按 nextCursor 顺序取页、不发送 page 参数。authors 返回全量数组，page/size 只是客户端切片。",
-          "maintenance.inventory 只做有界清点，输出关联数/档案状态/来源数等信号；零关联、无来源、无档案都只是候选信号，不得单条件删除。",
-          "maintenance.status 只读维护任务账本（GET /maintenance/jobs），不领取/不执行任务；外部 AI 执行器领取协议尚未定稿。",
-          "研究工具默认关闭：research.enabled=false 时 context 仍可读，查询/Lens 返回 503；Lens 需要另行部署本机 loopback sidecar，links 为空不代表识别失败。",
-          "HTTP 非 2xx 输出 {status,error,body,target}；错误只显示目标 host:port，不打印 token。"
-        ]
-      },
-      {
-        "heading": "作者档案写入（prepare/update，需确认）",
-        "points": [
-          "流程：author.profile.prepare 读取 GET profile 与作者身份，校验字段并生成计划；人工已填字段默认列入 protectedFields 不写入，确实需要覆盖时显式 allowProtectedOverwrite=true；author.profile.update 带计划与 confirm=true 执行完整 CreatorProfileWrite + revision，随后回读。",
-          "biography 最多 2000 字符；xProfile.biography 最多 1000；xProfile.biographyZh 最多 2000；长度按 Unicode 码点计算。",
-          "evidenceUrls 最多 8 条，每条最多 2000 字符；单条不能为空；所有 URL 必须是 HTTPS 公网地址。",
-          "status=verified 必须同时有非空 homepageUrl 和至少 1 条 evidenceUrls；研究结果先写 candidate，弱线索不能单独支撑 verified。",
-          "autoRefresh 默认关闭，开启需 verified 且 homepageUrl 非空；trackUpdates 默认关闭，开启需 verified 且 feedUrl 非空。",
-          "X 原文与中文译文分开保存：xProfile.url 绑定已核对账号，biographyZh 在账号/原文变化且未提供译文时显式清空，避免错配。",
-          "409 表示 revision 已变化：重新读取并重新 prepare，禁止盲目重试覆盖；人工修改、人工清空字段优先保护（服务端无法区分空值与从未填写，空值补填需证据判断）。"
-        ]
-      },
-      {
-        "heading": "作者清理与原子合并（prepare/apply，需确认）",
-        "points": [
-          "author.cleanup.prepare 只读：可 inspect authorIds、scan 候选或把显式 actions 生成计划；候选按多信号（零关联、空档案、无来源、不在 TXT）评分，不预设删除阈值。",
-          "删除作者是三清：移除全部 TXT 片段块、asset_authors 关联和作者行；媒体与资产保留。TXT 块数量暂无可直接计数的只读 API，计划只给 txtOrder 存在性与关联数。",
-          "改名会原地重写 TXT 别名并迁移身份、关注标记、关联与上传条目；新身份撞其他作者返回 409，本端点不做合并。",
-          "改挂使用 PUT /api/v1/assets/{assetId}/authors（asset.authors.prepare/apply）；authorIds 与 newAuthorNames 取并集；移除关联会删除作品行；仅 authorAttach=true 的库可用。",
-          "重复作者合并使用专用端点 POST /api/v1/authors/merge：原子、不可撤销；author.merge confirm=false 只出计划，confirm=true 校验指纹后执行并回读；禁止客户端用多次删除/改挂模拟事务性合并。",
-          "apply 只执行调用方在计划中显式给出的动作；零关联、无有效档案、长期未维护只是候选证据，不能自动组成删除动作。"
-        ]
-      },
-      {
-        "heading": "研究/核验（默认关闭）",
-        "points": [
-          "三个研究端点：GET /api/v1/research/context、POST /api/v1/research/providers/{provider}/query、POST /api/v1/research/lens；全部走 Bearer，默认 research.enabled=false 时 context 仍可读、查询 503 RESEARCH_DISABLED。",
-          "研究命令：python -X utf8 tools/ai_maintenance/cli.py research context；research provider --provider <name> --operation <author|post|work|artist|tags|url|workshop|search> --target <值> [--limit N]；research lens --file <本地图片>。默认人读摘要，加全局 --json 输出原始 JSON。",
-          "provider v1 固定矩阵：fxtwitter(author,post)、pixiv(author,work)、yandere(artist,tags)、e621(post,tags)、wayback(url)、steam(workshop)、bing(search)；矩阵外组合由服务端 400 INVALID_PARAM，CLI 不自行拦截矩阵、也不自动换 provider。",
-          "证据等级只看平台接口字段：bing/wayback 只是线索；单个 provider 失败以 status=provider_unavailable 表达且仍 200，可按需改走其他 provider 或人工核对，不要重复重试打爆预算。",
-          "Lens 走 PC 本地 loopback sidecar（单实例串行、单帧 17–18s，实测 25–40s）：links[] 经常为空，不得当作识别证据；status=ok 不等于认出作者。CLI 本地只按扩展名（.jpg/.jpeg/.png/.webp）与 20MiB 上限预检，真实类型由服务端按魔数嗅探。",
-          "超限语义：provider 查询返回 status=rate_limited（200）；Lens 返回 429 RATE_LIMITED；sidecar 未配置/不可达/超时/异常分别 503 RESEARCH_SIDECAR_DISABLED、503 RESEARCH_SIDECAR_UNAVAILABLE、504 RESEARCH_SIDECAR_TIMEOUT、502 RESEARCH_SIDECAR_ERROR。",
-          "研究结果不入库，证据只落盘到 server 的 research-evidence 目录；不要把研究结论直接写成作者 verified，先按作者档案候选口径人工审核。"
-        ]
-      },
-      {
-        "heading": "组图命名（作品编号与页码分离）",
-        "points": [
-          "核心原则：作品编号按作品递增，组内页码独立；同一组多图只占一个作品编号。",
-          "示例：已有 守望先锋 朱诺 1..10；新到一组四张确认同属一个作品 → 守望先锋 朱诺 11 (1)..(4)；下一部独立作品为 12。禁止把同一组分配成 11、12、13、14。",
-          "顺序固定：先识别作品分组 → 再分配作品编号 → 最后生成组内页码；三步不得合并为按文件逐个编号。",
-          "文件名不规范（浏览器乱码/下载名）时结合来源条目、下载批次、目录与图片内容识别分组；无法确认时输出候选分组等待确认，不得擅自拆分或错误合并。",
-          "组内页码格式 (1)..(n)；作品编号沿用既有分隔与位宽规则；单图作品为独立作品，不占页序号；支持组图与单图混合。",
-          "补图只追加页序号（同 family/workNumber 从当前最大页+1）；缺页保留现状，未确认不得重排整组；改名/移动/重排不得改变作品编号。",
-          "执行前重新读取目标目录现状并校验计划前置指纹；apply 逐步移动/改名后回读实际文件名。服务端同名自动改名（如 基名 (2).ext）必须作为冲突终止并重新规划，不得当作成功。",
-          "仅括号序号（含自动改名产物）不是作品编号；并发/批量必须持锁并在锁内双检现状，防止编号冲突、跳号与重复分配。",
-          "命名算法唯一实现在 media_naming.py（ENGINE_VERSION=1.0.0，已安装）；apply 必须在实例+库级锁内双检现状并回读，锁超时/失效即冲突终止；引擎缺失或发布物未安装时工具状态动态降级 planned。"
-        ]
-      },
-      {
-        "heading": "按需上下文（platform.context）",
-        "points": [
-          "任务开始先调用 platform.context（CLI：task-context）并给 task 或 domain，例如 media.organize、author.cleanup、author.profile；只返回相关工具、Schema 摘要、规则节、playbook、示例、权限与确认要求，不返回全量规则包或全部工具 Schema。",
-          "platform.context 与 platform.catalog / platform.tool.describe / platform.rules / platform.playbook 共用同一注册表与执行路径；CLI 与 MCP 行为一致。",
-          "看见工具不等于有权执行：platform.context 会标注每个相关工具的 permitted；真正执行仍由 execute_tool 在 Schema/计划/远程请求之前强制检查权限。",
-          "task 可解析为 playbook 名、领域名（author/media/research/maintenance/system）或工具 ID；无法解析时返回 INVALID_INPUT 并列出可用任务，不得猜测。"
-        ]
-      },
-      {
-        "heading": "媒体批次整理（M71：根目录对齐/最大文件去重/序号延顺/拼图核验/受控合并）",
-        "points": [
-          "媒体批次整理先读 platform.context（task=media.organize）取口径与工具，再调用 media.organize.prepare 的 scan 模式；scan 只读、只扫描显式授权的媒体/维护根（QIMENG_AI_MEDIA_ROOTS），路径规范化并拒绝越界与符号链接逃逸。",
-          "按内容对齐，不按文件名：md5 精确内容；图片用 pHash（dHash64，可选 ffmpeg）；视频用时长+分辨率+抽帧哈希。文件名只作来源/批次/序列线索，不能单独证明同一内容。",
-          "重复内容保留最大文件；SFW/NSFW、v1/v2、P1/P2、4K/2K、voice/unblur 等变体不得因相似而互删；跨变体只有 md5 完全一致才可列为候选，且必须人工确认。",
-          "组图/序号延顺：已有 1 (1)..1 (3) 时新变体进 1 (4)，不覆盖、不重排、不跳到无关编号；补图只追加最大页+1，缺页保留现状；作品编号与页序号分离。",
-          "合并前必须生成计划、影响预览与备份；执行后回读文件数/大小/作者 TXT/DB 关联。本地内容扫描计划只读，受控合并尚未实现（apply planned）；不得直接写 SQLite/TXT，媒体移动/删除只走正式 API 或受控维护流程。",
-          "拼图目检：按组生成带序号/文件名/尺寸或时长标签的 contact sheet，逐张确认顺序、重复与变体；发现重复/错序/变体混入时停止合并并重新分组。",
-          "本地 a b / 文件夹 a b c：共同文件内容一致时才补 c（缺失项）；共同文件不一致时以最大文件为准，停止批量合并并逐项人工核对。"
-        ]
-      },
-      {
-        "heading": "服务端本地快照与恢复（单中心架构）",
-        "points": [
-          "便携跨端备份（qimeng-backup）与设备结果包（device.apply.* / ADB 推送拉取）已在 Phase 1 退役；移动端以纯客户端连接单中心服务端。",
-          "数据库灾备与迁移统一走服务端 SQLite 本地热备快照（原子落盘 + .sha256）与 qimeng-server restore-snapshot 离线恢复 CLI，不开放 AI 工具直写数据库。",
-          "作者主表 TXT 镜像继续由服务端受控维护（只含作者身份、作品行与来源区），不替代数据库快照。"
-        ]
-      },
-      {
-        "heading": "错误与凭据",
-        "points": [
-          "401 检查 QIMENG_API_TOKEN 是否设置或失效，不回显 token；404 重新查询对象；409 重读并按冲突类型处理。",
-          "409 profile revision：重新 GET，核对本次字段与人工修改后重新 prepare；409 改名冲突：不要自动合并，先出计划；409 TXT_CONFLICT：必须显式选择 keep 或 remove。",
-          "工具错误码（结构化）：INVALID_INPUT、CONFIGURATION_ERROR、UNKNOWN_TOOL、TOOL_DISABLED、TOOL_NOT_IMPLEMENTED、TOOL_DEPRECATED、PERMISSION_DENIED、FORBIDDEN_SCOPE、CAPABILITY_UNAVAILABLE/INCOMPATIBLE、NOT_CONFIRMED、PLAN_INVALID/FINGERPRINT_MISMATCH/VERSION_MISMATCH、PRECONDITION_FAILED、CONFLICT、LEASE_LOST、READBACK_MISMATCH、HTTP_ERROR、NETWORK_ERROR、TIMEOUT、RESPONSE_ERROR、INTERNAL_ERROR。",
-          "token 只从 QIMENG_API_TOKEN 环境变量读取，不打印、不写日志、不写入输出、规则包、任务记录或结果包；MCP/CLI 参数中禁止出现 token。",
-          "本机可信执行端对 qimeng-data 只读；业务数据写入只经正式 API；不向外部模型导出密钥或令牌。"
+          "先调用 guide(scene) 加载当前任务族规则，勿一次读取整包 rules.json。",
+          "动态调用 library.manage(action='list') 获取库 ID、kind 与 allowedMediaTypes，禁止硬编码库 UUID 或本机路径。",
+          "普通写工具一步直执行并支持 dryRun=true 预演；移回收站、合并重复资产、合并作者三项高危操作必须显式 confirm=true。",
+          "8420 生产库禁止测试写入；严禁回显 API Token、Cookie、密钥或本机绝对路径。"
         ]
       }
     ]
   },
+  "sceneGuides": {
+    "overview": {
+      "title": "绮梦影库 MCP 两层漏斗总览",
+      "tools": ["guide", "health.check", "library.manage", "files.browse", "read_ref"],
+      "envVars": [
+        "QIMENG_API_BASE",
+        "QIMENG_API_TOKEN",
+        "QIMENG_AI_STORAGES",
+        "QIMENG_TWITTER_COOKIES_FILE",
+        "QIMENG_TWITTER_REGISTRY_FILE",
+        "QIMENG_TWITTER_STAGE_DIR",
+        "QIMENG_TG_INBOX_DIR",
+        "QIMENG_TG_STAGING_DIR",
+        "SHIGUANG_BOT_ROOT",
+        "QIMENG_AV_LIBRARY_DIR"
+      ],
+      "rules": [
+        "两层漏斗：按任务调用 guide(scene) 仅加载单个场景作战清单（≤2KB），绝不跨场景混读。",
+        "动态查库：调 library.manage(action='list') 取实时 libraryId/kind/allowedMediaTypes，严禁硬编码库 UUID。",
+        "一步直执行：普通写支持 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true。",
+        "环境自检：调 health.check(includeEnv=true) 核对脱敏配置状态；大结果/研究帧用 read_ref 分页续读。",
+        "安全红线：禁止测试写入 8420 真库，禁止泄露 Token/Cookie/私人账号/本机绝对路径。"
+      ]
+    },
+    "regular_ingest": {
+      "title": "常规媒体库批量入库（图/视频）",
+      "tools": ["library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest", "author.query"],
+      "envVars": ["QIMENG_AI_STORAGES"],
+      "rules": [
+        "先调 library.manage(action='list') 核对目标库 kind=normal 与 allowedMediaTypes，绝不凭印象选库。",
+        "查缺号用 asset.sequence_gaps；正式命名严格遵循 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`），先补最小空号。",
+        "默认 asset.ingest(mode='local') 走 Go 批量本机入库（≤100项），一次带 directory/source/characters/tags/authorIds/newAuthorNames。",
+        "遇 Go 服务端魔数拦截 LIBRARY_MEDIA_TYPE_DISALLOWED，按返回的 detectedMediaType 与 suggestedLibraries 秒切正确库，勿吞错。",
+        "仅非同机/小文件兜底用 mode='upload'；写入前建议 dryRun=true 核对清单；未识别作者关联常规作者「其他搁置」。"
+      ]
+    },
+    "cos_pack_ingest": {
+      "title": "COS 套图文件夹快速入库",
+      "tools": ["library.manage", "files.browse", "asset.ingest", "asset.query"],
+      "envVars": ["QIMENG_AI_STORAGES"],
+      "rules": [
+        "先 library.manage(action='list') 确认目标库 kind=cos；COS 作者与作品由目录拓扑 directory='作者/作品' 扫描派生。",
+        "快路径：asset.ingest(mode='local', folder=<目录>, storageId=<根>, directory='作者/作品') 直接展开媒体文件并本机入库（≤100项/批），严禁绕 HTTP upload。",
+        "COS 红线：authorAttach=false，禁止传 authorIds/newAuthorNames/source/characters/characterEntries；不套用常规作品编号规则。",
+        "支持 dryRun=true 预检展开列表与截断提示；超过 100 张按子批或 paths 分批入库。",
+        "入库后查 COS 资产时 asset.query 必须传 cosOnly=true 或 includeCos=true，否则默认不返回 COS 资产。"
+      ]
+    },
+    "x_cos_archive": {
+      "title": "X/Twitter COS 博主原生归档",
+      "tools": ["twitter.archive", "author.query", "author.upsert", "author.avatar.update", "library.manage"],
+      "envVars": [
+        "QIMENG_TWITTER_COOKIES_FILE",
+        "QIMENG_TWITTER_REGISTRY_FILE",
+        "QIMENG_TWITTER_STAGE_DIR"
+      ],
+      "rules": [
+        "全原生自包含流程：status（脱敏自检环境/依赖/断点）→ fetch（增量抓暂存）→ review（查看待审/本地删图）→ reject（固化拒收防复活）→ push（仅推电脑 COS 库）。",
+        "断点与防呆：推文 ID+图序键（v2）、置顶乱序不提前 break、SHA-256 去重复用、目标别名匹配、[撤回珍藏] 永久保护禁删禁拒收。",
+        "push 固定经 Go POST /api/v1/libraries/{id}/ingest-local/batch 仅入电脑 COS 库（支持 dryRun=true），彻底移除老式 ADB 同步手机。",
+        "查博主用 author.query(type='cos', q=handle)，读 X 链接看 profile.xProfile，绝不调用常规 /sources；离线补头像用 author.avatar.update。",
+        "遇 401/403/429 立即中止抓取且不推进断点；Cookie 与注册表路径仅读环境变量，绝不写入仓库或日志。"
+      ]
+    },
+    "av_library": {
+      "title": "独立 AV 媒体目录规范（未建库前禁扫）",
+      "tools": ["health.check", "files.browse", "guide"],
+      "envVars": ["QIMENG_AV_LIBRARY_DIR"],
+      "rules": [
+        "根目录仅通过环境变量 QIMENG_AV_LIBRARY_DIR 或授权 storageId 访问，严禁硬编码本机路径。",
+        "最高红线：用户明确要求建库前，严禁将 AV 目录加入媒体库策略，严禁触发 library.manage(action='scan')。",
+        "视频命名：`<番号> [<版本标签>] <中文标题> <女优中文名>`（番号大写连字符置顶，无版本差异省略方括号，意译信达雅，不追加 (1)(2)）。",
+        "刮削与重封装：查 JavDB/123av 元数据，下 DMM 官方封面转 800×538 PNG（attached_pic=1/MKV 附件），ffmpeg `-c copy` 一次完成禁重编码，ffprobe 回读校验。",
+        "外挂字幕遵循 D-19 放 `<库根父目录>/5  字幕/<库名>/<视频名>.<lang>.ass`（UTF-8，ASS Title 与视频主干逐字节一致，不内嵌、不重算已有硬字幕）。"
+      ]
+    },
+    "external_tg_inbox": {
+      "title": "外部拾光 TG 机器人待整理区（收敛 §20）",
+      "tools": ["health.check", "files.browse", "asset.ingest", "asset.organize", "author.upsert"],
+      "envVars": ["QIMENG_TG_INBOX_DIR", "QIMENG_TG_STAGING_DIR", "SHIGUANG_BOT_ROOT"],
+      "rules": [
+        "松耦合边界：拾光 TG 机器人保持独立进程与独立 MCP（shiguang-bot），目录仅经 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT 抽象。",
+        "双流支持：兼容「机器人直接下载的完整作品组」与「大文件经手动中转目录配对机器人元数据」的混合入库流。",
+        "先入库后清理红线：必须先经 Go asset.ingest 实际入库并拿到真实 assetId（含回读核对），绝不允许入库前预删机器人记录。",
+        "唯一清理路径：入库确认后复用外部 shiguang-bot 的 bot_archive_group（移出待传区可恢复）或 bot_purge_groups（先备份 SQLite+dry-run+pending guard+force 四件套），绝不在绮梦侧另造第二套 purge 路径。",
+        "外部机器人源码、Token、具体私人组名与本机绝对路径严禁进入仓库、规则或日志。"
+      ]
+    },
+    "phone_inbox": {
+      "title": "手机随手上传收件箱整理",
+      "tools": ["asset.query", "research.work", "asset.sequence_gaps", "asset.organize", "asset.update"],
+      "rules": [
+        "拉待整理项：调 asset.query(missingAuthor=true, sourceOrigin='inferred', recentDays=14) 精准锁定近期未归属手机上传。",
+        "识别作品与作者：单图/视频先调 research.work（只读零写入），必要时用 research.tool 补证；研究阶段候选恒 unconfirmed。",
+        "查目标库同作品缺号用 asset.sequence_gaps(libraryId, source, character)，确认下一最小空号与既有目录拓扑。",
+        "一步整理改名/跨库迁移用 asset.organize(dryRun=true 预检 → 直执行)，自动随迁外挂字幕。",
+        "补写显式出处/角色/常规作者用 asset.update；未确认作者的作品先关联常规作者「其他搁置」，不留零作者。"
+      ]
+    },
+    "subtitles": {
+      "title": "外挂字幕 D-19 拓扑与挂载规范",
+      "tools": ["asset.detail", "asset.sequence_gaps", "asset.organize", "duplicate.manage"],
+      "rules": [
+        "D-19 固定拓扑：外挂字幕统一放 `<库根父目录>/5  字幕/<库名>/<资产相对目录>/`（`5  字幕` 含两个空格且为服务端固定常量，严禁改名或注册为媒体库）。",
+        "命名与优先级：主干必须与视频文件名逐字节一致（含空格/括号/大小写），格式 `.zh.ass`/`.en.ass`/`.ja.ass`；同语言优先级 `.ass > .ssa > .srt > .vtt`，UTF-8 ≤8MiB。",
+        "ASS 样式基准：PlayResX/Y 取视频真实宽高，中文字体 Microsoft YaHei Bold、英文字体 Arial Bold，字号=高×0.05，MarginV=高×0.045，MarginLR=宽×0.05，单行中文 ≤18 字，只翻真实对白。",
+        "查询与随迁：单件查轨用 asset.detail，批量看用 asset.sequence_gaps；asset.organize 改名/移动与 duplicate.manage 合并自动随迁不冲突字幕，冲突报 warnings 绝不覆盖。",
+        "ASR/字幕生成必须静默后台运行不发声，视频换分辨率须重算 PlayRes 与字号。"
+      ]
+    },
+    "organize": {
+      "title": "批量整理、补号改名与字幕随迁",
+      "tools": ["asset.sequence_gaps", "asset.organize", "asset.update", "library.manage"],
+      "rules": [
+        "先调 asset.sequence_gaps(libraryId, source/character/directory) 获取服务端权威 existing/gaps/next 与字幕摘要。",
+        "命名规范：常规库 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`），图片与视频独立编号，优先填补最小空号。",
+        "一步批量整理：调 asset.organize（底层 Go batch-organize，≤100项），支持 namingPrefix + fillGaps=true 自动顺延补号、跨库迁移与外挂字幕原子随迁。",
+        "先 dryRun=true 核对目标路径、冲突与目标库白名单，确认后再直执行；遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 修正目标库。",
+        "改名后若需覆盖推断的出处/角色或补充作者，再调 asset.update 写显式元数据。"
+      ]
+    },
+    "duplicates": {
+      "title": "同指纹重复资产体检与安全合并",
+      "tools": ["duplicate.manage", "asset.detail", "asset.trash"],
+      "rules": [
+        "先调 duplicate.manage(action='list') 查看同 SHA-256 分组、每项资产库类型、字幕数、crossKind 与 mergeable 标记。",
+        "同 kind 铁律：仅允许同 library.kind 资产合并（normal↔normal 或 cos↔cos）；跨 kind（normal↔cos）仅只读提示，服务端强制拒绝合并。",
+        "高危确认与权限红线：duplicate.manage(action='merge', keepAssetId=..., mergeAssetIds=[...], confirm=true) 须先展示预览获确认且仅限管理员会话（AI 客户端凭据 fail-closed 返 403 FORBIDDEN_SCOPE）。",
+        "合并事务效果：保留主资产合并浏览事件与标签，其余副本安全移入回收站（可经 asset.trash(restore) 恢复），不冲突外挂字幕自动随迁，冲突留 warnings 绝不覆盖。"
+      ]
+    },
+    "author": {
+      "title": "作者检索、建档与离线头像缓存（§21.4）",
+      "tools": ["author.query", "author.upsert", "author.avatar.update", "research.tool"],
+      "rules": [
+        "精准检索：author.query(type='regular'|'cos', q=...) 同时匹配显示名、ID、别名与 X handle；单作者详情传 authorId。",
+        "COS 隔离：COS 作者由目录扫描派生，读 X 链接只看 profile.xProfile，绝不调用 /sources，不支持建档/改名/合并/资产作者关联。",
+        "一步建档/维护：author.upsert 支持 create/profile/sources/rename（均支持 dryRun=true）；merge 不可撤销，必须 confirm=true。",
+        "新建常规作者后须补齐公开档案（nickname/biography/homepageUrl/avatarUrl/evidenceUrls/xProfile），不得留空档案。",
+        "离线头像缓存（§21.4）：fake-IP/代理环境或离线补头像时，调 author.avatar.update 写入服务端缓存（本地校 PNG/JPEG/GIF/WebP 魔数与 ≤2MiB，支持 dryRun 与 verifyReadback=true 离线回读），已彻底替代退役的 v2 便携备份导入。"
+      ]
+    }
+  },
   "capabilities": {
     "read": {
-      "project.context": {
-        "status": "supported",
-        "cli": "context | tools list | version",
-        "network": false,
-        "description": "返回规则包；包含分离版本、OpenAPI 路径/方法、工具声明与状态、字段规则、工作流、错误码与 openapiSha256。"
-      },
-      "health.check": {
-        "status": "supported",
-        "cli": "health",
-        "endpoint": "GET /api/v1/healthz",
-        "alternativeEndpoint": "GET /api/v1/readyz",
-        "description": "存活/就绪探针；默认 healthz，--ready 使用 readyz。"
-      },
-      "library.query": {
-        "status": "supported",
-        "cli": "libraries",
-        "endpoint": "GET /api/v1/libraries"
-      },
-      "asset.query": {
-        "status": "supported",
-        "cli": "assets",
-        "endpoint": "GET /api/v1/assets",
-        "querySubset": [
-          "limit",
-          "cursor",
-          "q",
-          "libraryId",
-          "mediaType",
-          "sort",
-          "order"
-        ],
-        "cliOnlyOptions": {
-          "page": "按 nextCursor 顺序取第 N 页（最多 50），不向服务端发送 page 参数；与 --cursor 互斥。"
-        }
-      },
-      "author.query": {
-        "status": "supported",
-        "cli": "authors",
-        "endpoint": "GET /api/v1/authors",
-        "pagination": "端点返回全量数组；--page/--size 为客户端切片。",
-        "nameFilter": "工具新增 name 参数：按显示名/ID 子串过滤（不区分大小写），用于未知作者查重；CLI 兼容层暂不暴露。"
-      },
-      "author.profile.read": {
-        "status": "supported",
-        "cli": "author-profile",
-        "endpoint": "GET /api/v1/authors/{authorId}/profile"
-      },
-      "author.sources.read": {
-        "status": "supported",
-        "cli": "author-sources",
-        "endpoint": "GET /api/v1/authors/{authorId}/sources"
-      },
-      "research.context": {
-        "status": "supported",
-        "cli": "research context",
-        "endpoint": "GET /api/v1/research/context",
-        "requiresResearchEnabled": true,
-        "description": "研究能力上下文：启停、sidecar 状态、provider 矩阵与限额；研究关闭时仍可读（enabled=false）。CLI 打印启停/sidecar/provider 矩阵/限额，--json 输出原始 JSON。"
-      },
-      "research.provider.query": {
-        "status": "supported",
-        "cli": "research provider",
-        "endpoint": "POST /api/v1/research/providers/{provider}/query",
-        "requiresResearchEnabled": true,
-        "description": "按 provider+operation 查询作者/作品/标签/存档/工坊/搜索；矩阵外组合由服务端 400，上游失败以 status 表达且仍 200。CLI 参数 --provider/--operation/--target/--limit。"
-      },
-      "research.lens": {
-        "status": "supported",
-        "cli": "research lens",
-        "endpoint": "POST /api/v1/research/lens",
-        "requiresResearchEnabled": true,
-        "description": "Lens 视觉反查代理：multipart file（JPEG/PNG/WebP ≤20MiB），需要本机 loopback sidecar；links 可为空，不得当作证据。CLI 用 --file 本地预检扩展名/上限，摘要只打印 status/frameSha256/计数。"
-      },
-      "author.cleanup.prepare": {
-        "status": "supported",
-        "cli": "tool call author.cleanup.prepare",
-        "endpoint": "GET /api/v1/authors/{authorId}/profile",
-        "description": "只读清点清理候选/显式动作，输出影响数量与计划指纹；不写业务数据。"
-      },
-      "maintenance.inventory": {
-        "status": "supported",
-        "cli": "tool call maintenance.inventory",
-        "endpoint": "GET /api/v1/authors",
-        "description": "只读有界清点作者/库现状（关联数、档案状态、来源数）；不做删除结论。"
-      },
-      "maintenance.status": {
-        "status": "supported",
-        "cli": "tool call maintenance.status",
-        "endpoint": "GET /api/v1/maintenance/jobs",
-        "description": "只读维护任务账本列表/详情；不领取、不执行任务。"
-      },
-      "maintenance.jobs": {
-        "status": "api-only",
-        "cli": "tool call maintenance.status（列表/详情）；创建/暂停/恢复/取消暂不注册 AI 工具",
-        "endpoint": "POST/GET /api/v1/maintenance/jobs",
-        "endpoints": [
-          {"method": "POST", "path": "/api/v1/maintenance/jobs",
-           "requestSchema": "CreateMaintenanceJobRequest",
-           "requiredFields": ["kind", "idempotencyKey"], "bodyRequired": true},
-          {"method": "GET", "path": "/api/v1/maintenance/jobs",
-           "parameters": ["status", "limit", "cursor"]},
-          {"method": "GET", "path": "/api/v1/maintenance/jobs/{id}"},
-          {"method": "POST", "path": "/api/v1/maintenance/jobs/{id}/pause"},
-          {"method": "POST", "path": "/api/v1/maintenance/jobs/{id}/resume"},
-          {"method": "POST", "path": "/api/v1/maintenance/jobs/{id}/cancel"}
-        ],
-        "description": "维护任务账本的创建/列表/详情/暂停/恢复/取消（ADR-0054）。API 已存在；AI 工具层只注册只读 maintenance.status 与执行器控制面 maintenance.*，不重复建第二套任务系统。"
-      },
-      "author.profile.prepare": {
-        "status": "supported",
-        "cli": "tool call author.profile.prepare",
-        "endpoint": "GET /api/v1/authors/{authorId}/profile",
-        "description": "只读生成档案计划（revision、人工字段保护、字段校验、影响预览）。"
-      },
-      "asset.authors.prepare": {
-        "status": "supported",
-        "cli": "tool call asset.authors.prepare",
-        "endpoint": "GET /api/v1/assets/{assetId}",
-        "description": "只读生成资产作者关联替换计划，校验库 authorAttach 能力。"
-      },
-      "media.organize.prepare": {
-        "status": "supported",
-        "cli": "tool call media.organize.prepare",
-        "endpoint": "POST /api/v1/assets/{assetId}/move",
-        "description": "媒体整理规划（只读）：scan 模式按内容指纹对齐/去重/序号延顺/拼图目检（md5/可选 dHash64/视频时长+分辨率+抽帧）；libraryId+groups 模式生成组图命名计划。引擎已安装 v1.0.0，缺失/未发布时工具状态动态降级 planned。",
-        "engineVersion": "1.0.0",
-        "engineModule": "tools/ai_maintenance/media_naming.py",
-        "scanEngineVersion": "1.0.0",
-        "scanEngineModule": "tools/ai_maintenance/media_scan.py"
-      }
+      "health.check": {"endpoint": "GET /api/v1/healthz", "implementationStatus": "implemented"},
+      "library.manage": {"endpoint": "GET /api/v1/libraries", "implementationStatus": "implemented"},
+      "asset.query": {"endpoint": "GET /api/v1/assets", "implementationStatus": "implemented"},
+      "asset.detail": {"endpoint": "GET /api/v1/assets/{assetId}", "implementationStatus": "implemented"},
+      "asset.sequence_gaps": {"endpoint": "GET /api/v1/assets/sequence-gaps", "implementationStatus": "implemented"},
+      "author.query": {"endpoint": "GET /api/v1/authors", "implementationStatus": "implemented"},
+      "duplicate.manage": {"endpoint": "GET /api/v1/duplicates", "implementationStatus": "implemented"}
     },
     "write": {
-      "author.create": {
-        "status": "supported",
-        "cli": "tool call author.create",
-        "endpoint": "POST /api/v1/authors",
-        "requestFields": ["displayName"],
-        "description": "按名新建或复用常规作者（只建作者行，不写 TXT、不关联文件）；未知作者建档第一步，之后用 author.profile.prepare/update 写 candidate 档案，再用 asset.authors.apply 关联作品。"
-      },
-      "author.profile.update": {
-        "status": "supported",
-        "cli": "tool call author.profile.update",
-        "endpoint": "PUT /api/v1/authors/{authorId}/profile",
-        "requestSchema": "CreatorProfileWrite",
-        "requiredFields": [
-          "revision",
-          "nickname",
-          "biography",
-          "avatarUrl",
-          "homepageUrl",
-          "evidenceUrls",
-          "status",
-          "autoRefresh",
-          "feedUrl",
-          "trackUpdates"
-        ],
-        "description": "按已确认计划执行完整 CreatorProfileWrite + revision，回读核对；人工字段默认保护。"
-      },
-      "author.delete": {
-        "status": "planned",
-        "endpoint": "DELETE /api/v1/authors/{authorId}",
-        "description": "删除作者三清；先出影响数量，执行后回读。"
-      },
-      "author.rename": {
-        "status": "planned",
-        "endpoint": "PUT /api/v1/authors/{authorId}",
-        "description": "改名并迁移身份；409 不自动合并。",
+      "library.manage": {
         "endpoints": [
-          {"method": "PUT", "path": "/api/v1/authors/{authorId}",
-           "requiredFields": ["displayName"], "bodyRequired": true}
-        ]
-      },
-      "asset.authors.replace": {
-        "status": "planned",
-        "endpoint": "PUT /api/v1/assets/{assetId}/authors",
-        "requestSchema": "AssetAuthorsReplaceRequest",
-        "requiredFields": ["authorIds"],
-        "description": "整体替换资产作者关联；可带 newAuthorNames 按名新建。"
-      },
-      "author.merge": {
-        "status": "supported",
-        "cli": "tool call author.merge",
-        "endpoint": "POST /api/v1/authors/merge",
-        "requestSchema": "AuthorMergeRequest",
-        "requiredFields": [
-          "sourceAuthorId",
-          "targetAuthorId"
+          {"method": "PUT", "path": "/api/v1/libraries/{libraryId}/allowed-media-types"},
+          {"method": "POST", "path": "/api/v1/libraries/{libraryId}/scan"}
         ],
-        "description": "原子合并重复作者；confirm=false 出计划，confirm=true 校验指纹后执行并回读，不可撤销。"
+        "implementationStatus": "implemented"
       },
-      "author.cleanup.apply": {
-        "status": "supported",
-        "cli": "tool call author.cleanup.apply",
-        "endpoint": "DELETE /api/v1/authors/{authorId}；PUT /api/v1/authors/{authorId}；POST /api/v1/authors/merge",
+      "asset.update": {
         "endpoints": [
-          {"method": "DELETE", "path": "/api/v1/authors/{authorId}"},
-          {"method": "PUT", "path": "/api/v1/authors/{authorId}",
-           "requiredFields": ["displayName"], "bodyRequired": true},
-          {"method": "POST", "path": "/api/v1/authors/merge",
-           "requestSchema": "AuthorMergeRequest",
-           "requiredFields": ["sourceAuthorId", "targetAuthorId"], "bodyRequired": true}
+          {"method": "PUT", "path": "/api/v1/assets/{assetId}/source-characters"},
+          {"method": "PUT", "path": "/api/v1/assets/{assetId}/tags"},
+          {"method": "PUT", "path": "/api/v1/assets/{assetId}/authors"}
         ],
-        "description": "按已确认计划执行删除/改名/原子合并，逐项回读；失败停止并保留已执行步骤。"
+        "implementationStatus": "implemented"
       },
-      "maintenance.claim": {
-        "status": "supported",
-        "cli": "tool call maintenance.claim",
-        "endpoint": "POST /api/v1/maintenance/executor/claim",
-        "description": "受控领取维护任务（租约 + fencing token）；204 返回 claimed=false。leaseToken 只在工具结果出现。"
+      "asset.ingest": {
+        "endpoints": [
+          {"method": "POST", "path": "/api/v1/libraries/{libraryId}/ingest-local/batch"},
+          {"method": "POST", "path": "/api/v1/assets/upload"}
+        ],
+        "implementationStatus": "implemented"
       },
-      "maintenance.heartbeat": {
-        "status": "supported",
-        "cli": "tool call maintenance.heartbeat",
-        "endpoint": "POST /api/v1/maintenance/executor/jobs/{id}/heartbeat",
-        "description": "续租；409 LEASE_LOST 映射为稳定错误码，不自动重领。"
-      },
-      "maintenance.step.record": {
-        "status": "supported",
-        "cli": "tool call maintenance.step.record",
-        "endpoint": "POST /api/v1/maintenance/executor/jobs/{id}/steps",
-        "description": "按 (job, step) 幂等 upsert 步骤状态与明细。"
-      },
-      "maintenance.artifact.record": {
-        "status": "supported",
-        "cli": "tool call maintenance.artifact.record",
-        "endpoint": "POST /api/v1/maintenance/executor/jobs/{id}/artifacts",
-        "description": "登记工件元数据（kind/uri/sha256/bytes）；正文不入 SQLite。"
-      },
-      "maintenance.complete": {
-        "status": "supported",
-        "cli": "tool call maintenance.complete",
-        "endpoint": "POST /api/v1/maintenance/executor/jobs/{id}/complete",
-        "description": "回传终态 completed/partial/failed（受租约围栏，终态不可改写）。"
-      },
-      "trash.restore": {
-        "status": "supported",
-        "cli": "tool call trash.restore",
-        "endpoint": "POST /api/v1/trash/{trashId}/restore",
-        "description": "从回收站恢复；需 confirm、前置检查与回读条目消失。"
+      "asset.organize": {
+        "endpoint": "POST /api/v1/assets/batch-organize",
+        "implementationStatus": "implemented"
       },
       "asset.trash": {
-        "status": "supported",
-        "cli": "tool call asset.trash",
-        "endpoint": "DELETE /api/v1/assets/{assetId}",
-        "description": "删除一律移入回收站（非物理删除）；需 confirm 并回读 404。"
-      },
-      "asset.tags.replace": {
-        "status": "supported",
-        "cli": "tool call asset.tags.replace",
-        "endpoint": "PUT /api/v1/assets/{assetId}/tags",
-        "description": "标签整体替换：先读详情出计划，confirm+planFingerprint 后写入并回读；整体替换会刷新关联时间。"
-      },
-      "asset.authors.apply": {
-        "status": "supported",
-        "cli": "tool call asset.authors.apply",
-        "endpoint": "PUT /api/v1/assets/{assetId}/authors",
-        "requestSchema": "AssetAuthorsReplaceRequest",
-        "requiredFields": [
-          "authorIds"
+        "endpoints": [
+          {"method": "DELETE", "path": "/api/v1/assets/{assetId}"},
+          {"method": "POST", "path": "/api/v1/trash/{trashId}/restore"}
         ],
-        "description": "按已确认计划整体替换资产作者关联并回读；移除关联会删除作品行，媒体保留。"
+        "implementationStatus": "implemented"
       },
-      "media.organize.apply": {
-        "status": "supported",
-        "cli": "tool call media.organize.apply",
-        "endpoint": "POST /api/v1/assets/{assetId}/move",
-        "requestSchema": "MoveRequest",
-        "requiredFields": [
-          "targetDir"
+      "duplicate.manage": {
+        "endpoint": "POST /api/v1/duplicates/merge",
+        "implementationStatus": "implemented"
+      },
+      "author.upsert": {
+        "endpoints": [
+          {"method": "POST", "path": "/api/v1/authors"},
+          {"method": "PUT", "path": "/api/v1/authors/{authorId}/profile"},
+          {"method": "PUT", "path": "/api/v1/authors/{authorId}/sources"},
+          {"method": "POST", "path": "/api/v1/authors/merge"}
         ],
-        "description": "按已确认命名计划加锁逐步移动/改名并回读；引擎已安装 v1.0.0，服务端自动改名视为失败。",
-        "engineVersion": "1.0.0",
-        "engineModule": "tools/ai_maintenance/media_naming.py",
-        "locking": "apply 在目标实例+库级 SerializedLocks 内重新取现状、双检计划、逐步移动并回读；锁超时/失效即冲突终止。"
+        "implementationStatus": "implemented"
+      },
+      "author.avatar.update": {
+        "endpoint": "PUT /api/v1/authors/{authorId}/profile/avatar",
+        "implementationStatus": "implemented"
       }
     }
   },
   "fields": {
     "authorProfile": {
       "endpoint": "GET/PUT /api/v1/authors/{authorId}/profile",
-      "requiredForPut": [
-        "revision",
+      "putRequestSchema": "CreatorProfileWrite",
+      "requiredForPut": [],
+      "editableFields": [
         "nickname",
         "biography",
         "avatarUrl",
         "homepageUrl",
         "evidenceUrls",
         "status",
-        "autoRefresh",
-        "feedUrl",
-        "trackUpdates"
+        "xProfile",
+        "patreonProfile",
+        "pixivProfile",
+        "fanboxProfile",
+        "fantiaProfile",
+        "gumroadProfile",
+        "subscribestarProfile",
+        "iwaraProfile",
+        "otherLinks"
       ],
-      "notes": [
-        "PUT 是完整字段提交：先 GET 当前资料，按本次明确修改合并，其余分组保持原值。",
-        "长度单位是 Unicode 码点（rune），不是 UTF-8 字节。",
-        "除换行和制表符外的控制字符会导致 400 INVALID_PARAM。",
-        "xProfile 整个对象可以省略；旧客户端省略时服务端保留原值。"
-      ],
-      "revision": {
-        "type": "integer",
-        "format": "int64",
-        "minimum": 0,
-        "rules": "GET 后使用当前 revision 提交；409 表示资料已变化，必须重读并重新核对本次字段与人工修改，禁止盲目重试覆盖。"
-      },
-      "nickname": {
-        "type": "string",
-        "maxLength": 200,
-        "rules": "首尾不能有空白；控制字符（换行/制表除外）拒绝。"
-      },
-      "biography": {
-        "type": "string",
-        "maxLength": 2000,
-        "rules": "整理后的简介，与 X 原文分开保存；省略或空字符串的含义按协议处理。"
-      },
-      "biographyZh": {
-        "path": "xProfile.biographyZh",
-        "type": "string",
-        "maxLength": 2000,
-        "rules": "顶层没有 biographyZh；中文译文必须放在 xProfile 内。省略且账号与原文相同时保留已有译文，显式空字符串清空。"
-      },
-      "xProfile": {
-        "type": "object",
-        "required": [
-          "url",
-          "biography"
-        ],
-        "notes": "url 为空时 biography 与 biographyZh 必须为空；非空 url 必须是可识别的 X/Twitter 账号主页。",
-        "url": {
-          "type": "string",
-          "maxLength": 2000,
-          "rules": "HTTPS X/Twitter 账号主页，可为空；搜索、设置等非账号路径拒绝。"
-        },
-        "biography": {
-          "type": "string",
-          "maxLength": 1000,
-          "rules": "已核对账号的简介原文，可为空。"
-        },
-        "biographyZh": {
-          "type": "string",
-          "maxLength": 2000,
-          "rules": "中文译文；绑定同一账号及原文；原文为空时译文必须为空。"
-        }
-      },
-      "evidenceUrls": {
-        "type": "array",
-        "maxItems": 8,
-        "items": {
-          "type": "string",
-          "maxLength": 2000
-        },
-        "rules": [
-          "每条必须是非空 HTTPS 公网 URL，单条最多 2000 字符；空字符串 400。",
-          "账号主页、原帖、作品下载页分别标明用途；宣传图或转载标签不能单独作为核实证据。",
-          "verified 至少需要 1 条证据；最多 8 条。"
-        ]
-      },
-      "status": {
-        "type": "string",
-        "enum": [
-          "empty",
-          "candidate",
-          "verified"
-        ],
-        "rules": {
-          "empty": "无公开档案或已清空。",
-          "candidate": "研究结果默认写入，供人工审阅；不能开启 autoRefresh 或 trackUpdates。",
-          "verified": "必须同时有非空 homepageUrl 和至少 1 条 evidenceUrls；昵称、水印、转载标签等弱线索不能单独支撑。"
-        }
-      },
-      "homepageUrl": {
-        "type": "string",
-        "maxLength": 2000,
-        "rules": "作者主页，HTTPS 公网 URL；verified 时必填；autoRefresh 开启时必填。"
-      },
-      "avatarUrl": {
-        "type": "string",
-        "maxLength": 2000,
-        "rules": "HTTPS 公网 URL；离线 avatarData 只在 v2 备份作者段，不在 profile PUT。"
-      },
-      "autoRefresh": {
-        "type": "boolean",
-        "default": false,
-        "rules": "默认关闭；开启必须 status=verified 且 homepageUrl 非空。"
-      },
-      "feedUrl": {
-        "type": "string",
-        "maxLength": 2000,
-        "rules": "RSS/Atom 地址；trackUpdates 开启时必须非空且 status=verified。"
-      },
-      "trackUpdates": {
-        "type": "boolean",
-        "default": false,
-        "rules": "默认关闭；开启必须 status=verified 且 feedUrl 非空。"
-      },
-      "putRequestSchema": "CreatorProfileWrite"
+      "rules": [
+        "普通 GET /profile 绝不返回头像二进制正文；离线头像缓存经 PUT /api/v1/authors/{authorId}/profile/avatar（工具 author.avatar.update）受控写入。",
+        "人工已填字段受保护；自动填充默认 status=candidate，只有用户明确复核后才升为 verified。",
+        "COS 作者只读 profile.xProfile，不调用 /sources。"
+      ]
     }
   },
   "authorActions": {
-    "delete": {
-      "status": "planned",
-      "apiStatus": "available",
-      "endpoint": "DELETE /api/v1/authors/{authorId}",
-      "summary": "删除作者三清：全部 TXT 片段块、asset_authors 关联、作者行；媒体与资产保留。",
-      "preconditions": [
-        "仅常规作者；COS 作者返回 400 INVALID_PARAM。",
-        "作者不存在返回 404，不静默成功。",
-        "执行前必须先输出影响数量（块、作品行、关联、上传条目）。"
-      ],
-      "effects": [
-        "该作者在全部片段中的块整块移除，直排空行一并清理。",
-        "asset_authors 全部关联删除，媒体文件与资产本体保留。",
-        "imported_txt_upload_entries 中该作者条目同步清除。",
-        "作者行删除，关注标记随行消亡。"
-      ],
-      "readback": [
-        "确认作者不存在",
-        "确认关联数为 0",
-        "确认媒体文件仍在",
-        "确认其他作者块未被误改"
-      ]
+    "create": {
+      "implementationStatus": "implemented",
+      "endpoint": "POST /api/v1/authors",
+      "summary": "经 author.upsert(action='create') 一步新建常规作者（支持 dryRun），新建后须立即补全公开档案，不留空作者。"
+    },
+    "profile": {
+      "implementationStatus": "implemented",
+      "endpoint": "PUT /api/v1/authors/{authorId}/profile",
+      "summary": "经 author.upsert(action='profile') 一步更新公开档案（支持 dryRun），保护既有人工字段。"
+    },
+    "avatarUpdate": {
+      "implementationStatus": "implemented",
+      "endpoint": "PUT /api/v1/authors/{authorId}/profile/avatar",
+      "summary": "经 author.avatar.update 写入离线头像缓存（校验 PNG/JPEG/GIF/WebP 魔数与 ≤2MiB，支持 dryRun 与 verifyReadback 离线回读），彻底替代已退役的 v2 便携备份导入路径（§21.4）。"
+    },
+    "sources": {
+      "implementationStatus": "implemented",
+      "endpoint": "PUT /api/v1/authors/{authorId}/sources",
+      "summary": "经 author.upsert(action='sources') 维护常规作者来源区（replace/append）；COS 作者不支持。"
     },
     "rename": {
-      "status": "planned",
-      "apiStatus": "available",
+      "implementationStatus": "implemented",
       "endpoint": "PUT /api/v1/authors/{authorId}",
-      "summary": "改名并迁移身份；TXT 别名原地重写，关注标记、关联与上传条目随迁。",
-      "rules": [
-        "仅常规作者；COS 返回 400。",
-        "同身份幂等 200，零写入；新身份命中其他既有作者（含 COS）返回 409，本端点不做合并。",
-        "回读 id 必须等于迁移后的身份，保证块回读 id 与目标作者行一致。",
-        "新显示名最多 200 字符；非法名 400；首别名决定 GenerateAuthorID。"
-      ],
-      "readback": [
-        "GET /api/v1/authors 核对 id 与 displayName",
-        "GET author sources 核对块仍归属新身份",
-        "核对关注标记与资产关联数"
-      ],
-      "requestSchema": null,
-      "requiredFields": [
-        "displayName"
-      ]
-    },
-    "reattach": {
-      "status": "planned",
-      "apiStatus": "available",
-      "endpoint": "PUT /api/v1/assets/{assetId}/authors",
-      "summary": "整体替换资产作者关联；authorIds 与 newAuthorNames 取并集，移除即删除作品行，已关联作者幂等补行。",
-      "rules": [
-        "authorIds 必填；空数组表示解除全部常规作者关联。",
-        "newAuthorNames 最多 20 项；按规范身份复用已有常规作者，未命中才新建。",
-        "仅 capabilities.authorAttach=true 的库接受，否则 400。",
-        "COS 作者不参与该端点。",
-        "仅解除业务关联，媒体文件保留；永久删除媒体走独立管理操作。"
-      ],
-      "readback": [
-        "GET /api/v1/assets/{assetId} 核对 authors",
-        "核对作者块作品行已增/删",
-        "核对资产本体与文件未变"
-      ],
-      "requestSchema": "AssetAuthorsReplaceRequest",
-      "requiredFields": [
-        "authorIds"
-      ]
+      "summary": "经 author.upsert(action='rename') 改名并迁移身份（仅常规作者，支持 dryRun）。"
     },
     "merge": {
-      "status": "planned",
-      "apiStatus": "available",
+      "implementationStatus": "implemented",
       "endpoint": "POST /api/v1/authors/merge",
-      "summary": "专用端点 POST /api/v1/authors/merge 原子合并重复作者：源身份删除并并入目标身份；不可撤销。本切片仍只读，不执行写入。",
-      "requestFields": {
-        "required": [
-          "sourceAuthorId",
-          "targetAuthorId"
-        ],
-        "rules": "两个 ID 必须不同且都是存在的常规作者；COS 作者 400 INVALID_PARAM；任一不存在 404；相同 ID 400。"
-      },
-      "resultFields": [
-        "sourceAuthorId",
-        "targetAuthorId",
-        "assetsMoved",
-        "associationsDeduped",
-        "worksMerged",
-        "sourcesMerged",
-        "aliasesMerged",
-        "followsMerged",
-        "profileMoved",
-        "sourceProfileDiscarded",
-        "uploadEntriesMoved",
-        "deletedSource"
-      ],
-      "planFields": [
-        "保留身份（targetAuthorId/displayName）",
-        "删除身份（sourceAuthorId/displayName）",
-        "两边作品行与资产关联清单",
-        "关注标记取舍",
-        "作者档案取舍（目标已有非空档案则保留；目标无档案而源有则迁移；两端都有则源档案丢弃并置 sourceProfileDiscarded=true）",
-        "影响数量与计划指纹"
-      ],
-      "execution": [
-        "OpenAPI 已有专用原子合并端点：只提交 sourceAuthorId/targetAuthorId；计划指纹与幂等键由上游任务记录保存（端点本身不接受额外字段），执行后逐项回读。",
-        "合并不可撤销、无撤销端点、不保留源身份快照；执行前必须由 author.cleanup.prepare 出候选与影响数量，并经用户或任务授权确认。",
-        "同一事务任一步失败整体回滚、零副作用；重复调用（源已删）返回 404。",
-        "不得把多次 DELETE/PUT 拼成客户端事务冒充合并。"
-      ],
-      "readback": [
-        "保留身份存在且资料/关注标记符合计划",
-        "删除身份不再存在",
-        "无孤立 asset_authors 关联",
-        "作品行无重复/丢失",
-        "档案取舍与回读一致"
-      ],
-      "requestSchema": "AuthorMergeRequest",
-      "requiredFields": [
-        "sourceAuthorId",
-        "targetAuthorId"
-      ]
+      "summary": "经 author.upsert(action='merge') 原子合并重复常规作者；不可撤销，必须 confirm=true。"
+    },
+    "reattach": {
+      "implementationStatus": "implemented",
+      "endpoint": "PUT /api/v1/assets/{assetId}/authors",
+      "summary": "经 asset.update 整体替换常规库资产作者关联（authorIds / newAuthorNames）；COS 库（authorAttach=false）强制拦截。"
     }
   },
   "tags": {
-    "access": "read-write (replace-only)",
-    "write": "supported (asset.tags.replace；计划+确认+回读)",
-    "storage": "现行标签保持明文存储、FTS5、唯一约束、搜索/筛选/排序与关联语义。",
-    "rules": [
-      "本版本只提供资产标签集合整体替换（PUT /assets/{assetId}/tags）；不新建/删除标签池条目、不管理标签组。",
-      "整体替换会刷新全部标签关联时间；只需解除单条时优先用 DELETE /assets/{assetId}/tags/{tag}（本包暂不提供该工具）。",
-      "写入必须先读资产详情出计划，confirm=true 且 planFingerprint 一致后执行并回读 tagIds。",
-      "不做标签隐私增强或密钥迁移；标签池维度只从 GET /tags 读取。"
-    ]
+    "policy": "标签保持明文/FTS/UNIQUE 语义，仅经 asset.update 做资产级标签集合整体替换（ADR-0052），不做标签加密或代号映射。"
   },
   "backup": {
-    "mode": "server-sqlite-snapshot",
-    "restoreCli": "qimeng-server restore-snapshot --snapshot <db> --data-dir <dir> [--remap-root <old>=<new>] [--dry-run]",
-    "mainTableTxt": {
-      "contains": [
-        "作者身份",
-        "作品行",
-        "来源区"
-      ],
-      "doesNotContain": [
-        "头像",
-        "简介",
-        "译文"
-      ],
-      "rule": "作者主表 TXT 仅维护作者身份、作品行与来源区，不替代服务端 SQLite 数据库快照。"
-    },
-    "rules": [
-      "便携跨端备份（qimeng-backup）与设备结果包（device.apply.*）已退役；移动端改为纯客户端直连单中心服务端。",
-      "服务端热备采用写 .tmp → PRAGMA integrity_check → 写 .sha256 → 原子 Rename 转正，轮转/删除联动清理 .sha256。",
-      "数据库恢复与跨机路径重映射仅通过离线管理员命令 qimeng-server restore-snapshot 执行，不进入 AI 工具注册表。",
-      "高风险不可逆操作（删除/合并）前应由管理员确认已有近期校验通过的服务端热备快照。"
-    ]
+    "policy": "便携 JSON v2 导入导出已随 Phase 1 退役；灾备与跨机迁移统一走在线 SQLite 热备快照（VACUUM INTO + .sha256）与独立管理员 CLI `qimeng-server restore-snapshot`（不向 AI 开放）。"
   },
   "errors": {
-    "transport": {
-      "timeout": "请求超时：目标可能忙或网络不可达；稍后重试并核对，不要重复提交写操作。",
-      "network_error": "连接失败：检查 QIMENG_API_BASE 的 host:port、隧道或防火墙；不要回显 token。",
-      "http_error": "HTTP 非 2xx：读取 {status,error,body}，按 body.code 处理。",
-      "invalid_json_response": "上游返回非 JSON：不要当成成功；保留状态码并排查目标服务。",
-      "response_too_large": "响应超过 CLI 上限：缩小查询范围或改用分页。"
-    },
-    "codes": [
-      {
-        "code": "INVALID_PARAM",
-        "http": 400,
-        "meaning": "参数或字段校验失败",
-        "action": "按 message 修正载荷；不要盲目重试。"
-      },
-      {
-        "code": "UNAUTHORIZED",
-        "http": 401,
-        "meaning": "未认证或 token 失效",
-        "action": "检查 QIMENG_API_TOKEN 是否设置/有效；不回显 token。"
-      },
-      {
-        "code": "NOT_FOUND",
-        "http": 404,
-        "meaning": "作者、资产或资源不存在",
-        "action": "重新查询对象；不要静默重建或覆盖。"
-      },
-      {
-        "code": "CONFLICT",
-        "http": 409,
-        "meaning": "通用冲突（revision、身份、库根等）",
-        "action": "重读当前状态，按冲突类型处理；不要盲目覆盖。"
-      },
-      {
-        "code": "TXT_CONFLICT",
-        "http": 409,
-        "meaning": "同文件名重导入会丢弃上传写入条目",
-        "action": "先列 authors 缺失项，显式选择 conflictResolution=keep 或 remove。"
-      },
-      {
-        "code": "PATH_ESCAPE",
-        "http": [
-          400,
-          403
-        ],
-        "meaning": "路径越出库根或非法路径",
-        "action": "停止；修正为库内相对路径。"
-      },
-      {
-        "code": "TOO_LARGE",
-        "http": 413,
-        "meaning": "请求或文件超过声明上限",
-        "action": "缩小载荷或改用受支持的分段/上限内输入。"
-      },
-      {
-        "code": "INVALID_TYPE",
-        "http": 400,
-        "meaning": "媒体类型或字段类型不支持",
-        "action": "核对协议枚举与文件真实类型。"
-      },
-      {
-        "code": "UPLOAD_ID_CONFLICT",
-        "http": 409,
-        "meaning": "上传任务 ID 已用于不同目标/名称/大小/源时间/通道",
-        "action": "保留完成事实并查询；不要自动重传覆盖。"
-      },
-      {
-        "code": "UPLOAD_TOO_LARGE",
-        "http": [
-          400,
-          413
-        ],
-        "meaning": "累计尺寸或单次分片超限",
-        "action": "核对声明大小与分片预算。"
-      },
-      {
-        "code": "UPLOAD_ASSET_GONE",
-        "http": 410,
-        "meaning": "任务已完成但资产已删除",
-        "action": "停止自动重传；由用户决定。"
-      },
-      {
-        "code": "UPLOAD_CAPACITY",
-        "http": 429,
-        "meaning": "在途会话或暂存预算达到上限",
-        "action": "等待并降低并发。"
-      },
-      {
-        "code": "STORAGE_UNAVAILABLE",
-        "http": [
-          503,
-          507
-        ],
-        "meaning": "目录不可访问或剩余空间不足（探针/上传路径）",
-        "action": "停止写入；检查存储后重试。"
-      },
-      {
-        "code": "RATE_LIMITED",
-        "http": 429,
-        "meaning": "auth 端点进程内限速",
-        "action": "退避后重试。"
-      }
-    ],
-    "conflicts": [
-      {
-        "http": 409,
-        "type": "profile-revision",
-        "handling": "重新 GET profile，核对本次字段与人工修改，使用新 revision 重提；不要盲目重试。"
-      },
-      {
-        "http": 409,
-        "type": "rename-identity",
-        "handling": "新身份命中其他作者；本端点不合并。先出合并/保留计划，走专用合并端点或由用户确认。"
-      },
-      {
-        "http": 409,
-        "type": "txt-conflict",
-        "handling": "读取 TxtImportConflict.authors；显式 keep 或 remove，不要静默丢弃。"
-      },
-      {
-        "http": 409,
-        "type": "library-root",
-        "handling": "该根路径已注册；复用既有库或换路径，不要重复创建。"
-      }
-    ],
-    "toolCodes": [
-      {
-        "code": "INVALID_INPUT",
-        "category": "usage",
-        "exitCode": 2,
-        "recovery": "按 message/details 修正输入。"
-      },
-      {
-        "code": "CONFIGURATION_ERROR",
-        "category": "config",
-        "exitCode": 2,
-        "recovery": "检查 QIMENG_API_BASE / QIMENG_API_TOKEN，不回显 token。"
-      },
-      {
-        "code": "UNKNOWN_TOOL",
-        "category": "usage",
-        "exitCode": 2,
-        "recovery": "tools list --json 查看已注册工具。"
-      },
-      {
-        "code": "TOOL_DISABLED",
-        "category": "permission",
-        "exitCode": 2,
-        "recovery": "检查 toolConfig.disabled / QIMENG_AI_DISABLED_TOOLS / QIMENG_AI_READONLY。"
-      },
-      {
-        "code": "TOOL_NOT_IMPLEMENTED",
-        "category": "capability",
-        "exitCode": 2,
-        "recovery": "planned 工具不得假装执行。"
-      },
-      {
-        "code": "CAPABILITY_UNAVAILABLE",
-        "category": "capability",
-        "exitCode": 2,
-        "recovery": "端点不存在：升级目标实例或工具包。"
-      },
-      {
-        "code": "CAPABILITY_INCOMPATIBLE",
-        "category": "capability",
-        "exitCode": 2,
-        "recovery": "端点/方法/字段契约变化：核对 OpenAPI 与工具契约版本。"
-      },
-      {
-        "code": "NOT_CONFIRMED",
-        "category": "permission",
-        "exitCode": 2,
-        "recovery": "先 prepare 并人工确认，再带 confirm=true 与计划指纹。"
-      },
-      {
-        "code": "PLAN_INVALID",
-        "category": "plan",
-        "exitCode": 2,
-        "recovery": "重新 prepare，不手工拼造计划。"
-      },
-      {
-        "code": "PLAN_FINGERPRINT_MISMATCH",
-        "category": "plan",
-        "exitCode": 1,
-        "recovery": "计划过期/被修改：重新 prepare。"
-      },
-      {
-        "code": "PLAN_VERSION_MISMATCH",
-        "category": "plan",
-        "exitCode": 1,
-        "recovery": "工具契约/规则版本已变：用当前工具包重新 prepare。"
-      },
-      {
-        "code": "PRECONDITION_FAILED",
-        "category": "conflict",
-        "exitCode": 1,
-        "recovery": "重新读取现状并 prepare；不覆盖。"
-      },
-      {
-        "code": "CONFLICT",
-        "category": "conflict",
-        "exitCode": 1,
-        "recovery": "409 不静默覆盖：重读、重新计划。"
-      },
-      {
-        "code": "READBACK_MISMATCH",
-        "category": "verification",
-        "exitCode": 1,
-        "recovery": "停止写入，核对回读差异并交人工。"
-      },
-      {
-        "code": "HTTP_ERROR",
-        "category": "remote",
-        "exitCode": 1,
-        "recovery": "按 status/body.code 处理。"
-      },
-      {
-        "code": "NETWORK_ERROR",
-        "category": "remote",
-        "exitCode": 1,
-        "recovery": "检查 host:port/隧道；不重复提交写操作。"
-      },
-      {
-        "code": "TIMEOUT",
-        "category": "remote",
-        "exitCode": 1,
-        "recovery": "稍后重试并先回读。"
-      },
-      {
-        "code": "RESPONSE_ERROR",
-        "category": "remote",
-        "exitCode": 1,
-        "recovery": "非 JSON/超限：缩小范围或排查服务。"
-      },
-      {
-        "code": "PERMISSION_DENIED",
-        "category": "permission",
-        "exitCode": 2,
-        "recovery": "执行端未授予该工具所需权限：检查 QIMENG_AI_GRANTED_PERMISSIONS / toolConfig；看见工具不等于有权执行。"
-      },
-      {
-        "code": "TOOL_DEPRECATED",
-        "category": "capability",
-        "exitCode": 2,
-        "recovery": "改用 replacedBy 指向的新工具；旧工具不再获得修复。"
-      },
-      {
-        "code": "FORBIDDEN_SCOPE",
-        "category": "permission",
-        "exitCode": 2,
-        "recovery": "服务端 AI 客户端 scope 未覆盖该写请求：由管理员补授 scope（ADR-0057），不要重复提交。"
-      },
-      {
-        "code": "LEASE_LOST",
-        "category": "conflict",
-        "exitCode": 1,
-        "recovery": "租约已过期/暂停/取消/被重领：重新 claim 取新 leaseToken，旧 token 的写入不会被接受。"
-      },
-      {
-        "code": "INTERNAL_ERROR",
-        "category": "internal",
-        "exitCode": 1,
-        "recovery": "工具缺陷；保留输入与详情。"
-      },
-      {
-        "code": "PATH_NOT_AUTHORIZED",
-        "category": "permission",
-        "exitCode": 2,
-        "recovery": "路径不在显式授权根内；由可信执行端配置授权根后重试。"
-      },
-      {
-        "code": "PATH_UNSAFE",
-        "category": "usage",
-        "exitCode": 2,
-        "recovery": "修正路径：去掉控制字符、链接/junction 段与 .. 逃逸。"
-      },
-      {
-        "code": "FILE_REF_INVALID",
-        "category": "usage",
-        "exitCode": 2,
-        "recovery": "重新 files.search/make_ref 生成 fileRef；不要手工拼接。"
-      },
-      {
-        "code": "FILE_REF_STALE",
-        "category": "conflict",
-        "exitCode": 1,
-        "recovery": "文件已变化；重新搜索生成新 fileRef 后再执行。"
-      },
-      {
-        "code": "FILE_REF_UNAVAILABLE",
-        "category": "config",
-        "exitCode": 2,
-        "recovery": "检查 QIMENG_AI_STORAGES 是否仍配置该 storageId。"
-      },
-      {
-        "code": "RECIPE_STEP_UNCERTAIN",
-        "category": "conflict",
-        "exitCode": 1,
-        "recovery": "先回读目标并人工核对；确认后新建运行，不要直接续跑。"
-      },
-      {
-        "code": "RECIPE_ARTIFACT_TAMPERED",
-        "category": "verification",
-        "exitCode": 1,
-        "recovery": "人工核对产物；不要信任被修改的 state.json/artifacts。"
-      }
-    ]
+    "INVALID_INPUT": "参数或 Schema 校验失败，按 message/details 修正后重试。",
+    "CONFIGURATION_ERROR": "缺少 QIMENG_* 环境变量或可选依赖，按提示在本机配置；绝不回显密钥或真实路径。",
+    "PERMISSION_DENIED": "执行端未授予对应权限，检查 QIMENG_AI_GRANTED_PERMISSIONS。",
+    "FORBIDDEN_SCOPE": "服务端 AI 客户端 scope 未覆盖该操作，需管理员在服务端补授。",
+    "CONFIRM_REQUIRED": "高危写操作（移回收站/合并重复/合并作者）未传 confirm=true；先向用户展示 preview 获确认后再传 confirm=true。",
+    "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库 allowedMediaTypes；按返回的 detectedMediaType 与 suggestedLibraries 切换目标库。",
+    "CONFLICT": "目标文件/revision/状态冲突；重新读取现状后决定，不静默覆盖。",
+    "TWITTER_ACCESS_BLOCKED": "X/Twitter CDN 返回 401/403/429，抓取已中止且断点未推进；检查 Cookie 或稍后重试。"
   },
   "workflows": [
     {
-      "id": "author-profile-fill",
-      "title": "补一个作者档案：先读现状，再 prepare 计划，确认后 update 并回读",
-      "status": "prepare-supported; update-supported; readback-supported",
+      "id": "two_layer_funnel",
+      "title": "两层漏斗标准流程",
       "steps": [
-        {
-          "step": 1,
-          "action": "获取规则上下文/版本/工具状态",
-          "command": "python -X utf8 tools/ai_maintenance/cli.py context",
-          "status": "supported"
-        },
-        {
-          "step": 2,
-          "action": "按名称或 ID 查作者，确认复用既有 authorId",
-          "command": "tool call author.query --input-json <json>",
-          "status": "supported"
-        },
-        {
-          "step": 3,
-          "action": "读取当前档案与 revision，记录人工已填字段",
-          "command": "tool call author.profile.read --input-json <json>",
-          "status": "supported"
-        },
-        {
-          "step": 4,
-          "action": "author.profile.prepare 生成完整字段计划（研究结果先 candidate）",
-          "command": "tool call author.profile.prepare --input-file <plan-input.json>",
-          "status": "supported"
-        },
-        {
-          "step": 5,
-          "action": "人工核对计划后 author.profile.update 带 confirm=true 与计划执行",
-          "command": "tool call author.profile.update --input-file <apply-input.json>",
-          "status": "supported"
-        },
-        {
-          "step": 6,
-          "action": "回读 profile，核对 revision 增加、字段值与人工字段未被覆盖",
-          "command": "tool call author.profile.read --input-json <json>",
-          "status": "supported"
-        }
-      ],
-      "notes": [
-        "409 时重读并重新核对，不要盲目重试。",
-        "verified 必须有 HTTPS 主页和至少 1 条有效证据；昵称/水印/转载弱线索不能单独支撑。",
-        "biography 2000、xProfile.biography 1000、xProfile.biographyZh 2000；evidenceUrls 最多 8 条。"
-      ]
-    },
-    {
-      "id": "author-cleanup-plan",
-      "title": "搁置作者清理：候选/影响数量 → 计划确认 → apply → 逐项回读",
-      "status": "prepare-supported; apply-supported; read-queries-supported",
-      "steps": [
-        {
-          "step": 1,
-          "action": "获取规则上下文与工具状态",
-          "command": "python -X utf8 tools/ai_maintenance/cli.py context",
-          "status": "supported"
-        },
-        {
-          "step": 2,
-          "action": "maintenance.inventory 有界清点或 author.cleanup.prepare scan 候选",
-          "command": "tool call author.cleanup.prepare --input-json <json>",
-          "status": "supported"
-        },
-        {
-          "step": 3,
-          "action": "对候选逐项核对证据与影响数量；零关联不能单条件删除",
-          "command": "tool call author.cleanup.prepare --input-json <json>",
-          "status": "supported"
-        },
-        {
-          "step": 4,
-          "action": "把显式 actions 交给 prepare 生成带指纹的计划，用户确认",
-          "command": "tool call author.cleanup.prepare --input-file <actions.json>",
-          "status": "supported"
-        },
-        {
-          "step": 5,
-          "action": "author.cleanup.apply 带计划与 confirm=true 执行；合并只用专用端点",
-          "command": "tool call author.cleanup.apply --input-file <apply-input.json>",
-          "status": "supported"
-        },
-        {
-          "step": 6,
-          "action": "逐项回读作者/关联/作品行/档案/关注标记与媒体文件；失败保留已执行步骤",
-          "command": "tool call author.query",
-          "status": "supported"
-        }
-      ],
-      "notes": [
-        "零关联、无有效档案、长期未维护只是候选证据，不是自动删除阈值。",
-        "删除只解除业务关联，媒体文件保留；永久删除媒体走独立管理操作。",
-        "改名前先查重名；409 不自动合并。"
-      ]
-    },
-    {
-      "id": "research-author-verify",
-      "title": "作者/作品核验：先用 context 确认启停与预算，再按 provider 矩阵取平台字段，最后才考虑 Lens 反查",
-      "status": "api-supported; lens-requires-local-sidecar",
-      "steps": [
-        {
-          "step": 1,
-          "action": "读研究上下文，确认 enabled、provider 矩阵与 Lens 预算；关闭时不要调用查询/Lens",
-          "command": "python -X utf8 tools/ai_maintenance/cli.py research context",
-          "status": "supported"
-        },
-        {
-          "step": 2,
-          "action": "按已知账号/作品 ID 走平台 provider（fxtwitter/pixiv/yandere/e621/steam）取平台字段作为证据",
-          "command": "python -X utf8 tools/ai_maintenance/cli.py research provider --provider <provider> --operation <operation> --target <target>",
-          "status": "supported"
-        },
-        {
-          "step": 3,
-          "action": "目标未知时用 bing/wayback 取线索（只作指向，不单独支撑 verified）",
-          "command": "python -X utf8 tools/ai_maintenance/cli.py research provider --provider bing --operation search --target <搜索词>",
-          "status": "supported"
-        },
-        {
-          "step": 4,
-          "action": "仅在已部署本机 sidecar 时用 Lens 反查图片；接受 links 为空与单帧 17–40s 的排队成本",
-          "command": "python -X utf8 tools/ai_maintenance/cli.py research lens --file <本地图片>",
-          "status": "requires-local-sidecar"
-        },
-        {
-          "step": 5,
-          "action": "把核验结果按作者档案候选口径保存（先 candidate），人工审核后再 verified；不要直接把研究结论写库",
-          "status": "planned"
-        }
-      ],
-      "notes": [
-        "provider 查询返回 200 时读 status：ok/not_found/blocked/rate_limited/provider_unavailable；只有 ok 的平台字段可作为证据。",
-        "一次失败不要连环重试：每分钟预算默认 20 次，超限后等下一分钟或换 provider。",
-        "Lens 的 topTitles/topDomains/cites 是正文启发式，links 是 best-effort，均不能单独证明作者身份。",
-        "研究 CLI 只读：缺省人读摘要，加全局 --json 输出原始 JSON；Lens 本地只预检扩展名与 20MiB，结果不入库。"
-      ]
-    },
-    {
-      "id": "media-organize-naming",
-      "title": "组图命名：先分组 → 每组一个作品编号 → 组内 (1)..(n) 页码 → 确认 → 移动 → 回读",
-      "status": "prepare-supported; apply-supported; engine-required; locking-required",
-      "steps": [
-        {
-          "step": 1,
-          "action": "读取目标目录现状（有界翻页 GET /assets）与既有命名",
-          "command": "tool call asset.query --input-json <json>",
-          "status": "supported"
-        },
-        {
-          "step": 2,
-          "action": "整理候选分组（family/files/confidence/evidence/order），不能确认时先输出候选等待确认",
-          "command": "人工或上游研究提供 groups",
-          "status": "required"
-        },
-        {
-          "step": 3,
-          "action": "media.organize.prepare 生成计划：每组一个作品编号、组内页码、预览与指纹",
-          "command": "tool call media.organize.prepare --input-file <groups.json>",
-          "status": "supported"
-        },
-        {
-          "step": 4,
-          "action": "人工确认计划（needs_confirmation 时必须确认）",
-          "command": "核对 preview/changes/impact",
-          "status": "required"
-        },
-        {
-          "step": 5,
-          "action": "media.organize.apply 带 confirm=true 执行；锁内双检、逐步 move",
-          "command": "tool call media.organize.apply --input-file <apply-input.json>",
-          "status": "supported"
-        },
-        {
-          "step": 6,
-          "action": "回读目录文件名全集；自动改名/缺文件/多余文件即失败并重新规划",
-          "command": "tool call asset.query 复核",
-          "status": "supported"
-        }
-      ],
-      "notes": [
-        "作品编号与组内页码分离；同一组只占一个作品编号，禁止分配成 11、12、13、14。",
-        "补图只追加页序号；缺页保留现状；改名/移动/重排不改变作品编号。",
-        "仅括号序号不是作品编号；服务端自动改名视为冲突终止。",
-        "命名算法唯一实现在 media_naming.py v1.0.0；工具核心不复制第二套算法。",
-        "apply 在实例+库级 SerializedLocks 内重新取现状、双检计划、逐步 move 并回读；锁超时/失效按冲突终止，不自动删除 stale 锁。"
+        "1. 根据用户意图调用 guide(scene) 仅加载单场景中文清单（≤2KB）。",
+        "2. 动态调用 library.manage(action='list') / health.check(includeEnv=true) 核对库与脱敏环境。",
+        "3. 普通写先 dryRun=true 预演再一步直执行；高危写展示 preview 获确认后带 confirm=true 执行。"
       ]
     }
   ],
   "permissions": {
     "api": {
       "scheme": "Bearer",
-      "requiredRole": "admin",
       "baseEnv": "QIMENG_API_BASE",
       "tokenEnv": "QIMENG_API_TOKEN",
       "baseRules": [
         "只接受 http(s) origin，不带 userinfo、query、fragment 或子路径。",
-        "http 仅允许回环或私有地址；远程访问使用 https 或既有隧道策略。",
-        "错误信息只显示 host:port，不显示 token 或含凭据的 URL。"
-      ],
-      "tokenRules": [
-        "只从 QIMENG_API_TOKEN 环境变量读取。",
-        "不打印、不写日志、不写入输出、规则包、任务记录或结果包。",
-        "不进入仓库；本机确需持久化时只放被忽略的 *.local 配置；不进入外部模型上下文。"
+        "http 仅限回环/私有地址；远程访问走 https 或既有隧道。",
+        "错误只显示 host:port，绝不显示 token 或含凭据 URL。"
       ]
     },
     "localExecutor": {
-      "hostData": "只读 qimeng-data 内 SQLite/WAL、在线快照与既有导出文件；禁止写事务、VACUUM 或改动文件时间。",
-      "maintenanceDirectory": "仅在用户授权根内读写；写入前规范化路径并校验仍在授权根内，保留外部替换保护。",
-      "mediaRoots": "media.organize.prepare 的 scan 只读扫描 QIMENG_AI_MEDIA_ROOTS 中的绝对路径；未配置时拒绝扫描，拒绝越界、../、盘符/UNC 与符号链接逃逸。",
-      "businessWrites": "只经正式 API（Bearer admin）与领域服务；禁止直连数据库/SQL、绕过鉴权或客户端拼事务。",
-      "testData": "8420 真库禁止测试写入；测试只用隔离实例、临时目录与合成媒体。"
+      "businessWrites": "只经 Go 服务端 /api/v1 正式接口写入，禁止直连数据库/SQL。",
+      "testData": "8420 真库禁止测试写入；验证只用隔离实例与合成媒体。",
+      "envPaths": "所有本机目录、Cookie、注册表仅经 QIMENG_* / SHIGUANG_BOT_ROOT 环境变量读取，严禁硬编码。"
     },
     "privacy": [
-      "不向外部模型导出密钥、令牌、真实媒体或含个人信息的任务记录。",
-      "任务记录、结果包与日志使用合成 ID/占位符；真实凭据只放忽略的本地配置。",
-      "标签只做资产集合整体替换（计划+确认+回读），不做标签池管理、隐私增强或密钥迁移。",
-      "研究产物只写显式授权的绝对路径或被忽略工作根；覆盖需显式 overwrite。",
-      "维护任务 leaseToken 是能力凭据：只在 claim 工具结果出现，不写日志/证据包/任务记录。"
+      "严禁把密钥、Token、Cookie、真实库 UUID、具体私人账号/目标名单、本机绝对路径写入仓库、规则、日志或模型回显。",
+      "脱敏自检仅返回 {envVar, configured, exists, kind, hint}，不回显路径原文。"
     ],
     "toolPermissions": {
-      "asset.upload": "正式上传入库（外网/手机/跨设备）与本机直接入库（asset.ingest.local，同机/同分区移动）：计划/确认/回读、不覆盖、already_present 幂等。",
-      "library.write": "指定库扫描：仅受理不等于业务完成；scope 为 library.write。",
-      "read": "只读查询，不写业务数据。",
-      "research": "研究辅助；默认关闭，不伪造证据。",
-      "author.profile.write": "作者资料写入；必须 prepare + confirm + 回读。",
-      "author.cleanup": "作者删除/改名/合并；高风险，不可撤销动作需确认。",
-      "asset.authors.write": "资产作者关联写入；移除关联会删作品行。",
-      "asset.write": "资产写入（标签整体替换）；必须计划、确认与回读。",
-      "asset.delete": "资产删除：一律移入回收站（非物理删除），需确认与回读。",
-      "trash.restore": "回收站恢复；需确认与回读。",
-      "media.organize": "混合媒体整理：scan 只读（内容对齐/去重/序号建议）；命名/移动需计划、确认、锁与回读。",
-      "maintenance.execute": "外部 AI 执行器控制面；leaseToken 是 fencing token，只在 claim 结果出现。",
-      "admin.maintenance": "管理员维护（导入/恢复/数据库等）；当前版本不向 AI 开放写入。",
-      "local.files.write": "授权写根内的本地文件操作（复制/整理/派生图）；只处理未入库文件，不等于允许修改已入库资产的业务状态。"
-    },
-    "adminTools": [
-      "数据库审计、迁移、热备快照恢复（qimeng-server restore-snapshot）与环境诊断保持独立管理员工具，不进入 AI 工具注册表。",
-      "permission 与 scope 分离：工具权限由执行端授予，服务端另按 AI 客户端 scope 拒绝（403 FORBIDDEN_SCOPE）。"
-    ]
-  },
-  "research": {
-    "priority": ["Lens", "Yandex", "SauceNAO", "fxtwitter/kemono 作者探针"],
-    "methodDoc": "tools/IMAGE_RESEARCH.md",
-    "authorDoc": "tools/AUTHOR_RESEARCH.md",
-    "kitDoc": "tools/research_kit/README.md",
-    "budgets": {
-      "pipelineDefault": {"lens": 15, "yandex": 10, "saucenao": 20, "author": 20},
-      "lensMinIntervalMs": 8000,
-      "saucenao": "4 次/30s，日上限 90（脚本内置）"
-    },
-    "toolTimeoutSeconds": {"default": 300, "max": 900},
-    "workResearch": {
-      "tool": "research.work",
-      "entry": "只给一张图或一段视频即可开始；path/fileRef/artifactRef 三选一，nameHint 可选，authorId/assetId/profileChanges 不是前提。",
-      "zeroBusinessWrites": "研究阶段不新建作者、不改档案、不关联资产；businessWrites=0、writePhase=not_started、confirmed=false。",
-      "media": "视频/动图按 15/50/85% 抽帧并复用缓存；图片直接用原图做 Lens，不能因为没有视频 duration 就结束为已研究。",
-      "evidenceLevels": "Lens topTitles/topDomains/links、provider 检索摘要、转载页、标签、水印、同名账号最高 weak/medium；只有平台稳定 ID/URL 与主页/原帖互证才可能升级，研究阶段 candidates 一律 unconfirmed。",
-      "excluded": "只有实际出现同一 URL/同一平台稳定 ID 的重复项或明确聚合/搜索页时才写 excluded 并给出 reason；没有可靠排除就空数组，不编造。",
-      "unresolved": "至少包含“未取得原帖/作品页与作者主页互证”；按缺失补充 nameHint/视觉反查/provider 受限/元数据无作者等条件，不把不同作者候选合并。",
-      "nextPhase": "确认作者后才进入写入阶段：仍由 author.discover 等现有工具查重、prepare/计划/确认/回读；旧 author.discover 的 nameHint+profileChanges 输入语义不变，research.work 不自动补造。"
-    },
-    "rules": [
-      "识图先 Lens：Lens 没有稳定外链，links/topTitles 为空不代表失败，也不能单独支撑归属；Lens 未命中再按 Yandex→SauceNAO 阶梯补证。",
-      "作者核验以平台公开接口（fxtwitter/kemono 等）字段为主证据；bing/wayback 等检索摘要只是线索，不能单独支撑 verified。",
-      "真实作者名单、图片、结果、帧与证据只写被忽略的本地目录；不写媒体库/数据库，不上传凭据，不访问付费内容或绕过验证码。",
-      "算法唯一实现在 tools/research_kit/；工具层只组 argv、校验路径/超时并枚举产物，不复制识别算法。",
-      "作品研究可从单张图片或单段视频开始：nameHint 与 profileChanges 不是前提；nameHint 只增加文字线索，缺省不等于失败。",
-      "研究阶段零业务写入：research.work 只产出 candidates/workSources/evidence/excluded/unresolved，businessWrites=0；不得把研究输出直接当作者档案或关联写入。",
-      "所有候选保持 unconfirmed；转载页、标签、水印、同名账号和检索摘要不能写成 confirmed，升级 verified 必须回到平台公开字段与创作者可控主页互证。",
-      "研究阶段不得补造 nameHint/profileChanges 来凑 author.discover 配方；没有作者线索时输出 unresolved 或候选，写入阶段由用户确认后显式提供。",
-      "不同平台稳定 ID 或不同作者候选不得合并；同一 URL/稳定 ID 的重复项只在 excluded 中记录原因。",
-      "两阶段边界：作品研究（research.work）结束后，写入仍走 author.discover 等工具，旧 recipe 输入/恢复语义保持不变。",
-      "方法学与证据分级以 tools/IMAGE_RESEARCH.md、tools/AUTHOR_RESEARCH.md 与 tools/research_kit/README.md 为准，本节不复制全文。"
-    ]
-  },
-  "researchArtifacts": {
-    "artifactRef": "a1_<32 位小写十六进制>：研究产物（抽帧、研究 JSON/JSONL、候选摘要、必要截图）的只读引用。它不是 fileRef（输入文件）、resultRef（完整结果续读）或 planRef（完整计划），不能当文件写入授权或计划授权使用。",
-    "binding": [
-      "引用绑定 API origin 与凭据摘要、platformVersion/toolContractVersion/rulepackVersion、来源工具、授权根、相对路径、大小、SHA-256、MIME、标签、来源步骤、创建与过期时间。",
-      "清单用本机状态目录的 HMAC 密钥校验；清单不含本机绝对路径、token 或原始大载荷。",
-      "artifactRef 只在其发布时的实例/凭据与状态根内有效；跨实例、跨凭据、版本变化、根移除、文件替换、篡改或过期都必须明确拒绝。"
-    ],
-    "publish": [
-      "发布只接受可信根（QIMENG_AI_MEDIA_ROOTS / QIMENG_AI_READ_ROOTS / QIMENG_AI_WRITE_ROOTS 与仓库忽略工作根）内的普通文件；解析后仍在根内，拒绝目录、链接/junction/reparse 与超限文件。",
-      "研究 JSON/JSONL 与候选摘要可发布为私有副本；不复制真实原件，也不删除/修改原件。",
-      "默认 TTL 86400 秒；单个 artifact 上限 32 MiB，引用清单最多 256 个，私有副本合计 64 MiB；过期清理每次有界，跨进程发布使用同一状态锁并原子发布清单。"
-    ],
-    "read": [
-      "用 platform.artifact.read（只读、纯本地、无副作用、permission=read）读取；输入 artifactRef、offset、limit、includeContent。",
-      "文本按字节偏移分页，单页不超过 12 KiB，返回 nextOffset/truncated；图片默认只返回元数据，includeContent=true 时返回不超过 2 MiB 的有界 base64，MCP 适配为独立 image 内容块。",
-      "读取时重新核对绑定、HMAC、TTL、根授权、路径与文件大小/SHA-256；不能因为引用合法就扩大为任意文件读取。"
-    ],
-    "handoff": [
-      "research.media.probe 成功时为 media-probe.jsonl 与每张帧返回 frameRefs/artifactRefs；无有效 API 配置时返回 artifactRefStatus 明确不可用，不伪造空引用。",
-      "帧引用可直接传给 research.image.search（script=yandex 的 artifactRef）或 research.lens（artifactRef）；jobs JSONL 可用 jobsRef。path 与 ref 必须二选一。",
-      "research.work 成功时为每张采样帧发布 frameRefs，并用 publish_json 发布完整研究证据（evidenceRef）；帧与证据都走同一 artifactRef 状态/TTL，不另造缓存。",
-      "研究证据用 platform.artifact.read 按 offset/limit 分页读取；结果中的 media/frames 不回显本机绝对路径，只有不透明引用与相对标签。",
-      "工具结果与 args 以占位符显示 artifactRef 输入，不把本机绝对路径回显给模型。"
-    ],
-    "errors": {
-      "ARTIFACT_REF_INVALID": "格式非法；重新发布获取新引用。",
-      "ARTIFACT_NOT_FOUND": "不存在/已清理或跨实例凭据；重新执行研究步骤。",
-      "ARTIFACT_BINDING_MISMATCH": "实例、凭据、工具契约或规则版本不匹配；重新发布。",
-      "ARTIFACT_EXPIRED": "超过有效期；重新执行研究步骤，不能延长旧引用。",
-      "ARTIFACT_TAMPERED": "清单 HMAC/结构校验失败；停止使用并重新发布。",
-      "ARTIFACT_CONTENT_CHANGED": "文件删除、替换或 SHA-256 不一致；重新执行研究步骤。",
-      "ARTIFACT_ROOT_UNAVAILABLE": "原授权根已移除；由可信端恢复授权或重新发布。",
-      "ARTIFACT_PATH_UNSAFE": "链接/越界/目录等不安全路径；只发布授权根内普通文件。",
-      "ARTIFACT_TOO_LARGE": "单个产物超过 32 MiB；缩小产物后重新发布。",
-      "ARTIFACT_STORE_LIMIT": "数量或私有副本容量达到上限；等待过期或减少发布。",
-      "ARTIFACT_STORE_UNAVAILABLE": "状态目录不可用/被占用；检查 QIMENG_AI_STATE_DIR 后重试。",
-      "ARTIFACT_STORE_INVALID": "状态目录被链接替换或清单目录异常；停止使用并排查。",
-      "ARTIFACT_CONTEXT_INVALID": "缺少有效 API 实例/凭据，引用无法绑定或读取；检查配置。",
-      "ARTIFACT_CONTENT_TOO_LARGE": "文本片段或图片内联超过上限；缩小内容或只读元数据。"
+      "read": "只读查询：不写业务数据，无需确认。",
+      "research": "研究辅助：服务端研究网关或本机研究脚本，只产证据，不写业务数据。",
+      "author.profile.write": "作者写入：新建常规作者、更新档案/来源区或离线头像缓存（支持 dryRun）。",
+      "author.cleanup": "作者清理：常规作者改名（支持 dryRun）与原子合并（不可撤销，需 confirm=true）。",
+      "asset.write": "资产写入：更新标签/显式出处角色/常规作者（支持 dryRun）与同指纹重复合并（需 confirm=true）。",
+      "asset.upload": "媒体入库：批量本机直接入库（asset.ingest / twitter.archive push）或 HTTP 上传（支持 dryRun）。",
+      "library.write": "媒体库写入：更新库级 allowedMediaTypes 白名单或触发库扫描。",
+      "asset.delete": "移入回收站：删除资产一律先移回收站（需 confirm=true），不提供永久删除。",
+      "trash.restore": "回收站恢复：从回收站恢复条目。",
+      "media.organize": "媒体整理：批量移动/改名/缺号顺延补位与外挂字幕随迁（支持 dryRun）。",
+      "local.files.write": "授权工作根内的本地文件写入（推特归档暂存/拒收、抽帧拼图等）：不直接修改已入库媒体。",
+      "admin.maintenance": "管理员维护：数据库恢复等默认不向 AI 开放的高权能力。"
     }
   },
-  "maintenanceExecutor": {
-    "endpoints": "/api/v1/maintenance/executor/{claim, jobs/{id}/{heartbeat,steps,artifacts,complete}}",
-    "leaseToken": "fencing token：只在 claim 结果出现一次；不得写日志/证据包/任务记录或转发到其他模型上下文。",
+  "mediaNaming": {
+    "pattern": "{出处}  {角色} {作品编号}.ext（组图页：{出处}  {角色} {作品编号} ({页码}).ext）",
     "rules": [
-      "claim 返回 completedSteps；恢复时按步骤名跳过已完成项，步骤按 (job, step) 幂等 upsert。",
-      "heartbeat 只续租；409 LEASE_LOST 表示租约过期/暂停/取消/被重领，必须重新 claim，不自动重试旧 token。",
-      "终态 completed/partial/failed 受租约围栏；终态不可再领取或改写，终态写入后重复回传返回 LEASE_LOST（不幂等重放）。",
-      "工件只登记 kind/uri/sha256/bytes，正文不入 SQLite；同一 (job,kind,uri) 重复登记为 no-op。",
-      "执行器只上报事实：不得伪造步骤完成、工件摘要或终态。"
+      "出处与角色之间固定两个半角空格；角色与作品编号之间一个空格；组图页码用半角圆括号 (1)..(n)。",
+      "图片与视频分库/分类型独立编号；优先填补最小空号（通过 asset.sequence_gaps 获取权威 gaps/next），无空号才取 max+1。",
+      "同一作品的多张组图共用同一个作品编号，仅递增页码；补图追加页码、缺页不重排。",
+      "COS 库（kind=cos）与独立 AV 目录不套用本常规作品编号规则。",
+      "未识别作者的常规库作品关联库内既有常规作者「其他搁置」，不得留空作者。"
     ]
   },
-  "trash": {
-    "endpoints": ["GET /api/v1/trash", "POST /api/v1/trash/{trashId}/restore", "DELETE /api/v1/assets/{assetId}"],
+  "mediaOrganize": {
+    "endpoint": "POST /api/v1/assets/batch-organize",
+    "tools": ["asset.sequence_gaps", "asset.organize"],
     "rules": [
-      "删除媒体一律移入回收站；永久删除只走独立管理操作，AI 工具不提供。",
-      "恢复前确认条目仍在回收站；恢复后回读条目消失；同名冲突由服务端自动改名，工具不猜测实际文件名。",
-      "资产删除需确认并回读 404；不得按路径猜测或直接操作文件系统。"
+      "单批上限 100 项，支持 dryRun=true 预检冲突与目标路径。",
+      "支持 namingPrefix + fillGaps=true 由 Go 服务端原子分配最小空号并重命名。",
+      "改名/移动/跨库时自动随迁 D-19 外挂字幕；目标字幕冲突时记录 warnings 绝不覆盖。",
+      "跨库迁移受目标库 allowedMediaTypes 魔数拦截约束，触发 LIBRARY_MEDIA_TYPE_DISALLOWED 时按 suggestedLibraries 修正。"
+    ]
+  },
+  "ingestLocal": {
+    "endpoint": "POST /api/v1/libraries/{libraryId}/ingest-local/batch",
+    "tools": ["asset.ingest"],
+    "envVars": ["QIMENG_AI_STORAGES", "QIMENG_INGEST_LOCAL_ROOTS"],
+    "rules": [
+      "同机/同分区默认 mode='local' 走批量本机入库（≤100项/批），支持一次携带初始元数据（directory/source/characters/tags/authorIds/newAuthorNames/duplicatePolicy）。",
+      "COS 套图快路径可直接传 folder（+ 可选 storageId/recursive）安全展开目录内媒体文件，无需调用方手拼路径数组。",
+      "COS 库（kind=cos 或 authorAttach=false）强制拦截 authorIds/newAuthorNames/source/characters/characterEntries。",
+      "源路径必须落在 QIMENG_AI_STORAGES 与服务端 QIMENG_INGEST_LOCAL_ROOTS 根内、不得位于已注册媒体库根内、拒绝符号链接与 .. 越界。",
+      "遇 LIBRARY_MEDIA_TYPE_DISALLOWED 完整保留 detectedMediaType/allowedMediaTypes/suggestedLibraries，不吞错；非同机/小文件兜底用 mode='upload'。"
     ]
   },
   "localFiles": {
-    "scope": "未入库文件的本地发现与受控处理；已入库资产/索引/作者/标签/业务关联必须走 Go /api/v1。",
-    "storages": {
-      "config": "可信执行端用 QIMENG_AI_STORAGES 声明 storageId=绝对路径（ID 匹配 ^[a-z][a-z0-9_-]{1,31}$ 且唯一）；storage 根本身即读授权。",
-      "exposure": "files.storages 只返回 storageId/writable/configured；files.search 只返回 storageId/relativePath/fileRef，绝不返回物理绝对路径。",
-      "write": "local.files.write 只覆盖 QIMENG_AI_WRITE_ROOTS 内的本地复制/整理/派生图；不写业务数据，不直接改已入库文件。"
-    },
-    "writeSafety": [
-      "media.transfer 先判断源/目标是否同路径、硬链接或同一底层文件；命中一律 SOURCE_TARGET_SAME，overwrite=true 也不能绕过，禁止先截断后读取。",
-      "覆盖已有目标必须写同目录临时文件并校验 size/SHA-256 后再原子替换；校验或发布失败保留旧目标并清理临时文件。",
-      "默认不覆盖、不删除源；恢复执行只对目标存在且内容一致的条目按 alreadyPresent 跳过。",
-      "media.probe 仅在含 frames 时写帧文件；纯元数据/dHash 查询保持只读，只读模式关闭媒体缓存写入。"
-    ],
-    "recipeSafety": [
-      "工具与原语的 partial/failed 不得记为成功；保留 artifact 中的成功/失败项并停止后续步骤。",
-      "恢复时只重跑非 ok 步骤；已成功且内容一致的 transfer 目标跳过，只重试失败项。",
-      "Gate 只授权其后的具体步骤（显式 authorizes，否则到下一道 gate 之前）；恢复时核对授权范围，范围变化拒绝续跑。",
-      "一次 --yes 只通过一个门禁；条件跳过的 gate 沿用此前已完成 gate 的授权以保持既有 recipe 流程。"
-    ],
-    "search": {
-      "bounds": "只读；每页最多 50 条（默认 20）；扫描条目硬上限 20000；递归深度上限 8；跳过符号链接/junction/隐藏项（includeHidden=true 才包含隐藏项）。",
-      "cursor": "cursor 无状态，只编码 storageId + 已扫描相对路径；解析时重新校验存储根，拒绝绝对路径、..、跨存储或超长游标。",
-      "truncated": "扫描达到硬上限或还有下一页时必须 truncated=true 并给 hint，不得把未搜全说成完整结果。"
-    },
-    "fileRef": [
-      "fileRef 只能由 files.search（或 fileref.make_ref）生成，不透明且自描述；不得手工拼接或修改。",
-      "文件移动/改名/替换/大小或 mtime 变化后 fileRef 立即失效（FILE_REF_STALE）：必须重新搜索，不要复用旧引用。",
-      "fileRef 不属于当前执行端或 storage 已移除时返回 FILE_REF_INVALID/FILE_REF_UNAVAILABLE；不得猜测 storage 或退回绝对路径。"
-    ],
-    "boundary": [
-      "未入库文件（授权根内、尚未进入媒体库）可直接在授权目录读取、复制、整理或生成派生图。",
-      "已入库资产、索引、作者、标签与业务关联的修改必须走 Go /api/v1 正式端点与计划/确认/回读，不得直接改文件、SQLite 或 TXT。",
-      "已入库文件的改名/移动只能通过 media.organize.apply 的命名计划执行；本地搜索不替代 asset.*/author.* 业务工具。"
+    "tools": ["files.browse"],
+    "envVars": ["QIMENG_AI_STORAGES", "QIMENG_AI_STORAGE_ROOTS"],
+    "rules": [
+      "files.browse(action='storages') 枚举已授权逻辑存储根，action='search' 有界搜索未入库文件并返回不透明 fileRef 与相对路径，不回显物理绝对路径。",
+      "仅用于未入库文件发现，不替代已入库资产的 asset.query/asset.organize。"
     ]
   },
-  "rulepackVersion": "2026-11-30.1",
-  "platform": {
-    "platformVersion": "2.0.0",
-    "toolContractVersion": "3.0.0",
-    "planVersion": "1.0",
-    "note": "三版本独立：平台发行版本、工具契约版本由代码常量定义；规则包版本随本文件递增。rules.json 的副本必须与代码一致，否则规则包生成失败。"
-  },
-  "toolConfig": {
-    "disabled": [],
-    "readOnlyMode": false,
-    "notes": [
-      "单独禁用工具：把 tool ID 加入 disabled，或设置 QIMENG_AI_DISABLED_TOOLS（逗号分隔）。",
-      "只读模式：readOnlyMode=true 或 QIMENG_AI_READONLY=1 时，全部有副作用工具在发起请求前被拒绝。",
-      "禁用/只读模式是本地执行器策略；不改变服务端鉴权，也不能替代计划与确认流程。"
+  "research": {
+    "tools": ["research.work", "research.tool"],
+    "rules": [
+      "单图/视频只读研究先用 research.work（零业务写入，candidates 恒 unconfirmed）；补充反查/探针/头像核验用 research.tool。",
+      "识图优先序：Google Lens → Yandex → SauceNAO/trace.moe/ascii2d/IQDB；R18 内容仅走国外免费免账号通道，禁用需要 Turnstile 验证码或国内平台通道。",
+      "证据分级：转载页/标签/水印/同名账号/搜索摘要最高 weak/medium，升级 verified 必须回到平台稳定 ID 与创作者可控主页互证。",
+      "字幕/ASR 处理必须静默后台运行（ffmpeg 仅解码到内存或临时 WAV，不出声）；只翻真实对白，无意义拟声不生成字幕。",
+      "研究抽帧/缓存只写被忽略工作根，研究结束后清理临时抽帧。"
     ]
   },
-  "mediaNaming": {
-    "version": "2026-11-12.1",
-    "principles": [
-      "作品编号按作品递增，组内页码独立；同一组多图只占一个作品编号。",
-      "同一实例/库/目录/family 下，图片与视频独立连续编号；图片各扩展名及动图共用图片序列，视频各扩展名共用视频序列；混合类别不得作为一个编号组。",
-      "编号类别参与计划指纹、补图与执行前校验；旧命名计划须重新准备。含 U+FFFD 的显式改名在业务写入前拒绝。",
-      "顺序固定：识别分组 → 分配作品编号 → 生成组内页码；不得按文件逐个编号。",
-      "无法确认分组时输出候选分组等待确认，不得擅自拆分或错误合并。"
+  "researchArtifacts": {
+    "tools": ["read_ref"],
+    "rules": [
+      "research.work / research.tool 发布的抽帧（frameRefs）与研究证据（evidenceRef）均使用受控 artifactRef（a1_<32hex>）。",
+      "统一通过 read_ref 分页续读文本或以标准 MCP image 块查看采样帧，绝不泄露本机物理路径。"
+    ]
+  },
+  "subtitles": {
+    "topology": "<库根父目录>/5  字幕/<库名>/<资产相对目录>",
+    "rules": [
+      "外挂字幕不进视频同目录、不注册为媒体库；`5  字幕`（数字 5 + 两个空格）为服务端固定常量，严禁改名。",
+      "文件名主干必须与视频文件名逐字节一致（含空格/括号/大小写）；语言段如 `.zh.ass`（默认轨）/ `.en.ass` / `.ja.ass`。",
+      "同语言优先级：.ass > .ssa > .srt > .vtt；编码统一 UTF-8，单文件上限 8 MiB。",
+      "asset.organize 改名/移动与 duplicate.manage 合并自动随迁不冲突字幕，冲突报 warnings 绝不覆盖。"
     ],
-    "workNumber": {
-      "scope": "per-work",
-      "increment": "next = 同 family 现有最大作品编号 + 1，跳过已占编号，不回收空号",
-      "example": "已有 守望先锋 朱诺 1..10；新组四张 → 11 (1)..(4)；下一部独立作品为 12",
-      "style": "沿用基名后的既有分隔与位宽规则（如 名 01 → 名 02）",
-      "singleImage": "单图作品=独立作品编号，不带页序号；组图与单图混合时按作品分别编号"
-    },
-    "groupPage": {
-      "format": "(1)..(n)",
-      "scope": "组内页码从 1 开始独立递增，不改变作品编号",
-      "append": "补图：同 family/workNumber 从当前最大页+1 追加页序号",
-      "missingPages": "缺页保留现状，未确认不得重排整组",
-      "renameMoveReorder": "改名/移动/重排不得改变整组作品编号"
-    },
-    "grouping": {
-      "signals": [
-        "来源条目",
-        "下载批次",
-        "目录",
-        "图片内容",
-        "既有文件名族",
-        "显式 order"
-      ],
-      "irregularNames": "乱码/浏览器下载名不得作为分组或编号依据，但必须计入现状清单做冲突检测",
-      "confidence": "低于阈值或未确认时 status=needs_confirmation，仍输出 changes/preview 供人工确认",
-      "legacyParen": "仅括号序号（如 基名 (2).ext，含服务端自动改名产物）是旧序号语义，不是作品编号"
-    },
-    "preconditions": [
-      "apply 前重新读取目标目录现状（有界翻页 GET /assets），比对计划前置指纹",
-      "planFingerprint 被修改或前置文件清单变化时拒绝执行（stale_precondition / plan_fingerprint_mismatch）",
-      "并发/批量必须持实例+库+family 锁，并在锁内双检现状"
-    ],
-    "conflictPolicy": "服务端同名自动改名（基名 (2).ext）视为冲突终止并重新规划，不得当作命名成功",
-    "readback": "执行后重新读取目录文件名全集，与计划预期比对；missing/unexpected/autoRenamed 任一非空即失败",
-    "forbidden": [
-      "按图片文件数量递增作品编号",
-      "把同一组图拆分为多个作品编号（11、12、13、14）",
-      "未确认时重排整组或改变作品编号",
-      "把乱码原文件名或自动改名结果当作规范命名成功",
-      "只在提示词/工具描述中要求注意，而不在执行环节强制校验"
-    ],
-    "tools": [
-      "media.organize.prepare",
-      "media.organize.apply"
-    ],
-    "engineVersion": "1.0.0",
-    "engineModule": "tools/ai_maintenance/media_naming.py",
-    "locking": {
-      "scope": "instance+library（SerializedLocks；锁文件只写 pid/时间/引擎版本）",
-      "usage": "apply：取现状→校验→加锁→锁内重新取现状并双检→逐步 move→回读；锁只保护一次 apply，不跨请求。",
-      "failure": "lock_timeout/lock_stale 均按冲突终止，不自动删除 stale 锁文件；锁目录可用 QIMENG_AI_LOCK_DIR 覆盖。"
+    "assSpec": {
+      "PlayResX": "视频真实宽度",
+      "PlayResY": "视频真实高度",
+      "fontZh": "Microsoft YaHei Bold",
+      "fontEn": "Arial Bold",
+      "fontSize": "视频高度 × 0.0500",
+      "marginV": "视频高度 × 0.0450",
+      "marginLR": "视频宽度 × 0.0500",
+      "alignment": "2（底部居中）",
+      "lineBreak": "单行中文 ≤18 字，只翻真实对白"
     }
   },
-  "mediaOrganize": {
-    "version": "2026-11-10.2",
-    "title": "媒体批次整理（根目录对齐 / 最大文件去重 / 序号延顺 / 拼图核验 / 受控合并）",
-    "scope": "混合媒体批次、库根目录与来源文件夹之间的内容对齐；不替代正式入库/移动 API。",
-    "principles": [
-      "按内容对齐，不按文件名：md5 用于精确内容；图片用感知哈希（dHash64，可选 ffmpeg）；视频用时长+分辨率+抽帧哈希。",
-      "文件名只作来源、下载批次与序列线索，不能单独证明同一内容；乱码名不得作为分组或编号依据。",
-      "任何删除/覆盖/合并都必须先生成计划、影响预览与备份摘要，再人工确认；不得由扫描工具直接删除文件。",
-      "媒体文件本体与 DB/TXT 分离：扫描只读；实际移动/复制/删除走正式 API 或显式授权的维护流程；禁止脚本直接写 SQLite/TXT。"
-    ],
-    "contentAlignment": {
-      "fingerprints": {
-        "md5": "流式 1MiB 分块；有界文件数与总字节预算，超限标记 skipped 而不是伪造摘要。",
-        "imagePerceptual": "ffmpeg 缩放到 9x8 灰度并计算 dHash64；可选，ffmpeg 缺失时标记 unavailable，不阻断 md5 对齐。",
-        "video": "ffprobe 时长/分辨率 + 15%、50%、85% 抽帧 dHash64；时长差 >1s 或分辨率不同不得判为同一内容。抽帧位置按 durationMs×百分比换算（毫秒/100/1000），不得把 15% 当成 15 秒。",
-        "cache": "媒体原语按 (绝对路径, size, mtime_ns, 参数) 缓存 dHash/抽帧；文件变化即失效，跨任务复用同一视频的分析结果。"
-      },
+  "avLibrary": {
+    "envVar": "QIMENG_AV_LIBRARY_DIR",
+    "libraryStatus": "未建库独立目录（建库前严禁加入库策略或触发 library.scan）",
+    "videoNaming": {
+      "pattern": "<番号> [<版本标签>] <中文标题> <女优中文名>",
       "rules": [
-        "md5 相同是同一内容的强证据；pHash/视频指纹只是候选，必须人工确认后才可进入删除候选。",
-        "图片近似判重需同分辨率且 dHash 汉明距离 ≤4；视频需时长/分辨率一致且抽帧距离 ≤6。",
-        "文件名不同但 md5 相同：保留最大文件（同 md5 时大小相同，保留规范命名/最早路径），其余列为 review 候选。",
-        "文件名相同但内容不同：不得按名称覆盖；以最大文件为准，逐项人工核对。"
+        "番号大写连字符形式置顶；仅确有版本差异时加方括号标签（如 [无码破解]），无差异不写。",
+        "中文标题信达雅自然意译；女优用库内既有或通用中文名；同作品保留单主名，不追加 (1)(2)。"
       ]
     },
-    "dedupe": {
-      "keep": "重复内容保留 sizeBytes 最大的文件；同大小优先规范命名与更短相对路径。",
-      "variantTokens": ["sfw", "nsfw", "v1", "v2", "p1", "p2", "4k", "2k", "1080p", "720p", "voice", "unblur", "uncensored", "censored", "raw", "clean", "alt", "variant"],
-      "variantRule": "变体标记（SFW/NSFW、v1/v2、P1/P2、4K/2K、voice/unblur 等）不同的文件不得因相似而互删；跨变体只有 md5 完全一致才可列为候选，并标记 variantMismatch 待人工确认。",
-      "delete": "永不自动删除；只输出 review_remove 候选与 requiresConfirmation=true。删除只走回收站或独立管理操作。",
-      "scope": "只对 image/video 媒体文件生成去重与命名候选；TXT/DB/配置等非媒体文件只读清点，不进入删除或命名计划。"
+    "metadata": {
+      "title": "与文件名主干逐字节一致",
+      "cover": "DMM 官方封面转 800×538 PNG（attached_pic=1；MKV 使用附件写入）",
+      "remux": "仅 ffmpeg `-c copy` 一次完成（改名+标签+封面），禁止重编码；完成后 ffprobe 回读校验 title/封面/时长（±1.5s）。",
+      "scrapeSources": ["JavDB", "123av"]
     },
-    "sequence": {
-      "existingExample": "已有 1 (1)..1 (3)，新变体进 1 (4)",
-      "rules": [
-        "作品编号与组内页序号分离；同一组多图只占一个作品编号。",
-        "新变体只追加当前最大页+1；不覆盖、不重排、不跳到无关编号。",
-        "缺页保留现状；未确认不得重排整组或改变作品编号。",
-        "补图、改名、移动与重排不得无故改变整组作品编号。",
-        "命名执行仍以 media_naming.py 引擎为准；扫描只给建议，不复制第二套命名算法。"
-      ]
-    },
-    "contactSheet": {
-      "purpose": "拼图目检：按组生成带标签的 contact sheet，逐张确认顺序、重复与变体。",
-      "rules": [
-        "每张缩略图必须带序号、文件名、尺寸/时长标签；组内按页序或建议页序排列。",
-        "每组一张图；组间标签不得混淆；不得把不同 family 混进同一张。",
-        "发现重复、错序、缺页或变体混入时停止批量合并并重新分组。"
-      ]
-    },
-    "alignment": {
-      "scenario": "本地 a b；文件夹 a b c",
-      "rule": "共同文件内容一致时才补缺失项 c；共同文件不一致时以最大文件为准，停止批量合并并逐项人工核对。",
-      "merge": "受控合并：先生成计划/影响预览/备份摘要，确认后在显式授权的维护目录内执行；不得直接写 SQLite/TXT，不得用脚本模拟业务事务。",
-      "readback": "合并/移动后回读文件数、总大小、作者 TXT 与 DB 关联；任一不一致即停止并保留现场。"
-    },
-    "authorization": {
-      "scanRootsEnv": "QIMENG_AI_MEDIA_ROOTS",
-      "rules": [
-        "scan 根必须是 QIMENG_AI_MEDIA_ROOTS 中的绝对路径；仓库内只允许被忽略工作根。",
-        "scan.libraryId 会读取 GET /libraries 的 rootPath 作为扫描根（与 scan.root 二选一），rootPath 仍须落在授权根内。",
-        "路径规范化后必须仍在授权根内；拒绝 ../、盘符/UNC、符号链接逃逸与不可读路径。",
-        "扫描只读：不写文件、不移动、不删除、不请求业务写入 API。"
-      ]
-    },
-    "apply": {
-      "status": "planned",
-      "reason": "本地内容扫描计划为只读建议；受控合并尚未实现。media.organize.apply 仍支持已绑定库的命名计划（media_naming.py）。"
-    },
-    "tools": ["media.organize.prepare", "media.organize.apply"],
-    "ruleSections": ["mediaOrganize", "mediaNaming", "permissions", "errors"]
+    "subtitles": "遵循 D-19 放 `<库根父目录>/5  字幕/<库名>/<视频名>.<lang>.ass`（UTF-8，ASS Title 与视频主干一致）；自带硬字幕作品不重复生成。"
   },
   "toolCatalog": {
-    "version": "1.0.0",
+    "version": "2.0.0",
     "domains": [
-      {"id": "author", "label": "作者", "description": "作者身份/档案/来源/清理/合并与作者关联"},
-      {"id": "media", "label": "媒体", "description": "媒体库/资产查询、混合媒体命名整理"},
-      {"id": "research", "label": "研究", "description": "本机研究工具包（Lens 优先）与可选研究网关"},
-      {"id": "maintenance", "label": "后台维护", "description": "维护任务账本查询、清点与外部执行器受控领取"},
-      {"id": "system", "label": "平台", "description": "上下文/版本/能力目录与平台元工具"}
+      {"id": "system", "label": "系统与导游"},
+      {"id": "media", "label": "媒体与整理"},
+      {"id": "author", "label": "作者与头像"},
+      {"id": "research", "label": "识图与研究"}
     ],
     "tools": [
-      {"id": "files.storages", "domain": "media", "summary": "列出已配置的本地文件存储（storageId/writable），不返回物理绝对路径。", "permission": "read", "readOnly": true, "sideEffects": false, "requiresConfirmation": false},
-      {"id": "files.search", "domain": "media", "summary": "在授权存储内有界搜索本地文件，返回不透明 fileRef、相对路径与分页游标。", "permission": "read", "readOnly": true, "sideEffects": false, "requiresConfirmation": false}
-    ],
-    "discovery": {
-      "recipe": "platform.recipe（action=card 取 2–4KB 任务卡；默认不加载工具 Schema/完整规则）",
-      "context": "platform.context",
-      "catalog": "platform.catalog",
-      "describe": "platform.tool.describe",
-      "rules": "platform.rules",
-      "policy": "任务开始先用 platform.context（task/domain）取相关工具、Schema 摘要、规则节与 playbook；工具数量增长时再取精简领域目录（无 Schema），按需 describe/rules；MCP tools/list 保留完整清单供标准客户端；新增工具只增声明与实现模块，不改统一入口。",
-      "lazyLoading": "注册表只保存 module:handler 引用，首次执行/描述时才导入实现模块；目录与状态计算不导入 tools_* / media_naming 实现。",
-      "versioning": "工具声明 toolVersion 与规则 rulepackVersion 分离；废弃工具用 deprecated/replacedBy 标记并从精简目录默认隐藏。",
-      "localFiles": "未入库文件先用 files.storages/files.search 发现（只读、有界、不返回绝对路径）；已入库资产/索引/作者/标签与业务关联必须走 Go API。"
-    },
-    "permissions": {
-      "model": "发现与权限分离：catalog/describe 只声明权限；execution 在调用前按 QIMENG_AI_GRANTED_PERMISSIONS 或 toolConfig.grantedPermissions 强制拒绝未授权工具。",
-      "default": "未显式配置时授予全部已声明权限（兼容既有本地 CLI）；生产执行器应显式收窄并审计。",
-      "adminBearerRisk": "当前 /api/v1 仍以管理员 Bearer 为主：工具层隐藏 token 不能阻止模型直接调用 Go API；正式开放 AI 写入前需要受限凭据或不可绕过执行端隔离（ADR-0056 §5）。",
-      "skillsVsPermission": "catalog 可见不等于有权执行：权限检查在 execute_tool 内先于 Schema/计划执行，MCP/CLI 共用同一检查。"
-    },
-    "examples": "示例随 platform.tool.describe 按需返回（registry.TOOL_EXAMPLES），不进入默认 tools list。"
-  },
-  "fieldNotes": {
-    "version": "2026-11-22.1",
-    "title": "实战经验：本机现场踩过的坑（执行前按需读）",
-    "summary": "Windows + ZCode + 绮梦 1.7.1 现场验证过的问题与规避方式；媒体库任务开始前先读本节，可显著减少反复确认与误操作。库 ID、存储与预算一律以运行环境实读为准（library.query / files.storages），不要凭记忆写死。",
-    "items": [
-      {
-        "id": "files.search.false-empty",
-        "symptom": "files.search 返回 status=ok 但 files=[]",
-        "cause": "未配置 QIMENG_AI_STORAGES 时 available=false，属于假成功，不代表没有文件",
-        "action": "先 files.storages 确认 configured；存在多个存储时必须带 storageId；storageId 必须匹配 ^[a-z][a-z0-9_-]{1,31}$（首字符必须是字母，3d 非法，改用 vid3d）"
-      },
-      {
-        "id": "budget.exhausted",
-        "symptom": "TASK_BUDGET_EXHAUSTED，连只读调用也被拒",
-        "cause": "默认 900 秒 / 100 次，时间与次数独立，先到先卡",
-        "action": "改 mcp.servers.qimeng-ai.env 的 QIMENG_AI_MAX_SECONDS / QIMENG_AI_MAX_CALLS 触发热加载以重置；硬上限 86400 秒 / 10000 次，不存在无上限"
-      },
-      {
-        "id": "pending.write",
-        "symptom": "TASK_OPERATION_PENDING，之后所有写操作被挡",
-        "cause": "任一带副作用的请求失败或被拒（403/409/READBACK_MISMATCH）都会留下未决项；内存账本按请求哈希记录",
-        "action": "先按原操作 ID 回读确认是否已生效；确认未执行后再重启服务（改 config 触发热加载）清账本；不要换 ID 重试写入"
-      },
-      {
-        "id": "scope.go-independent",
-        "symptom": "FORBIDDEN_SCOPE（如 asset.delete）",
-        "cause": "Go 服务端按 AI 客户端 token 的 scope 校验，独立于 QIMENG_AI_GRANTED_PERMISSIONS=all",
-        "action": "由桌面端补 scope，或临时改 ai_clients.scopes_json 并在用完后恢复；删除分三步：对 assets 发 DELETE 进回收站，再查 trash 列表取条目 id，最后对该条目发 DELETE 做物理删除"
-      },
-      {
-        "id": "filename.case-collision",
-        "symptom": "上传或改名后文件名多出 (2) 后缀",
-        "cause": "Windows 文件名不区分大小写，库里可能已有同名不同大小写文件（如 2b 2 (2).jpg）",
-        "action": "写入前用 ls + asset.query 同时核对大小写变体；被自动加后缀时用 asset.rename 精确改回，不要重传"
-      },
-      {
-        "id": "numbering.scheme",
-        "symptom": "新图片/新视频该编几号",
-        "cause": "图片与视频是两套独立编号，但同库常以作品号把视频与页面关联，且历史文件大小写不统一",
-        "action": "先不分大小写枚举同前缀全部文件，确认系列占用；例如 2B 图片系列 1/2/3 已占，新系列从 4 起；定号前先做 dHash 查重"
-      },
-      {
-        "id": "media.truncated",
-        "symptom": "视频容器时长正常但后半段无画面",
-        "cause": "下载中断的 MP4：容器头声明完整时长，数据在中途 offset 截断",
-        "action": "ffmpeg -v error -i x -f null - 检查是否报 partial file；按 15/50/85% 抽帧看是否失败；再找同内容完整档，用帧 dHash 确认同一份后替换"
-      },
-      {
-        "id": "lens.sidecar-disabled",
-        "symptom": "research.lens 返回 503 RESEARCH_SIDECAR_DISABLED",
-        "cause": "本机未配置 Lens sidecar",
-        "action": "改用 research.image.search script=yandex；结果只作线索，必须用时长与画面 dHash 二次确认作者/同一性"
-      }
-    ],
-    "workflow": [
-      "启动三连：health_check → files_storages → library_query（只读、返回小）",
-      "任务卡：platform.context(task=..., includeSchemas=false) 先拿步骤与门禁；需要单工具细节再 platform.tool.describe",
-      "写操作：prepare（只读）→ 人工确认 → apply(confirm=true, planRef) → 回读",
-      "长结果用 platform.result.read 续读，避免重复调用同一工具"
-    ],
-    "localTools": {
-      "ffmpegHint": "ffmpeg/ffprobe 用系统已装的 ffmpeg 9.0.1 完整版（tools 目录下的 ffmpeg-9.0.1-full_build/bin）"
-    }
+      {"id": "guide", "domain": "system", "permission": "read"},
+      {"id": "read_ref", "domain": "system", "permission": "read"},
+      {"id": "health.check", "domain": "system", "permission": "read"},
+      {"id": "library.manage", "domain": "media", "permission": "read"},
+      {"id": "asset.query", "domain": "media", "permission": "read"},
+      {"id": "asset.detail", "domain": "media", "permission": "read"},
+      {"id": "asset.update", "domain": "media", "permission": "asset.write"},
+      {"id": "asset.ingest", "domain": "media", "permission": "asset.upload"},
+      {"id": "asset.organize", "domain": "media", "permission": "media.organize"},
+      {"id": "asset.sequence_gaps", "domain": "media", "permission": "read"},
+      {"id": "asset.trash", "domain": "media", "permission": "read"},
+      {"id": "duplicate.manage", "domain": "media", "permission": "read"},
+      {"id": "author.query", "domain": "author", "permission": "read"},
+      {"id": "author.upsert", "domain": "author", "permission": "author.profile.write"},
+      {"id": "author.avatar.update", "domain": "author", "permission": "author.profile.write"},
+      {"id": "files.browse", "domain": "media", "permission": "read"},
+      {"id": "research.work", "domain": "research", "permission": "research"},
+      {"id": "research.tool", "domain": "research", "permission": "research"},
+      {"id": "twitter.archive", "domain": "media", "permission": "read"}
+    ]
   },
   "playbooks": {
-    "media.ingest": {
+    "regular.ingest": {
       "domain": "media",
-      "title": "正式上传入库",
-      "whenToUse": "本地文件已明确最终名，需经 API 上传至 PC/NAS 的指定库。",
-      "baseTools": [
-        "files.storages",
-        "files.search",
-        "asset.upload.prepare",
-        "asset.upload",
-        "library.query",
-        "library.scan",
-        "asset.query"
-      ],
-      "ruleSections": [
-        "mediaNaming",
-        "permissions",
-        "errors",
-        "fieldNotes"
-      ],
-      "steps": [
-        {
-          "action": "定位与计划",
-          "tool": "asset.upload.prepare",
-          "note": "读取授权源，绑定 SHA-256/大小/源时间/实例/库/目录；不复制入库根。"
-        },
-        {
-          "action": "核对后上传",
-          "tool": "asset.upload",
-          "note": "同计划使用稳定 uploadId；七天内可重放完成凭据。最终名偏离计划需报告，不自动换键重传。"
-        },
-        {
-          "action": "回读",
-          "note": "上传自身回读资产 ID/路径/大小/时间；无需再扫描。已经投放在库内的文件才使用 library.scan，并等待后按意图清单核验。"
-        }
-      ],
-      "guardrails": [
-        "不直写 SQLite/TXT 或已入库文件路径。",
-        "library.scan 的 accepted/202 不等于整批完成。",
-        "源 SHA-256 不等同于服务端内容哈希验证。"
-      ]
+      "title": "常规媒体库批量入库",
+      "baseTools": ["guide", "library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest"],
+      "ruleSections": ["ingestLocal", "mediaNaming", "permissions"]
     },
-    "author.profile": {
-      "domain": "author",
-      "title": "补全作者资料（简介/头像/主页/双语）",
-      "whenToUse": "需要为已有作者补全或校正公开资料、研究证据与双语简介时；先读取现状再计划。",
-      "risk": "normal",
-      "baseTools": ["project.context", "author.query", "author.profile.read", "research.context", "author.profile.prepare", "author.profile.update"],
-      "steps": [
-        {"action": "读取规则与现状", "tool": "project.context", "note": "按需 author.profile.read；不要一次加载完整规则包"},
-        {"action": "研究公开来源", "tool": "research.context", "note": "服务端默认关闭；无来源时不得编造证据"},
-        {"action": "生成计划", "tool": "author.profile.prepare", "note": "人工已填字段默认受保护；计划包含 revision 与 expectedReadback"},
-        {"action": "人工核对后执行", "tool": "author.profile.update", "note": "confirm=true + 计划原样传入；409 不覆盖，重新读取再计划"},
-        {"action": "回读核对", "tool": "author.profile.read", "note": "确认写入字段与证据一致；失败停止并保留步骤记录"}
-      ],
-      "guardrails": ["不得伪造 avatarUrl/homepageUrl/evidenceUrls", "不覆盖用户人工填写字段", "author.profile.update 需确认"]
+    "cos.pack.ingest": {
+      "domain": "media",
+      "title": "COS 套图文件夹快路径入库",
+      "baseTools": ["guide", "library.manage", "files.browse", "asset.ingest", "asset.query"],
+      "ruleSections": ["ingestLocal", "localFiles", "permissions"]
+    },
+    "x.cos.archive": {
+      "domain": "media",
+      "title": "X/Twitter COS 博主原生归档",
+      "baseTools": ["guide", "twitter.archive", "author.query", "author.upsert", "author.avatar.update", "library.manage"],
+      "ruleSections": ["ingestLocal", "authorActions", "permissions"]
     },
     "media.organize": {
       "domain": "media",
-      "title": "混合媒体批次整理（根目录对齐/最大文件去重/序号延顺/拼图核验/受控合并）",
-      "whenToUse": "需要把本地批次与目标文件夹/库根对齐、清理重复内容、延续组图序号或整理乱码下载名时；先按内容指纹生成只读计划并目检，再决定受控合并。",
-      "risk": "high",
-      "ruleSections": ["mediaOrganize", "mediaNaming", "permissions", "errors", "fieldNotes"],
-      "baseTools": ["media.organize.prepare", "media.organize.apply", "asset.query", "maintenance.inventory"],
-      "steps": [
-        {"action": "读取任务上下文与规则", "tool": "platform.context", "note": "task=media.organize；只加载相关工具/规则，不加载全量规则包"},
-        {"action": "确认授权根与目标批次", "note": "scan.root / targetRoot 必须在 QIMENG_AI_MEDIA_ROOTS 或仓库忽略工作根内；路径规范化并拒绝越界/符号链接逃逸"},
-        {"action": "内容对齐（只读）", "tool": "media.organize.prepare", "note": "scan 模式：md5 + 图片 pHash / 视频时长+分辨率+抽帧；文件名只作线索；输出 fingerprint/impact/suggestions"},
-        {"action": "去重决策", "note": "重复内容保留最大文件；SFW/NSFW、v1/v2、P1/P2、4K/2K、voice/unblur 等变体不得互删；跨变体只有 md5 一致才列为候选"},
-        {"action": "序号延顺", "tool": "media.organize.prepare", "note": "已有 1 (1)..1 (3) 时新变体进 1 (4)；不覆盖、不重排、不跳号；组图命名仍由 media_naming 引擎执行"},
-        {"action": "拼图目检", "note": "按组生成带序号/文件名/尺寸或时长标签的 contact sheet，逐张确认顺序/重复/变体；异常停止合并"},
-        {"action": "对齐与合并计划", "note": "本地 a b / 文件夹 a b c：共同文件一致才补 c；不一致以最大文件为准并逐项核对；生成影响预览与备份摘要"},
-        {"action": "受控合并/命名执行", "tool": "media.organize.apply", "note": "本地内容扫描计划只读（apply planned）；已绑定库的命名计划需 confirm=true、锁内双检、逐步 move 并回读"},
-        {"action": "回读核对", "tool": "asset.query", "note": "回读文件数/大小/作者 TXT/DB 关联；任一不一致停止并保留现场"}
-      ],
-      "guardrails": [
-        "不得按文件名判定同一内容；乱码名不得作为分组或编号依据",
-        "不得自动删除；review_remove 只是候选，需人工逐条确认并走回收站/正式管理操作",
-        "不得把同一组拆成多个作品编号；未确认不重排整组",
-        "不得用脚本直接写 SQLite/TXT 或模拟业务事务",
-        "本地内容扫描的受控合并尚未实现，不得宣称已执行"
-      ]
+      "title": "批量整理、补号改名与字幕随迁",
+      "baseTools": ["guide", "asset.sequence_gaps", "asset.organize", "asset.update"],
+      "ruleSections": ["mediaOrganize", "mediaNaming", "subtitles", "permissions"]
     },
-    "author.cleanup": {
+    "duplicates.cleanup": {
+      "domain": "media",
+      "title": "同指纹重复资产体检与合并",
+      "baseTools": ["guide", "duplicate.manage", "asset.detail", "asset.trash"],
+      "ruleSections": ["subtitles", "permissions"]
+    },
+    "author.profile": {
       "domain": "author",
-      "title": "作者清理（删除/改名/原子合并）",
-      "whenToUse": "确认零关联或用户明确要求删除/改名/合并时；高风险、不可撤销，需要显式 actions 与单独授权。",
-      "risk": "high",
-      "baseTools": ["author.query", "author.cleanup.prepare", "author.cleanup.apply", "author.merge"],
-      "steps": [
-        {"action": "确认服务端热备快照", "note": "执行不可逆动作前确认服务端已有近期校验通过的 SQLite 热备快照"},
-        {"action": "清点候选与前置快照", "tool": "author.cleanup.prepare", "note": "actions 必须显式；零关联/无来源只是信号，不能单条件删除"},
-        {"action": "人工核对影响", "note": "核对涉及作者、关联数量、媒体保留与合并方向；高风险操作需单独授权"},
-        {"action": "执行并逐项回读", "tool": "author.cleanup.apply", "note": "失败立即停止并保留已执行步骤；合并优先用原子端点 author.merge"}
-      ],
-      "guardrails": ["删除只解除业务关联，媒体文件保留", "禁止零关联单条件批量删除", "不可逆动作需备份与明确确认"]
-    },
-    "maintenance.jobs": {
-      "domain": "maintenance",
-      "title": "长任务复用维护账本",
-      "whenToUse": "需要后台执行研究/清理/备份等长任务时；复用 Go 维护任务账本与 Worker，不建第二套任务系统。",
-      "risk": "normal",
-      "baseTools": ["maintenance.inventory", "maintenance.status", "maintenance.claim",
-                    "maintenance.heartbeat", "maintenance.step.record",
-                    "maintenance.artifact.record", "maintenance.complete", "project.context"],
-      "steps": [
-        {"action": "查询账本与清点", "tool": "maintenance.status", "note": "只读查询任务状态/步骤/工件；不领取/不执行"},
-        {"action": "创建任务（如已开放）", "note": "使用 Go 账本的创建端点；AI 工具层当前不直接创建"},
-        {"action": "跟踪与核对", "tool": "maintenance.status", "note": "按任务 id 查询；失败/暂停由账本状态判断，不凭空假设完成"}
-      ],
-      "guardrails": ["不建立第二套任务状态；执行器只用 maintenance.* 控制面，leaseToken 不落日志/证据包", "不假装执行 planned 工具", "写操作仍走对应业务 API 与回读"]
-    },
-    "research.author.verify": {
-      "domain": "research",
-      "title": "作者核验：Lens 优先 → 平台探针 → 证据分级 → 只出候选",
-      "whenToUse": "需要从图片/账号线索确认真实作者身份、主页与作品归属时。",
-      "risk": "normal",
-      "baseTools": ["research.image.pipeline", "research.image.search", "research.author.probe",
-                    "research.media.probe", "research.avatar.fetch", "research.provider.query",
-                    "research.work", "platform.artifact.read"],
-      "ruleSections": ["research", "researchArtifacts", "permissions"],
-      "steps": [
-        {"action": "读研究规则与预算", "tool": "platform.rules", "note": "sections=[research,researchArtifacts]；先确认 Lens 预算、artifactRef TTL 与超时上限"},
-        {"action": "单素材只读研究（可选）", "tool": "research.work", "note": "只有一张图/视频时先跑；nameHint 可选；产出 candidates/workSources/unresolved，businessWrites=0；确认后才继续档案候选"},
-        {"action": "视频抽帧（可选）", "tool": "research.media.probe", "note": "15/50/85% 帧 ≤1600px；只作识图输入；成功时取 frameRefs[].artifactRef"},
-        {"action": "Lens 批处理", "tool": "research.image.search", "note": "script=lens；links/topTitles 为空不代表失败；jobsRef 可替代 jobsPath"},
-        {"action": "阶梯补证", "tool": "research.image.search", "note": "Lens 未命中再 yandex/saucenao；yandex 用 artifactRef，深挖需显式 deep/预算"},
-        {"action": "平台公开字段", "tool": "research.author.probe", "note": "fxtwitter 取账号/帖子字段；kemono 取公开 API 元数据"},
-        {"action": "头像候选", "tool": "research.avatar.fetch", "note": "只下载到显式 outDir，manifest 记录尺寸/格式/摘要"},
-        {"action": "读取关键证据", "tool": "platform.artifact.read", "note": "按 artifactRef 分页读研究 JSONL；只取必要证据，不遍历磁盘"},
-        {"action": "证据分级与档案候选", "tool": "author.profile.prepare", "note": "平台字段+主页+至少 1 条证据才可能 verified；研究结果先写 candidate"}
-      ],
-      "guardrails": [
-        "证据等级：平台公开字段 > 主页/官方链接 > 检索摘要/相似图（后两者只是线索）",
-        "Lens 无稳定外链，不得当作识别成功",
-        "不伪造证据、不写标签池、不把研究脚本输出当业务写入",
-        "真实作者数据只放忽略目录，不上传外部模型上下文之外的第三方服务"
-      ]
+      "title": "作者检索、建档与离线头像",
+      "baseTools": ["guide", "author.query", "author.upsert", "author.avatar.update"],
+      "ruleSections": ["authorActions", "fields", "permissions"]
     },
     "research.work": {
       "domain": "research",
-      "title": "作品研究：单图/视频 → 抽帧/Lens/文字线索 → 候选与未解决条件（只读）",
-      "whenToUse": "只有一张图或一段视频、尚未有作者名或 profileChanges 时；先只读研究，确认候选后才进入 author.discover 写入阶段。",
-      "risk": "normal",
-      "baseTools": ["research.context", "research.work", "platform.artifact.read",
-                    "research.image.search", "research.author.probe"],
-      "ruleSections": ["research", "researchArtifacts", "permissions"],
-      "steps": [
-        {"action": "读研究规则与预算", "tool": "platform.rules", "note": "sections=[research,researchArtifacts]；确认研究开关、Lens sidecar/provider 矩阵与 artifactRef TTL"},
-        {"action": "单素材只读研究", "tool": "research.work", "note": "path/fileRef/artifactRef 三选一；nameHint 可选；视频 15/50/85% 抽帧，图片原图 Lens；输出 candidates/workSources/evidence/excluded/unresolved"},
-        {"action": "读取完整证据", "tool": "platform.artifact.read", "note": "evidenceRef 分页读取；帧用 frameRefs[].artifactRef 接续 research.lens/research.image.search；不遍历磁盘"},
-        {"action": "候选核对", "note": "核对候选主页与原帖/作品页互链、平台稳定 ID 与发布时间；同名账号/转载页/水印只作线索；不同平台 ID 不合并"},
-        {"action": "结束或转写入", "note": "研究可结束为 unresolved；确认作者后仍用 author.discover（nameHint/profileChanges 必填）查重/建档/档案/关联，写入不在 research.work 内"}
-      ],
-      "guardrails": [
-        "research.work 只读：businessWrites=0、writePhase=not_started；不新建作者/不改档案/不关联资产",
-        "candidates 全部 unconfirmed；ok 只表示研究流程完成，不表示作者已确认",
-        "Lens 标题/域名/链接、provider 摘要、转载页、标签、水印、同名账号最高 weak/medium",
-        "没有可靠排除时 excluded 为空数组；不同平台稳定 ID/不同作者候选不得合并",
-        "外部 AI 可用自己的公开搜索；provider 受限不是伪造成功或反复重试的理由",
-        "写入阶段保留旧 author.discover 输入/Schema 与恢复语义，不自动补造 nameHint/profileChanges"
-      ]
+      "title": "单图/视频只读作品研究",
+      "baseTools": ["guide", "research.work", "research.tool", "read_ref"],
+      "ruleSections": ["research", "researchArtifacts", "permissions"]
     }
-  },
-  "executionControls": {
-    "defaultPermissions": [
-      "read"
-    ],
-    "authorization": "confirm=true和普通哈希不是授权证明。权限由可信环境显式授予，Go scope/文件根/对象版本仍强制；任务授权文件可进一步限定服务实例、有效期、工具和参数。授权范围内可自动完成，参数不扩大范围。",
-    "discovery": "MCP默认full：标准tools/list稳定返回完整清单，兼容不刷新列表的宿主；显式lazy才按context/describe/recipe成功后公布相关工具并发送list_changed。领域过滤仍是可调用边界。",
-    "output": "模型响应默认最多12288 UTF-8字节，超额给显式省略和resultRef；按platform.result.read续读。原计划留可信端，用planRef原样执行，不从摘要重建。",
-    "budget": {
-      "defaultMaxCalls": 100,
-      "defaultMaxSeconds": 900,
-      "defaultMaxUnchanged": 3,
-      "scope": "MCP/共享配置的执行会话；显式TASK_ID+STATE_DIR时跨客户端持久共享",
-      "modelTokensAndCost": "仅宿主可得的实际遥测，不从字节估造；不控制外部账号所有消费"
-    },
-    "authorQuery": "正式/api/v1/authors/query服务端检索/游标分页，默认20条；AI返回分页对象。旧/authors数组不变。"
-  },
-  "ingestLocal": {
-    "scope": "本机/局域网直接入库（POST /api/v1/libraries/{libraryId}/ingest-local；工具 asset.ingest.local.prepare → asset.ingest.local）。语义=移动：源文件移入库根并建索引，成功后源路径消失；目标已存在且 size+SHA256 一致返回 already_present（源不动）。",
-    "whenToUse": [
-      "媒体库与源文件同机/同分区（或内网挂载）时入库：移动 + 建索引，毫秒~秒级，替代逐个流式上传。",
-      "批量把本机下载/整理好的目录移入库内目标目录；文件名取源文件名，需要正式编号命名时先在源侧改名，或入库后用 asset.rename 精确改名。",
-      "手机 App/外网/跨设备上传仍用 asset.upload；两者索引结果一致（同一入库管线）。"
-    ],
-    "whyNotUpload": "本机已有文件时上传要多绕 HTTP 收流并边算摘要（3GB≈2 分钟），还额外占用暂存空间；本机入库同盘 rename 零拷贝。传输方式不同不影响索引结果，外网/跨设备仍必须上传。",
-    "invariants": [
-      "源必须落在 AI 侧授权存储根 QIMENG_AI_STORAGES（与 files.search 同源）内；拒绝相对路径、..、符号链接/junction/reparse 段与解析逃逸。",
-      "服务端另有独立读根 QIMENG_INGEST_LOCAL_ROOTS（环境变量）；未配置时端点一律 403，AI 侧授权不能替代该配置。",
-      "源不得位于任何媒体库根内：库内文件已建索引，只能走 media.organize/asset.rename/回收站。",
-      "单次上限 50 个文件 / 64 GiB；更多请分批（already_present 可安全重跑）。",
-      "单请求超时预算：60s 基础 + 每 GiB 60s，封顶 600s；跨分区大文件不会因默认 20s 客户端超时提前中断。",
-      "绝不覆盖已存在文件：同内容 already_present、不同内容 TARGET_EXISTS；本通道不删除库内资产。"
-    ],
-    "workflow": [
-      "asset.ingest.local.prepare（只读）：校验库/源/目录，返回每个文件的目标相对路径、字节数、源时间、预期状态（move|already_present|conflict|unknown）与计划指纹。",
-      "核对计划后传 planRef（或完整 plan）+ confirm=true。",
-      "asset.ingest.local 逐文件 POST ingest-local，并用返回的 assetId 逐个 GET /assets/{id} 回读库/relPath/sizeBytes。",
-      "回读不一致 → READBACK_MISMATCH：停止并交人工，不要整批重传。"
-    ],
-    "readback": [
-      "资产存在，libraryId/relPath/sizeBytes 与计划一致。",
-      "already_present 时 sourceKept=true（源未动）。",
-      "库内不出现第二份同名资产；不自动改名、不覆盖。"
-    ],
-    "errors": {
-      "NOT_IN_STORAGE_ROOT": "源不在 QIMENG_AI_STORAGES 根内，或服务端未配置/不包含 QIMENG_INGEST_LOCAL_ROOTS。",
-      "SOURCE_IN_LIBRARY_ROOT": "源在某个媒体库根内：库内文件不走本机入库。",
-      "TARGET_EXISTS": "目标同名不同内容：不覆盖，改名/换目录后重新 prepare。",
-      "LIBRARY_NOT_FOUND": "libraryId 不属于该实例：先 library.query。",
-      "API_UNAVAILABLE": "服务端缺少端点或网络失败：先按 assetId/文件名回读，勿盲目重试。",
-      "STORAGE_UNAVAILABLE": "库根所在卷空间/挂载异常。",
-      "SOURCE_NOT_REMOVED": "status=ingested 但源仍存在（跨分区删源失败）：资产已入库，不要重复入库，手工清理源。",
-      "CONTENT_MISMATCH": "already_present 但本地源 sha256 与服务端回传不一致：改名/换目录后重新 prepare，不覆盖不删源。",
-      "READBACK_MISMATCH": "回读与计划/响应不一致：停止后续写入并交人工处理。"
-    },
-    "risk": "medium：移动源文件（成功入库后源消失），但绝不覆盖、失败不丢源、不删除库内资产。",
-    "permission": "asset.upload（与上传同一写入能力，不新增权限门；仍受服务端 AI scope 约束）",
-    "tools": [
-      "asset.ingest.local.prepare",
-      "asset.ingest.local"
-    ],
-    "envOverrides": [
-      "QIMENG_AI_STORAGES",
-      "QIMENG_INGEST_LOCAL_ROOTS"
-    ]
   }
 }

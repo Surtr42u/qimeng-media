@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   ALBUMS_PATH,
+  MINE_PATH,
   assetDetail,
   assetDetailWithSearch,
+  buildAssetNavContext,
   collectionPath,
   authorCollectionPath,
   isAssetDetailPath,
@@ -34,12 +36,13 @@ describe('listKeyFromPath', () => {
   it('组内列表路径返回自身（键=pathname，与 backdrop 写入侧同一口径）', () => {
     expect(listKeyFromPath('/app/home')).toBe('/app/home')
     expect(listKeyFromPath(ALBUMS_PATH)).toBe('/app/albums')
+    expect(listKeyFromPath(MINE_PATH)).toBe('/app/mine')
   })
 
   it('详情 / 组外页面 / 根路径 → null（都不是底衬列表）', () => {
     expect(listKeyFromPath('/app/asset/x')).toBeNull()
     expect(listKeyFromPath('/app/search')).toBeNull()
-    expect(listKeyFromPath('/app/mine')).toBeNull()
+    expect(listKeyFromPath('/app/data')).toBeNull()
     expect(listKeyFromPath('/app/collection/author/x')).toBeNull()
     expect(listKeyFromPath('/')).toBeNull()
   })
@@ -52,6 +55,7 @@ describe('listKeyFromPath', () => {
 describe('readBackdropKey', () => {
   it('合法 backdrop（已登记组内列表键）原样返回；与同级 nav 快照字段共存', () => {
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/albums' })).toBe('/app/albums')
+    expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/mine' })).toBe('/app/mine')
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/home' })).toBe('/app/home')
   })
 
@@ -171,5 +175,15 @@ describe('authorCollectionPath', () => {
     expect(regular.pathname).toBe(cos.pathname)
     expect(regular.searchParams.get('authorId')).toBe('a&b')
     expect(cos.searchParams.get('authorId')).toBe('cos_a')
+  })
+})
+
+describe('buildAssetNavContext', () => {
+  it('按可视顺序收集 id 与下标并跳过缺失 id 的条目', () => {
+    const ctx = buildAssetNavContext([{ id: 'a' }, {}, { id: 'b' }, { id: 'c' }])
+    expect(ctx.ids).toEqual(['a', 'b', 'c'])
+    expect(ctx.indexAt.get('a')).toBe(0)
+    expect(ctx.indexAt.get('b')).toBe(1)
+    expect(ctx.indexAt.get('c')).toBe(2)
   })
 })

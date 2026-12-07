@@ -1,7 +1,9 @@
 package media.qimeng.app.feature.detail
 
+import android.content.Context
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,9 +37,13 @@ import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import coil3.size.Size
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
+import media.qimeng.app.core.data.coil.OriginalImageLoaderAccess
+import media.qimeng.app.core.data.coil.OriginalImageLoaderEntryPoint
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.feature.detail.image.ZoomImageView
 
@@ -79,6 +85,18 @@ private val DECODE_ERROR_HORIZONTAL_PADDING = 24.dp
  *   阈值、false=收束点回落；非对称滞回在搬运件 emitZoomImmersive 内，本层原样透传）
  * @param onExitDetail 解码失败覆盖层「返回」按钮（离开详情页，壳层 popBackStack 语义）
  */
+/** 获取独立原图 ImageLoader 接入点（Preview 或非 Hilt 测试环境回退 null 并降级全局加载器）。 */
+@Composable
+internal fun rememberOriginalImageLoaderAccess(context: Context): OriginalImageLoaderAccess? =
+    remember(context) {
+        runCatching {
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                OriginalImageLoaderEntryPoint::class.java,
+            ).originalImageLoaderAccess()
+        }.getOrNull()
+    }
+
 @Composable
 internal fun ZoomableOriginalImage(
     asset: AssetDetail,
@@ -98,12 +116,16 @@ internal fun ZoomableOriginalImage(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val originalAccess = rememberOriginalImageLoaderAccess(context)
     val currentOnLoading by rememberUpdatedState(onImageLoading)
     val currentOnLoaded by rememberUpdatedState(onImageLoaded)
     // 请求属于页面，而非AndroidView实例；布局重建View不能重启同一原件传输。
-    var displayedDrawable by remember(asset.id, asset.origUrl) { mutableStateOf<Drawable?>(null) }
+    // 缩略图垫底与原图就绪态分离维护：防止缩略图吞掉重试/原图错误或阻断恢复加载。
+    var thumbDrawable by remember(asset.id, asset.origUrl) { mutableStateOf<Drawable?>(null) }
+    var originalDrawable by remember(asset.id, asset.origUrl) { mutableStateOf<Drawable?>(null) }
+    val displayedDrawable = originalDrawable ?: thumbDrawable
 
-    // 解码失败态（RES #27）：只反映「最近一次完成的结果」——请求发起时清零，
+    // 解码失败态（RES #27）：只反映「最近一次原图完成的结果」——请求发起时清零，
     // onError 置位、onSuccess 清零；重试经 [retryAttempt] 递增触发请求重建
     var decodeFailed by remember { mutableStateOf(false) }
     // 失败归因保留传输/解码/内存三档，直接使用执行结果的ErrorResult.throwable。
@@ -136,8 +158,15 @@ internal fun ZoomableOriginalImage(
             },
             update = { view ->
                 if (view.drawable !== displayedDrawable) {
-                    view.setImageDrawable(displayedDrawable)
-                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    if (originalDrawable != null && displayedDrawable === originalDrawable && view.drawable != null) {
+                        view.setUpgradedImageDrawable(displayedDrawable)
+                    } else {
+                        view.setImageDrawable(displayedDrawable)
+                    }
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        originalDrawable != null &&
+                        view.drawable === originalDrawable
+                    ) {
                         (view.drawable as? Animatable)?.start()
                     }
                 }
@@ -160,37 +189,139 @@ internal fun ZoomableOriginalImage(
     // 单个页面持有一次加载。repeatOnLifecycle串行取消/恢复，View更新只消费结果。
     LaunchedEffect(asset.id, asset.origUrl, retryAttempt, lifecycleOwner) {
         val url = asset.origUrl ?: return@LaunchedEffect
+        val thumbLoader = SingletonImageLoader.get(context)
+        val originalLoader = originalAccess?.imageLoader ?: thumbLoader
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
-                if (displayedDrawable == null) {
+                if (originalDrawable == null) {
                     currentOnLoading()
                     decodeFailed = false
                     failureKind = ImageFailureKind.DECODE
-                    val request = ImageRequest.Builder(context)
+                    val totalStartNs = System.nanoTime()
+                    var thumbHit = false
+                    var thumbSrc = "none"
+                    var thumbMs = 0L
+
+                    // 1. 先检查内存缓存是否已命中原图（如邻位预载已完成），命中则跳过缩略图二次解码
+                    // 保持 allowHardware(false)：ZoomImageView 超 4096 回退软件层且 StatusBarLuminance 调 getPixel。
+                    val memOrigRequest = ImageRequest.Builder(context)
                         .data(url)
-                        // 查看保持原始像素、原件不落盘；会话内回看沿用全局内存缓存。
                         .size(Size.ORIGINAL)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.DISABLED)
+                        .networkCachePolicy(CachePolicy.DISABLED)
+                        .allowHardware(false)
                         .build()
-                    val result = SingletonImageLoader.get(context).execute(request)
-                    // 网络/解码返回时页面可能已经暂停或换件，取消结果不能写回界面。
+                    val memOrigResult = originalLoader.execute(memOrigRequest)
                     ensureActive()
-                    if (result is SuccessResult) {
-                        val image = result.image
-                        displayedDrawable = image.asDrawable(context.resources)
+                    if (memOrigResult is SuccessResult) {
+                        val image = memOrigResult.image
+                        originalDrawable = image.asDrawable(context.resources)
+                        thumbDrawable = null
                         val bitmap = (image as? BitmapImage)?.bitmap
                         val luminance = bitmap?.let { sampleTopRegionLuminance(it.width, it.height, it::getPixel) }
+                        val elapsedMs = nanosToElapsedMs(totalStartNs)
+                        Log.d(
+                            DETAIL_PERF_LOG_TAG,
+                            formatOriginalLoadedLog(
+                                mediaType = asset.mediaType,
+                                thumbCacheHit = false,
+                                thumbSource = thumbSrc,
+                                thumbMs = 0L,
+                                origSource = dataSourceLabel(memOrigResult.dataSource),
+                                fetchDecodeMs = elapsedMs,
+                                totalMs = elapsedMs,
+                                sizeBytes = asset.sizeBytes,
+                                width = image.width,
+                                height = image.height,
+                            ),
+                        )
                         currentOnLoaded(image.width, image.height, luminance)
                     } else {
-                        failureKind = classifyImageFailure((result as ErrorResult).throwable)
-                        decodeFailed = true
+                        // 2. 尝试仅从本地缓存读取 1024px 缩略图瞬时垫底（零额外网络流量）
+                        val thumbUrl = (asset.thumbUrl ?: asset.thumbUrlMd)?.takeIf { it.isNotBlank() && it != url }
+                        if (thumbDrawable == null && thumbUrl != null) {
+                            val thumbStartNs = System.nanoTime()
+                            val thumbRequest = ImageRequest.Builder(context)
+                                .data(thumbUrl)
+                                .size(Size.ORIGINAL)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .networkCachePolicy(CachePolicy.DISABLED)
+                                .allowHardware(false)
+                                .build()
+                            val thumbResult = thumbLoader.execute(thumbRequest)
+                            ensureActive()
+                            if (thumbResult is SuccessResult) {
+                                thumbDrawable = thumbResult.image.asDrawable(context.resources)
+                                thumbHit = true
+                                thumbSrc = dataSourceLabel(thumbResult.dataSource)
+                                thumbMs = nanosToElapsedMs(thumbStartNs)
+                            }
+                        }
+
+                        // 3. 继续加载 100% 原图；写入独立原图临时盘池（关闭档时禁用盘写，绝不污染 image_cache_nas）
+                        val origStartNs = System.nanoTime()
+                        val origDiskPolicy = if (originalAccess?.isDiskCacheEnabled == true) {
+                            CachePolicy.ENABLED
+                        } else {
+                            CachePolicy.DISABLED
+                        }
+                        val request = ImageRequest.Builder(context)
+                            .data(url)
+                            .size(Size.ORIGINAL)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(origDiskPolicy)
+                            .allowHardware(false)
+                            .build()
+                        val result = originalLoader.execute(request)
+                        // 网络/解码返回时页面可能已经暂停或换件，取消结果不能写回界面。
+                        ensureActive()
+                        if (result is SuccessResult) {
+                            val image = result.image
+                            originalDrawable = image.asDrawable(context.resources)
+                            thumbDrawable = null
+                            val bitmap = (image as? BitmapImage)?.bitmap
+                            val luminance = bitmap?.let { sampleTopRegionLuminance(it.width, it.height, it::getPixel) }
+                            Log.d(
+                                DETAIL_PERF_LOG_TAG,
+                                formatOriginalLoadedLog(
+                                    mediaType = asset.mediaType,
+                                    thumbCacheHit = thumbHit,
+                                    thumbSource = thumbSrc,
+                                    thumbMs = thumbMs,
+                                    origSource = dataSourceLabel(result.dataSource),
+                                    fetchDecodeMs = nanosToElapsedMs(origStartNs),
+                                    totalMs = nanosToElapsedMs(totalStartNs),
+                                    sizeBytes = asset.sizeBytes,
+                                    width = image.width,
+                                    height = image.height,
+                                ),
+                            )
+                            currentOnLoaded(image.width, image.height, luminance)
+                        } else {
+                            failureKind = classifyImageFailure((result as ErrorResult).throwable)
+                            decodeFailed = true
+                            Log.d(
+                                DETAIL_PERF_LOG_TAG,
+                                formatOriginalFailedLog(
+                                    mediaType = asset.mediaType,
+                                    thumbCacheHit = thumbHit,
+                                    failureKind = failureKind,
+                                    totalMs = nanosToElapsedMs(totalStartNs),
+                                    sizeBytes = asset.sizeBytes,
+                                ),
+                            )
+                        }
                     }
                 }
-                (displayedDrawable as? Animatable)?.start()
+                if (originalDrawable != null) {
+                    (originalDrawable as? Animatable)?.start()
+                }
                 // 成功后的结果继续由本页持有；暂停只停动图，恢复不再次下载。
                 awaitCancellation()
             } finally {
-                (displayedDrawable as? Animatable)?.stop()
+                (originalDrawable as? Animatable)?.stop()
             }
         }
     }

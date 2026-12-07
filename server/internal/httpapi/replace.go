@@ -127,6 +127,11 @@ func readSmallFormField(r io.Reader) (string, bool) {
 }
 
 func (s *Server) writeReplaceError(w http.ResponseWriter, err error) {
+	var disallowed *mediawrite.LibraryMediaTypeDisallowedError
+	if errors.As(err, &disallowed) {
+		writeLibraryMediaTypeDisallowed(w, disallowed)
+		return
+	}
 	switch {
 	case errors.Is(err, mediawrite.ErrTargetEscape):
 		writeErr(w, http.StatusBadRequest, codePathEscape, "目标路径不合法")
@@ -144,6 +149,8 @@ func (s *Server) writeReplaceError(w http.ResponseWriter, err error) {
 	switch failure.Kind {
 	case mediawrite.AssetMissing:
 		writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")
+	case mediawrite.LibraryGone:
+		writeErr(w, http.StatusNotFound, codeLibraryNotFound, "媒体库不存在")
 	case mediawrite.MediaFileMissing:
 		writeErr(w, http.StatusNotFound, codeFileMissing, "库内原件文件不存在")
 	case mediawrite.ContentVersionConflict:

@@ -22,7 +22,7 @@ const UploadTmpPrefix = ".qm-upload-"
 const uploadTmpSuffix = ".tmp"
 const dirPerm = 0o755
 
-func (s *Service) receiveUploadToRoot(ctx context.Context, root *os.Root, dir, filename string, body io.Reader, length, maxBytes int64) (string, string, error) {
+func (s *Service) receiveUploadToRoot(ctx context.Context, root *os.Root, dir, filename string, body io.Reader, length, maxBytes int64, validateHead func([]byte) error) (string, string, error) {
 	limit := maxBytes
 	if limit < math.MaxInt64 {
 		limit++
@@ -41,6 +41,12 @@ func (s *Service) receiveUploadToRoot(ctx context.Context, root *os.Root, dir, f
 	if err := filing.ValidateUpload(filename, declared, maxBytes, head); err != nil {
 		sysmon.Default.IncUpload(sysmon.UploadFail)
 		return "", "", err
+	}
+	if validateHead != nil {
+		if err := validateHead(head); err != nil {
+			sysmon.Default.IncUpload(sysmon.UploadFail)
+			return "", "", err
+		}
 	}
 	rel := filepath.FromSlash(path.Join(dir, UploadTmpPrefix+uuid.NewString()+uploadTmpSuffix))
 	target := filepath.Join(root.Name(), rel)

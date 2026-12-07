@@ -11,17 +11,21 @@
  * 顺序无保证，双保险不冲突——TanStack invalidate 幂等）。
  */
 
+import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   deleteApiV1AssetsByAssetId,
   postApiV1AssetsByAssetIdMove,
   postApiV1Dirs,
+  replaceAssetContent,
+  type ReplaceAssetResult,
 } from '@/api/generated'
 import { unwrapSdkResult } from '@/lib/api-client'
 import {
   ASSETS_QUERY_KEY,
   AUTHORS_QUERY_KEY,
   DIRS_QUERY_KEY,
+  DUPLICATES_QUERY_KEY,
   RECOMMENDATIONS_QUERY_KEY,
   SOURCES_QUERY_KEY,
   STATS_QUERY_KEY,
@@ -77,4 +81,49 @@ export function useCreateDir() {
       unwrapSdkResult(postApiV1Dirs({ body: args })),
     onSuccess: () => qc.invalidateQueries({ queryKey: DIRS_QUERY_KEY }),
   })
+}
+
+/** 原件无损替换（POST /assets/{assetId}/replace，携带乐观锁 contentVersion） */
+export function useReplaceAssetContent() {
+  const qc = useQueryClient()
+  return useMutation<
+    ReplaceAssetResult,
+    unknown,
+    {
+      assetId: string
+      file: File
+      expectedContentVersion: number
+      filename?: string
+    }
+  >({
+    mutationFn: (args) =>
+      unwrapSdkResult<ReplaceAssetResult>(
+        replaceAssetContent({
+          path: { assetId: args.assetId },
+          body: {
+            file: args.file,
+            expectedContentVersion: args.expectedContentVersion,
+            ...(args.filename ? { filename: args.filename } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ASSETS_QUERY_KEY })
+      qc.invalidateQueries({ queryKey: TRASH_QUERY_KEY })
+      qc.invalidateQueries({ queryKey: DUPLICATES_QUERY_KEY })
+      qc.invalidateQueries({ queryKey: RECOMMENDATIONS_QUERY_KEY })
+      qc.invalidateQueries({ queryKey: DIRS_QUERY_KEY })
+      qc.invalidateQueries({ queryKey: STATS_QUERY_KEY })
+    },
+  })
+}
+
+/** 409 版本冲突时刷新单条资产详情，以拉取最新 contentVersion。 */
+export function useRefreshAssetDetail() {
+  const qc = useQueryClient()
+  return useCallback(
+    (assetId: string) =>
+      qc.invalidateQueries({ queryKey: [...ASSETS_QUERY_KEY, 'detail', assetId] }),
+    [qc],
+  )
 }

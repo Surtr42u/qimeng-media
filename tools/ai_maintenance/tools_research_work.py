@@ -126,7 +126,9 @@ def _provider_limit(payload: dict) -> int:
 
 
 def _frame_percentages(payload: dict) -> tuple[int, ...]:
-    raw = payload.get("frames")
+    raw = payload.get("framePercentages")
+    if raw is None:
+        raw = payload.get("frames")
     if raw is None or raw == "":
         return tuple(DEFAULT_FRAME_PERCENTAGES)
     values: list[int] = []

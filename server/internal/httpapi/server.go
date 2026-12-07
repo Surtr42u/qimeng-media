@@ -23,9 +23,9 @@ import (
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
 	"qimeng-media/server/internal/events"
+	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/libraryrevision"
-	"qimeng-media/server/internal/maintenance"
 	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
@@ -194,9 +194,6 @@ type Deps struct {
 	// Research 媒体研究流水线服务（internal/research，ADR-0053）；nil 时
 	// New 内部按 deps.Cfg.Research 构造缺省实例（生产 main 显式装配）。
 	Research *research.Service
-	// Maintenance 持久维护任务账本（internal/maintenance，ADR-0054）；nil 时
-	// New 内部用同源 Conn/Queries/Now/Logger 构造缺省实例（缺省即生产实现）。
-	Maintenance *maintenance.Service
 	// AIAuth 独立 AI 客户端凭据（internal/aiauth，ADR-0057 P1）；nil 时
 	// New 用同源 Conn/Queries/Now/Logger 构造并加载缺省实例——缺省即生产
 	// 形态（表由 migration 0025 建立），不创建第二套凭据状态。
@@ -204,6 +201,9 @@ type Deps struct {
 	// BgBudget 进程内后台 I/O 让路调度器（Phase 4 D-08）：前台媒体/浏览接口无锁
 	// 刷新 P0 活跃时间并透传给缩略图预热服务；nil 时跳过（隔离测试零影响）。
 	BgBudget *bgbudget.Budget
+	// HashBackfill 存量 SHA-256 后台补算器（Phase 5 P5-3）：供 /system/status 与
+	// /system/hash-backfill 读取运行态；nil 时退化为只读 DB 统计（running=false）。
+	HashBackfill *hashbackfill.Worker
 }
 
 // Server 实现 gen.ServerInterface，并持有跨 handler 共享的状态。
@@ -252,9 +252,6 @@ type Server struct {
 	// research 媒体研究流水线服务（Deps.Research 的落位；默认关闭时仍存在，
 	// 由 research.Service 自己回报 enabled=false）。
 	research *research.Service
-	// maintenance 持久维护任务账本（Deps.Maintenance 的落位；无独立开关，
-	// 账本端点恒可用，worker 执行面本轮未实现）。
-	maintenance *maintenance.Service
 	// aiAuth 独立 AI 客户端凭据与审计（Deps.AIAuth 的落位；Bearer 分的
 	// 第二类身份，scope 强制与写审计见 aiclient.go）。
 	aiAuth *aiauth.Service
@@ -262,9 +259,10 @@ type Server struct {
 	// Cfg.DataDir 构造，时钟/日志与 Server 同源注入）。
 	uploads *uploadsess.Manager
 	// txt 为跨入口共用作者导入服务。
-	txt         *authorimport.Service
-	thumbWarmup *thumbnailwarmup.Service
-	bgBudget    *bgbudget.Budget
+	txt          *authorimport.Service
+	thumbWarmup  *thumbnailwarmup.Service
+	bgBudget     *bgbudget.Budget
+	hashBackfill *hashbackfill.Worker
 	// instanceID 与 version 服务 GET /api/v1/instance（启动期一次性落库并缓存，无每次请求 DB 读）。
 	instanceID string
 	version    string
@@ -359,12 +357,14 @@ func New(deps Deps) (*Server, error) {
 		s.creatorProfiles = creatorprofile.New(deps.Conn, deps.Queries, now, logger)
 	}
 	s.bgBudget = deps.BgBudget
+	s.hashBackfill = deps.HashBackfill
 	s.thumbWarmup = thumbnailwarmup.New(s.q, s.thumbs, logger, s.startedAt.Add(s.cfg.Thumbnail.WarmupDelay), s.bus)
 	s.thumbWarmup.SetBudget(deps.BgBudget)
 	if s.writes == nil {
 		s.writes = mediawrite.New(mediawrite.Options{Conn: deps.Conn, Queries: deps.Queries,
 			Bus: deps.Bus, Config: deps.Cfg, Thumbs: deps.Thumbs, Logger: logger, Now: now,
 			Revision: rev, MoveFile: func(src, dst string) error { return moveFile(src, dst) },
+			AttachAuthors: authorEdit.ReplaceAssetAuthors,
 			Enrich: func(ctx context.Context, libraryID, assetID string) error {
 				err := s.scanner.EnrichAsset(ctx, libraryID, assetID)
 				if errors.Is(err, ErrScannerUnavailable) {
@@ -384,13 +384,6 @@ func New(deps Deps) (*Server, error) {
 			return nil, researchErr
 		}
 		s.research = researchSvc
-	}
-	// 维护任务账本缺省兜底：与其余 store 型服务同源，不创建第二套权威状态。
-	s.maintenance = deps.Maintenance
-	if s.maintenance == nil {
-		s.maintenance = maintenance.New(maintenance.Options{
-			Conn: deps.Conn, Queries: deps.Queries, Now: now, Logger: logger,
-		})
 	}
 	// 独立 AI 客户端凭据缺省兜底：与其余 store 型服务同源，构造时完成
 	// 一次内存加载（加载失败拒绝启动，避免所有 AI token 静默变 401）。
@@ -537,9 +530,9 @@ func New(deps Deps) (*Server, error) {
 	// healthcheck 与容器编排继续用根路径，三端 SDK 只看 /api/v1。
 	mux.HandleFunc("GET /healthz", Healthz)
 	mux.HandleFunc("GET /readyz", s.GetApiV1Readyz)
-	// 中间件链（外→内）：安全响应头 → Host 校验（DNS rebinding 防御，
-	// 403 响应也带安全头）→ 鉴权分发。
-	s.handler = s.traffic.wrap(securityHeaders(s.hostCheck(&topRouter{s: s, api: api})))
+	// 中间件链（外→内）：流量统计 → 安全响应头 → Host 校验（DNS rebinding 防御，
+	// 403 响应也带安全头）→ 鉴权分发 → 按需 gzip 压缩（绕过 /media/* 与 SSE）。
+	s.handler = s.traffic.wrap(securityHeaders(s.hostCheck(&topRouter{s: s, api: gzipMiddleware(api)})))
 	return s, nil
 }
 

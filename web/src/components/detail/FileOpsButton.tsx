@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
-import { FolderInput, Trash2 } from 'lucide-react'
+import { FolderInput, RefreshCw, Trash2 } from 'lucide-react'
 import type { AssetDetail } from '@/api/generated'
+import { ReplaceAssetDialog } from '@/components/detail/ReplaceAssetDialog'
 import { FileOpsDialogs } from '@/components/manage/FileOpsDialogs'
 
 /**
@@ -16,11 +17,13 @@ import { FileOpsDialogs } from '@/components/manage/FileOpsDialogs'
  */
 export function FileOpsButton({ asset }: { asset: AssetDetail }) {
   const [mode, setMode] = useState<'none' | 'move' | 'delete'>('none')
+  const [replaceOpen, setReplaceOpen] = useState(false)
   const navigate = useNavigate()
 
   return (
     <>
       <button
+        type="button"
         className="detail-act"
         onClick={() => setMode('move')}
         title="移动到其他目录 / 重命名"
@@ -29,6 +32,16 @@ export function FileOpsButton({ asset }: { asset: AssetDetail }) {
         <b>整理</b>
       </button>
       <button
+        type="button"
+        className="detail-act"
+        onClick={() => setReplaceOpen(true)}
+        title="无损替换原件（旧原件将移入回收站，保留浏览/收藏/标签/作者）"
+      >
+        <RefreshCw />
+        <b>替换原件</b>
+      </button>
+      <button
+        type="button"
         className="detail-act"
         onClick={() => setMode('delete')}
         title="移入回收站（可在维护页恢复）"
@@ -48,6 +61,9 @@ export function FileOpsButton({ asset }: { asset: AssetDetail }) {
         onClose={() => setMode('none')}
         onDeleted={() => navigate(-1)}
       />
+      {replaceOpen && asset.id ? (
+        <ReplaceAssetDialog open asset={asset} onClose={() => setReplaceOpen(false)} />
+      ) : null}
     </>
   )
 }

@@ -476,3 +476,113 @@ func TestRecoverCaseOnlyMoveIntentResolvesAndRollsBack(t *testing.T) {
 	}
 	assertZeroFileIntents(t, svc, "RecoverFileIntents(case-only-move)")
 }
+
+// TestRecoverCrossLibraryMoveIntent 覆盖跨库 batch-organize 崩溃恢复（P5-fix-r1）：
+// ① 跨库搬迁后、DB 提交前崩溃 → 双 os.Root 安全回滚回源库，绝不在目标库同根改名；
+// ② 跨库搬迁且 DB 已提交 → 幂等删意图保留目标文件；
+// ③ 缺失 sourceLibraryId 且 asset.LibraryID != intent.LibraryID 的遗留/异常意图 → 保守跳过不误移。
+func TestRecoverCrossLibraryMoveIntent(t *testing.T) {
+	svc, lib1ID, media1, body := uploadFixture(t)
+	ctx := context.Background()
+	now := store.FormatTimestamp(time.Now())
+
+	media2 := t.TempDir()
+	lib2ID := "lib-cross-target"
+	if _, err := svc.q.CreateLibrary(ctx, db.CreateLibraryParams{
+		ID: lib2ID, Name: "目标库", RootPath: media2, Kind: "normal", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	payloadBytes, err := json.Marshal(moveIntentPayload{SourceLibraryID: lib1ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ① 磁盘已移至目标库 dst/pic.png，但 DB 仍在源库 src/pic.png → 必须回滚回源库 media1/src/pic.png。
+	if err := os.MkdirAll(filepath.Join(media2, "dst"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(media2, "dst", "pic.png"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: "xlib-rb-1", LibraryID: lib1ID, RelPath: "src/pic.png", FileName: "pic.png",
+		MediaType: "image", SizeBytes: int64(len(body)), Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateFileIntent(ctx, svc.conn, store.FileIntent{
+		IntentID: "xlib-intent-rb", Kind: store.FileIntentMove, LibraryID: lib2ID,
+		AssetID: "xlib-rb-1", SourcePath: "src/pic.png", TargetPath: "dst/pic.png",
+		PayloadJSON: string(payloadBytes), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// ② 跨库事务已提交（DB 已指向目标库 committed.png 且文件在盘）→ 幂等收敛删意图。
+	if err := os.WriteFile(filepath.Join(media2, "committed.png"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: "xlib-ok-1", LibraryID: lib2ID, RelPath: "committed.png", FileName: "committed.png",
+		MediaType: "image", SizeBytes: int64(len(body)), Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateFileIntent(ctx, svc.conn, store.FileIntent{
+		IntentID: "xlib-intent-ok", Kind: store.FileIntentMove, LibraryID: lib2ID,
+		AssetID: "xlib-ok-1", SourcePath: "old.png", TargetPath: "committed.png",
+		PayloadJSON: string(payloadBytes), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// ③ 无 payload 的异常跨库意图（asset 仍在 lib1，但 intent.LibraryID=lib2）→ 保守跳过，绝不在 lib2 同根改名。
+	if err := os.WriteFile(filepath.Join(media2, "orphan_dst.png"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: "xlib-legacy-1", LibraryID: lib1ID, RelPath: "orphan_src.png", FileName: "orphan_src.png",
+		MediaType: "image", SizeBytes: int64(len(body)), Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateFileIntent(ctx, svc.conn, store.FileIntent{
+		IntentID: "xlib-intent-legacy", Kind: store.FileIntentMove, LibraryID: lib2ID,
+		AssetID: "xlib-legacy-1", SourcePath: "orphan_src.png", TargetPath: "orphan_dst.png",
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.RecoverFileIntents(ctx)
+	if err != nil {
+		t.Fatalf("RecoverFileIntents 失败: %v", err)
+	}
+	if report.Total != 3 || report.RolledBack != 1 || report.Resolved != 1 || report.Skipped != 1 {
+		t.Fatalf("跨库恢复统计不符: %+v", report)
+	}
+	gotSrc, err := os.ReadFile(filepath.Join(media1, "src", "pic.png"))
+	if err != nil || !bytes.Equal(gotSrc, body) {
+		t.Fatalf("跨库回滚后源库文件未恢复: len=%d err=%v", len(gotSrc), err)
+	}
+	if _, err := os.Stat(filepath.Join(media2, "dst", "pic.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("跨库回滚后目标库文件应已移走: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(media2, "src", "pic.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("绝不能在目标库错位写入 src/pic.png: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(media2, "committed.png")); err != nil {
+		t.Fatalf("已提交跨库文件应保留在目标库: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(media2, "orphan_dst.png")); err != nil {
+		t.Fatalf("异常意图应保守保留 orphan_dst.png: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(media2, "orphan_src.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("异常意图绝不能在目标库同根改名为 orphan_src.png: err=%v", err)
+	}
+	if n, err := store.CountFileIntents(ctx, svc.conn); err != nil || n != 1 {
+		t.Fatalf("剩余意图应仅剩异常跳过项 1 条, got %d err=%v", n, err)
+	}
+}

@@ -41,9 +41,10 @@ func (s *Server) PostApiV1LibrariesLibraryIdIngestLocal(w http.ResponseWriter, r
 		Directory:       dir,
 		Move:            move,
 		DuplicatePolicy: dupPolicy,
+		InitialMetadata: ingestInitialMetadataFromGen(req.Source, req.Characters, req.CharacterEntries, req.Tags, req.AuthorIds, req.NewAuthorNames),
 	})
 	if err != nil {
-		s.writeIngestLocalError(w, err)
+		s.writeIngestLocalError(w, result, err)
 		return
 	}
 	status := http.StatusCreated
@@ -71,9 +72,175 @@ func (s *Server) PostApiV1LibrariesLibraryIdIngestLocal(w http.ResponseWriter, r
 	writeJSON(w, status, payload)
 }
 
+// PostApiV1LibrariesLibraryIdIngestLocalBatch 批量本机/局域网直接入库（Phase 5 D-18）。
+func (s *Server) PostApiV1LibrariesLibraryIdIngestLocalBatch(w http.ResponseWriter, r *http.Request, libraryID gen.LibraryId) {
+	var req gen.IngestLocalBatchRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	batchReq := mediawrite.IngestLocalBatchRequest{
+		LibraryID: libraryID,
+		Move:      req.Move,
+		Items:     make([]mediawrite.IngestLocalBatchItem, 0, len(req.Items)),
+	}
+	if req.DuplicatePolicy != nil {
+		batchReq.DuplicatePolicy = mediawrite.DuplicatePolicy(*req.DuplicatePolicy)
+	}
+	if req.Defaults != nil {
+		d := &mediawrite.IngestLocalBatchDefaults{
+			Move:     req.Defaults.Move,
+			Metadata: ingestInitialMetadataFromGen(req.Defaults.Source, req.Defaults.Characters, req.Defaults.CharacterEntries, req.Defaults.Tags, req.Defaults.AuthorIds, req.Defaults.NewAuthorNames),
+		}
+		if req.Defaults.Directory != nil {
+			d.Directory = *req.Defaults.Directory
+		}
+		if req.Defaults.DuplicatePolicy != nil {
+			d.DuplicatePolicy = mediawrite.DuplicatePolicy(*req.Defaults.DuplicatePolicy)
+		}
+		batchReq.Defaults = d
+	}
+	for _, it := range req.Items {
+		item := mediawrite.IngestLocalBatchItem{
+			SourcePath: it.SourcePath,
+			FileName:   it.FileName,
+			Directory:  it.Directory,
+			Move:       it.Move,
+			Metadata:   ingestInitialMetadataFromGen(it.Source, it.Characters, it.CharacterEntries, it.Tags, it.AuthorIds, it.NewAuthorNames),
+		}
+		if it.DuplicatePolicy != nil {
+			dp := mediawrite.DuplicatePolicy(*it.DuplicatePolicy)
+			item.DuplicatePolicy = &dp
+		}
+		batchReq.Items = append(batchReq.Items, item)
+	}
+	res, err := s.writes.IngestLocalBatch(r.Context(), batchReq)
+	if err != nil {
+		s.writeIngestLocalError(w, mediawrite.IngestLocalResult{}, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ingestLocalBatchResultToGen(res))
+}
+
+func ingestInitialMetadataFromGen(
+	source *string,
+	characters *[]string,
+	characterEntries *[]gen.AssetCharacterEntry,
+	tags *[]string,
+	authorIDs *[]string,
+	newAuthorNames *[]string,
+) *mediawrite.IngestInitialMetadata {
+	hasAny := source != nil ||
+		(characters != nil && len(*characters) > 0) ||
+		(characterEntries != nil && len(*characterEntries) > 0) ||
+		(tags != nil && len(*tags) > 0) ||
+		(authorIDs != nil && len(*authorIDs) > 0) ||
+		(newAuthorNames != nil && len(*newAuthorNames) > 0)
+	if !hasAny {
+		return nil
+	}
+	meta := &mediawrite.IngestInitialMetadata{Source: source}
+	if characters != nil {
+		meta.Characters = *characters
+	}
+	if characterEntries != nil {
+		meta.CharacterEntries = make([]mediawrite.CharacterInput, 0, len(*characterEntries))
+		for _, entry := range *characterEntries {
+			in := mediawrite.CharacterInput{CharacterName: entry.CharacterName}
+			if entry.SourceName != nil {
+				in.SourceName = *entry.SourceName
+			}
+			meta.CharacterEntries = append(meta.CharacterEntries, in)
+		}
+	}
+	if tags != nil {
+		meta.Tags = *tags
+	}
+	if authorIDs != nil {
+		meta.AuthorIDs = *authorIDs
+	}
+	if newAuthorNames != nil {
+		meta.NewAuthorNames = *newAuthorNames
+	}
+	return meta
+}
+
+func ingestLocalBatchResultToGen(res mediawrite.IngestLocalBatchResult) gen.IngestLocalBatchResult {
+	items := make([]gen.IngestLocalBatchItemResult, 0, len(res.Items))
+	for _, it := range res.Items {
+		item := gen.IngestLocalBatchItemResult{
+			Index:      it.Index,
+			SourcePath: it.SourcePath,
+			FileName:   it.FileName,
+			Status:     gen.IngestLocalBatchItemStatus(it.Status),
+			SourceKept: it.SourceKept,
+		}
+		if it.AssetID != "" {
+			item.AssetId = ptr(it.AssetID)
+		}
+		if it.LibraryID != "" {
+			item.LibraryId = ptr(it.LibraryID)
+		}
+		if it.RelPath != "" {
+			item.RelPath = ptr(it.RelPath)
+		}
+		if it.MediaType != "" {
+			mt := gen.MediaType(it.MediaType)
+			item.MediaType = &mt
+		}
+		if it.SizeBytes > 0 {
+			item.SizeBytes = ptr(it.SizeBytes)
+		}
+		if it.SHA256 != "" {
+			item.Sha256 = ptr(it.SHA256)
+		}
+		if it.DuplicateSkipped {
+			item.DuplicateSkipped = ptr(true)
+		}
+		if len(it.DuplicateMatches) > 0 {
+			matches := duplicateAssetsToGen(it.DuplicateMatches)
+			item.DuplicateMatches = &matches
+		}
+		if it.ErrorCode != "" {
+			item.ErrorCode = ptr(it.ErrorCode)
+			item.ErrorMessage = ptr(it.ErrorMessage)
+		}
+		if it.DetectedMediaType != "" {
+			dt := gen.MediaType(it.DetectedMediaType)
+			item.DetectedMediaType = &dt
+		}
+		if len(it.AllowedMediaTypes) > 0 {
+			allowed := mediaTypesToGen(it.AllowedMediaTypes)
+			item.AllowedMediaTypes = &allowed
+		}
+		if len(it.SuggestedLibraries) > 0 {
+			suggested := suggestedLibrariesToGen(it.SuggestedLibraries)
+			item.SuggestedLibraries = &suggested
+		}
+		items = append(items, item)
+	}
+	return gen.IngestLocalBatchResult{
+		Total:            res.Total,
+		Ingested:         res.Ingested,
+		AlreadyPresent:   res.AlreadyPresent,
+		DuplicateSkipped: res.DuplicateSkipped,
+		Failed:           res.Failed,
+		Items:            items,
+	}
+}
+
 // writeIngestLocalError 把本机入库的服务层错误映射为协议响应；内部路径与
-// 底层错误只进日志（SECURITY 红线 7 信息泄露）。
-func (s *Server) writeIngestLocalError(w http.ResponseWriter, err error) {
+// 底层错误只进日志（SECURITY 红线 7 信息泄露）。若文件已落盘/入库但后置元数据
+// 绑定失败，附带真实 assetId 与 sourceKept，绝不谎报源文件未动。
+func (s *Server) writeIngestLocalError(w http.ResponseWriter, partial mediawrite.IngestLocalResult, err error) {
+	if partial.AssetID != "" || partial.LibraryID != "" {
+		s.writeIngestLocalPostPlacementError(w, partial, err)
+		return
+	}
+	var disallowed *mediawrite.LibraryMediaTypeDisallowedError
+	if errors.As(err, &disallowed) {
+		writeLibraryMediaTypeDisallowed(w, disallowed)
+		return
+	}
 	var dupErr *mediawrite.DuplicateAssetError
 	if errors.As(err, &dupErr) {
 		writeErrWithDetails(w, http.StatusConflict, codeDuplicateAsset, "库内已存在同内容指纹资产", map[string]any{
@@ -126,12 +293,40 @@ func (s *Server) writeIngestLocalError(w http.ResponseWriter, err error) {
 		case mediawrite.InvalidDirectory:
 			writeErr(w, http.StatusBadRequest, codeInvalidParam, "目标目录不合法")
 			return
+		case mediawrite.InvalidIngestMetadata, mediawrite.UnsupportedLibraryKind:
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, failure.Op)
+			return
 		case mediawrite.StorageUnavailable:
 			writeErr(w, http.StatusInsufficientStorage, codeStorageUnavailable, "存储目录不可用或剩余空间不足，请检查存储后重试")
 			return
 		}
 	}
 	s.internalErr(w, "本机直接入库", err)
+}
+
+func (s *Server) writeIngestLocalPostPlacementError(w http.ResponseWriter, partial mediawrite.IngestLocalResult, err error) {
+	details := map[string]any{
+		"sourceKept": partial.SourceKept,
+	}
+	if partial.AssetID != "" {
+		details["assetId"] = partial.AssetID
+	}
+	if partial.LibraryID != "" {
+		details["libraryId"] = partial.LibraryID
+	}
+	if partial.RelPath != "" {
+		details["relPath"] = partial.RelPath
+	}
+	var failure *mediawrite.Failure
+	if errors.As(err, &failure) {
+		switch failure.Kind {
+		case mediawrite.InvalidIngestMetadata, mediawrite.UnsupportedLibraryKind:
+			writeErrWithDetails(w, http.StatusBadRequest, codeInvalidParam, failure.Op, details)
+			return
+		}
+	}
+	s.logger.Error("本机直接入库后置处理失败", "assetId", partial.AssetID, "libraryId", partial.LibraryID, "sourceKept", partial.SourceKept, "err", err)
+	writeErrWithDetails(w, http.StatusInternalServerError, codeInternal, "内部错误", details)
 }
 
 // optionalString 空串 → nil（协议可选字段缺省，避免下发空 sha256）。

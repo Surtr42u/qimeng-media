@@ -3,10 +3,12 @@ package media.qimeng.app.core.data.repository
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import media.qimeng.app.core.data.events.DataFreshnessSignal
 import media.qimeng.app.core.data.events.EventSyncScheduler
 import media.qimeng.app.core.data.events.ViewEventQueue
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.LikeToggleResult
+import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
 import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
@@ -30,6 +32,8 @@ class SdkDetailRepository @Inject constructor(
     private val apiFactory: BusinessApiFactory,
     private val viewEventQueue: ViewEventQueue,
     private val syncScheduler: EventSyncScheduler,
+    private val fastCache: MediaDetailFastCache,
+    private val freshnessSignal: DataFreshnessSignal,
 ) : DetailRepository {
 
     override suspend fun assetDetail(assetId: String): AssetDetail {
@@ -39,7 +43,20 @@ class SdkDetailRepository @Inject constructor(
             // 协议路径参数为 UUID；列表 DTO 给出的 id 字符串在此回解析（非法 id 走调用方 catch 兜底）
             api.apiV1AssetsAssetIdGet(UUID.fromString(assetId))
         }
-        return SdkDetailMappers.toAssetDetail(detail, apiFactory.currentBaseUrl())
+        val baseUrl = apiFactory.currentBaseUrl()
+        val mapped = SdkDetailMappers.toAssetDetail(detail, baseUrl)
+        fastCache.putDetail(baseUrl, mapped, freshnessSignal.snapshot())
+        return mapped
+    }
+
+    override fun cachedDetailSnapshot(assetId: String): AssetDetail? {
+        val baseUrl = runCatching { apiFactory.currentBaseUrl() }.getOrNull() ?: return null
+        return fastCache.getFreshDetail(baseUrl, assetId, freshnessSignal.snapshot())
+    }
+
+    override fun previewThumbHint(assetId: String): PreviewMediaHint? {
+        val baseUrl = runCatching { apiFactory.currentBaseUrl() }.getOrNull() ?: return null
+        return fastCache.getPreviewHint(baseUrl, assetId, freshnessSignal.snapshot())
     }
 
     override suspend fun toggleLike(assetId: String): LikeToggleResult {
@@ -48,6 +65,7 @@ class SdkDetailRepository @Inject constructor(
         val state = withContext(Dispatchers.IO) {
             api.apiV1AssetsAssetIdLikePut(UUID.fromString(assetId))
         }
+        fastCache.invalidateDetail(assetId)
         return SdkDetailMappers.toLikeToggleResult(state)
     }
 
@@ -60,6 +78,7 @@ class SdkDetailRepository @Inject constructor(
                 apiV1AssetsAssetIdFavoritePutRequest = ApiV1AssetsAssetIdFavoritePutRequest(favorite = favorite),
             )
         }
+        fastCache.invalidateDetail(assetId)
     }
 
     override suspend fun allTags(): List<TagChip> {
@@ -89,6 +108,7 @@ class SdkDetailRepository @Inject constructor(
                 apiV1AssetsAssetIdTagsPutRequest = ApiV1AssetsAssetIdTagsPutRequest(tagIds = tagIds),
             )
         }
+        fastCache.invalidateDetail(assetId)
     }
 
     override suspend fun unbindTag(assetId: String, tagName: String) {
@@ -101,6 +121,7 @@ class SdkDetailRepository @Inject constructor(
                 tag = tagName,
             )
         }
+        fastCache.invalidateDetail(assetId)
     }
 
     override suspend fun reportProgress(assetId: String, positionSeconds: Double) {
@@ -112,6 +133,7 @@ class SdkDetailRepository @Inject constructor(
                 progressUpdate = SdkDetailMappers.toProgressUpdate(positionSeconds),
             )
         }
+        fastCache.invalidateDetail(assetId)
     }
 
     /**
@@ -186,6 +208,7 @@ class SdkDetailRepository @Inject constructor(
                     moveRequest = MoveRequest(targetDir = targetDir, newName = newName),
                 )
             }
+            fastCache.invalidateDetail(assetId)
         } catch (e: ClientException) {
             // 409 = 目标位置已有同名文件（服务端不覆盖）——领域化上抛（TagNameConflictException 同范式）
             if (e.statusCode == HTTP_CONFLICT) throw MoveConflictException()
@@ -200,6 +223,7 @@ class SdkDetailRepository @Inject constructor(
             // 铁律 4：DELETE 语义 = 移入回收站（可在维护页恢复），非物理删除
             api.apiV1AssetsAssetIdDelete(UUID.fromString(assetId))
         }
+        fastCache.invalidateDetail(assetId)
     }
 
     private fun logRequest(endpoint: String, params: String) {

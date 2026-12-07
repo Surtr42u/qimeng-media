@@ -618,3 +618,16 @@ def files_search(ctx, payload: dict) -> dict:
             f"扫描达到 {MAX_SCAN_ENTRIES} 条硬上限：结果可能不完整，"
             "请缩小 query/extensions/storage 范围或提高过滤条件后重试。")
     return result
+
+
+def files_browse(ctx, payload: dict) -> dict:
+    """统一本地授权文件浏览入口：action='storages' 列逻辑根，'search' 浏览/搜索文件。"""
+    action = payload.get("action")
+    if action is None:
+        action = "search" if (payload.get("storageId") or payload.get("cursor")) else "storages"
+    action = str(action).strip().lower()
+    if action == "storages":
+        return {"action": "storages", **files_storages(ctx, payload)}
+    if action == "search":
+        return {"action": "search", **files_search(ctx, payload)}
+    raise errors.invalid_input("action 必须是 storages 或 search")

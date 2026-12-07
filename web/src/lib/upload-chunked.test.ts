@@ -361,4 +361,41 @@ describe('分片全链与断点语义', () => {
     const abandon = mine().find((x) => x.method === 'DELETE')
     expect(abandon?.url).toBe('/api/v1/uploads/sess-1')
   })
+
+  it('duplicatePolicy 透传：直传 query、分片 create body 与 complete query，200 skip 标为已跳过重复', async () => {
+    uploadQueueStore.enqueue(
+      [{ file: fakeFile('dup-small.jpg', 1024) }],
+      { libraryId: 'lib-1', dir: '', duplicatePolicy: 'skip' },
+    )
+    const direct = await next()
+    expect(new URLSearchParams(direct.url.split('?')[1]).get('duplicatePolicy')).toBe('skip')
+    direct.respond(200, JSON.stringify({
+      id: 'existing-small',
+      duplicateSkipped: true,
+      duplicateMatches: [{ path: 'archive/dup-small.jpg' }],
+    }))
+    await tick()
+    const directItem = uploadQueueStore.getItems().at(-1)!
+    expect(directItem.status).toBe('done')
+    expect(directItem.duplicateSkipped).toBe(true)
+    expect(directItem.duplicateMatchPath).toBe('archive/dup-small.jpg')
+
+    uploadQueueStore.enqueue(
+      [{ file: fakeFile('dup-big.mp4', CHUNKED_THRESHOLD_BYTES) }],
+      { libraryId: 'lib-1', dir: '', duplicatePolicy: 'skip' },
+    )
+    const create = await next()
+    expect(JSON.parse(create.sent as string)).toMatchObject({ duplicatePolicy: 'skip' })
+    create.respond(201, sess(0))
+    ;(await next()).respond(200, sess(0))
+    ;(await next()).respond(200, sess(CHUNK))
+    ;(await next()).respond(200, sess(CHUNKED_THRESHOLD_BYTES))
+    const complete = await next()
+    expect(complete.url).toBe('/api/v1/uploads/sess-1/complete?duplicatePolicy=skip')
+    complete.respond(200, JSON.stringify({ id: 'existing-big', duplicateSkipped: true }))
+    await tick()
+    const bigItem = uploadQueueStore.getItems().at(-1)!
+    expect(bigItem.status).toBe('done')
+    expect(bigItem.duplicateSkipped).toBe(true)
+  })
 })

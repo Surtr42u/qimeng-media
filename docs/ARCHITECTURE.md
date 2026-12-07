@@ -157,6 +157,7 @@
 - **路径是属性**（`library_id` + 规范化相对路径，唯一索引）
 - **变更检测 = size + mtime**，不一致即重新探测元数据并清空旧 `content_sha256`（由后台补算重算）
 - **内容哈希（Migration `0027`，Phase 4 D-08/D-09）**：`assets.content_sha256`（64 位小写 hex + 索引 `idx_assets_content_sha256` / `idx_assets_size_bytes`）与 `assets.content_version`（默认 1，乐观锁）；直传与分片上传在写暂存流时边写边算（零二次读盘），`ingest-local` 同盘移动按 `size_bytes` 预检撞表才算、未撞表毫秒级 rename 留 `NULL`，存量缺失项由 `hashbackfill` 单并发限速后台补算；同迁移预置 `file_intents`（in-flight 物理文件意图恢复表，D-10）与 `asset_merges`（同指纹合并审计/幂等回执表，D-11）
+- **出处/角色真相化与库级媒体类型白名单（Migration `0028`，Phase 5 D-12/D-18）**：`assets.source_origin`（`inferred`/`explicit` 约束，默认 `inferred`）使人工/AI 显式标注在重扫、改名与引擎自愈中免疫覆盖；`asset_characters` 在迁移事务内升级为非空 `source_name TEXT NOT NULL DEFAULT ''`（存量回填 `COALESCE(assets.source, '')`）与复合主键 `(asset_id, source_name, character_name)`，重建 FTS 触发器并新增两组复合覆盖索引 `idx_asset_characters_source_char_asset` / `idx_asset_characters_char_source_asset`（由 `store/migration_0028_test.go` EXPLAIN 计划断言锁定）；同批为 `libraries` 新增可选列 `allowed_media_types`（`TEXT NOT NULL DEFAULT ''`，空=不限制，供上传/入库魔数硬拦截）
 - **移动合并**：
   - App/API 主动移动 → 服务端直接改路径属性，标签/作者/统计/收藏全部无感保留
   - 用户绕过系统直接在 NAS 文件管理器移动 → 扫描器发现「旧路径消失 + 新路径出现 + size/mtime 一致」→ 自动判定移动并合并（启发式，可配置关闭）

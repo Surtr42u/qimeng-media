@@ -79,7 +79,11 @@ class BusinessApiFactory private constructor(
 @Singleton
 class SdkMediaRepository @Inject constructor(
     private val apiFactory: BusinessApiFactory,
+    private val fastCache: MediaDetailFastCache,
 ) : MediaRepository {
+
+    /** 测试便捷构造（仅保留既有单参调用兼容，默认隔离内存线索缓存）。 */
+    constructor(apiFactory: BusinessApiFactory) : this(apiFactory, MediaDetailFastCache())
 
     override suspend fun assets(query: AssetQuery): AssetPageResult {
         val api = apiFactory.create()
@@ -122,8 +126,10 @@ class SdkMediaRepository @Inject constructor(
             )
         }
         val baseUrl = apiFactory.currentBaseUrl()
+        val mapped = page.items.orEmpty().map { SdkMappers.toMediaAsset(it, baseUrl) }
+        fastCache.recordThumbHints(baseUrl, mapped)
         return AssetPageResult(
-            items = page.items.orEmpty().map { SdkMappers.toMediaAsset(it, baseUrl) },
+            items = mapped,
             nextCursor = page.nextCursor,
             totalMatched = page.totalMatched,
             // 服务端按本地日分桶（key=yyyy-MM-dd）→ 领域侧 Map，供日期组头取精确总数
@@ -182,7 +188,9 @@ class SdkMediaRepository @Inject constructor(
             api.apiV1RecommendationsGet(seed = seed, limit = limit, mediaType = mediaType?.toSdk(), cosOnly = cosOnly)
         }
         val baseUrl = apiFactory.currentBaseUrl()
-        return items.map { SdkMappers.toMediaAsset(it, baseUrl) }
+        return items.map { SdkMappers.toMediaAsset(it, baseUrl) }.also {
+            fastCache.recordThumbHints(baseUrl, it)
+        }
     }
 
     override suspend fun rankings(period: RankingPeriod, limit: Int, offset: Int): List<MediaAsset> {
@@ -193,7 +201,9 @@ class SdkMediaRepository @Inject constructor(
             api.apiV1RankingsGet(period = period.toSdk(), limit = limit, offset = offset)
         }
         val baseUrl = apiFactory.currentBaseUrl()
-        return items.map { SdkMappers.toMediaAsset(it, baseUrl) }
+        return items.map { SdkMappers.toMediaAsset(it, baseUrl) }.also {
+            fastCache.recordThumbHints(baseUrl, it)
+        }
     }
 
     override suspend fun suggestions(q: String, limit: Int, recommend: Boolean): List<NameSuggestion> {
@@ -272,7 +282,10 @@ class SdkMediaRepository @Inject constructor(
 @Singleton
 class SdkHistoryRepository @Inject constructor(
     private val apiFactory: BusinessApiFactory,
+    private val fastCache: MediaDetailFastCache,
 ) : HistoryRepository {
+
+    constructor(apiFactory: BusinessApiFactory) : this(apiFactory, MediaDetailFastCache())
 
     override suspend fun history(query: HistoryQuery): HistoryPageResult {
         Log.d(SdkMediaRepository.LOG_TAG, "GET /history ${query.toLogString()}")
@@ -292,8 +305,10 @@ class SdkHistoryRepository @Inject constructor(
             )
         }
         val baseUrl = apiFactory.currentBaseUrl()
+        val mapped = page.items.orEmpty().map { SdkMappers.toHistoryEntry(it, baseUrl) }
+        fastCache.recordThumbHints(baseUrl, mapped.map { it.asset })
         return HistoryPageResult(
-            items = page.items.orEmpty().map { SdkMappers.toHistoryEntry(it, baseUrl) },
+            items = mapped,
             nextCursor = page.nextCursor,
         )
     }

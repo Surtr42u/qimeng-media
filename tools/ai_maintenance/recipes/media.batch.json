@@ -2,123 +2,57 @@
   "schemaVersion": 1,
   "id": "media.batch",
   "version": "2.0.0",
-  "title": "媒体批次：内容扫描 → 拼图目检 → 命名/转移 → 回读",
-  "whenToUse": "收到一个本地媒体批次，需要按内容去重、补序号、拼图目检、命名整理或转移到库根时；先只读扫描，目检确认后才执行写入。",
+  "title": "已入库媒体批量查缺号、补号改名与外挂字幕随迁",
+  "whenToUse": "对已入库资产按作品前缀批量补号、改名或跨库迁移，并自动随迁 D-19 外挂字幕。",
   "targets": ["pc", "nas"],
-  "requires": [],
-  "permissions": ["read", "media.organize", "local.files.write"],
+  "requires": ["api"],
+  "permissions": ["read", "media.organize"],
   "inputs": {
     "type": "object",
     "properties": {
-      "scan": {
-        "type": "object",
-        "description": "media.organize.prepare scan 参数：root（或 libraryId）、targetRoot、dedupeMode、maxFiles 等"
-      },
-      "libraryId": {"type": "string", "description": "命名模式的目标库 ID（可选）"},
-      "directory": {"type": "string", "description": "命名模式库内目录（空=库根）"},
-      "groups": {
+      "libraryId": {"type": "string", "description": "目标库 ID"},
+      "source": {"type": "string", "description": "可选：作品出处筛选"},
+      "character": {"type": "string", "description": "可选：角色筛选"},
+      "items": {
         "type": "array",
+        "maxItems": 100,
         "items": {"type": "object"},
-        "description": "命名模式候选分组（可选）"
-      },
-      "contactColumns": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
-      "transferItems": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "source": {"type": "string"},
-            "target": {"type": "string"}
-          },
-          "required": ["source", "target"]
-        },
-        "description": "可选：按最终命名复制到库根的 items（source/target 绝对路径；只复制不删除，默认拒绝覆盖）"
+        "description": "批量整理项（每项含 assetId 及目标库/目录/newName 或 namingPrefix+fillGaps）"
       }
     },
-    "required": ["scan"]
+    "required": ["libraryId", "items"]
   },
   "steps": [
     {
-      "id": "scan",
-      "primitive": "media.scan",
-      "note": "只读内容扫描：md5+dHash64、最大文件去重、序号延顺、根目录对齐（不需 API）",
-      "when": {"notEmpty": "$inputs.scan"},
-      "input": {"scan": "$inputs.scan"}
+      "id": "gaps",
+      "tool": "asset.sequence_gaps",
+      "note": "查询权威编号序列、空号、下一编号与外挂字幕摘要",
+      "input": {"libraryId": "$inputs.libraryId", "source": "$inputs.source", "character": "$inputs.character"}
     },
     {
-      "id": "contactSheets",
-      "primitive": "media.contact_sheet",
-      "note": "按组生成带序号/文件名标签的拼图，供人工目检",
-      "when": {"and": [
-        {"notEmpty": "$steps.scan.output.plan.contactSheets"},
-        {"notEmpty": "$inputs.scan.root"}
-      ]},
-      "input": {
-        "root": "$inputs.scan.root",
-        "sheets": "$steps.scan.output.plan.contactSheets",
-        "outDir": "$run.artifacts/contact-sheets",
-        "columns": "$inputs.contactColumns",
-        "title": "批次目检"
-      }
+      "id": "dryRun",
+      "tool": "asset.organize",
+      "note": "dryRun 预检目标路径、冲突与目标库白名单",
+      "input": {"dryRun": true, "items": "$inputs.items"}
     },
     {
-      "id": "confirmReview",
+      "id": "confirmOrganize",
       "gate": true,
-      "message": "逐张检查拼图：顺序、重复、变体混入与缺页；确认扫描结论、transferItems 目标路径与覆盖风险后才继续"
+      "message": "核对补号结果、目标路径与字幕随迁预期；确认后执行批量整理。"
     },
     {
-      "id": "namingPrepare",
-      "tool": "media.organize.prepare",
-      "note": "组图命名计划（可选）",
-      "when": {"and": [
-        {"notEmpty": "$inputs.libraryId"},
-        {"notEmpty": "$inputs.groups"}
-      ]},
-      "input": {
-        "libraryId": "$inputs.libraryId",
-        "directory": "$inputs.directory",
-        "groups": "$inputs.groups"
-      }
-    },
-    {
-      "id": "transfer",
-      "primitive": "media.transfer",
-      "note": "按最终命名复制到目标路径；sha256 回读，失败停止",
-      "when": {"notEmpty": "$inputs.transferItems"},
-      "input": {
-        "items": "$inputs.transferItems",
-        "overwrite": false
-      }
-    },
-    {
-      "id": "confirmNaming",
-      "gate": true,
-      "message": "核对命名计划的 work/page 编号、覆盖风险与目标目录；确认后才执行 move",
-      "when": {"notEmpty": "$steps.namingPrepare.output.plan"}
-    },
-    {
-      "id": "namingApply",
-      "tool": "media.organize.apply",
-      "note": "按已确认命名计划逐步 move 并回读",
-      "confirm": true,
-      "when": {"notEmpty": "$steps.namingPrepare.output.plan"},
-      "input": {"plan": "$steps.namingPrepare.output.plan", "confirm": true}
+      "id": "apply",
+      "tool": "asset.organize",
+      "note": "经 Go batch-organize 一步批量改名/移动并随迁外挂字幕",
+      "input": {"dryRun": false, "items": "$inputs.items"}
     },
     {
       "id": "verify",
       "tool": "asset.query",
-      "note": "回读目标库资产（可选）",
-      "when": {"and": [
-        {"notEmpty": "$inputs.libraryId"},
-        {"truthy": "$run.capabilities.api"}
-      ]},
-      "input": {"libraryId": "$inputs.libraryId", "limit": 1}
+      "note": "回读目标库资产确认结果",
+      "input": {"libraryId": "$inputs.libraryId", "limit": 20}
     }
   ],
-  "artifacts": ["扫描计划", "拼图", "命名计划", "库回读"],
-  "readback": [
-    "扫描根与文件数/字节数符合预期",
-    "拼图未发现重复/错序/变体混入",
-    "命名计划 fingerprint 与执行前一致"
-  ]
+  "artifacts": ["缺号清单", "dryRun 预检", "批量整理结果"],
+  "readback": ["所有整理项路径与字幕随迁符合预期，冲突 warnings 已人工确认"]
 }

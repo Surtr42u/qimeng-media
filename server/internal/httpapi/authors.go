@@ -3,22 +3,45 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"qimeng-media/server/internal/authorattach"
 	"qimeng-media/server/internal/authorimport"
+	"qimeng-media/server/internal/creatorprofile"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 )
 
+const maxAuthorQueryRunes = 200
+
 // GetApiV1Authors 作者列表：全部作者 + 关联文件数 + 关注标记，
-// 按 display_name 升序（查询注释写明口径，与 GET /tags 同风格）。
-// 行装配走 authorFromListRow 单源（authors_manage.go，作者管理端点共用）。
-func (s *Server) GetApiV1Authors(w http.ResponseWriter, r *http.Request) {
+// 支持可选 type（regular/cos）与 q（匹配显示名/ID/公开档案昵称/主页/X handle），
+// 缺省参数时行为与历史全量返回完全一致（按 display_name 升序）。
+func (s *Server) GetApiV1Authors(w http.ResponseWriter, r *http.Request, params gen.GetApiV1AuthorsParams) {
+	filterType := ""
+	if params.Type != nil {
+		filterType = string(*params.Type)
+		if filterType != "regular" && filterType != "cos" {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "type 只允许 regular 或 cos")
+			return
+		}
+	}
+	query := ""
+	if params.Q != nil {
+		query = strings.TrimSpace(*params.Q)
+		if utf8.RuneCountInString(query) > maxAuthorQueryRunes {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "q 长度不能超过 200 字符")
+			return
+		}
+	}
+
 	rows, err := s.q.ListAuthors(r.Context())
 	if err != nil {
 		s.internalErr(w, "查询作者列表", err)
@@ -29,9 +52,23 @@ func (s *Server) GetApiV1Authors(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, "读取作者清单顺序", err)
 		return
 	}
+	var profileTerms map[string][]string
+	if query != "" {
+		profileTerms, err = s.loadAuthorProfileSearchTerms(r.Context())
+		if err != nil {
+			s.internalErr(w, "读取作者档案检索索引", err)
+			return
+		}
+	}
 	order := authorattach.TXTOrder(sources)
 	out := make([]gen.Author, 0, len(rows))
 	for _, row := range rows {
+		if filterType != "" && row.Type != filterType {
+			continue
+		}
+		if query != "" && !authorMatchesQuery(row, query, profileTerms[row.ID]) {
+			continue
+		}
 		author := authorFromListRow(row)
 		if position, ok := order[row.ID]; ok {
 			author.TxtOrder = &position
@@ -39,6 +76,102 @@ func (s *Server) GetApiV1Authors(w http.ResponseWriter, r *http.Request) {
 		out = append(out, author)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// loadAuthorProfileSearchTerms 一次主键范围查询读出全部 creator_profile:<authorId> 档案，
+// 提取昵称、主页、证据链接与 X handle 供 GET /authors?q=... 检索，杜绝逐作者 N+1 查询。
+func (s *Server) loadAuthorProfileSearchTerms(ctx context.Context) (map[string][]string, error) {
+	rows, err := s.q.ListCreatorProfileSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(rows))
+	for _, row := range rows {
+		authorID, ok := strings.CutPrefix(row.Key, creatorprofile.KeyPrefix)
+		if !ok || authorID == "" {
+			continue
+		}
+		var p creatorprofile.Profile
+		if err := json.Unmarshal([]byte(row.Value), &p); err != nil {
+			continue
+		}
+		terms := collectProfileSearchTerms(p)
+		if len(terms) > 0 {
+			out[authorID] = terms
+		}
+	}
+	return out, nil
+}
+
+func collectProfileSearchTerms(p creatorprofile.Profile) []string {
+	var terms []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			terms = append(terms, strings.ToLower(v))
+		}
+	}
+	add(p.Nickname)
+	add(p.HomepageURL)
+	if h := extractXHandle(p.HomepageURL); h != "" {
+		add(h)
+	}
+	if p.XProfile != nil {
+		add(p.XProfile.URL)
+		if h := extractXHandle(p.XProfile.URL); h != "" {
+			add(h)
+		}
+	}
+	for _, u := range p.EvidenceURLs {
+		add(u)
+		if h := extractXHandle(u); h != "" {
+			add(h)
+		}
+	}
+	return terms
+}
+
+func extractXHandle(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "x.com" && host != "www.x.com" && host != "twitter.com" && host != "www.twitter.com" {
+		return ""
+	}
+	seg := strings.Trim(u.Path, "/")
+	if idx := strings.IndexByte(seg, '/'); idx >= 0 {
+		seg = seg[:idx]
+	}
+	seg = strings.TrimPrefix(seg, "@")
+	if seg == "" || strings.EqualFold(seg, "i") || strings.EqualFold(seg, "home") {
+		return ""
+	}
+	return seg
+}
+
+func authorMatchesQuery(row db.ListAuthorsRow, query string, profileTerms []string) bool {
+	qLower := strings.ToLower(query)
+	qNoAt := strings.TrimPrefix(qLower, "@")
+	match := func(target string) bool {
+		if target == "" {
+			return false
+		}
+		if strings.Contains(target, qLower) {
+			return true
+		}
+		return qNoAt != "" && qNoAt != qLower && strings.Contains(target, qNoAt)
+	}
+	if match(strings.ToLower(row.DisplayName)) || match(strings.ToLower(row.ID)) {
+		return true
+	}
+	for _, term := range profileTerms {
+		if match(term) {
+			return true
+		}
+	}
+	return false
 }
 
 // PostApiV1AuthorsImportTxt 导入作者 TXT：三格式自动识别 → 统一重建（含

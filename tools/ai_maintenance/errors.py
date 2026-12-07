@@ -395,7 +395,7 @@ def recipe_artifact_tampered(step_id: str, details=None) -> ToolError:
     )
 
 
-def configuration_error(message: str, *, mutation_rejected: bool = False) -> ToolError:
+def configuration_error(message: str, *, details=None, mutation_rejected: bool = False) -> ToolError:
     """配置/凭据问题。调用方确认尚未写入时传 mutation_rejected=True（不进入未决写入）。"""
     return ToolError(
         "CONFIGURATION_ERROR",
@@ -403,6 +403,7 @@ def configuration_error(message: str, *, mutation_rejected: bool = False) -> Too
         category="config",
         exit_code=2,
         recovery="检查 QIMENG_API_BASE / QIMENG_API_TOKEN / QIMENG_AI_* 环境变量；不回显或记录 token。",
+        details=details,
         mutation_rejected=mutation_rejected,
     )
 
@@ -435,7 +436,26 @@ def not_confirmed(tool_id: str) -> ToolError:
         f"工具 {tool_id} 是写入动作用，必须显式确认",
         category="permission",
         exit_code=2,
-        recovery="先调用对应的 prepare 工具生成计划，人工核对后带 confirm=true 与计划指纹再提交。",
+        recovery="先确认影响预览，人工核对后带 confirm=true 再提交。",
+        mutation_rejected=True,
+    )
+
+
+def confirm_required(tool_id: str, message: str = "", *, preview=None, details=None) -> ToolError:
+    """高危写入未传 confirm=true：返回预览与 CONFIRM_REQUIRED，绝不落盘。"""
+    payload = {"tool": tool_id, "confirmRequired": True}
+    if preview is not None:
+        payload["preview"] = preview
+    if isinstance(details, dict):
+        payload.update(details)
+    return ToolError(
+        "CONFIRM_REQUIRED",
+        message or f"高危操作 {tool_id} 必须传 confirm=true；请先核对 preview 后再确认执行。",
+        category="permission",
+        exit_code=2,
+        recovery="向用户展示 preview 并获明确同意后，补充 confirm=true 重新调用。",
+        details=payload,
+        mutation_rejected=True,
     )
 
 

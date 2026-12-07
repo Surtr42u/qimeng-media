@@ -347,10 +347,30 @@ class DistributionTests(unittest.TestCase):
 
     def test_local_logs_and_env_variants_are_excluded(self) -> None:
         for name in ("debug.log", ".envrc", ".env.local", "config.local.json",
-                     "client.token", "private.key", "cert.pem"):
+                     "client.token", "private.key", "cert.pem",
+                     "rules.json.bak-20261205-224259", "legacy.bak"):
             self.assertTrue(package._excluded(PurePosixPath(name), frozenset()),
                             name)
         self.assertFalse(package._excluded(PurePosixPath("cli.py"), frozenset()))
+
+    def test_v4_modules_included_and_retired_excluded(self) -> None:
+        manifest = json.loads(
+            (self.bundle / package.MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+        paths = {entry["path"] for entry in manifest["files"]}
+        for required in (
+            "tools/ai_maintenance/env_paths.py",
+            "tools/ai_maintenance/guides.py",
+            "tools/ai_maintenance/tools_twitter.py",
+            "tools/ai_maintenance/twitter_engine.py",
+            "tools/ai_maintenance/recipes/pack.ingest.json",
+        ):
+            self.assertIn(required, paths)
+        self.assertNotIn("tools/ai_maintenance/tools_maintenance.py", paths)
+        self.assertFalse(any(".bak-" in p or p.endswith(".bak") for p in paths))
+        self.assertEqual("3.0.0", manifest["platformVersion"])
+        self.assertEqual("4.0.0", manifest["toolContractVersion"])
+        self.assertEqual("2026-12-06.1", manifest["rulepackVersion"])
 
     def test_build_failure_leaves_no_partial_output(self) -> None:
         output = self.root / "atomic-out"

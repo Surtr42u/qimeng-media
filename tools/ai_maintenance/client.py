@@ -302,6 +302,45 @@ class ApiClient:
         return send(self.opener, req, token=self.token,
                     timeout=self.timeout if timeout is None else timeout)
 
+    def get_binary_meta(self, path: str, *, max_bytes: int = 3 << 20,
+                        timeout: float | None = None) -> dict:
+        """只读流式校验二进制端点（如作者离线头像回读），仅返回元数据，绝不返回原始字节。"""
+        import hashlib
+
+        headers = {"Authorization": "Bearer " + self.token, "Accept": "*/*"}
+        req = request.Request(self._url(path), method="GET", headers=headers)
+        hasher = hashlib.sha256()
+        total = 0
+        try:
+            with self.opener.open(req, timeout=self.timeout if timeout is None else timeout) as resp:
+                status = int(getattr(resp, "status", 200) or 200)
+                content_type = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip()
+                while True:
+                    chunk = resp.read(STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ResponseError("response_too_large")
+                    hasher.update(chunk)
+        except error.HTTPError as exc:
+            body = redact(decode_body(_read_http_error(exc)), self.token)
+            raise HTTPStatusError(exc.code, body) from None
+        except (socket.timeout, TimeoutError):
+            raise NetworkError("timeout") from None
+        except error.URLError as exc:
+            if isinstance(exc.reason, (socket.timeout, TimeoutError)):
+                raise NetworkError("timeout") from None
+            raise NetworkError("network_error") from None
+        except (OSError, http.client.HTTPException):
+            raise NetworkError("network_error") from None
+        return {
+            "status": status,
+            "contentType": content_type,
+            "sizeBytes": total,
+            "sha256": hasher.hexdigest(),
+        }
+
     def download(self, path: str, target, *, max_bytes: int,
                  timeout: float | None = None) -> tuple[int, str]:
         """流式 GET 写入 target，返回 (字节数, SHA-256 十六进制)。

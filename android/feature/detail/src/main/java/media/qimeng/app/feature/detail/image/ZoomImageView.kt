@@ -229,10 +229,14 @@ class ZoomImageView @JvmOverloads constructor(
     private var overrideDrawableSize = false
 
     override fun setImageDrawable(drawable: Drawable?) {
-        if (drawable == null) overrideDrawableSize = false
+        if (drawable == null) {
+            overrideDrawableSize = false
+            lastDrawableWidth = 0
+            lastDrawableHeight = 0
+        }
         // 按图尺寸智能选层：GIF 用 HARDWARE（动画依赖硬件刷新）；
         // 普通图长边 <= GPU 纹理上限 → HARDWARE（GPU 直渲），超限 → SOFTWARE 回退
-        if (!isGestureActive) {
+        if (!isGestureActive || !shouldUseHardwareForDrawable(drawable)) {
             applyOptimalLayerType(drawable)
         }
         super.setImageDrawable(drawable)
@@ -256,6 +260,56 @@ class ZoomImageView @JvmOverloads constructor(
             viewTreeObserver.removeOnPreDrawListener(preDrawResetListener)
             viewTreeObserver.addOnPreDrawListener(preDrawResetListener)
         }
+    }
+
+    /**
+     * 同资产从 1024px 垫底缩略图无缝升级为 100% 原图时使用（P5-6）：
+     * 未放大态沿用 [setImageDrawable] 居中拟合；若用户已捏合/双击放大或平移，
+     * 则保留当前相对缩放倍率与屏幕视口中心，避免原图到达瞬间缩放突变回 1x。
+     */
+    fun setUpgradedImageDrawable(drawable: Drawable?) {
+        val oldW = lastDrawableWidth
+        val oldH = lastDrawableHeight
+        val viewW = (width - paddingLeft - paddingRight).toFloat()
+        val viewH = (height - paddingTop - paddingBottom).toFloat()
+        if (drawable == null || drawable.intrinsicWidth <= 0 ||
+            oldW <= 0 || oldH <= 0 || viewW <= 0f || viewH <= 0f || normalizedScale == 1f
+        ) {
+            setImageDrawable(drawable)
+            return
+        }
+        if (!isGestureActive || !shouldUseHardwareForDrawable(drawable)) {
+            applyOptimalLayerType(drawable)
+        }
+        mappedRect.set(0f, 0f, oldW.toFloat(), oldH.toFloat())
+        drawMatrix.mapRect(mappedRect)
+        val oldMappedW = mappedRect.width()
+        val oldMappedH = mappedRect.height()
+        if (oldMappedW <= 0f || oldMappedH <= 0f) {
+            setImageDrawable(drawable)
+            return
+        }
+        val oldScale = normalizedScale
+        val oldMappedLeft = mappedRect.left
+        val oldMappedTop = mappedRect.top
+        super.setImageDrawable(drawable)
+        lastDrawableWidth = drawable.intrinsicWidth
+        lastDrawableHeight = drawable.intrinsicHeight
+        val viewCenterX = paddingLeft + viewW / 2f
+        val viewCenterY = paddingTop + viewH / 2f
+        val relX = (viewCenterX - oldMappedLeft) / oldMappedW
+        val relY = (viewCenterY - oldMappedTop) / oldMappedH
+        val newBaseScale = min(viewW / lastDrawableWidth, viewH / lastDrawableHeight)
+        val newTotalScale = newBaseScale * oldScale
+        drawMatrix.reset()
+        drawMatrix.setScale(newTotalScale, newTotalScale)
+        drawMatrix.postTranslate(
+            viewCenterX - relX * lastDrawableWidth * newTotalScale,
+            viewCenterY - relY * lastDrawableHeight * newTotalScale,
+        )
+        normalizedScale = oldScale
+        clampTranslation()
+        imageMatrix = drawMatrix
     }
 
     /** view 未就绪时延迟 resetZoom 的监听器（单例，避免累积） */
@@ -323,10 +377,13 @@ class ZoomImageView @JvmOverloads constructor(
     /**
      * 当前图是否适合硬件渲染（供手势期间判断：超大图手势时也不切 HARDWARE）。
      */
-    private fun shouldUseHardwareForCurrent(): Boolean {
-        val drawable = drawable ?: return false
-        if (containsAnimatedDrawable(drawable)) return true
-        val longside = drawableLongSide(drawable)
+    private fun shouldUseHardwareForCurrent(): Boolean =
+        shouldUseHardwareForDrawable(drawable)
+
+    private fun shouldUseHardwareForDrawable(target: Drawable?): Boolean {
+        val targetDrawable = target ?: return false
+        if (containsAnimatedDrawable(targetDrawable)) return true
+        val longside = drawableLongSide(targetDrawable)
         if (longside <= 0) return false
         // 与 applyOptimalLayerType 同阈值：超大图手势期间也保持 SOFTWARE，避免 matrix 缩放失效
         return longside <= HARDWARE_RENDER_SAFE_SIZE

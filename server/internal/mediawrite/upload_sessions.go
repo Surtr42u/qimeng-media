@@ -48,7 +48,7 @@ func (s *Service) CreateUploadSession(ctx context.Context, input SessionUpload) 
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return empty, err
 	}
-	name, _, err := uploadFilename(input.Filename)
+	name, mediaType, err := uploadFilename(input.Filename)
 	if err != nil {
 		sysmon.Default.IncUpload(sysmon.UploadFail)
 		return empty, err
@@ -69,6 +69,10 @@ func (s *Service) CreateUploadSession(ctx context.Context, input SessionUpload) 
 	}
 	if err != nil {
 		return empty, fail(InternalFailure, "查询库", err)
+	}
+	if err := s.precheckSessionAllowedExtension(ctx, lib, name, mediaType); err != nil {
+		sysmon.Default.IncUpload(sysmon.UploadFail)
+		return empty, err
 	}
 	policy := s.UploadPolicy(ctx)
 	if policy.Disabled {
@@ -158,6 +162,14 @@ func (s *Service) CompleteUploadSessionWithResult(ctx context.Context, id string
 	if !ok {
 		sysmon.Default.IncUpload(sysmon.UploadFail)
 		return UploadResult{}, filing.ErrUploadExtension
+	}
+	detectedCat := mediaType
+	if cat, sniffed := filing.SniffMediaCategory(head); sniffed {
+		detectedCat = cat
+	}
+	if err := s.checkLibraryAllowedMediaType(ctx, lib, detectedCat); err != nil {
+		sysmon.Default.IncUpload(sysmon.UploadFail)
+		return UploadResult{}, err
 	}
 	var duplicates []DuplicateAsset
 	if seal.PlacedRel == "" {

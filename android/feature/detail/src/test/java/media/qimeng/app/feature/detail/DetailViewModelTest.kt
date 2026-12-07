@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -14,6 +15,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import media.qimeng.app.core.data.prefetch.PreloadConcurrencyAdvisor
+import media.qimeng.app.core.data.prefetch.ThumbnailPrefetchThrottle
 import media.qimeng.app.core.data.repository.AuthorRepository
 import media.qimeng.app.core.data.repository.DetailRepository
 import media.qimeng.app.core.data.events.DataFreshnessSignal
@@ -27,6 +30,7 @@ import media.qimeng.app.core.model.DetailAuthor
 import media.qimeng.app.core.model.DetailTag
 import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.MediaKind
+import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
 import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
@@ -51,6 +55,10 @@ class DetailViewModelTest {
 
         /** 按 id 的详情返回（3b 预载：窗口内会拉多个 id；未配置的 id 回退 [detailResult]） */
         val detailById = mutableMapOf<String, AssetDetail>()
+
+        /** 可选：预载复用缓存快照与首帧预览线索 */
+        val cachedSnapshotById = mutableMapOf<String, AssetDetail>()
+        val previewHintById = mutableMapOf<String, PreviewMediaHint>()
 
         /** 按 id 的取数计数（预载去重断言用） */
         val detailCallsById = mutableMapOf<String, Int>()
@@ -147,6 +155,10 @@ class DetailViewModelTest {
             return detailById[assetId] ?: requireNotNull(detailResult)
         }
 
+        override fun cachedDetailSnapshot(assetId: String): AssetDetail? = cachedSnapshotById[assetId]
+
+        override fun previewThumbHint(assetId: String): PreviewMediaHint? = previewHintById[assetId]
+
         override suspend fun toggleLike(assetId: String): LikeToggleResult {
             likeError?.let { throw it }
             return requireNotNull(likeResult)
@@ -206,6 +218,21 @@ class DetailViewModelTest {
         }
     }
 
+    private class FakePrefetchThrottle : ThumbnailPrefetchThrottle {
+        var pauseCalls = 0
+        override fun pauseForForegroundRefresh() {
+            pauseCalls++
+        }
+    }
+
+    private class FakePreloadConcurrencyAdvisor(
+        initial: Int = PreloadConcurrencyAdvisor.CONSERVATIVE_PRELOAD_CONCURRENCY,
+    ) : PreloadConcurrencyAdvisor {
+        val state = MutableStateFlow(initial)
+        override val concurrency = state
+        override fun currentConcurrency(): Int = state.value
+    }
+
     // ---------- 造数 ----------
 
     private fun detail(
@@ -257,6 +284,8 @@ class DetailViewModelTest {
         batchIndex: MediaBatchIndex = MediaBatchIndex(),
         assetId: String? = "b",
         imageDimCache: DetailImageDimCache = DetailImageDimCache(),
+        prefetchThrottle: FakePrefetchThrottle = FakePrefetchThrottle(),
+        preloadConcurrencyAdvisor: FakePreloadConcurrencyAdvisor = FakePreloadConcurrencyAdvisor(),
         likeTracker: LikeMutationTracker = LikeMutationTracker(DataFreshnessSignal()),
         favoriteTracker: FavoriteMutationTracker = FavoriteMutationTracker(DataFreshnessSignal()),
     ): DetailViewModel = DetailViewModel(
@@ -264,6 +293,8 @@ class DetailViewModelTest {
         authorRepository = authorRepo,
         batchIndex = batchIndex,
         imageDimCache = imageDimCache,
+        prefetchThrottle = prefetchThrottle,
+        preloadConcurrencyAdvisor = preloadConcurrencyAdvisor,
         likeMutationTracker = likeTracker,
         favoriteMutationTracker = favoriteTracker,
         savedStateHandle = savedHandle(assetId),
@@ -1137,5 +1168,53 @@ class DetailViewModelTest {
         for (i in 600 until 700) cache.put("k$i", ImageDims(10, 10))
         assertNotNull(cache.dimsOf("k100"))
         assertNull(cache.dimsOf("k90"))
+    }
+
+    @Test
+    fun `进入详情与原图加载均触发后台预取避让`() = runTest(mainDispatcherRule.testDispatcher) {
+        val throttle = FakePrefetchThrottle()
+        val repo = FakeDetailRepository().apply { detailResult = detail("b") }
+        val vm = viewModel(repo, prefetchThrottle = throttle)
+        advanceUntilIdle()
+        assertEquals(1, throttle.pauseCalls)
+
+        vm.onOriginalImageLoading()
+        assertEquals(2, throttle.pauseCalls)
+    }
+
+    @Test
+    fun `邻位详情复用缓存快照且首帧预览线索同步就绪`() = runTest(mainDispatcherRule.testDispatcher) {
+        val batch = MediaBatchIndex().apply { ids = listOf("a", "b", "c") }
+        val repo = FakeDetailRepository().apply {
+            detailGate = CompletableDeferred()
+            previewHintById["b"] = PreviewMediaHint(thumbUrl = "https://x/b.thumb", mediaType = MediaKind.IMAGE)
+            detailById["b"] = detail("b", origUrl = "https://x/b.orig")
+            cachedSnapshotById["c"] = detail("c", origUrl = "https://x/c.orig", width = 1000, height = 800)
+            detailById["a"] = detail("a", origUrl = "https://x/a.orig", width = 1000, height = 800)
+        }
+        val vm = viewModel(repo, batchIndex = batch)
+        runCurrent()
+        // 主详情 API 尚在途时，previewHint 已同步就绪供垫底显示
+        assertEquals("https://x/b.thumb", vm.uiState.value.previewHint?.thumbUrl)
+
+        repo.detailGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("c", "a"), vm.uiState.value.preloadTargets.map { it.assetId })
+        // 邻位 c 直接命中缓存快照，未再多发一次 GET /assets/c；a 未缓存照常拉取
+        assertEquals(null, repo.detailCallsById["c"])
+        assertEquals(1, repo.detailCallsById["a"])
+    }
+
+    @Test
+    fun `预载并发度随网络顾问动态更新`() = runTest(mainDispatcherRule.testDispatcher) {
+        val advisor = FakePreloadConcurrencyAdvisor(PreloadConcurrencyAdvisor.UNMETERED_LAN_PRELOAD_CONCURRENCY)
+        val repo = FakeDetailRepository().apply { detailResult = detail("b") }
+        val vm = viewModel(repo, preloadConcurrencyAdvisor = advisor)
+        runCurrent()
+        assertEquals(2, vm.uiState.value.preloadConcurrency)
+
+        advisor.state.value = PreloadConcurrencyAdvisor.CONSERVATIVE_PRELOAD_CONCURRENCY
+        runCurrent()
+        assertEquals(1, vm.uiState.value.preloadConcurrency)
     }
 }

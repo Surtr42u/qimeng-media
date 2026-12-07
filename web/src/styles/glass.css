@@ -819,6 +819,7 @@ button.seg,
 .monitor-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--qm-space-3); }
 .monitor-grid > .chart-card { margin: 0; padding: 20px; min-width: 0; }
 .monitor-span-2 { grid-column: span 2; }
+.monitor-span-full { grid-column: 1 / -1; }
 .monitor-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
 .monitor-card-head > svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--qm-text-soft); }
 .monitor-value { font-size: 30px; line-height: 1.25; font-weight: 650; letter-spacing: -0.6px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -1746,6 +1747,29 @@ li.dir-file-row:hover { background: var(--qm-hover); }
 }
 
 .detail-title { font-size: 18px; line-height: 26px; font-weight: 600; color: var(--qm-text); word-break: break-all; }
+.asset-filename {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--qm-text-muted);
+}
+.asset-filename__text { overflow-wrap: anywhere; word-break: break-all; }
+button.pill.asset-filename__copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+button.pill.asset-filename__copy svg { width: 12px; height: 12px; flex-shrink: 0; }
 .detail-meta { display: flex; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--qm-text-muted); font-variant-numeric: tabular-nums; }
 .detail-meta > span + span::before { content: "·"; margin: 0 8px; color: var(--qm-text-faint); }
 
@@ -1785,7 +1809,7 @@ button.detail-act {
 .detail-tags .pill { cursor: default; display: inline-flex; align-items: center; gap: 5px; }
 button.pill.detail-tag-manage { cursor: pointer; }
 
-/* 关联溯源注记（ADR-0032 详情面）：标签胶囊内缀 / 作者名次行小字；不可考
+/* 关联时间注记（D-20 详情简化口径）：标签胶囊内缀 / 作者名次行小字；无有效时间
    不渲染任何标记（判定在逻辑层 lib/provenance.ts，UI 组件零业务规则） */
 .prov-note { font-size: 12px; font-weight: 400; color: var(--qm-text-muted); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
@@ -2117,16 +2141,48 @@ button.pill.detail-tag-manage { cursor: pointer; }
 }
 .art-video-player:is(.art-fullscreen-web, :fullscreen) .art-video { max-height: none; }
 .art-video-player:is(.art-fullscreen-web, :fullscreen) .art-layers { display: flex !important; }
-.art-video-player .art-layer-fullscreen-exit { position: absolute; top: 12px; right: 14px; }
-.art-video-player .video-fullscreen-exit { position: relative; width: 34px; height: 34px; font-size: 26px; line-height: 1; opacity: 0.65; }
-.video-fullscreen-exit[hidden] { display: none; }
-.art-control-show .video-fullscreen-exit, .qimeng-paused .video-fullscreen-exit,
-.video-fullscreen-exit:hover, .video-fullscreen-exit:focus-visible { opacity: 1; }
+.art-video-player :is(.art-layer-fullscreen-counter, .art-layer-fullscreen-prev, .art-layer-fullscreen-next, .art-layer-fullscreen-exit) {
+  position: absolute;
+  z-index: 25;
+  pointer-events: none;
+}
+.art-video-player .art-layer-fullscreen-counter { top: 14px; left: 16px; }
+.art-video-player .art-layer-fullscreen-prev { top: 50%; left: 12px; transform: translateY(-50%); }
+.art-video-player .art-layer-fullscreen-next { top: 50%; right: 12px; transform: translateY(-50%); }
+.art-video-player .art-layer-fullscreen-exit { top: 12px; right: 14px; }
+.art-video-player .video-fullscreen-counter { position: relative; top: auto; left: auto; }
+.art-video-player .video-fullscreen-nav {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  transform: none;
+  width: 42px;
+  height: 42px;
+  opacity: 0.65;
+  pointer-events: auto;
+}
+.art-video-player .video-fullscreen-exit { position: relative; width: 34px; height: 34px; font-size: 26px; line-height: 1; opacity: 0.65; pointer-events: auto; }
+:is(.video-fullscreen-exit, .video-fullscreen-nav, .video-fullscreen-counter)[hidden] { display: none; }
+.art-control-show :is(.video-fullscreen-exit, .video-fullscreen-nav),
+.qimeng-paused :is(.video-fullscreen-exit, .video-fullscreen-nav),
+:is(.video-fullscreen-exit, .video-fullscreen-nav):hover,
+:is(.video-fullscreen-exit, .video-fullscreen-nav):focus-visible { opacity: 1; }
 /* 底边热区不覆盖画面、不接管点击；鼠标停在底部时保持进度与状态栏可操作。 */
 .art-video-player.qimeng-controls-hover .art-bottom { opacity: 1 !important; transform: none !important; }
 .art-video-player.qimeng-controls-hover .art-progress,
 .art-video-player.qimeng-controls-hover .art-controls { opacity: 1 !important; transform: none !important; pointer-events: auto !important; }
-.asset-overlay:has(.art-fullscreen-web) {
+/* 统一窗口全屏过渡防闪（D-20 #5）：ArtPlayer 实例尚未挂出 .art-fullscreen-web 的首帧先铺满舞台，挂出后让位于 .art-fullscreen-web 单次 zoom 补偿 */
+.video-player-box--web-fullscreen:not(:has(.art-fullscreen-web)) {
+  zoom: 0.9090909;
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 99999;
+  background: var(--qm-stage);
+}
+.asset-overlay:has(.art-fullscreen-web, .video-player-box--web-fullscreen) {
   z-index: 99999 !important;
 }
 
@@ -2206,6 +2262,10 @@ button.confirm-btn--danger:hover { filter: brightness(1.08); }
 .tag-newrow { display: flex; gap: 8px; margin-top: 14px; }
 .tag-newrow .tag-input { flex: 1; }
 .detail-dialog-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.replace-dialog-body { display: grid; gap: 12px; margin-top: 14px; }
+.replace-file-picker { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.replace-file-picker .pill { display: inline-flex; align-items: center; gap: 6px; }
+.replace-file-picker .pill svg { width: 14px; height: 14px; }
 
 /* radix popper 形态的搜索面板：清掉手写绝对定位，宽度锚定 anchor */
 .search-pop--popper {
@@ -2333,6 +2393,11 @@ button.settings-switch-track:focus-visible { outline: 2px solid var(--qm-primary
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   -webkit-app-region: no-drag;
+}
+.img-viewer--transition {
+  background: var(--qm-stage);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 .img-viewer__canvas {
   position: absolute;
@@ -2550,6 +2615,8 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 .upload-field-label { display: block; font-size: 12px; font-weight: 500; color: var(--qm-text-muted); margin-bottom: 9px; }
 .upload-field-label > span { margin-left: 6px; color: var(--qm-primary); font-size: 10px; }
 .upload-libraries { margin-bottom: 22px; }
+.upload-policy-label { margin-top: 22px; }
+.upload-policy-hint { margin: 8px 0 0; }
 .upload-directory-choice { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 13px; border: 1px solid var(--qm-border); background: var(--qm-hover); border-radius: var(--qm-radius-sm); }
 .upload-directory-choice > div { display: grid; gap: 4px; min-width: 0; }
 .upload-directory-choice strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
@@ -2602,6 +2669,7 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 .upload-task-head > strong { font-weight: 500; font-size: 13px; overflow-wrap: anywhere; min-width: 0; flex: 1; }
 .upload-task-state { font-size: 12px; color: var(--qm-text-muted); flex-shrink: 0; }
 .upload-task--done .upload-task-state { color: var(--qm-ok); }
+.upload-task--skipped .upload-task-state { color: var(--qm-info-text); }
 .upload-task--failed .upload-task-state, .upload-task--attach-failed .upload-task-state { color: var(--qm-danger); }
 .upload-task--uploading .upload-task-state { color: var(--qm-primary); }
 .upload-task-meta { display: flex; flex-wrap: wrap; gap: 5px 16px; font-size: 11px; color: var(--qm-text-muted); }
@@ -3125,11 +3193,6 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 .maintenance-folder-layout > span { padding: 14px; border: 1px solid var(--qm-border); border-radius: var(--qm-radius); background: var(--qm-surface-soft); }
 .maintenance-folder-layout small { display: block; color: var(--qm-text-muted); margin-top: 6px; }
 @media (max-width: 640px) { .maintenance-folder-layout { grid-template-columns: 1fr; } }
-
-/* 维护任务中心（2026-11-07）：独立布局类名，避免与监控概览 .monitor-grid
-   选择器冲突（e2e 严格模式会把第二个 .monitor-grid 判为多元素）。 */
-.maintenance-job-center { display: flex; flex-direction: column; gap: var(--qm-space-3); }
-.maintenance-job-center > .chart-card { margin: 0; }
 
 /* 重复文件体检页（Phase 4 D-11）：仅消费 --qm-* token，明暗双主题与玻璃降级同源 */
 .dup-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

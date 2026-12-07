@@ -9,14 +9,21 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import media.qimeng.app.core.data.prefetch.PreloadConcurrencyAdvisor
+import media.qimeng.app.core.data.prefetch.ThumbnailPrefetchThrottle
 import media.qimeng.app.core.data.repository.AuthorRepository
 import media.qimeng.app.core.data.repository.DetailRepository
 import media.qimeng.app.core.data.repository.FavoriteMutationTracker
@@ -48,6 +55,8 @@ class DetailViewModel @Inject constructor(
     private val authorRepository: AuthorRepository,
     private val batchIndex: MediaBatchIndex,
     private val imageDimCache: DetailImageDimCache,
+    private val prefetchThrottle: ThumbnailPrefetchThrottle,
+    private val preloadConcurrencyAdvisor: PreloadConcurrencyAdvisor,
     // 本地点赞变更指纹（任务I I7 接线，I1 批交付的消费端基座）：点赞成功处上报，
     // 首页 ON_RESUME 对比指纹变化重拉推荐/排行榜（GUIDE_UI §下拉刷新 L89「点赞后返回
     // 自动重排」；SSE 无 like 事件，本地感知是协议内唯一路径——tracker KDoc 口径）
@@ -146,7 +155,21 @@ class DetailViewModel @Inject constructor(
     init {
         // 3d：进入详情 = open 打点一次 + 开 dwell 会话（open 每实例一次由 reporter 幂等保证）
         analyticsReporter?.onDetailEntered()
+        _uiState.value = _uiState.value.copy(
+            previewHint = assetId?.let(detailRepository::previewThumbHint),
+            preloadConcurrency = preloadConcurrencyAdvisor.currentConcurrency(),
+        )
+        viewModelScope.launch {
+            preloadConcurrencyAdvisor.concurrency.collect { concurrency ->
+                _uiState.value = _uiState.value.copy(preloadConcurrency = concurrency)
+            }
+        }
         loadDetail()
+    }
+
+    /** 舞台原图开始加载（含生命周期恢复加载）：让路后台全库缩略图预热，避免抢占磁盘与连接槽。 */
+    fun onOriginalImageLoading() {
+        prefetchThrottle.pauseForForegroundRefresh()
     }
 
     /** 错误横幅「重试」/错误态「重试」按钮：重新走详情加载 */
@@ -168,6 +191,7 @@ class DetailViewModel @Inject constructor(
             _uiState.value = DetailUiState(isLoading = false, errorMessage = ERROR_MISSING_ASSET)
             return
         }
+        prefetchThrottle.pauseForForegroundRefresh()
         _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
         viewModelScope.launch {
             runCatching { detailRepository.assetDetail(id) }
@@ -290,24 +314,49 @@ class DetailViewModel @Inject constructor(
             heapUsedRatio = heapUsedRatioProvider(),
         )
         preloadWindowOrder = window
-        window.filterNot { it in prefetchedIds }.forEach { targetId ->
-            prefetchedIds += targetId
-            viewModelScope.launch {
-                runCatching { detailRepository.assetDetail(targetId) }
-                    .onSuccess { neighbor ->
-                        rememberDims(neighbor)
-                        val isVideo = neighbor.mediaType == MediaKind.VIDEO
-                        val url = if (isVideo) neighbor.thumbUrl else neighbor.origUrl
-                        if (url != null) {
-                            preloadTargetsById[neighbor.id] =
-                                DetailPreloadTarget(neighbor.id, url, isVideo, neighbor.sizeBytes, imageDimCache.dimsOf(neighbor.id))
-                            publishPreloadTargets()
-                        }
+        val toFetch = window.filterNot { it in prefetchedIds }
+        if (toFetch.isNotEmpty()) {
+            prefetchedIds += toFetch
+            val uncached = mutableListOf<String>()
+            toFetch.forEach { targetId ->
+                val cached = detailRepository.cachedDetailSnapshot(targetId)
+                if (cached != null) {
+                    recordPreloadTarget(cached)
+                } else {
+                    uncached += targetId
+                }
+            }
+            if (uncached.isNotEmpty()) {
+                viewModelScope.launch {
+                    val semaphore = Semaphore(NEIGHBOR_DETAIL_FETCH_CONCURRENCY)
+                    coroutineScope {
+                        uncached.map { targetId ->
+                            async {
+                                semaphore.withPermit {
+                                    runCatching { detailRepository.assetDetail(targetId) }
+                                        .onSuccess { neighbor ->
+                                            recordPreloadTarget(neighbor)
+                                            publishPreloadTargets()
+                                        }
+                                        .onFailure { /* 预载尽力而为：静默（错误不进 errorMessage） */ }
+                                }
+                            }
+                        }.awaitAll()
                     }
-                    .onFailure { /* 预载尽力而为：静默（错误不进 errorMessage） */ }
+                }
             }
         }
         publishPreloadTargets()
+    }
+
+    private fun recordPreloadTarget(neighbor: AssetDetail) {
+        rememberDims(neighbor)
+        val isVideo = neighbor.mediaType == MediaKind.VIDEO
+        val url = if (isVideo) neighbor.thumbUrl else neighbor.origUrl
+        if (url != null) {
+            preloadTargetsById[neighbor.id] =
+                DetailPreloadTarget(neighbor.id, url, isVideo, neighbor.sizeBytes, imageDimCache.dimsOf(neighbor.id))
+        }
     }
 
     /** 按窗口序发布目标清单（只含 url 已就绪的邻位） */
@@ -641,5 +690,8 @@ class DetailViewModel @Inject constructor(
          * 绝不因等身份而阻塞或拖死打点（10s = 详情加载的宽裕上界；超时即放弃身份）。
          */
         internal const val EVENT_IDENTITY_WAIT_MS = 10_000L
+
+        /** 邻位详情元数据并发拉取上限（覆盖前 1 后 2 窗口，避免串行等待 RTT）。 */
+        private const val NEIGHBOR_DETAIL_FETCH_CONCURRENCY = 3
     }
 }

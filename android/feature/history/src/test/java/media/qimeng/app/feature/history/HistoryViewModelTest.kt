@@ -464,4 +464,25 @@ class HistoryViewModelTest {
             assertEquals("c", batchIndex.assetIdAt(batchIndex.indexOf("b"), +1))
             assertNull(batchIndex.assetIdAt(batchIndex.indexOf("c"), +1))
         }
+
+    @Test
+    fun `D-12 消歧角色筛选在history查询联动source 切分区与清行重置`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val historyRepo = FakeHistoryRepository()
+            val mediaRepo = FakeMediaRepository()
+            val viewModel = viewModel(historyRepo, mediaRepo)
+            advanceUntilIdle()
+
+            viewModel.selectCharacter(
+                FacetOption("红莲", "红莲", 3, FacetParamKind.CHARACTER, sourceName = "胜利女神"),
+            )
+            advanceUntilIdle()
+            assertEquals(listOf("红莲"), historyRepo.calls.last().query.character)
+            assertEquals(listOf("胜利女神"), historyRepo.calls.last().query.source)
+
+            viewModel.selectPartition(Zone.REGULAR)
+            advanceUntilIdle()
+            assertNull(historyRepo.calls.last().query.character)
+            assertNull(historyRepo.calls.last().query.source)
+        }
 }

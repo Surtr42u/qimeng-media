@@ -286,6 +286,6 @@ func AvatarType(data []byte) (string, error) {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 		return kind, nil
 	default:
-		return "", fmt.Errorf("不支持的头像类型")
+		return "", fmt.Errorf("%w: 不支持的头像类型", ErrInvalid)
 	}
 }

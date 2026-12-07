@@ -3,6 +3,7 @@ import { FolderOpen, ChevronDown, Plus } from 'lucide-react'
 import type { Library } from '@/api/generated'
 import { useDirTree } from '@/hooks/use-libraries'
 import type { UploadTarget } from '@/hooks/use-upload-target'
+import { DUPLICATE_POLICY_OPTIONS } from '@/lib/upload-params'
 import { Pill } from '@/components/ui/pill'
 import { CreateDirDialog } from './CreateDirDialog'
 import { DirTreeNodes } from './DirTree'
@@ -30,5 +31,14 @@ export function UploadDestinationCard({ libraries, target }: { libraries: Librar
       <button className="manage-text-link" type="button" disabled={!query.data || query.isError} onClick={() => setCreating(true)}><Plus aria-hidden="true" />在当前目录下新建</button>
     </div>}
     {target.enabled && <CreateDirDialog open={creating} libraryId={target.libId} parentPath={target.dir} onClose={() => setCreating(false)} />}
+    <div className="upload-field-label upload-policy-label">重复文件处理</div>
+    <div className="source-chips" role="group" aria-label="重复文件处理策略">
+      {DUPLICATE_POLICY_OPTIONS.map(opt => (
+        <Pill key={opt.value} active={target.duplicatePolicy === opt.value} onClick={() => target.setDuplicatePolicy(opt.value)}>
+          {opt.label}
+        </Pill>
+      ))}
+    </div>
+    <p className="rank-note upload-policy-hint">{DUPLICATE_POLICY_OPTIONS.find(opt => opt.value === target.duplicatePolicy)?.hint}</p>
   </section>
 }

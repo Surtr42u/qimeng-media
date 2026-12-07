@@ -126,14 +126,33 @@ object FourDimPills {
                         payload = option,
                     )
                 }
-            AlbumDim.CHARACTER -> listOf(allPillSpec(model, model.filter.characters.isEmpty())) + model.characterOptions
-                .map { option ->
-                    PillSpec(
-                        text = option.labelWithCount(),
-                        selected = AlbumFilter.isCharacterActive(model.filter, option),
-                        payload = option,
-                    )
-                }
+            AlbumDim.CHARACTER -> {
+                val disambiguatedKeys = disambiguatedCharacterKeys(model.characterOptions)
+                listOf(allPillSpec(model, model.filter.characters.isEmpty())) + model.characterOptions
+                    .map { option ->
+                        val disambiguated = option.isDisambiguatedCharacter(disambiguatedKeys)
+                        val normalizedSrc = option.normalizedSourceName()
+                        val selected = AlbumFilter.isCharacterActive(model.filter, option, disambiguated)
+                        // 仅消歧态或已精确携带该出处在集（防作者筛选收窄退化为单出处后无法反选）时保留 sourceName
+                        val hasExactSourceSelection = normalizedSrc != null && model.filter.characters.any {
+                            it.key == option.key &&
+                                it.kind == option.kind &&
+                                it.normalizedSourceName() == normalizedSrc
+                        }
+                        val payloadOption = when {
+                            option.kind != FacetParamKind.CHARACTER -> option
+                            disambiguated || hasExactSourceSelection ->
+                                if (option.sourceName == normalizedSrc) option else option.copy(sourceName = normalizedSrc)
+                            else ->
+                                if (option.sourceName == null) option else option.copy(sourceName = null)
+                        }
+                        PillSpec(
+                            text = option.labelWithCount(disambiguatedKeys),
+                            selected = selected,
+                            payload = payloadOption,
+                        )
+                    }
+            }
             AlbumDim.TYPE -> model.typeOptions
                 .partition { it.key == KEY_ALL }
                 .let { (all, rest) -> all + rest.sortedByDescending { it.fileCount } }
@@ -159,5 +178,37 @@ object FourDimPills {
         payload = null,
     )
 
-    private fun FacetOption.labelWithCount(): String = "$name ($fileCount)"
+    /**
+     * 计算相册「角色」维网格分组头精确计数：同一角色跨多出处拆分为多条 `FacetBucket` 时按展示名聚合；
+     * 若未另选作者/作品且状态中已精确选中该角色的消歧 `sourceName`，仅累加对应出处桶的计数。
+     */
+    fun characterGroupCounts(
+        characterOptions: List<FacetOption>,
+        selectedCharacters: Set<FacetOption>,
+        hasExplicitAuthorSelection: Boolean = false,
+    ): Map<String, Int> {
+        val selectedSourcesByName = if (hasExplicitAuthorSelection) {
+            emptyMap()
+        } else {
+            selectedCharacters
+                .asSequence()
+                .filter { it.kind == FacetParamKind.CHARACTER }
+                .mapNotNull { ch -> ch.normalizedSourceName()?.let { ch.name to it } }
+                .groupBy({ it.first }, { it.second })
+                .mapValues { it.value.toSet() }
+        }
+        val totals = LinkedHashMap<String, Int>()
+        for (option in characterOptions) {
+            val scopedSources = selectedSourcesByName[option.name]
+            if (scopedSources != null && option.kind == FacetParamKind.CHARACTER) {
+                val src = option.normalizedSourceName()
+                if (src == null || src !in scopedSources) continue
+            }
+            totals[option.name] = (totals[option.name] ?: 0) + option.fileCount
+        }
+        return totals
+    }
+
+    private fun FacetOption.labelWithCount(disambiguatedKeys: Set<String> = emptySet()): String =
+        "${displayLabel(disambiguatedKeys)} ($fileCount)"
 }

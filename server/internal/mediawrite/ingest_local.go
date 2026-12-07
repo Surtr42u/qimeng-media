@@ -51,11 +51,12 @@ var (
 // IngestLocalRequest 本机直接入库请求。
 type IngestLocalRequest struct {
 	LibraryID       string
-	SourcePath      string          // 源绝对路径（必须落在授权读根内）
-	FileName        string          // 库内文件名（走既有命名/扩展名校验）
-	Directory       string          // 库内目标目录（相对路径，空 = 库根）
-	Move            bool            // true=移动（跨分区校验通过后才删源）；false=复制保留源
-	DuplicatePolicy DuplicatePolicy // allow（缺省）/ skip / reject
+	SourcePath      string                 // 源绝对路径（必须落在授权读根内）
+	FileName        string                 // 库内文件名（走既有命名/扩展名校验）
+	Directory       string                 // 库内目标目录（相对路径，空 = 库根）
+	Move            bool                   // true=移动（跨分区校验通过后才删源）；false=复制保留源
+	DuplicatePolicy DuplicatePolicy        // allow（缺省）/ skip / reject
+	InitialMetadata *IngestInitialMetadata // 可选初始出处/角色/标签/作者元数据（Phase 5 D-18）
 }
 
 // IngestLocalResult 本机直接入库结果。
@@ -91,14 +92,20 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 	if err != nil {
 		return IngestLocalResult{}, err
 	}
+	if err := s.validateIngestInitialMetadata(ctx, lib, req.InitialMetadata); err != nil {
+		return IngestLocalResult{}, err
+	}
 	readRoot, err := os.OpenRoot(matchedRoot)
 	if err != nil {
 		return IngestLocalResult{}, fail(InternalFailure, "打开授权读根", err)
 	}
 	defer filing.CloseRoot(readRoot)
 
-	srcInfo, err := sniffIngestSourceInRoot(readRoot, srcRel, name)
+	srcInfo, detectedCat, err := sniffIngestSourceInRoot(readRoot, srcRel, name, mediaType)
 	if err != nil {
+		return IngestLocalResult{}, err
+	}
+	if err := s.checkLibraryAllowedMediaType(ctx, lib, detectedCat); err != nil {
 		return IngestLocalResult{}, err
 	}
 
@@ -157,7 +164,14 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 	asset, err := s.ingestPlaced(ctx, lib.ID, target, rel, name, mediaType, nil, false, digest.SHA256, intent.IntentID, "")
 	if err != nil {
 		// 索引失败保留意图与已落盘文件，供启动恢复自动补齐且不丢源。
-		return IngestLocalResult{}, fail(InternalFailure, "入库索引", err)
+		return IngestLocalResult{
+			LibraryID:  lib.ID,
+			RelPath:    rel,
+			FileName:   name,
+			MediaType:  mediaType,
+			SHA256:     digest.SHA256,
+			SourceKept: !moved,
+		}, fail(InternalFailure, "入库索引", err)
 	}
 	sourceKept := !req.Move
 	if req.Move && !moved {
@@ -167,7 +181,7 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 			sourceKept = true
 		}
 	}
-	return IngestLocalResult{
+	res := IngestLocalResult{
 		Status:           IngestLocalStatusIngested,
 		AssetID:          asset.AssetID,
 		LibraryID:        lib.ID,
@@ -178,7 +192,11 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		SHA256:           digest.SHA256,
 		SourceKept:       sourceKept,
 		DuplicateMatches: duplicates,
-	}, nil
+	}
+	if err := s.applyIngestInitialMetadata(ctx, asset.AssetID, req.InitialMetadata); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 // precheckIngestLocalDuplicates 实现 D-09 预检与 P4-3b 结构化防重：
@@ -357,22 +375,27 @@ func (s *Service) ingestLocalExisting(
 	}, nil
 }
 
-// sniffIngestSourceInRoot 经读根 os.Root 校验普通文件并读取文件头做扩展名↔魔数比对。
-func sniffIngestSourceInRoot(readRoot *os.Root, srcRel, name string) (os.FileInfo, error) {
+// sniffIngestSourceInRoot 经读根 os.Root 校验普通文件并读取文件头做扩展名↔魔数比对，
+// 同时返回按文件头魔数判定的大类（供库级 allowed_media_types 门禁使用）。
+func sniffIngestSourceInRoot(readRoot *os.Root, srcRel, name, fallbackMediaType string) (os.FileInfo, string, error) {
 	head, info, err := filing.SniffHeadInRoot(readRoot, srcRel, filing.RecommendedHeadBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrIngestSourceMissing
+		return nil, "", ErrIngestSourceMissing
 	}
 	if errors.Is(err, filing.ErrSourceNotRegular) {
-		return nil, ErrIngestSourceNotRegular
+		return nil, "", ErrIngestSourceNotRegular
 	}
 	if err != nil {
-		return nil, fail(InternalFailure, "读取源文件信息", err)
+		return nil, "", fail(InternalFailure, "读取源文件信息", err)
 	}
 	if err := filing.ValidateUpload(name, info.Size(), math.MaxInt64, head); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return info, nil
+	detected := fallbackMediaType
+	if cat, ok := filing.SniffMediaCategory(head); ok {
+		detected = cat
+	}
+	return info, detected, nil
 }
 
 // resolveWithinAnyRoot 判定绝对路径是否落在任一授权读根内，并返回命中的读根与相对路径。

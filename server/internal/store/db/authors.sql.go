@@ -44,28 +44,29 @@ func (q *Queries) AddAssetAuthor(ctx context.Context, arg AddAssetAuthorParams) 
 }
 
 const addAssetCharacter = `-- name: AddAssetCharacter :exec
-INSERT INTO asset_characters (asset_id, character_name, created_at, origin)
-VALUES (?, ?, ?, ?)
-ON CONFLICT (asset_id, character_name) DO NOTHING
+INSERT INTO asset_characters (asset_id, source_name, character_name, created_at, origin)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (asset_id, source_name, character_name) DO NOTHING
 `
 
 type AddAssetCharacterParams struct {
 	AssetID       string
+	SourceName    string
 	CharacterName string
 	CreatedAt     sql.NullString
 	Origin        string
 }
 
-// One row per matched character canonical name (multi-character assets
-// get multiple rows; PK asset_id+character_name dedupes).
-// Provenance (ADR-0032, migration 0016): rows are scanner-derived output,
-// so origin is always store.OriginScanner and created_at is the CURRENT
-// derivation moment (delete-then-insert refreshes it on every recompute --
-// it is the truth-refresh time, not the first-appearance time; documented
-// in ADR-0032/DOMAIN_RULES 10).
+// One row per (asset, source, character) canonical pair (migration 0028
+// composite PK (asset_id, source_name, character_name), non-null
+// source_name defaults to ” when unattributed).
+// Provenance (ADR-0032, migration 0016): scanner-derived rows use
+// store.OriginScanner; explicit user/AI annotation rows use
+// store.OriginClient. created_at is the truth-refresh timestamp.
 func (q *Queries) AddAssetCharacter(ctx context.Context, arg AddAssetCharacterParams) error {
 	_, err := q.db.ExecContext(ctx, addAssetCharacter,
 		arg.AssetID,
+		arg.SourceName,
 		arg.CharacterName,
 		arg.CreatedAt,
 		arg.Origin,
@@ -353,7 +354,9 @@ func (q *Queries) ExportListAssets(ctx context.Context) ([]ExportListAssetsRow, 
 }
 
 const listAssetsForEnrichmentByLibrary = `-- name: ListAssetsForEnrichmentByLibrary :many
-SELECT asset_id, file_name, rel_path FROM assets WHERE library_id = ?
+SELECT asset_id, file_name, rel_path
+FROM assets
+WHERE library_id = ? AND source_origin = 'inferred'
 `
 
 type ListAssetsForEnrichmentByLibraryRow struct {
@@ -363,8 +366,9 @@ type ListAssetsForEnrichmentByLibraryRow struct {
 }
 
 // Full-library asset rows for explicit recomputation (custom_sources
-// change: already-ingested assets are skipped by a rescan because
-// size+mtime match, so enrichment must be recomputed on the write path).
+// change / engine self-heal): only inferred rows are eligible; explicit
+// user/AI annotations (source_origin='explicit', Phase 5 D-12) are
+// skipped and never overwritten.
 func (q *Queries) ListAssetsForEnrichmentByLibrary(ctx context.Context, libraryID string) ([]ListAssetsForEnrichmentByLibraryRow, error) {
 	rows, err := q.db.QueryContext(ctx, listAssetsForEnrichmentByLibrary, libraryID)
 	if err != nil {
@@ -743,12 +747,64 @@ type UpdateAssetSourceParams struct {
 	AssetID   string
 }
 
-// Single-asset source refresh (EnrichAsset after API move/rename:
-// the file name changes but size+mtime do not, so no re-ingest would
-// happen; the write path must recompute explicitly).
+// Single-asset source refresh (legacy/direct update). Prefer
+// UpdateAssetSourceIfInferred for scanner paths and
+// UpdateAssetSourceWithOrigin for explicit annotation paths.
 func (q *Queries) UpdateAssetSource(ctx context.Context, arg UpdateAssetSourceParams) error {
 	_, err := q.db.ExecContext(ctx, updateAssetSource, arg.Source, arg.UpdatedAt, arg.AssetID)
 	return err
+}
+
+const updateAssetSourceIfInferred = `-- name: UpdateAssetSourceIfInferred :execrows
+UPDATE assets
+SET source = ?, updated_at = ?
+WHERE asset_id = ? AND source_origin = 'inferred'
+`
+
+type UpdateAssetSourceIfInferredParams struct {
+	Source    sql.NullString
+	UpdatedAt string
+	AssetID   string
+}
+
+// Guarded scanner enrichment update (Phase 5 D-12): updates source only
+// while source_origin = 'inferred'. Returns 0 rows if the asset was
+// deleted or concurrently locked as 'explicit', so callers skip
+// rewriting asset_characters without race windows.
+func (q *Queries) UpdateAssetSourceIfInferred(ctx context.Context, arg UpdateAssetSourceIfInferredParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateAssetSourceIfInferred, arg.Source, arg.UpdatedAt, arg.AssetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateAssetSourceWithOrigin = `-- name: UpdateAssetSourceWithOrigin :execrows
+UPDATE assets
+SET source = ?, source_origin = ?, updated_at = ?
+WHERE asset_id = ?
+`
+
+type UpdateAssetSourceWithOriginParams struct {
+	Source       sql.NullString
+	SourceOrigin string
+	UpdatedAt    string
+	AssetID      string
+}
+
+// Explicit annotation or reset-to-inferred source update (Phase 5 D-12).
+// Returns 0 rows when asset_id does not exist.
+func (q *Queries) UpdateAssetSourceWithOrigin(ctx context.Context, arg UpdateAssetSourceWithOriginParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateAssetSourceWithOrigin,
+		arg.Source,
+		arg.SourceOrigin,
+		arg.UpdatedAt,
+		arg.AssetID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateAuthorDisplayName = `-- name: UpdateAuthorDisplayName :execrows

@@ -4,7 +4,9 @@
 
 ## AI 工具平台任务卡与可执行 recipe
 
-2026-11-30 工具包 2.0.0/契约 3.0.0/规则 2026-11-30.1（Phase 1 瘦身 `P1-4`）：破坏性移除已退役的 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方与 `android-embedded` 运行目标，精简为 54 个工具、5 个领域（author/media/research/maintenance/system）、5 个内置配方与 7 个原语；旧计划须重新 prepare。`maintenance.*` 外部执行器工具与 `maintenance.execute` 权限按 `D-02` 冻结保留。
+2026-12-06 工具包 **`3.0.0`** / 契约 **`4.0.0`** / 规则 **`2026-12-06.1`**（Phase 5 两层漏斗大瘦身 `P5-4`）：彻底移除已退役的 `maintenance.*` 工具与 `maintenance.execute` 权限（`D-02`），将 56 工具收口为 **19 个高内聚工具**（4 领域：`system`/`media`/`author`/`research`，6 配方，详见 [ai_maintenance/README.md](ai_maintenance/README.md)）；引入 **11 场景隔离 `guide(scene)`** 两层漏斗（每张 ≤2,048B UTF-8）、普通写一步直执行 + `dryRun`（三项高危操作强制 `confirm=true`）、原生自包含 `twitter.archive`（`status/fetch/review/reject/push` 经 Go `ingest-local/batch` 仅入电脑 COS 库，零 ADB）、`author.avatar.update` 离线头像缓存写入（§21.4）与 `env_paths.py` 脱敏 `QIMENG_*` 环境变量抽象。
+
+2026-11-30 工具包 2.0.0/契约 3.0.0/规则 2026-11-30.1（Phase 1 瘦身 `P1-4`）：破坏性移除已退役的 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方与 `android-embedded` 运行目标（历史基线，已由 Phase 5 `3.0.0/4.0.0/2026-12-06.1` 收口替代）。
 
 2026-11-28 工具包1.8.1/契约2.2.0/规则2026-11-28.2：新增本机直接入库
 `asset.ingest.local.prepare` → `asset.ingest.local`（媒体库与源文件同机/同分区时
@@ -30,7 +32,7 @@
 
 外部 AI 的默认入口不是完整规则包，而是精简任务卡：`qai task author.discover` / `qai task media.batch`。任务卡给出输入、步骤、工具/原语、人工门禁、产物与执行命令；执行 `qai run <recipe>` 时只读步骤先跑，遇到 gate 停下，人工核对产物后同一 `--state-dir` 带 `--yes` 通过下一个门禁（多门禁需逐级确认）。每步产物写入运行目录（JSON + sha256），模型只拿有界摘要。
 
-内置配方（5 个）：未知作者 `author.discover`（抽帧/Google Lens → 搜索/查重 → author.create → candidate 档案 → 关联 → 回读）、纯素材只读研究 `work.research`（`research.work`，只给图/视频即可开始，输出候选/证据/未解决条件，零业务写入；确认后再走 `author.discover` 写入）、已有作者 `author.profile`、正式上传 `media.ingest`、媒体批次 `media.batch`。原语唯一实现：抽帧/dHash/拼图/缓存在 `ai_maintenance/media_primitives.py`，HTTP 在 `client.py`；禁止为单次任务另写临时脚本。未入库文件用 `files.storages`/`files.search` 取得 `fileRef` 与相对路径，再交给 `media.probe`/`file.hash`/recipe 复用；读写根与逻辑存储用 `QIMENG_AI_READ_ROOTS`/`QIMENG_AI_WRITE_ROOTS`/`QIMENG_AI_STORAGES` 显式配置。详见 [AI 工具平台 README](ai_maintenance/README.md) 与 [统一任务书](../docs/AI_PLATFORM_TASKBOOK.md)。
+内置配方（6 个）：未知作者 `author.discover`、纯素材只读研究 `work.research`、已有作者 `author.profile`、常规媒体入库 `media.ingest`、COS 套图目录快路径 `pack.ingest`（`asset.ingest` 传 `folder` 直接展开）、已入库批量补号整理 `media.batch`。外部 AI 优先调用 `guide(scene)` 按场景加载 ≤2KB 清单；原生 `twitter.archive` 已内置于 `tools/ai_maintenance/`，不依赖外部 `tools/twitter_skill/` 目录，所有本机目录与凭据仅通过 `QIMENG_*` / `SHIGUANG_BOT_ROOT` 环境变量配置。详见 [AI 工具平台 README](ai_maintenance/README.md) 与 [统一任务书](../docs/AI_PLATFORM_TASKBOOK.md)。
 
 2026-11-15 工作流修正：组图页码固定半角圆括号 `(1)`–`(n)`；作品编号优先补最小空号（prepare/validate 同步），无空号才取最大 +1。`media.scan` 对本地批次根生成全量 `contactSheets`，库根仍只给重复组。recipe 权限按输入条件过滤；`TASK_BUDGET_EXHAUSTED` details 含 `seconds/maxSeconds/reason`。上传/转移不自动关联作者，normal 库需 `asset.authors.prepare → apply`。
 

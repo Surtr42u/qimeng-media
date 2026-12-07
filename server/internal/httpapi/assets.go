@@ -70,7 +70,14 @@ func (s *Server) GetApiV1Assets(w http.ResponseWriter, r *http.Request, params g
 	if !ok {
 		return
 	}
+	addedSince, ok := parseInboxAssetParams(w, params, s.now())
+	if !ok {
+		return
+	}
 	filters := newAssetFilters(params, directory, tzOffset)
+	if addedSince != "" {
+		filters.AddedSince = nullStr(addedSince)
+	}
 
 	// Asc/Desc 只差查询本身；行搬运与后处理见 queryListRows / buildListPage。
 	rows, ok := s.queryListRows(r.Context(), w, asc, sortKey, limit, cur, filters)

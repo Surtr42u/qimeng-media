@@ -139,3 +139,21 @@ describe('postUploadOutcome 挂靠失败转「已入库待挂靠」', () => {
     expect(outcome.errorText).toBe('文件已入库，但挂靠失败：请求失败（HTTP 500）')
   })
 })
+
+describe('postUploadOutcome 跳过重复（duplicatePolicy=skip）', () => {
+  it('duplicateSkipped=true 时标记跳过并提取匹配路径，且绝不改写已有资产作者/来源', async () => {
+    const body = JSON.stringify({
+      id: 'existing-1',
+      duplicateSkipped: true,
+      duplicateMatches: [{ assetId: 'existing-1', path: 'dir/origin.jpg' }],
+    })
+    await expect(postUploadOutcome(body, attach())).resolves.toEqual({
+      status: 'done',
+      percent: 100,
+      duplicateSkipped: true,
+      duplicateMatchPath: 'dir/origin.jpg',
+    })
+    expect(putAssetAuthors).not.toHaveBeenCalled()
+    expect(putAuthorSources).not.toHaveBeenCalled()
+  })
+})

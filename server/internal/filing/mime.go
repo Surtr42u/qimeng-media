@@ -22,6 +22,50 @@ const (
 	VideoAVI       MediaType = "video/x-msvideo"  // .avi
 )
 
+// 媒体大类常量（与 OpenAPI MediaType 枚举及 libraries.allowed_media_types 对齐）。
+const (
+	MediaCategoryImage         = "image"
+	MediaCategoryAnimatedImage = "animated_image"
+	MediaCategoryVideo         = "video"
+
+	// webpVP8XMinHeaderBytes 是读取 RIFF+WEBP+VP8X 标志字节所需的最小文件头长度（字节 20 含 ANIM 标志位）。
+	webpVP8XMinHeaderBytes = 21
+	webpVP8XAnimFlagBit    = 0x02
+)
+
+// SniffMediaCategory 按文件头魔数直接判定资产大类（image / animated_image / video），
+// 完全不信扩展名或 Content-Type，供库级 allowed_media_types 白名单门禁使用（Phase 5 D-18）。
+// GIF 与带 VP8X ANIM 标志位的动态 WebP 归为 animated_image，其余白名单图片归 image，视频归 video。
+func SniffMediaCategory(head []byte) (string, bool) {
+	mt, ok := SniffMagic(head)
+	if !ok {
+		return "", false
+	}
+	switch mt {
+	case ImageGIF:
+		return MediaCategoryAnimatedImage, true
+	case ImageWEBP:
+		if isAnimatedWebPHead(head) {
+			return MediaCategoryAnimatedImage, true
+		}
+		return MediaCategoryImage, true
+	case ImageJPEG, ImagePNG, ImageAVIF:
+		return MediaCategoryImage, true
+	case VideoMP4, VideoQuickTime, VideoMatroska, VideoWEBM, VideoAVI:
+		return MediaCategoryVideo, true
+	default:
+		return "", false
+	}
+}
+
+// isAnimatedWebPHead 按 Google WebP Container Specification 检查 RIFF/WEBP 是否含 VP8X 动图标志位。
+func isAnimatedWebPHead(head []byte) bool {
+	if len(head) < webpVP8XMinHeaderBytes {
+		return false
+	}
+	return string(head[12:16]) == "VP8X" && head[20]&webpVP8XAnimFlagBit != 0
+}
+
 // RecommendedHeadBytes 是做一次可靠嗅探建议读取的文件头长度。
 // 魔数最长只需 12 字节，但 webm/mkv 区分需要解析 EBML 头找 DocType（通常在前
 // 64 字节内，留 512 字节余量覆盖畸形头部）。

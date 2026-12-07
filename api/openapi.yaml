@@ -160,11 +160,48 @@ paths:
       responses:
         "201": { description: 已落位并入索引（status=ingested；若 duplicatePolicy=allow 且命中同指纹，响应附 duplicateMatches）, content: { application/json: { schema: { $ref: "#/components/schemas/IngestLocalResult" } } } }
         "200": { description: 目标已存在且 size+SHA256 一致（status=already_present，源未动），或 duplicatePolicy=skip 命中库内同指纹跳过落盘与入库（status=duplicate_skipped，duplicateSkipped=true，源未动）, content: { application/json: { schema: { $ref: "#/components/schemas/IngestLocalResult" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400": { description: '请求参数不合法，或命中库级媒体类型白名单拒绝（LIBRARY_MEDIA_TYPE_DISALLOWED，details 附 detectedMediaType/allowedMediaTypes/suggestedLibraries）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "403": { description: '未配置读根，或 sourcePath 不在任何授权读根内', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: '目标已存在且内容不同（CONFLICT），或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
+  /api/v1/libraries/{libraryId}/ingest-local/batch:
+    post:
+      summary: 批量本机/局域网直接入库（单次 ≤100 项，支持共享默认元数据与逐项结果，Phase 5 D-18）
+      description: |
+        在单次 HTTP 往返内顺序执行最多 100 项本机直接入库，并允许在入库成功后同批绑定
+        初始出处/角色（`source_origin='explicit'`）、标签与常规作者（COS 库禁止绑定常规作者）。
+        单条触发 `LIBRARY_MEDIA_TYPE_DISALLOWED`、目标冲突或重复拒绝时不中断整批，逐项返回状态、
+        错误码与目标库建议列表（`suggestedLibraries`）。未撞大小同分区移动继续走 Phase 4 D-09
+        零读盘 `rename` 快路径。
+      parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IngestLocalBatchRequest" }
+      responses:
+        "200": { description: 批量入库结果（逐项报告 ingested/already_present/duplicate_skipped/failed）, content: { application/json: { schema: { $ref: "#/components/schemas/IngestLocalBatchResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { description: '未配置读根，或客户端无权调用', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/libraries/{libraryId}/allowed-media-types:
+    put:
+      summary: 设置库级允许媒体类型白名单（空数组=不限制，Phase 5 D-18）
+      description: |
+        配置指定媒体库允许接收的媒体类型集合（`image` / `animated_image` / `video`）；
+        空数组表示不限制。该白名单在直传、分片上传、本机入库与跨库移动路径按文件头魔数强制校验，
+        拦截不合规写入并返回 `LIBRARY_MEDIA_TYPE_DISALLOWED` 与建议目标库列表。
+      parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LibraryAllowedMediaTypesUpdate" }
+      responses:
+        "200": { description: 已更新并返回生效后的白名单, content: { application/json: { schema: { $ref: "#/components/schemas/LibraryAllowedMediaTypes" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/libraries/{libraryId}/enabled:
     put:
       summary: 库启用/停用开关（停用仅隐藏浏览面，记录全保留，二次确认场景）
@@ -249,8 +286,45 @@ paths:
         - { name: groupByDate, in: query, schema: { type: boolean, default: true }, description: 按日期分组返回（DOMAIN_RULES §8 标签规则） }
         - { name: tzOffsetMinutes, in: query, schema: { type: integer, minimum: -840, maximum: 840 }, description: '客户端本地时区相对 UTC 的偏移分钟数（东八区=480、西五区=-300；取值域 UTC−14~+14，超范围 400 INVALID_PARAM）。作用两处：① `dateFrom`/`dateTo` 按**客户端本地日历日**解释（缺省 0 = 既有 UTC 日口径，向后兼容）；② `dateCounts` 的日界分桶' }
         - { name: dateCounts, in: query, schema: { type: boolean, default: false }, description: '请求按本地日历日（mtime）聚合的文件计数，填充响应 `dateCounts`——相册页日期组头「今天 N 项」的精确总数数据源（分页只加载前若干条时，客户端不得再拿已加载条数冒充总数）。仅首屏（无 cursor）计算，翻页请求忽略本参数；计数与列表同筛选矩阵（不含游标/排序），日界由 `tzOffsetMinutes` 决定' }
+        - { name: missingAuthor, in: query, schema: { type: boolean }, description: '按作者关联缺失状态过滤（true=未关联任何作者；false=至少关联一位作者；手机收件箱/AI 巡检用，Phase 5 D-18）' }
+        - { name: sourceOrigin, in: query, schema: { $ref: "#/components/schemas/SourceOrigin" }, description: '按出处来源过滤（inferred=自动推断；explicit=人工/AI 显式标注，Phase 5 D-12/D-18）' }
+        - { name: recentDays, in: query, schema: { type: integer, minimum: 1, maximum: 365 }, description: '仅筛选最近 N 天内入库（created_at >= now - N*24h）的资产，与其它筛选维 AND 叠加（Phase 5 D-18）' }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AssetPage" } } } }
+  /api/v1/assets/sequence-gaps:
+    get:
+      summary: 同作品/角色/目录编号序列与缺号分析（含外挂字幕状态，Phase 5 D-18/D-19）
+      description: |
+        在指定库（及可选出处/角色/目录/媒体类型收窄条件）下扫描有界资产集合，复用 `internal/filing`
+        既有作品编号与组图页码解析器返回已占用主编号、缺失编号列表（截断保护上限 200）、下一建议编号
+        以及每条资产关联的外挂字幕数量与语言码（严格遵循 `<父>/5  字幕/<库文件夹名>/...` 拓扑）。
+      parameters:
+        - { name: libraryId, in: query, required: true, schema: { type: string }, description: 目标媒体库 ID }
+        - { name: source,    in: query, schema: { type: string }, description: 可选出处规范名收窄 }
+        - { name: character, in: query, schema: { type: string }, description: 可选角色规范名收窄 }
+        - { name: directory, in: query, schema: { type: string }, description: '可选库内相对目录精确匹配（空串=库根，省略=全库）' }
+        - { name: mediaType, in: query, schema: { $ref: "#/components/schemas/MediaType" } }
+        - { name: limit,     in: query, schema: { type: integer, default: 100, minimum: 1, maximum: 200 }, description: 'items 列表返回条数上限（默认 100，最大 200）' }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SequenceGapsResponse" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/assets/batch-organize:
+    post:
+      summary: 批量移动/重命名/跨库整理（支持 dryRun 预览、顺序补号与字幕随迁，Phase 5 D-18/D-19）
+      description: |
+        单次最多处理 100 个资产：支持 `dryRun=true` 纯预演（不改磁盘与数据库）、目标库媒体类型白名单
+        魔数校验、同库/跨库双 `os.Root` 移动、顺序编号补位（`namingPrefix` + `fillGaps`）、Windows
+        大小写两段改名、外挂字幕镜像目录（`<父>/5  字幕/<库文件夹名>/...`）同步随迁与失败回滚。
+        整批任一实际项校验/冲突不通过不会覆盖已有文件；单事务提交全部已迁资产路径与作者 TXT 作品行。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BatchOrganizeRequest" }
+      responses:
+        "200": { description: 预演或执行结果, content: { application/json: { schema: { $ref: "#/components/schemas/BatchOrganizeResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
   /api/v1/assets/name-suggestions:
     get:
       summary: 作品名序号联想（规范化命名 + 下一序号 / 多角色多样性轮转，ADR-0024 修订）
@@ -396,6 +470,31 @@ paths:
             schema: { $ref: "#/components/schemas/AssetAuthorsReplaceRequest" }
       responses:
         "200": { description: 已替换（回资产详情，authors 为替换后全集）, content: { application/json: { schema: { $ref: "#/components/schemas/AssetDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/assets/{assetId}/source-characters:
+    put:
+      summary: 显式标注或重置资产出处与角色（Phase 5 D-12）
+      description: |
+        显式写入资产出处与角色真相，或显式解除锁定回退自动推断（DOMAIN_RULES §4、Phase 5 D-12）。
+        - **显式标注模式**（`resetToInferred` 缺省或 `false`）：设置 `assets.source_origin='explicit'`，
+          此后重扫、改名与引擎自愈均不再覆盖该资产的出处与角色。`source` 传非空串时自动经匹配引擎做
+          出处变体归一（未命中词表时原样保留），传 `null` 或空串清空出处（归「其他」）；角色支持
+          `characters`（简写名数组，默认归属本次 `source`）与 `characterEntries`（每项可带独立
+          `sourceName`，缺省继承本次 `source`），均自动经词表按所属出处做别名归一（未命中原样保留），
+          合并去重后整表替换该资产的 `asset_characters`（`origin='client'`）。
+        - **重置推断模式**（`resetToInferred=true`）：清空人工锁定，将 `assets.source_origin` 回退为
+          `'inferred'`，并在同一事务内按当前文件名与词表重新推断出处与角色（忽略请求体中的
+          `source`/`characters`/`characterEntries`）。
+        - 仅常规库（`kind=normal`）资产支持本端点，COS 库资产返回 400（COS 资产不进常规出处/角色体系）。
+      parameters: [ { $ref: "#/components/parameters/AssetId" } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetSourceCharactersUpdateRequest" }
+      responses:
+        "200": { description: 已更新（回最新资产详情）, content: { application/json: { schema: { $ref: "#/components/schemas/AssetDetail" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/sources:
@@ -887,9 +986,13 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/authors:
     get:
-      summary: 作者列表（常规与 COS 统一返回，type 区分；排序与筛选见 DOMAIN_RULES §6）
+      summary: 作者列表（常规与 COS 统一返回，支持 type 与 q 过滤；排序与筛选见 DOMAIN_RULES §6）
+      parameters:
+        - { name: type, in: query, schema: { $ref: "#/components/schemas/AuthorFilterType" }, description: '可选按作者类型过滤（regular=常规作者，cos=COS 作者；缺省返回全部，向后兼容）' }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 }, description: '可选关键词搜索（大小写不敏感子串匹配 displayName、authorId 及公开档案 nickname/homepageUrl/xProfile handle，支持带或不带 @ 前缀，Phase 5 D-18）' }
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Author" } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
     post:
       summary: 按名新建作者（仅作者行不关联文件；作者管理页「添加作者」，ADR-0024 修订 5）
       description: |
@@ -1009,11 +1112,33 @@ paths:
     parameters:
       - { name: authorId, in: path, required: true, schema: { type: string } }
     get:
-      summary: 认证后代理已保存作者头像（仅安全公网HTTPS图片，无任意URL参数）
+      summary: 认证后代理已保存作者头像（优先读本地离线缓存，缺图时仅代理安全公网HTTPS图片，无任意URL参数）
       responses:
         "200": { description: 安全头像图片, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
         "404": { $ref: "#/components/responses/NotFound" }
         "502": { description: 头像来源暂不可用, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    put:
+      summary: 写入作者公开档案的离线头像缓存（受控标准 Base64，≤2 MiB，仅 PNG/JPEG/GIF/WebP）
+      description: |
+        为已有非空 `avatarUrl` 的作者档案写入服务端离线头像缓存（`storedProfile.avatarData`），
+        用于本机 TUN fake-IP 等环境下服务端无法直连公网头像源时的受控补图。
+        - 仅允许标准 Base64（RFC 4648，不含 data: URI 前缀与空白），解码后须 ≤2 MiB 且魔数头嗅探为 PNG/JPEG/GIF/WebP；
+        - 请求体 JSON 上限 3 MiB（超限 413 TOO_LARGE）；
+        - 目标作者须存在（否则 404）且档案已配置非空 `avatarUrl`（否则 400）；
+        - 提供 `expectedAvatarUrl` 时须与当前档案 `avatarUrl` 精确一致，提供 `expectedRevision` 时须与当前 `revision` 一致（不一致均返回 409 CONFLICT）；
+        - 重复写入完全相同字节时幂等返回 200（`updated=false`，`revision` 不递增）；内容变化时落盘并递增 `revision`（`updated=true`）；
+        - 普通 `GET /api/v1/authors/{authorId}/profile` 绝不返回图片正文；后续 `PUT /profile` 改换或清空 `avatarUrl` 会自动清除旧缓存。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatorProfileAvatarWrite" }
+      responses:
+        "200": { description: 已写入或幂等命中离线头像缓存, content: { application/json: { schema: { $ref: "#/components/schemas/CreatorProfileAvatarResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: 档案 revision 或 avatarUrl 已变更，请重新读取, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "413": { description: 请求体超过 3 MiB 上限, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/authors/{authorId}:
     put:
       summary: 修改作者显示名（改名；身份随之迁移，ADR-0024 修订 5）
@@ -1510,9 +1635,18 @@ paths:
 
   /api/v1/system/status:
     get:
-      summary: 系统面板数据（负载/流量/磁盘，OBSERVABILITY.md）
+      summary: 系统面板数据（负载/流量/磁盘/SHA-256 补算进度，OBSERVABILITY.md）
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SystemStatus" } } } }
+
+  /api/v1/system/hash-backfill:
+    get:
+      summary: 存量内容指纹（SHA-256）后台补算进度（只读，AI read scope 可访问，Phase 5 P5-3）
+      description: |
+        实时汇总启用媒体库资产总量、已完成 `content_sha256` 补算数量、待补算数量、完成百分比、
+        后台补算器当前是否运行及限速配置（MB/s）。纯只读统计无副作用。
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HashBackfillProgress" } } } }
 
   # ---------- 备份热备（库文件在线快照） ----------
   /api/v1/backups:
@@ -1673,217 +1807,6 @@ paths:
         "503": { description: 'RESEARCH_SIDECAR_DISABLED（研究关闭或 sidecar 未配置）/ RESEARCH_SIDECAR_UNAVAILABLE（sidecar 不可达）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { description: 'RESEARCH_SIDECAR_TIMEOUT：网关等待 sidecar 超过 120s（sidecar 自报超时有 200 status=timeout）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 
-  # ---------- 持久维护任务队列（外部AI维护账本，ADR-0054） ----------
-  # 本切片只提供账本与状态迁移：创建/列表/详情/暂停/恢复/取消。任务执行、
-  # 租约领取、步骤与工件写入由后续 worker 通过 server/internal/maintenance
-  # 内部原语完成，本轮不出 worker API；Web 任务中心与 PC→手机桥接仍未实现。
-  /api/v1/maintenance/jobs:
-    post:
-      summary: 创建持久维护任务（幂等键重放返回既有任务）
-      description: |
-        创建一条维护任务账本记录，初始状态 queued。kind 与 idempotencyKey 必填。
-        同一 idempotencyKey 的重放不会新建第二行：首次 201，重放 200 并返回原任务；
-        幂等键在任务进入终态后仍保留唯一性。payload/budget 是任意 JSON 对象
-        （序列化上限分别 64KiB/16KiB），服务端按稳定键序归一化并计算输入指纹；
-        rulesVersion 记录规则包版本。libraryId 只是账本引用标签，不校验库是否存在。
-        本切片不执行任务：状态推进与租约/步骤/工件写入由后续 worker 完成，
-        HTTP 只暴露账本读写与暂停/恢复/取消。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/CreateMaintenanceJobRequest" }
-      responses:
-        "201": { description: 已创建（新任务）, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "200": { description: 幂等重放（返回既有任务，不重复创建）, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "409": { $ref: "#/components/responses/StateConflict" }
-    get:
-      summary: 维护任务列表（状态过滤 + 新建倒序 keyset 分页）
-      description: |
-        按 createdAt 倒序返回任务摘要。status 为精确状态过滤，省略即全部；
-        limit 1–100（缺省 50）；cursor 使用上一页 nextCursor，非法游标
-        400 INVALID_CURSOR。progress 是已完成步骤数占总步骤数的百分比
-        （向下取整），completed 恒 100，空步骤的非 completed 任务为 0。
-      parameters:
-        - name: status
-          in: query
-          required: false
-          schema: { $ref: "#/components/schemas/MaintenanceJobStatus" }
-          description: 精确状态过滤；省略 = 全部状态
-        - name: limit
-          in: query
-          required: false
-          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
-          description: 单页条数（1–100，缺省 50）
-        - name: cursor
-          in: query
-          required: false
-          schema: { type: string }
-          description: 上一页 nextCursor；非法游标 400 INVALID_CURSOR
-      responses:
-        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJobList" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-  /api/v1/maintenance/jobs/{id}:
-    get:
-      summary: 维护任务详情（含最近步骤与工件元数据）
-      description: |
-        返回任务账本字段、最近最多 50 条步骤与最近最多 100 条工件元数据。
-        任务不存在 404 NOT_FOUND。steps 按 startedAt 倒序（空值最后）、step
-        升序；工件按 createdAt 倒序。error 仅在 errorCode/errorMessage 非空时出现。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      responses:
-        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-  /api/v1/maintenance/jobs/{id}/pause:
-    post:
-      summary: 暂停维护任务（非终态 -> paused，清空租约）
-      description: |
-        仅非终态且当前不是 paused 的任务可暂停；已 paused 或终态返回
-        409 STATE_CONFLICT。暂停清空 leaseOwner/leaseUntil，不写 finishedAt。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      responses:
-        "200": { description: 已暂停, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/StateConflict" }
-  /api/v1/maintenance/jobs/{id}/resume:
-    post:
-      summary: 恢复维护任务（paused -> queued，清空错误与租约）
-      description: |
-        仅 paused 任务可恢复；恢复为 queued 并清空 errorCode/errorMessage 与
-        租约。worker 后续从 inventory 重新开始（本切片没有 worker，恢复只改
-        账本状态）。非 paused 或终态返回 409 STATE_CONFLICT。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      responses:
-        "200": { description: 已恢复, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/StateConflict" }
-  /api/v1/maintenance/jobs/{id}/cancel:
-    post:
-      summary: 取消维护任务（非终态 -> cancelled，写 finishedAt）
-      description: |
-        任何非终态任务均可取消，包括 paused 与 waiting_*。取消写 finishedAt、
-        清空租约；终态（completed/partial/failed/cancelled）不可再取消，
-        返回 409 STATE_CONFLICT。取消不删除账本行，历史与步骤/工件索引保留。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      responses:
-        "200": { description: 已取消, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/StateConflict" }
-
-  # ---------- 外部 AI 执行器：维护任务受控领取（ADR-0058） ----------
-  # 在既有维护账本上开放受控执行通道：领取返回本次租约 fencing token，
-  # 续租/步骤/工件/终态都必须携带该 token；暂停、取消、终态或租约过期后
-  # 旧 token 立即失效，旧执行器不能再续租/写步骤/回传终态。
-  /api/v1/maintenance/executor/claim:
-    post:
-      summary: 领取一个可执行的维护任务（受控租约 + fencing token）
-      description: |
-        原子领取该 kind 最旧的 queued/inventory/research/planned/applying/verifying
-        任务，返回任务详情、本次租约 token 与到期时刻。没有可执行任务时返回
-        204（无正文）。同一任务被重新领取会生成新的 token；旧 token 在暂停、
-        取消、终态或租约过期后不能再续租/写步骤/工件/回传终态，避免旧执行器
-        产生重复副作用。completedSteps 返回全部已完成/跳过步骤名（不受详情
-        端点最近 50 条限制），执行器按名跳过已完成步骤。backup_export 由 Go
-        worker 内置 handler 负责，外部执行器领取返回 400 INVALID_PARAM。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ClaimMaintenanceJobRequest" }
-      responses:
-        "200": { description: 已领取, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceLease" } } } }
-        "204": { description: 当前没有可领取任务（无正文） }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-  /api/v1/maintenance/executor/jobs/{id}/heartbeat:
-    post:
-      summary: 续租（必须携带本次领取的 leaseToken）
-      description: |
-        续租仅对仍持有未过期租约的 owner 生效；租约过期、任务被暂停/取消、
-        终态或被重新领取时返回 409 LEASE_LOST。leaseSeconds 缺省沿用服务端
-        默认（120 秒，30–1800）。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/HeartbeatMaintenanceJobRequest" }
-      responses:
-        "200": { description: 续租成功, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceLeaseStatus" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/LeaseLost" }
-  /api/v1/maintenance/executor/jobs/{id}/steps:
-    post:
-      summary: 登记任务步骤（受租约围栏，幂等 upsert）
-      description: |
-        执行器上报步骤状态与明细，按 (job, step) 幂等 upsert。步骤名是恢复
-        时跳过已完成步骤的稳定键。租约失效返回 409 LEASE_LOST。detail 为任意
-        JSON 对象（≤16KiB）。服务端按上报状态自动补 startedAt/finishedAt。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RecordMaintenanceStepRequest" }
-      responses:
-        "200": { description: 已登记, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/LeaseLost" }
-  /api/v1/maintenance/executor/jobs/{id}/artifacts:
-    post:
-      summary: 登记任务工件元数据（受租约围栏，去重）
-      description: |
-        工件正文不进入 SQLite；同一个 (job, kind, uri) 重复登记是 no-op。
-        租约失效返回 409 LEASE_LOST。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RecordMaintenanceArtifactRequest" }
-      responses:
-        "200": { description: 已登记, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/LeaseLost" }
-  /api/v1/maintenance/executor/jobs/{id}/complete:
-    post:
-      summary: 回传终态（completed/partial/failed，受租约围栏）
-      description: |
-        只有仍持有未过期租约的执行器可以回传终态。completed 会清空错误字段。
-        终态写入会同时清空租约：成功响应丢失后的重复回传返回 409 LEASE_LOST，
-        不做幂等重放（执行器应停止并查询任务详情核对，而不是重试同一 token）。
-        暂停/取消/过期/被重领同样返回 409 LEASE_LOST；终态不可再被领取或改写。
-      parameters: [ { $ref: "#/components/parameters/MaintenanceJobId" } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/CompleteMaintenanceJobRequest" }
-      responses:
-        "200": { description: 已回传终态, content: { application/json: { schema: { $ref: "#/components/schemas/MaintenanceJob" } } } }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/LeaseLost" }
-
   # ---------- AI 客户端凭据管理（ADR-0057 P2，仅管理员会话） ----------
   # 这些端点只接受管理员会话（AI 客户端 bearer 一律 403，不因持有 admin
   # scope 开放）。明文 token 只在创建/轮换响应出现一次，不写日志/审计。
@@ -1982,7 +1905,6 @@ components:
     TrashId:   { name: trashId,   in: path, required: true, schema: { type: string } }
     BackupName: { name: name, in: path, required: true, schema: { type: string, pattern: "^qimeng-\\d{8}-\\d{6}\\.db$" }, description: 快照文件名（qimeng-YYYYMMDD-HHMMSS.db，本地时间） }
     AiClientId: { name: clientId, in: path, required: true, schema: { type: string, maxLength: 100 }, description: AI 客户端 ID（创建/列表返回） }
-    MaintenanceJobId: { name: id, in: path, required: true, schema: { type: string, format: uuid }, description: 维护任务 ID（创建响应返回） }
 
   responses:
     BadRequest:  { description: 参数错误, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
@@ -1991,7 +1913,6 @@ components:
     Conflict:    { description: 冲突,     content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     RateLimited: { description: 尝试过于频繁（auth 端点进程内限速）, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     Forbidden: { description: 'FORBIDDEN_SCOPE：AI 客户端缺少所需 scope，或该操作仅限管理员会话', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
-    LeaseLost: { description: 'LEASE_LOST：租约已过期、任务被暂停/取消/终态或被重新领取，执行器必须停止', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     UploadConflict: { description: 'UPLOAD_ID_CONFLICT：上传任务 ID 已用于不同目标、名称、大小、源时间或传输通道', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     UploadedAssetGone: { description: 'UPLOAD_ASSET_GONE：任务已经完成但资产已删除，拒绝自动重新上传', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     UploadCapacity: { description: 'UPLOAD_CAPACITY：在途会话数量或暂存总预算达到上限', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
@@ -2003,7 +1924,7 @@ components:
       type: object
       required: [code, message]
       properties:
-        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/...） }
+        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/...） }
         message: { type: string, description: 人类可读信息（不含内部路径） }
         details:
           type: object
@@ -2190,176 +2111,13 @@ components:
         resultUrl:   { type: string, description: sidecar 结果页 URL（如有） }
         error:       { $ref: "#/components/schemas/Error" }
 
-    MaintenanceJobKind:
-      type: string
-      description: 维护任务类型（asset_research=作者/作品研究，author_cleanup=作者清理，backup_export=备份导出，custom=自定义）
-      enum: [asset_research, author_cleanup, backup_export, custom]
-      x-enum-varnames: [MaintenanceKindAssetResearch, MaintenanceKindAuthorCleanup, MaintenanceKindBackupExport, MaintenanceKindCustom]
-
-    MaintenanceJobStatus:
-      type: string
-      description: |
-        持久任务状态机：queued → inventory → research → planned → applying →
-        verifying → completed；等待态 waiting_evidence/waiting_authorization/
-        waiting_device；paused/partial/failed/cancelled。completed/partial/
-        failed/cancelled 为终态，不可再暂停/恢复/取消。本切片只由 HTTP 暴露
-        paused/queued/cancelled 的迁移，其余状态由后续 worker 推进。
-      enum: [queued, inventory, research, planned, applying, verifying, waiting_evidence, waiting_authorization, waiting_device, paused, partial, completed, failed, cancelled]
-      x-enum-varnames: [MaintenanceStatusQueued, MaintenanceStatusInventory, MaintenanceStatusResearch, MaintenanceStatusPlanned, MaintenanceStatusApplying, MaintenanceStatusVerifying, MaintenanceStatusWaitingEvidence, MaintenanceStatusWaitingAuthorization, MaintenanceStatusWaitingDevice, MaintenanceStatusPaused, MaintenanceStatusPartial, MaintenanceStatusCompleted, MaintenanceStatusFailed, MaintenanceStatusCancelled]
-
-    MaintenanceStepStatus:
-      type: string
-      description: 单步骤状态（pending/running/completed/failed/skipped）
-      enum: [pending, running, completed, failed, skipped]
-      x-enum-varnames: [MaintenanceStepPending, MaintenanceStepRunning, MaintenanceStepCompleted, MaintenanceStepFailed, MaintenanceStepSkipped]
-
-    CreateMaintenanceJobRequest:
-      type: object
-      required: [kind, idempotencyKey]
-      properties:
-        kind: { $ref: "#/components/schemas/MaintenanceJobKind" }
-        libraryId: { type: string, maxLength: 100, description: 可选库引用标签；只入账本，不校验库是否存在 }
-        payload: { type: object, additionalProperties: true, description: 任务载荷（任意 JSON 对象；序列化上限 64KiB，超出 400 INVALID_PARAM） }
-        idempotencyKey: { type: string, minLength: 1, maxLength: 200, description: '幂等键（1–200 字符）；同键重放返回既有任务，终态后仍不可复用' }
-        rulesVersion: { type: string, maxLength: 100, description: 规则包版本（可选；用于账本审计） }
-        budget: { type: object, additionalProperties: true, description: 预算（任意 JSON 对象；序列化上限 16KiB，超出 400 INVALID_PARAM） }
-
-    MaintenanceJobSummary:
-      type: object
-      description: 维护任务列表摘要
-      required: [id, kind, status, createdAt, updatedAt, stepCount, progress]
-      properties:
-        id: { type: string, format: uuid }
-        kind: { $ref: "#/components/schemas/MaintenanceJobKind" }
-        status: { $ref: "#/components/schemas/MaintenanceJobStatus" }
-        createdAt: { type: string, format: date-time }
-        updatedAt: { type: string, format: date-time }
-        finishedAt: { type: [string, "null"], format: date-time, description: 终态完成/失败/取消时刻；非终态为 null }
-        stepCount: { type: integer, minimum: 0, description: 已索引步骤总数 }
-        progress: { type: integer, minimum: 0, maximum: 100, description: '已完成步骤占比（向下取整）；completed 恒 100；无步骤的非 completed 任务为 0' }
-
-    MaintenanceStep:
-      type: object
-      description: 维护任务的一个步骤（detail 由 worker 写入，账本只做索引）
-      required: [step, status, attempt, detail]
-      properties:
-        step: { type: string, maxLength: 100 }
-        status: { $ref: "#/components/schemas/MaintenanceStepStatus" }
-        attempt: { type: integer, minimum: 0 }
-        startedAt: { type: [string, "null"], format: date-time }
-        finishedAt: { type: [string, "null"], format: date-time }
-        detail: { type: object, additionalProperties: true, description: 步骤明细（任意 JSON 对象） }
-
-    MaintenanceArtifact:
-      type: object
-      description: 维护任务工件元数据（正文不入 SQLite）
-      required: [kind, uri, sha256, bytes, createdAt]
-      properties:
-        kind: { type: string, description: 工件类别（worker 定义，如 report/backup/txt） }
-        uri: { type: string, description: 工件引用（本地路径或结果 URI；不返回正文） }
-        sha256: { type: string, pattern: "^[0-9a-f]{64}$", description: 工件内容 SHA-256（小写十六进制） }
-        bytes: { type: integer, format: int64, minimum: 0 }
-        createdAt: { type: string, format: date-time }
-
-    MaintenanceJob:
-      type: object
-      description: 维护任务详情（创建/暂停/恢复/取消/详情共用；steps/artifacts 仅详情返回）
-      required: [id, kind, status, createdAt, updatedAt, stepCount, progress]
-      properties:
-        id: { type: string, format: uuid }
-        kind: { $ref: "#/components/schemas/MaintenanceJobKind" }
-        status: { $ref: "#/components/schemas/MaintenanceJobStatus" }
-        libraryId: { type: string, description: 创建时提交的库引用标签；未提交为空串 }
-        payload: { type: object, additionalProperties: true, description: 归一化后的任务载荷 }
-        rulesVersion: { type: string }
-        budget: { type: object, additionalProperties: true, description: 归一化后的预算 }
-        createdAt: { type: string, format: date-time }
-        updatedAt: { type: string, format: date-time }
-        startedAt: { type: [string, "null"], format: date-time, description: 首次租约领取时刻；从未开始为 null }
-        finishedAt: { type: [string, "null"], format: date-time, description: 终态完成/失败/取消时刻；非终态为 null }
-        stepCount: { type: integer, minimum: 0 }
-        progress: { type: integer, minimum: 0, maximum: 100 }
-        steps: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/MaintenanceStep" }, description: 最近步骤（详情端点返回；创建/状态迁移可省略） }
-        artifacts: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/MaintenanceArtifact" }, description: 最近工件元数据（详情端点返回；创建/状态迁移可省略） }
-        error: { $ref: "#/components/schemas/Error" }
-
-    MaintenanceJobList:
-      type: object
-      required: [items, nextCursor]
-      properties:
-        items: { type: array, items: { $ref: "#/components/schemas/MaintenanceJobSummary" } }
-        nextCursor: { type: [string, "null"], description: 下一页游标；null = 已到底 }
-
-    ClaimMaintenanceJobRequest:
-      type: object
-      required: [kind]
-      properties:
-        kind: { $ref: "#/components/schemas/MaintenanceJobKind" }
-        leaseSeconds: { type: integer, minimum: 30, maximum: 1800, default: 120, description: 本次租约时长（秒）；缺省 120 }
-
-    MaintenanceLease:
-      type: object
-      description: 受控领取结果：任务详情 + 本次租约 fencing token
-      required: [job, leaseToken, leaseUntil, completedSteps]
-      properties:
-        job: { $ref: "#/components/schemas/MaintenanceJob" }
-        leaseToken: { type: string, minLength: 1, maxLength: 200, description: 本次领取的 fencing token；续租/步骤/工件/终态必须原样回传 }
-        leaseUntil: { type: string, format: date-time, description: 租约到期时刻；过期后必须重新领取 }
-        completedSteps: { type: array, items: { type: string }, description: 全部已完成/跳过步骤名（按 step 升序，不受详情端点最近 50 条限制）；执行器按名跳过已完成步骤 }
-
-    MaintenanceLeaseStatus:
-      type: object
-      required: [jobId, leaseUntil]
-      properties:
-        jobId: { type: string, format: uuid }
-        leaseUntil: { type: string, format: date-time }
-
-    HeartbeatMaintenanceJobRequest:
-      type: object
-      required: [leaseToken]
-      properties:
-        leaseToken: { type: string, minLength: 1, maxLength: 200 }
-        leaseSeconds: { type: integer, minimum: 30, maximum: 1800, default: 120 }
-
-    RecordMaintenanceStepRequest:
-      type: object
-      required: [leaseToken, step, status]
-      properties:
-        leaseToken: { type: string, minLength: 1, maxLength: 200 }
-        step: { type: string, minLength: 1, maxLength: 100, description: 稳定步骤名（恢复时按名跳过已完成步骤） }
-        status: { $ref: "#/components/schemas/MaintenanceStepStatus" }
-        attempt: { type: integer, minimum: 0, default: 0 }
-        detail: { type: object, additionalProperties: true, description: '步骤明细（任意 JSON 对象，≤16KiB；缺省空对象）' }
-
-    RecordMaintenanceArtifactRequest:
-      type: object
-      required: [leaseToken, kind, uri, sha256, bytes]
-      properties:
-        leaseToken: { type: string, minLength: 1, maxLength: 200 }
-        kind: { type: string, minLength: 1, maxLength: 50 }
-        uri: { type: string, minLength: 1, maxLength: 500 }
-        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
-        bytes: { type: integer, format: int64, minimum: 0 }
-
-    CompleteMaintenanceJobRequest:
-      type: object
-      required: [leaseToken, status]
-      properties:
-        leaseToken: { type: string, minLength: 1, maxLength: 200 }
-        status:
-          type: string
-          enum: [completed, partial, failed]
-          x-enum-varnames: [MaintenanceCompleteCompleted, MaintenanceCompletePartial, MaintenanceCompleteFailed]
-        errorCode: { type: string, maxLength: 100, description: 失败/部分完成错误码；completed 时忽略 }
-        errorMessage: { type: string, maxLength: 2000, description: 失败/部分完成说明；completed 时忽略 }
-
     AiClientScope:
       type: string
       description: |
         AI 客户端最小授权范围（精确匹配，无通配/继承）。未映射的写请求默认
         403；admin 为管理面保留，不开放任何业务路由。
-      enum: [read, research, author.write, author.destructive, asset.author.write, asset.write, asset.upload, asset.delete, tag.write, source.write, library.write, media.organize, trash.restore, backup.export, maintenance.read, maintenance.write, maintenance.execute, admin]
-      x-enum-varnames: [AiScopeRead, AiScopeResearch, AiScopeAuthorWrite, AiScopeAuthorDestructive, AiScopeAssetAuthorWrite, AiScopeAssetWrite, AiScopeAssetUpload, AiScopeAssetDelete, AiScopeTagWrite, AiScopeSourceWrite, AiScopeLibraryWrite, AiScopeMediaOrganize, AiScopeTrashRestore, AiScopeBackupExport, AiScopeMaintenanceRead, AiScopeMaintenanceWrite, AiScopeMaintenanceExecute, AiScopeAdmin]
+      enum: [read, research, author.write, author.destructive, asset.author.write, asset.write, asset.upload, asset.delete, tag.write, source.write, library.write, media.organize, trash.restore, backup.export, admin]
+      x-enum-varnames: [AiScopeRead, AiScopeResearch, AiScopeAuthorWrite, AiScopeAuthorDestructive, AiScopeAssetAuthorWrite, AiScopeAssetWrite, AiScopeAssetUpload, AiScopeAssetDelete, AiScopeTagWrite, AiScopeSourceWrite, AiScopeLibraryWrite, AiScopeMediaOrganize, AiScopeTrashRestore, AiScopeBackupExport, AiScopeAdmin]
 
     AiClient:
       type: object
@@ -2484,6 +2242,7 @@ components:
       properties:
         key:       { type: string, description: 回传筛选值（分区/类型枚举值、authorId、角色名或 COS 作品名） }
         name:      { type: string, description: 显示名（作者/角色/作品为原名，分区/类型为中文标签） }
+        sourceName: { type: string, description: '角色所属出处规范名（仅 kind=character 且出处非空时填充；当前结果中同一角色名跨 ≥2 个出处时前端显示「角色 (出处)」消歧，Phase 5 D-12）' }
         fileCount: { type: integer, description: 该文件数在当前「其他维度」选择下统计（排自身口径） }
         kind:      { type: string, enum: [source, author, character, work], description: 该候选回传哪个筛选参数（source=GET /assets 的 source；author=authorId；character=character；work=work）。同一胶囊栏混合两种候选（作者栏=出处+COS 作者，全部分区角色栏=角色+作品）时前端按此分派 }
 
@@ -2518,6 +2277,10 @@ components:
         scanState: { type: string, enum: [idle, scanning, error] }
         enabled:   { type: boolean, default: true, description: 库启用开关（PUT 到本库的 enabled 子资源）——停用仅从浏览/搜索/推荐列表隐藏，资产记录/事件流/统计/磁盘文件全部保留（migration 0007，ADR-0012） }
         kind:      { type: string, enum: [normal, cos], default: normal, description: 库类型——normal 常规媒体库；cos COS 作者库（按 作者/作品/文件 目录结构扫描建 cos_ 作者，DOMAIN_RULES §6），COS 文件不进常规浏览流 }
+        allowedMediaTypes:
+          type: array
+          items: { $ref: "#/components/schemas/MediaType" }
+          description: 库级允许媒体类型白名单（空或省略=不限制；上传/本机入库/移动按文件头魔数强制校验，Phase 5 D-18）
         capabilities: { $ref: "#/components/schemas/LibraryCapabilities" }
 
     LibraryCreate:
@@ -2527,6 +2290,139 @@ components:
         name:     { type: string }
         rootPath: { type: string, description: 服务端可访问的绝对路径 }
         kind:     { type: string, enum: [normal, cos], default: normal, description: 缺省 normal；COS 作者库传 cos }
+        allowedMediaTypes:
+          type: array
+          items: { $ref: "#/components/schemas/MediaType" }
+          description: 可选库级允许媒体类型白名单（空或省略=不限制，Phase 5 D-18）
+
+    LibraryAllowedMediaTypesUpdate:
+      type: object
+      description: 设置库级允许媒体类型白名单请求体（空数组表示取消限制）
+      required: [allowedMediaTypes]
+      properties:
+        allowedMediaTypes:
+          type: array
+          items: { $ref: "#/components/schemas/MediaType" }
+
+    LibraryAllowedMediaTypes:
+      type: object
+      description: 生效后的库级允许媒体类型白名单（空数组=不限制）
+      required: [allowedMediaTypes]
+      properties:
+        allowedMediaTypes:
+          type: array
+          items: { $ref: "#/components/schemas/MediaType" }
+
+    SuggestedLibraryKind:
+      type: string
+      enum: [normal, cos]
+      x-enum-varnames: [SuggestedLibraryKindNormal, SuggestedLibraryKindCos]
+      description: 建议目标库的类型
+
+    SuggestedLibrarySummary:
+      type: object
+      description: 命中 LIBRARY_MEDIA_TYPE_DISALLOWED 时建议的可接收目标库摘要
+      required: [id, name, kind]
+      properties:
+        id:   { type: string }
+        name: { type: string }
+        kind: { $ref: "#/components/schemas/SuggestedLibraryKind" }
+        allowedMediaTypes:
+          type: array
+          items: { $ref: "#/components/schemas/MediaType" }
+
+    AuthorFilterType:
+      type: string
+      enum: [regular, cos]
+      x-enum-varnames: [AuthorFilterTypeRegular, AuthorFilterTypeCos]
+      description: GET /api/v1/authors 的作者类型过滤枚举
+
+    SequenceGapEntry:
+      type: object
+      description: 编号序列扫描中的单条资产记录及外挂字幕状态
+      required: [assetId, fileName, relPath, mediaType, subtitleCount, subtitleLangs]
+      properties:
+        assetId:        { type: string }
+        fileName:       { type: string }
+        relPath:        { type: string }
+        mediaType:      { $ref: "#/components/schemas/MediaType" }
+        sequenceNumber: { type: [integer, "null"], description: 解析出的主作品编号；无编号文件为 null }
+        pageNumber:     { type: [integer, "null"], description: 组图页码（`作品名 N (M)` 中的 M）；独立作品为 null }
+        subtitleCount:  { type: integer, minimum: 0, description: 关联外挂字幕轨数量（遵循 `<父>/5  字幕/<库名>/...` 布局） }
+        subtitleLangs:  { type: array, items: { type: string }, description: 外挂字幕规范化 BCP 47 语言码列表 }
+
+    SequenceGapsResponse:
+      type: object
+      description: GET /api/v1/assets/sequence-gaps 响应：已占用编号、缺号、下一建议编号与明细
+      required: [libraryId, existing, gaps, gapsTruncated, next, totalScanned, items]
+      properties:
+        libraryId:     { type: string }
+        existing:      { type: array, items: { type: integer }, description: 去重升序的已占用主作品编号列表 }
+        gaps:          { type: array, items: { type: integer }, description: 1..max 间缺失编号列表（最多返回 200 个） }
+        gapsTruncated: { type: boolean, description: 缺号列表是否因超出 200 上限被截断 }
+        next:          { type: integer, minimum: 1, description: 下一建议主作品编号（已有最大正常编号 + 1，无编号时为 1） }
+        totalScanned:  { type: integer, minimum: 0, description: 参与编号分析的资产总数 }
+        items:         { type: array, items: { $ref: "#/components/schemas/SequenceGapEntry" } }
+
+    BatchOrganizeItemStatus:
+      type: string
+      enum: [planned, moved, unchanged, failed]
+      x-enum-varnames: [BatchOrganizeStatusPlanned, BatchOrganizeStatusMoved, BatchOrganizeStatusUnchanged, BatchOrganizeStatusFailed]
+      description: 批量整理单项状态（planned=dryRun 预演变更，moved=已移动/改名，unchanged=无需变更，failed=校验或执行失败）
+
+    BatchOrganizeItem:
+      type: object
+      description: 批量整理单项意图
+      required: [assetId]
+      properties:
+        assetId:         { type: string, format: uuid }
+        targetLibraryId: { type: string, description: 可选目标媒体库 ID（缺省留在原库） }
+        targetDirectory: { type: string, description: 可选目标库内相对目录（空串=库根，省略=保持原目录） }
+        newName:         { type: string, description: 可选显式新文件名（含扩展名） }
+        namingPrefix:    { type: string, maxLength: 200, description: 可选自动编号前缀（与 fillGaps 配合自动分配补号或顺延编号，保留原扩展名） }
+        fillGaps:        { type: boolean, default: false, description: 与 namingPrefix 配合使用时优先填补目标库既有缺号，缺号用完后顺延递增 }
+
+    BatchOrganizeRequest:
+      type: object
+      description: POST /api/v1/assets/batch-organize 请求体（单次 1..100 项）
+      required: [items]
+      properties:
+        dryRun: { type: boolean, default: false, description: true=仅预演规划与冲突/白名单检查，不修改磁盘和数据库 }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/BatchOrganizeItem" }
+
+    BatchOrganizeItemResult:
+      type: object
+      description: 批量整理单项执行或预演结果
+      required: [assetId, status, fromLibraryId, toLibraryId, fromRelPath, toRelPath, subtitlesMoved]
+      properties:
+        assetId:            { type: string }
+        status:             { $ref: "#/components/schemas/BatchOrganizeItemStatus" }
+        fromLibraryId:      { type: string }
+        toLibraryId:        { type: string }
+        fromRelPath:        { type: string }
+        toRelPath:          { type: string }
+        subtitlesMoved:     { type: integer, minimum: 0, description: 随迁成功的外挂字幕文件数 }
+        warnings:           { type: array, items: { type: string } }
+        errorCode:          { type: string }
+        errorMessage:       { type: string }
+        detectedMediaType:  { $ref: "#/components/schemas/MediaType" }
+        allowedMediaTypes:  { type: array, items: { $ref: "#/components/schemas/MediaType" } }
+        suggestedLibraries: { type: array, items: { $ref: "#/components/schemas/SuggestedLibrarySummary" } }
+
+    BatchOrganizeResult:
+      type: object
+      description: POST /api/v1/assets/batch-organize 响应
+      required: [dryRun, applied, skipped, failed, items]
+      properties:
+        dryRun:  { type: boolean }
+        applied: { type: integer, minimum: 0 }
+        skipped: { type: integer, minimum: 0 }
+        failed:  { type: integer, minimum: 0 }
+        items:   { type: array, items: { $ref: "#/components/schemas/BatchOrganizeItemResult" } }
 
     LibraryRevision:
       type: object
@@ -2588,6 +2484,43 @@ components:
         asset: { $ref: "#/components/schemas/AssetSummary" }
         reason: { type: string, enum: [unseen, rediscover, interest], description: '未看发现 / 久别重逢 / 近期兴趣；仅说明候选池，不代表质量评价' }
 
+    SourceOrigin:
+      type: string
+      enum: [inferred, explicit]
+      x-enum-varnames: [SourceOriginInferred, SourceOriginExplicit]
+      description: '出处与角色真相来源（Migration 0028，Phase 5 D-12）：inferred=扫描与词表自动推断（随重扫/改名/自愈刷新）；explicit=人工或 AI 显式标注真相（重扫/改名/自愈永不覆盖，仅显式重置后回退 inferred）'
+
+    AssetCharacterEntry:
+      type: object
+      description: 携带出处归属的角色条目（Migration 0028，对应 asset_characters 复合主键 (asset_id, source_name, character_name)）
+      required: [characterName]
+      properties:
+        sourceName:    { type: string, maxLength: 100, description: '所属出处规范名（空串/缺省表示未归属出处；显式标注写入时省略则默认继承该资产本次 source）' }
+        characterName: { type: string, minLength: 1, maxLength: 100, description: '角色规范名（显式写入时自动按所属出处经词表做别名归一）' }
+
+    AssetSourceCharactersUpdateRequest:
+      type: object
+      description: 显式标注或重置资产出处与角色的请求载荷（PUT /api/v1/assets/{assetId}/source-characters，Phase 5 D-12）
+      properties:
+        resetToInferred:
+          type: boolean
+          default: false
+          description: 'true=解除显式锁定回退 inferred 并按当前文件名立即重新推断（忽略其余字段）；false/缺省=写入显式标注（source_origin=explicit）'
+        source:
+          type: [string, "null"]
+          maxLength: 100
+          description: '显式出处规范名（null 或空串表示清空出处归「其他」；自动经词表做变体归一，未命中词表原样保留）'
+        characters:
+          type: array
+          maxItems: 64
+          items: { type: string, maxLength: 100 }
+          description: '简写角色名数组（每项默认归属本次 source，经词表别名归一后去重写入）'
+        characterEntries:
+          type: array
+          maxItems: 64
+          items: { $ref: "#/components/schemas/AssetCharacterEntry" }
+          description: '携带独立 sourceName 的角色条目数组（sourceName 缺省时继承本次 source，经词表别名归一后与 characters 合并去重写入）'
+
     AssetSummary:
       type: object
       properties:
@@ -2597,7 +2530,8 @@ components:
         sizeBytes:   { type: integer, format: int64 }
         modifiedAt:  { type: string, format: date-time }
         addedAt:     { type: string, format: date-time }
-        source:      { type: string, description: 出处分区（匹配引擎产出） }
+        source:      { type: string, description: 出处分区（显式标注或匹配引擎产出） }
+        sourceOrigin: { $ref: "#/components/schemas/SourceOrigin" }
         characters:  { type: array, items: { type: string } }
         isFavorite:  { type: boolean }
         likeCount:   { type: integer }
@@ -2735,6 +2669,10 @@ components:
             height:       { type: integer }
             tags:         { type: array, items: { $ref: "#/components/schemas/AssetDetailTag" } }
             authors:      { type: array, items: { $ref: "#/components/schemas/AssetDetailAuthor" } }
+            characterEntries:
+              type: array
+              description: '携带出处归属的完整角色条目列表（Phase 5 D-12）；与兼容字段 characters 同源，跨出处同名角色在此各自保留 sourceName'
+              items: { $ref: "#/components/schemas/AssetCharacterEntry" }
             viewCount:    { type: integer }
             playCount:    { type: integer }
             totalBrowseSeconds: { type: integer, description: 累计浏览秒数（dwell 事件整数秒累加；事件级向零截断口径见 ViewEventReport.seconds） }
@@ -2784,15 +2722,91 @@ components:
             createdAtMillis: { type: [integer, "null"], format: int64, description: 关联成立毫秒。null/缺省=不可考（存量行 NULL 哨兵如实记不可考，禁止伪造） }
 
     IngestLocalRequest:
-      description: 本机直接入库请求（POST /libraries/{libraryId}/ingest-local）
+      description: 本机直接入库请求（POST /libraries/{libraryId}/ingest-local；Phase 5 D-18 新增可选初始元数据）
       type: object
       required: [sourcePath, fileName]
       properties:
-        sourcePath:      { type: string, description: '源文件绝对路径（必须位于服务端 ingest_local.read_roots 内；不接受相对路径/符号链接源）' }
-        fileName:        { type: string, description: '库内文件名（沿用既有命名清洗与媒体扩展名白名单；可与源文件名不同，如按命名引擎重命名）' }
-        directory:       { type: string, description: '库内目标目录（相对路径，空/缺省 = 库根）' }
-        move:            { type: boolean, default: true, description: 'true=移动（同分区 rename；跨分区复制校验后删源）；false=复制保留源。默认 true（本机入库语义）' }
+        sourcePath:       { type: string, description: '源文件绝对路径（必须位于服务端 ingest_local.read_roots 内；不接受相对路径/符号链接源）' }
+        fileName:         { type: string, description: '库内文件名（沿用既有命名清洗与媒体扩展名白名单；可与源文件名不同，如按命名引擎重命名）' }
+        directory:        { type: string, description: '库内目标目录（相对路径，空/缺省 = 库根）' }
+        move:             { type: boolean, default: true, description: 'true=移动（同分区 rename；跨分区复制校验后删源）；false=复制保留源。默认 true（本机入库语义）' }
+        duplicatePolicy:  { $ref: "#/components/schemas/DuplicatePolicy" }
+        source:           { type: [string, "null"], maxLength: 100, description: '可选显式出处规范名（提供非空值或配合 characters/characterEntries 写入 source_origin=explicit；省略=保持自动推断）' }
+        characters:       { type: array, maxItems: 64, items: { type: string, maxLength: 100 }, description: '可选显式角色名列表（与 source 组合写入 asset_characters）' }
+        characterEntries: { type: array, maxItems: 64, items: { $ref: "#/components/schemas/AssetCharacterEntry" }, description: '可选带出处归属的角色明细列表（优先级高于 characters）' }
+        tags:             { type: array, maxItems: 64, items: { type: string, maxLength: 100 }, description: '可选标签名列表（按名查找或自动创建并绑定）' }
+        authorIds:        { type: array, maxItems: 32, items: { type: string }, description: '可选常规作者 ID 列表（仅常规库支持；COS 库传入拒绝）' }
+        newAuthorNames:   { type: array, maxItems: 32, items: { type: string, maxLength: 200 }, description: '可选按名新建/复用的常规作者名列表（仅常规库支持；COS 库传入拒绝）' }
+
+    IngestLocalBatchDefaults:
+      type: object
+      description: 批量本机入库的共享默认值（单项字段显式给出时覆盖默认值）
+      properties:
+        directory:        { type: string }
+        move:             { type: boolean }
+        duplicatePolicy:  { $ref: "#/components/schemas/DuplicatePolicy" }
+        source:           { type: [string, "null"], maxLength: 100 }
+        characters:       { type: array, maxItems: 64, items: { type: string, maxLength: 100 } }
+        characterEntries: { type: array, maxItems: 64, items: { $ref: "#/components/schemas/AssetCharacterEntry" } }
+        tags:             { type: array, maxItems: 64, items: { type: string, maxLength: 100 } }
+        authorIds:        { type: array, maxItems: 32, items: { type: string } }
+        newAuthorNames:   { type: array, maxItems: 32, items: { type: string, maxLength: 200 } }
+
+    IngestLocalBatchRequest:
+      type: object
+      description: POST /api/v1/libraries/{libraryId}/ingest-local/batch 请求体（1..100 项）
+      required: [items]
+      properties:
+        move:            { type: boolean, description: '批次默认移动开关（未指定时默认 true）' }
         duplicatePolicy: { $ref: "#/components/schemas/DuplicatePolicy" }
+        defaults:        { $ref: "#/components/schemas/IngestLocalBatchDefaults" }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/IngestLocalRequest" }
+
+    IngestLocalBatchItemStatus:
+      type: string
+      enum: [ingested, already_present, duplicate_skipped, failed]
+      x-enum-varnames: [IngestLocalBatchStatusIngested, IngestLocalBatchStatusAlreadyPresent, IngestLocalBatchStatusDuplicateSkipped, IngestLocalBatchStatusFailed]
+      description: 批量本机入库单项状态
+
+    IngestLocalBatchItemResult:
+      type: object
+      description: 批量本机入库单项结果
+      required: [index, sourcePath, fileName, status, sourceKept]
+      properties:
+        index:              { type: integer, minimum: 0 }
+        sourcePath:         { type: string }
+        fileName:           { type: string }
+        status:             { $ref: "#/components/schemas/IngestLocalBatchItemStatus" }
+        assetId:            { type: string }
+        libraryId:          { type: string }
+        relPath:            { type: string }
+        mediaType:          { $ref: "#/components/schemas/MediaType" }
+        sizeBytes:          { type: integer, format: int64 }
+        sha256:             { type: string }
+        sourceKept:         { type: boolean }
+        duplicateSkipped:   { type: boolean }
+        duplicateMatches:   { type: array, items: { $ref: "#/components/schemas/DuplicateAssetSummary" } }
+        errorCode:          { type: string }
+        errorMessage:       { type: string }
+        detectedMediaType:  { $ref: "#/components/schemas/MediaType" }
+        allowedMediaTypes:  { type: array, items: { $ref: "#/components/schemas/MediaType" } }
+        suggestedLibraries: { type: array, items: { $ref: "#/components/schemas/SuggestedLibrarySummary" } }
+
+    IngestLocalBatchResult:
+      type: object
+      description: POST /api/v1/libraries/{libraryId}/ingest-local/batch 响应
+      required: [total, ingested, alreadyPresent, duplicateSkipped, failed, items]
+      properties:
+        total:            { type: integer, minimum: 0 }
+        ingested:         { type: integer, minimum: 0 }
+        alreadyPresent:   { type: integer, minimum: 0 }
+        duplicateSkipped: { type: integer, minimum: 0 }
+        failed:           { type: integer, minimum: 0 }
+        items:            { type: array, items: { $ref: "#/components/schemas/IngestLocalBatchItemResult" } }
 
     IngestLocalResult:
       description: 本机直接入库结果
@@ -3068,6 +3082,35 @@ components:
               description: 特殊情况备注：仅当作者已退圈、X/Patreon 等官方账号全部删除、身份证据只能来自 Wayback 等存档时填写；常规作者留空。该字段随 v2 备份 profileJson 同步。
             candidate: { $ref: "#/components/schemas/CreatorProfileCandidate" }
             updates: { type: array, maxItems: 30, items: { $ref: "#/components/schemas/CreatorUpdate" } }
+    CreatorProfileAvatarWrite:
+      type: object
+      description: 写入作者公开档案离线头像缓存的请求体（标准 Base64，≤2 MiB，仅 PNG/JPEG/GIF/WebP）
+      required: [avatarDataBase64]
+      properties:
+        avatarDataBase64:
+          type: string
+          maxLength: 2796204
+          description: "标准 Base64（RFC 4648，不含 data: URI 前缀与空白）编码的图片正文，解码后 ≤2 MiB 且魔数头为 PNG/JPEG/GIF/WebP"
+        expectedAvatarUrl:
+          type: string
+          maxLength: 2000
+          description: 可选期望的当前档案 avatarUrl；提供时须与已保存值完全一致，否则 409 CONFLICT
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 可选期望的当前档案乐观并发 revision；提供时须与已保存值一致，否则 409 CONFLICT
+    CreatorProfileAvatarResult:
+      type: object
+      description: 写入作者离线头像缓存的结果（绝不返回图片正文）
+      required: [authorId, revision, avatarUrl, contentType, sizeBytes, updated]
+      properties:
+        authorId: { type: string }
+        revision: { type: integer, format: int64, minimum: 0, description: 写入后档案版本号；重复写入相同字节时幂等不递增 }
+        avatarUrl: { type: string, description: 当前绑定的头像来源地址 }
+        contentType: { type: string, description: 魔数嗅探确认的图片类型（image/png、image/jpeg、image/gif 或 image/webp） }
+        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 2097152 }
+        updated: { type: boolean, description: 本次是否实际落盘更新；重复写入完全相同字节时为 false }
     Author:
       type: object
       properties:
@@ -3460,3 +3503,16 @@ components:
         uptimeSeconds: { type: integer, format: int64 }
         version:       { type: string }
         devMode:       { type: boolean, description: 开发模式（auth_dev_mode 免密登录）是否开启——Web 维护页「开发模式未关」提醒条数据源（2026-09-30 批A）；生产部署应为 false }
+        hashBackfill:  { $ref: "#/components/schemas/HashBackfillProgress", description: '存量内容指纹（SHA-256）后台补算实时进度（Phase 5 P5-3）' }
+
+    HashBackfillProgress:
+      type: object
+      description: 存量内容指纹（SHA-256）后台补算实时进度（GET /api/v1/system/hash-backfill 与 SystemStatus.hashBackfill 共用）
+      required: [totalAssets, hashedAssets, pendingAssets, progressPercent, running, rateMBps]
+      properties:
+        totalAssets:     { type: integer, format: int64, minimum: 0, description: 启用媒体库内资产总数 }
+        hashedAssets:    { type: integer, format: int64, minimum: 0, description: 已完成 content_sha256 计算的资产数 }
+        pendingAssets:   { type: integer, format: int64, minimum: 0, description: 待补算 content_sha256 的资产数 }
+        progressPercent: { type: number, format: double, minimum: 0, maximum: 100, description: 补算完成百分比（0~100；空库返回 100） }
+        running:         { type: boolean, description: 后台补算器当前是否正在执行一轮扫描/计算 }
+        rateMBps:        { type: integer, minimum: 0, description: 当前配置的 P2 补算限速（MB/s；0=不限速） }

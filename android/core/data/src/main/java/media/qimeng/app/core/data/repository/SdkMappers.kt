@@ -90,6 +90,7 @@ internal object SdkMappers {
             // 服务端老版本可能缺 kind：按出处分组兜底（作者行主要候选形态）
             null -> FacetParamKind.SOURCE
         },
+        sourceName = bucket.sourceName?.trim()?.takeIf { it.isNotEmpty() },
     )
 
     fun toAuthorSummary(author: Author): AuthorSummary = AuthorSummary(

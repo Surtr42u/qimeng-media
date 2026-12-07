@@ -13,6 +13,7 @@ import (
 
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/scanner"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
@@ -97,7 +98,7 @@ func (s *Server) GetApiV1Libraries(w http.ResponseWriter, r *http.Request) {
 		// 能力声明（ADR-0012）：客户端 UI 的挂靠输入显隐一律读此字段，
 		// 禁止写死 kind==normal；判定单一来源在 scanner.SupportsAuthorAttach。
 		authorAttach := scanner.SupportsAuthorAttach(l.Kind)
-		out = append(out, gen.Library{
+		libOut := gen.Library{
 			Id:         &l.ID,
 			Name:       &l.Name,
 			RootPath:   &l.RootPath,
@@ -110,7 +111,12 @@ func (s *Server) GetApiV1Libraries(w http.ResponseWriter, r *http.Request) {
 			Capabilities: &gen.LibraryCapabilities{
 				AuthorAttach: &authorAttach,
 			},
-		})
+		}
+		if allowed := mediawrite.ParseAllowedMediaTypes(l.AllowedMediaTypes); len(allowed) > 0 {
+			types := mediaTypesToGen(allowed)
+			libOut.AllowedMediaTypes = &types
+		}
+		out = append(out, libOut)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -166,6 +172,10 @@ func (s *Server) PostApiV1Libraries(w http.ResponseWriter, r *http.Request) {
 		}
 		kind = string(*req.Kind)
 	}
+	allowedNorm, allowedRaw, ok := parseOptionalAllowedMediaTypes(w, req.AllowedMediaTypes)
+	if !ok {
+		return
+	}
 	lib, err := s.q.CreateLibrary(r.Context(), db.CreateLibraryParams{
 		ID:        uuid.NewString(),
 		Name:      req.Name,
@@ -184,13 +194,20 @@ func (s *Server) PostApiV1Libraries(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
 		return
 	}
+	if allowedRaw != "" {
+		if _, err := s.q.UpdateLibraryAllowedMediaTypes(r.Context(), db.UpdateLibraryAllowedMediaTypesParams{
+			AllowedMediaTypes: allowedRaw,
+			ID:                lib.ID,
+		}); err != nil {
+			s.internalErr(w, "保存库媒体类型白名单", err)
+			return
+		}
+	}
 	id, name, root := lib.ID, lib.Name, lib.RootPath
 	createdKind := gen.LibraryKind(lib.Kind)
 	state := gen.LibraryScanStateIdle
-	// 能力声明与 GET 列表同源（scanner 单一来源，ADR-0012）——注册方
-	// （Web 管理页/App）拿到 201 即可读能力，无需再发一次列表。
 	authorAttach := scanner.SupportsAuthorAttach(lib.Kind)
-	writeJSON(w, http.StatusCreated, gen.Library{
+	created := gen.Library{
 		Id:        &id,
 		Name:      &name,
 		RootPath:  &root,
@@ -199,7 +216,28 @@ func (s *Server) PostApiV1Libraries(w http.ResponseWriter, r *http.Request) {
 		Capabilities: &gen.LibraryCapabilities{
 			AuthorAttach: &authorAttach,
 		},
-	})
+	}
+	if len(allowedNorm) > 0 {
+		types := mediaTypesToGen(allowedNorm)
+		created.AllowedMediaTypes = &types
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func parseOptionalAllowedMediaTypes(w http.ResponseWriter, raw *[]gen.MediaType) ([]string, string, bool) {
+	if raw == nil {
+		return nil, "", true
+	}
+	items := make([]string, 0, len(*raw))
+	for _, mt := range *raw {
+		items = append(items, string(mt))
+	}
+	norm, encoded, err := mediawrite.NormalizeAllowedMediaTypes(items)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "allowedMediaTypes 只允许 image、animated_image 或 video")
+		return nil, "", false
+	}
+	return norm, encoded, true
 }
 
 // pathWithinAnyAllowedRoot 判定 path 是否落在 allowedRoots 任一根内（含根本身）。
@@ -381,6 +419,42 @@ func (s *Server) PutApiV1LibrariesLibraryIdEnabled(w http.ResponseWriter, r *htt
 		s.logger.Warn("广播 library.changed 失败", "err", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// PutApiV1LibrariesLibraryIdAllowedMediaTypes 配置库级允许媒体类型白名单（Phase 5 D-18）。
+// 空数组取消限制；非空数组经 mediawrite.NormalizeAllowedMediaTypes 校验与规范化落库。
+func (s *Server) PutApiV1LibrariesLibraryIdAllowedMediaTypes(w http.ResponseWriter, r *http.Request, libraryID gen.LibraryId) {
+	var req gen.LibraryAllowedMediaTypesUpdate
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	rawTypes := make([]string, 0, len(req.AllowedMediaTypes))
+	for _, mt := range req.AllowedMediaTypes {
+		rawTypes = append(rawTypes, string(mt))
+	}
+	normalized, encoded, err := mediawrite.NormalizeAllowedMediaTypes(rawTypes)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "allowedMediaTypes 只允许 image、animated_image 或 video")
+		return
+	}
+	rows, err := s.q.UpdateLibraryAllowedMediaTypes(r.Context(), db.UpdateLibraryAllowedMediaTypesParams{
+		AllowedMediaTypes: encoded,
+		ID:                libraryID,
+	})
+	if err != nil {
+		s.internalErr(w, "更新库媒体类型白名单", err)
+		return
+	}
+	if rows == 0 {
+		writeErr(w, http.StatusNotFound, codeNotFound, "库不存在")
+		return
+	}
+	if err := s.bus.Publish(events.Event{Topic: events.TopicLibraryChanged, LibraryChange: &events.LibraryChangeScope{LibraryID: libraryID}}); err != nil {
+		s.logger.Warn("广播 library.changed 失败", "err", err)
+	}
+	writeJSON(w, http.StatusOK, gen.LibraryAllowedMediaTypes{
+		AllowedMediaTypes: mediaTypesToGen(normalized),
+	})
 }
 
 // FinishScan 由扫描适配层在扫描结束时回调（置终态并广播库变更）。

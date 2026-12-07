@@ -1,22 +1,19 @@
-"""2026-11-10 批次回归：规则漂移、platform.context 与 media.organize 内容扫描。
+"""内容扫描与命名工作流回归（media_scan / media_naming）。
 
 全部使用合成数据/临时目录，不连接真实 8420、不读真实媒体库。
+（原 2026-11-10 批次中退役的 v2 两阶段 prepare/apply 断言已按 D-01 精简。）
 """
 from __future__ import annotations
 
 import contextlib
-import io
-import json
-import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
 
-from ai_maintenance import (cli, errors, execution, media_naming, media_scan, openapi,
-                             registry, rulepack, tools_media)
+from ai_maintenance import errors, media_naming, media_scan, tools_media
 from ai_maintenance.runtime import ToolContext
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,178 +27,14 @@ except OSError:
 TOKEN = "synthetic-20261110-token"
 
 
-def local_config(env=None):
-    env = dict(env or {})
-    env.setdefault("QIMENG_AI_OPENAPI", str(OPENAPI))
-    env.setdefault("QIMENG_AI_RULES", str(RULES))
-    return execution.load_config(env)
-
-
-def temp_dir(prefix: str = "platform-20261110-"):
-    path = TEMP_ROOT / (prefix + uuid.uuid4().hex)
-    path.mkdir(parents=True)
-    return path
-
-
 @contextlib.contextmanager
 def temp_dir_context(prefix: str = "platform-20261110-"):
-    path = temp_dir(prefix)
+    path = TEMP_ROOT / (prefix + uuid.uuid4().hex)
+    path.mkdir(parents=True)
     try:
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
-
-
-def run_cli(argv, env=None):
-    stdout, stderr = io.StringIO(), io.StringIO()
-    with patch.dict(os.environ, env or {}, clear=False):
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            status = cli.main(argv)
-    return status, stdout.getvalue(), stderr.getvalue()
-
-
-class RulepackCapabilityTest(unittest.TestCase):
-    def test_capability_split_and_new_capabilities(self):
-        pack = rulepack.build_rulepack()
-        for group in ("read", "write"):
-            for name, entry in pack["capabilities"][group].items():
-                self.assertIn("implementationStatus", entry, name)
-                self.assertIn("apiStatus", entry, name)
-        maintenance = pack["capabilities"]["read"]["maintenance.jobs"]
-        self.assertEqual("api-only", maintenance["implementationStatus"])
-        self.assertEqual("available", maintenance["apiStatus"])
-        self.assertTrue(maintenance["methodsPresent"])
-        self.assertEqual(6, len(maintenance["checks"]))
-        author_delete = pack["capabilities"]["write"]["author.delete"]
-        self.assertEqual("planned", author_delete["implementationStatus"])
-        self.assertEqual("available", author_delete["apiStatus"])
-        profile = pack["capabilities"]["write"]["author.profile.update"]
-        self.assertEqual("implemented", profile["implementationStatus"])
-        self.assertEqual("available", profile["apiStatus"])
-        self.assertEqual("2026-11-30.1", pack["rulepackVersion"])
-        self.assertIn("mediaOrganize", pack)
-        self.assertEqual(["media.organize.prepare", "media.organize.apply"],
-                         pack["mediaOrganize"]["tools"])
-
-    def test_delete_method_and_required_field_drift_are_detected(self):
-        text = (
-            "openapi: 3.0.0\n"
-            "components:\n"
-            "  schemas:\n"
-            "    Thing:\n"
-            "      type: object\n"
-            "      required: [name]\n"
-            "      properties:\n"
-            "        name: { type: string }\n"
-            "paths:\n"
-            "  /api/v1/authors/{authorId}:\n"
-            "    put:\n"
-            "      requestBody:\n"
-            "        required: true\n"
-            "        content:\n"
-            "          application/json:\n"
-            "            schema: { $ref: '#/components/schemas/Thing' }\n"
-        )
-        document = openapi.parse(text)
-        missing_method = rulepack._check_entry(
-            {"endpoint": "DELETE /api/v1/authors/{authorId}", "status": "api-only"},
-            document)
-        self.assertEqual("unavailable", missing_method["apiStatus"])
-        self.assertEqual("unavailable", missing_method["status"])
-        self.assertFalse(missing_method["methodsPresent"])
-        ok = rulepack._check_entry(
-            {"endpoints": [{"method": "PUT", "path": "/api/v1/authors/{authorId}",
-                            "requestSchema": "Thing", "requiredFields": ["name"]}],
-             "status": "api-only"},
-            document)
-        self.assertEqual("available", ok["apiStatus"])
-        missing_field = rulepack._check_entry(
-            {"endpoints": [{"method": "PUT", "path": "/api/v1/authors/{authorId}",
-                            "requestSchema": "Thing", "requiredFields": ["absent"]}],
-             "status": "api-only"},
-            document)
-        self.assertEqual("incompatible", missing_field["apiStatus"])
-        self.assertTrue(any(check["code"] == "required_field_missing"
-                            for check in missing_field["checks"]))
-        malformed = rulepack._check_entry(
-            {"endpoint": "/api/v1/authors/{authorId}", "status": "api-only"}, document)
-        self.assertEqual("incompatible", malformed["apiStatus"])
-        self.assertEqual("endpoint_invalid", malformed["apiStatusReason"])
-
-
-class PlatformContextTest(unittest.TestCase):
-    def _context(self, payload, env=None):
-        config = local_config(env)
-        _spec, result = execution.execute_tool("platform.context", payload, config=config)
-        return result
-
-    def test_media_organize_context_is_scoped(self):
-        result = self._context({"task": "media.organize"})
-        ids = [item["id"] for item in result["tools"]]
-        self.assertIn("media.organize.prepare", ids)
-        self.assertIn("media.organize.apply", ids)
-        self.assertLess(len(ids), len(registry.TOOLS))
-        self.assertNotIn("capabilities", result)
-        self.assertIn("mediaOrganize", result["rules"])
-        self.assertEqual("media.organize", result["playbook"]["name"])
-        self.assertEqual("playbook", result["task"]["matchedBy"])
-        for item in result["tools"]:
-            self.assertIn("permitted", item)
-            self.assertNotIn("inputSchema", item)
-            self.assertIn("schemaSummary", item)
-        by_id = {item["id"]: item for item in result["tools"]}
-        self.assertEqual("mediaOrganize", by_id["media.organize.prepare"]["rulesRefs"][0])
-
-    def test_asset_rename_alias_and_max_tools(self):
-        result = self._context({"task": "asset.rename", "includeSchemas": False,
-                                "maxTools": 2})
-        ids = [item["id"] for item in result["tools"]]
-        self.assertEqual(["asset.query", "asset.rename.prepare"], ids)
-        self.assertEqual("alias", result["task"]["matchedBy"])
-        self.assertEqual(["asset.rename.apply"], result["task"]["truncatedTools"])
-        self.assertTrue(result["truncated"])
-        self.assertIsNone(result["playbook"])
-        self.assertIn("permissions", result["rules"])
-        for item in result["tools"]:
-            self.assertNotIn("schemaSummary", item)
-
-    def test_unknown_or_missing_task_is_invalid(self):
-        with self.assertRaises(errors.ToolError) as caught:
-            self._context({"task": "no.such.task"})
-        self.assertEqual("INVALID_INPUT", caught.exception.code)
-        with self.assertRaises(errors.ToolError) as caught:
-            self._context({})
-        self.assertEqual("INVALID_INPUT", caught.exception.code)
-        with self.assertRaises(errors.ToolError) as caught:
-            self._context({"domain": "no-such-domain"})
-        self.assertEqual("INVALID_INPUT", caught.exception.code)
-
-    def test_permission_flags_follow_granted_permissions(self):
-        env = {"QIMENG_AI_GRANTED_PERMISSIONS": "read"}
-        result = self._context({"task": "media.organize"}, env=env)
-        by_id = {item["id"]: item for item in result["tools"]}
-        self.assertTrue(by_id["asset.query"]["permitted"])
-        self.assertFalse(by_id["media.organize.prepare"]["permitted"])
-        self.assertFalse(by_id["media.organize.apply"]["permitted"])
-        self.assertEqual(["read"], result["permissions"]["granted"])
-
-    def test_cli_and_mcp_share_the_same_context_path(self):
-        env = {"QIMENG_AI_OPENAPI": str(OPENAPI), "QIMENG_AI_RULES": str(RULES)}
-        status, stdout, stderr = run_cli(
-            ["task-context", "--task", "media.organize", "--json",
-             "--openapi", str(OPENAPI), "--rules", str(RULES)], env=env)
-        self.assertEqual(0, status, stderr)
-        cli_result = json.loads(stdout)
-        cli_ids = [item["id"] for item in cli_result["tools"]]
-        mcp = __import__("ai_maintenance.mcp_server", fromlist=["McpServer"]).McpServer(
-            stdin=io.StringIO(), stdout=io.StringIO(), env=env)
-        response = mcp.handle_message(
-            {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-             "params": {"name": "platform.context",
-                        "arguments": {"task": "media.organize"}}}, set())
-        payload = response["result"]["structuredContent"]["result"]
-        self.assertEqual(cli_ids, [item["id"] for item in payload["tools"]])
-        self.assertEqual(cli_result["rulepackVersion"], payload["rulepackVersion"])
 
 
 class MediaScanTest(unittest.TestCase):
@@ -215,11 +48,8 @@ class MediaScanTest(unittest.TestCase):
             "QIMENG_AI_GRANTED_PERMISSIONS": "read,media.organize",
         }
 
-    def _prepare(self, env, payload):
-        config = execution.load_config(env)
-        _spec, result = execution.execute_tool(
-            "media.organize.prepare", payload, env=env, config=config)
-        return result
+    def _scan_plan(self, env, payload):
+        return media_scan.build_scan_plan(payload, env=env, cache=False)
 
     def test_scan_aligns_content_dedupes_largest_and_continues_sequence(self):
         with temp_dir_context() as root, temp_dir_context() as target:
@@ -230,25 +60,22 @@ class MediaScanTest(unittest.TestCase):
             (root / "seq 1 (2).png").write_bytes(b"2" * 100)
             (root / "seq 1 (3).png").write_bytes(b"3" * 100)
             (root / "seq 1.png").write_bytes(b"4" * 100)
-            # DB/TXT 等非媒体文件只读清点，不进入去重/命名候选。
             (root / "authors.txt").write_bytes(b"author-table")
             (root / "authors copy.txt").write_bytes(b"author-table")
             (target / "a.png").write_bytes(b"A" * 400)
             (target / "c.png").write_bytes(b"Z" * 100)
             env = self._env([root, target])
             before = sorted(item.name for item in root.iterdir())
-            first = self._prepare(env, {
+            first = self._scan_plan(env, {
                 "scan": {"root": str(root), "targetRoot": str(target),
                          "perceptualLimit": 0}})
-            second = self._prepare(env, {
+            second = self._scan_plan(env, {
                 "scan": {"root": str(root), "targetRoot": str(target),
                          "perceptualLimit": 0}})
-            plan = first["plan"]
-            self.assertEqual("needs_confirmation", plan["status"])
-            self.assertEqual(first["plan"]["planFingerprint"],
-                             second["plan"]["planFingerprint"])
+            self.assertEqual("needs_confirmation", first["status"])
+            self.assertEqual(first["planFingerprint"], second["planFingerprint"])
             self.assertEqual(before, sorted(item.name for item in root.iterdir()))
-            duplicates = plan["duplicates"]
+            duplicates = first["duplicates"]
             self.assertEqual(1, len(duplicates))
             self.assertEqual("a.png", duplicates[0]["keep"]["fileName"])
             self.assertEqual(["b copy.png"],
@@ -256,19 +83,19 @@ class MediaScanTest(unittest.TestCase):
             self.assertFalse(any(item["fileName"].endswith(".txt")
                                  for group in duplicates
                                  for item in [group["keep"], *group["removeCandidates"]]))
-            sequence = next(item for item in plan["sequences"]
+            sequence = next(item for item in first["sequences"]
                             if item["baseKey"] == "seq 1")
             self.assertEqual([1, 2, 3], sequence["pages"])
             self.assertEqual(4, sequence["nextPage"])
             self.assertEqual(4, sequence["suggestedPages"]["seq 1.png"])
-            alignment = plan["alignment"]
+            alignment = first["alignment"]
             self.assertTrue(alignment["mergeAllowed"])
             self.assertEqual(1, alignment["onlyInTargetCount"])
             self.assertEqual("target_to_source",
                              alignment["suggestedCopies"][0]["direction"])
             self.assertEqual("c.png",
                              alignment["suggestedCopies"][0]["file"]["fileName"])
-            self.assertEqual("planned", plan["apply"]["status"])
+            self.assertEqual("planned", first["apply"]["status"])
 
     def test_alignment_conflict_blocks_bulk_merge_and_keeps_largest(self):
         with temp_dir_context() as source, temp_dir_context() as target:
@@ -278,9 +105,9 @@ class MediaScanTest(unittest.TestCase):
             (target / "b.png").write_bytes(b"B" * 10)
             (target / "c.png").write_bytes(b"C" * 10)
             env = self._env([source, target])
-            plan = self._prepare(env, {
+            plan = self._scan_plan(env, {
                 "scan": {"root": str(source), "targetRoot": str(target),
-                         "perceptualLimit": 0}})["plan"]
+                         "perceptualLimit": 0}})
             alignment = plan["alignment"]
             self.assertFalse(alignment["mergeAllowed"])
             self.assertEqual("blocked", plan["status"])
@@ -342,17 +169,11 @@ class MediaScanTest(unittest.TestCase):
         self.assertIs(large, media_scan.choose_keeper([small, large]))
 
     def test_outside_authorized_root_is_rejected(self):
-        import tempfile
         with temp_dir_context() as authorized, tempfile.TemporaryDirectory() as outside:
             Path(outside, "x.png").write_bytes(b"x")
             env = self._env([authorized])
-            config = execution.load_config(env)
             with self.assertRaises(errors.ToolError) as caught:
-                execution.execute_tool(
-                    "media.organize.prepare",
-                    {"scan": {"root": outside, "perceptualLimit": 0}},
-                    env=env, config=config)
-            # 未授权路径按本地执行域统一策略返回更精确的 permission 类错误。
+                self._scan_plan(env, {"scan": {"root": outside, "perceptualLimit": 0}})
             self.assertEqual("PATH_NOT_AUTHORIZED", caught.exception.code)
 
     def test_scan_can_read_library_root_path(self):
@@ -371,18 +192,6 @@ class MediaScanTest(unittest.TestCase):
             self.assertEqual("content-scan", result["diagnostics"]["mode"])
             self.assertEqual("lib-1", result["plan"]["roots"]["source"]["libraryId"])
             self.assertEqual(1, result["plan"]["impact"]["sourceFileCount"])
-
-    def test_apply_rejects_local_scan_plan(self):
-        with temp_dir_context() as root:
-            (root / "x.png").write_bytes(b"x")
-            env = self._env([root])
-            plan = self._prepare(env, {"scan": {"root": str(root), "perceptualLimit": 0}})["plan"]
-            config = execution.load_config(env)
-            with self.assertRaises(errors.ToolError) as caught:
-                execution.execute_tool("media.organize.apply",
-                                       {"plan": plan, "confirm": True},
-                                       env=env, config=config)
-            self.assertEqual("TOOL_NOT_IMPLEMENTED", caught.exception.code)
 
 
 class NamingWorkflowFixTest(unittest.TestCase):

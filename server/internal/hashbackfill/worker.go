@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"qimeng-media/server/internal/bgbudget"
@@ -49,19 +51,31 @@ type Stats struct {
 	Skipped int
 }
 
+// Progress 汇总存量内容指纹（SHA-256）后台补算的实时进度（Phase 5 P5-3）。
+type Progress struct {
+	TotalAssets     int64
+	HashedAssets    int64
+	PendingAssets   int64
+	ProgressPercent float64
+	Running         bool
+	RateMBps        int
+}
+
 // Worker 执行 P2 单并发限速 SHA-256 补算；经 New 构造，由组合根启动一次并在停机时 Wait 收敛。
 type Worker struct {
 	conn              *sql.DB
 	budget            *bgbudget.Budget
+	rateMBps          int
 	rateBytesPerSec   int64
 	bootDelay         time.Duration
 	reconcileInterval time.Duration
 	changeDebounce    time.Duration
 	logger            *slog.Logger
 
-	runMu sync.Mutex
-	wake  chan struct{}
-	done  chan struct{}
+	running atomic.Bool
+	runMu   sync.Mutex
+	wake    chan struct{}
+	done    chan struct{}
 }
 
 // New 构造存量 SHA-256 补算 Worker。
@@ -78,10 +92,15 @@ func New(opts Options) *Worker {
 	} else if debounce <= 0 {
 		debounce = defaultChangeDebounce
 	}
+	rateMBps := opts.RateMBps
+	if rateMBps < 0 {
+		rateMBps = 0
+	}
 	return &Worker{
 		conn:              opts.Conn,
 		budget:            opts.Budget,
-		rateBytesPerSec:   bgbudget.RateBytesPerSec(opts.RateMBps),
+		rateMBps:          rateMBps,
+		rateBytesPerSec:   bgbudget.RateBytesPerSec(rateMBps),
 		bootDelay:         opts.BootDelay,
 		reconcileInterval: opts.ReconcileInterval,
 		changeDebounce:    debounce,
@@ -177,6 +196,8 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 	}
 	w.runMu.Lock()
 	defer w.runMu.Unlock()
+	w.running.Store(true)
+	defer w.running.Store(false)
 
 	var stats Stats
 	afterID := ""
@@ -319,6 +340,40 @@ func (w *Worker) hashRegularInRoot(ctx context.Context, root *os.Root, relOS str
 		return "", false, nil
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), true, nil
+}
+
+// Progress 返回当前 Worker 的实时补算进度与运行态；只读无副作用。
+func (w *Worker) Progress(ctx context.Context) (Progress, error) {
+	if w == nil || w.conn == nil {
+		return Progress{}, errors.New("hashbackfill: Worker 或数据库连接为空")
+	}
+	return QueryProgress(ctx, w.conn, w.rateMBps, w.running.Load())
+}
+
+// QueryProgress 直接查询启用媒体库内容指纹补算进度（供未装配 Worker 时的兜底与测试复用）。
+func QueryProgress(ctx context.Context, conn *sql.DB, rateMBps int, running bool) (Progress, error) {
+	if rateMBps < 0 {
+		rateMBps = 0
+	}
+	counts, err := store.CountContentHashProgress(ctx, conn)
+	if err != nil {
+		return Progress{}, err
+	}
+	pct := 100.0
+	if counts.TotalAssets > 0 {
+		pct = math.Round(float64(counts.HashedAssets)*10000/float64(counts.TotalAssets)) / 100
+		if pct > 100 {
+			pct = 100
+		}
+	}
+	return Progress{
+		TotalAssets:     counts.TotalAssets,
+		HashedAssets:    counts.HashedAssets,
+		PendingAssets:   counts.PendingAssets,
+		ProgressPercent: pct,
+		Running:         running,
+		RateMBps:        rateMBps,
+	}, nil
 }
 
 func (w *Worker) drainWake() {

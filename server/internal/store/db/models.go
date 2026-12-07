@@ -52,6 +52,7 @@ type Asset struct {
 	TagSetUpdatedAt     string
 	ContentSha256       sql.NullString
 	ContentVersion      int64
+	SourceOrigin        string
 }
 
 type AssetAuthor struct {
@@ -63,6 +64,7 @@ type AssetAuthor struct {
 
 type AssetCharacter struct {
 	AssetID       string
+	SourceName    string
 	CharacterName string
 	CreatedAt     sql.NullString
 	Origin        string
@@ -176,12 +178,13 @@ type KvSetting struct {
 }
 
 type Library struct {
-	ID        string
-	Name      string
-	RootPath  string
-	CreatedAt string
-	Kind      string
-	Enabled   int64
+	ID                string
+	Name              string
+	RootPath          string
+	CreatedAt         string
+	Kind              string
+	Enabled           int64
+	AllowedMediaTypes string
 }
 
 type Like struct {

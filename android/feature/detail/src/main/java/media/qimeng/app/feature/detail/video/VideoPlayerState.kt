@@ -15,11 +15,22 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import media.qimeng.app.core.model.DetailSubtitle
 
 /** logcat TAG（3c 验收文本证据：STATE_IDLE/BUFFERING/READY/ENDED 每次迁移各一行） */
 private const val VIDEO_LOG_TAG = "QimengVideo"
+
+/**
+ * Media3 内网播放缓冲窗口（ms，P5-6）：
+ * 默认 2500ms 起播 / 5000ms 重缓冲在局域网与 Tailscale 下显慢，收窄至 1000ms 起播 / 2000ms 重缓冲，
+ * 同时维持 15s 最小缓冲 / 50s 上限以防弱网频繁抖动且满足 `max >= min >= playback/rebuffer` 约束。
+ */
+private const val VIDEO_MIN_BUFFER_MS = 15_000
+private const val VIDEO_MAX_BUFFER_MS = 50_000
+private const val VIDEO_BUFFER_FOR_PLAYBACK_MS = 1_000
+private const val VIDEO_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
 
 /**
  * ExoPlayer 持有器（Compose 侧封装，3c；View 世界与 Compose 世界的边界在这里收口）。
@@ -39,6 +50,16 @@ private const val VIDEO_LOG_TAG = "QimengVideo"
 internal class VideoPlayerState(context: Context) {
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    VIDEO_MIN_BUFFER_MS,
+                    VIDEO_MAX_BUFFER_MS,
+                    VIDEO_BUFFER_FOR_PLAYBACK_MS,
+                    VIDEO_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                )
+                .build(),
+        )
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)

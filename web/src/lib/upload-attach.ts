@@ -33,6 +33,29 @@ export interface UploadAttachOutcome {
   status: 'done' | 'attach-failed'
   percent: number
   errorText?: string
+  duplicateSkipped?: boolean
+  duplicateMatchPath?: string
+}
+
+/** 解析 duplicatePolicy=skip 命中同指纹时的跳过标记与已有资产路径摘要。 */
+function parseDuplicateOutcome(body: string): { skipped: boolean; matchPath?: string } {
+  try {
+    const parsed = JSON.parse(body) as {
+      duplicateSkipped?: unknown
+      duplicateMatches?: unknown
+    }
+    if (parsed.duplicateSkipped !== true) return { skipped: false }
+    let matchPath: string | undefined
+    if (Array.isArray(parsed.duplicateMatches) && parsed.duplicateMatches.length > 0) {
+      const first = parsed.duplicateMatches[0] as { path?: unknown } | null
+      if (first && typeof first.path === 'string' && first.path !== '') {
+        matchPath = first.path
+      }
+    }
+    return { skipped: true, matchPath }
+  } catch {
+    return { skipped: false }
+  }
 }
 
 /**
@@ -86,6 +109,16 @@ export async function postUploadOutcome(
   body: string,
   attach: UploadAttach | undefined,
 ): Promise<UploadAttachOutcome> {
+  const dup = parseDuplicateOutcome(body)
+  if (dup.skipped) {
+    // 命中跳过重复时未新建资产，绝不反改已有重复资产的作者与来源。
+    return {
+      status: 'done',
+      percent: 100,
+      duplicateSkipped: true,
+      ...(dup.matchPath !== undefined ? { duplicateMatchPath: dup.matchPath } : {}),
+    }
+  }
   if (attach === undefined || attach.authorId === '') {
     return { status: 'done', percent: 100 }
   }

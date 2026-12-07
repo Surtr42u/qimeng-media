@@ -6,7 +6,7 @@ import { Pill } from '@/components/ui/pill'
 /** 响应式任务列表：文件/目标/关联取入队快照，恢复动作仍转发给原队列，不改变传输状态。 */
 
 /** 状态列文案（uploading 按 percent 分两段：字节传输中 / 服务端入库处理中） */
-function statusText(item: { status: string; percent: number }): string {
+function statusText(item: { status: string; percent: number; duplicateSkipped?: boolean }): string {
   switch (item.status) {
     case 'queued':
       return '排队中'
@@ -15,7 +15,7 @@ function statusText(item: { status: string; percent: number }): string {
     case 'needs-file':
       return '需重新选择文件'
     case 'done':
-      return '已完成'
+      return item.duplicateSkipped ? '已跳过重复' : '已完成'
     case 'failed':
       return '失败'
     case 'attach-failed':
@@ -51,11 +51,12 @@ export function UploadQueueList({
     {items.map(item => {
       const libraryName = libraries.find(library => library.id === item.targetLibraryId)?.name ?? item.targetLibraryId
       const targetText = `${libraryName || '未知库'} / ${item.targetDir || '库根目录'}`
-      return <li className={`upload-task upload-task--${item.status}`} key={item.id}>
+      return <li className={`upload-task upload-task--${item.status}${item.duplicateSkipped ? ' upload-task--skipped' : ''}`} key={item.id}>
         <div className="upload-task-head"><strong>{item.name}</strong><span className="upload-task-state">{statusText(item)}</span></div>
         {item.originalName && <p className="rank-note">原文件名：{item.originalName}</p>}
         <div className="upload-task-meta"><span>{formatBytes(item.sizeBytes)}</span><span>{targetText}</span>{item.attach && <span>作者：{item.attach.authorName}{item.attach.sources.length > 0 ? ` · 来源：${item.attach.sources.join('、')}` : ''}</span>}</div>
         {(item.status === 'uploading' || item.status === 'queued' || item.status === 'needs-file' && item.percent > 0) && <progress className="upload-task-progress" max={100} value={item.percent} aria-label={`${item.name} 上传进度`} />}
+        {item.duplicateSkipped && <p className="rank-note">{item.duplicateMatchPath ? `已跳过重复：库内已存在相同文件（${item.duplicateMatchPath}）` : '已跳过重复：库内已存在相同指纹文件'}</p>}
         {item.status === 'needs-file' && <p className="rank-note">{needsFileHint(item)}</p>}
         {item.errorText && <p className="upload-err">{item.errorText}</p>}
         {item.archiveNote && <p className="rank-note">{item.archiveNote}</p>}

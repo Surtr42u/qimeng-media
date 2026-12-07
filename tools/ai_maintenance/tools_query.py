@@ -1,34 +1,34 @@
-"""只读查询/研究工具实现（统一 dispatch 的 handler）。
+"""只读查询/研究工具实现（Phase 5 §19 + 手机收件箱筛选 + 退役 maintenance 清理）。
 
-这些 handler 只调用正式 GET/POST 研究端点，不写业务数据；输出保持上游 JSON
-原样（研究命令的人读摘要由 CLI 适配层渲染），便于 CLI 与 MCP 复用同一结果。
+- asset.query：透传 cosOnly/includeCos 与 missingAuthor/sourceOrigin/recentDays，
+  传 COS libraryId 且省略 cosOnly/includeCos 时自动补查避免误返 0；
+- author.query：支持 authorId 详情（COS 只读 profile.xProfile，绝不误调 400 的 sources）
+  及 GET /api/v1/authors?type=...&q=...（匹配显示名/ID/别名/X handle）有界分页。
 """
 from __future__ import annotations
 
 import os
 from urllib import parse
 
-from . import client as http_client
-from . import artifact_ref, errors
+from . import artifact_ref, client as http_client, errors
 
-MAX_AUTHOR_PAGE_SIZE = 100
-DEFAULT_AUTHOR_PAGE_SIZE = 20
+MAX_AUTHOR_PAGE_SIZE = 200
+DEFAULT_AUTHOR_PAGE_SIZE = 50
 MAX_AUTHOR_PAGE = 50
 ASSET_LIMIT_MAX = 200
 ASSET_DEFAULT_LIMIT = 60
 MAX_ASSET_PAGE = 50
 MAX_LENS_BYTES = 20 << 20
-DEFAULT_INVENTORY_MAX_AUTHORS = 50
-MAX_INVENTORY_AUTHORS = 200
 
 _ASSET_SORT_VALUES = ("default", "fileDate", "addedDate", "viewCount", "playCount",
                       "sizeBytes", "name", "favoriteAt")
 _ASSET_MEDIA_TYPES = ("image", "animated_image", "video")
+_SOURCE_ORIGINS = ("inferred", "explicit")
 
 
 def project_context(ctx, payload: dict) -> dict:
     """本地生成规则包；不联网、不需要 token。"""
-    from . import rulepack  # 局部导入避免 rulepack -> registry -> 本模块的循环
+    from . import rulepack
 
     openapi_path = payload.get("openapiPath") or None
     rules_path = payload.get("rulesPath") or None
@@ -47,9 +47,27 @@ def library_query(ctx, payload: dict) -> list:
     return ctx.client.get("/api/v1/libraries")
 
 
+def _bool_query(value, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise errors.invalid_input(f"{name} 必须是布尔值")
+    return "true" if value else "false"
+
+
+def _str_or_list(value, name: str):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    raise errors.invalid_input(f"{name} 必须是字符串或字符串数组")
+
+
 def _asset_query_args(payload: dict) -> dict:
     limit = payload.get("limit")
-    if limit is not None and not 1 <= limit <= ASSET_LIMIT_MAX:
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= ASSET_LIMIT_MAX):
         raise errors.invalid_input(f"limit 必须在 1..{ASSET_LIMIT_MAX}")
     media_type = payload.get("mediaType")
     if media_type is not None and media_type not in _ASSET_MEDIA_TYPES:
@@ -60,21 +78,46 @@ def _asset_query_args(payload: dict) -> dict:
     order = payload.get("order")
     if order is not None and order not in ("asc", "desc"):
         raise errors.invalid_input("order 必须是 asc 或 desc")
+    source_origin = payload.get("sourceOrigin")
+    if source_origin is not None and source_origin not in _SOURCE_ORIGINS:
+        raise errors.invalid_input("sourceOrigin 必须是 inferred 或 explicit")
+    recent_days = payload.get("recentDays")
+    if recent_days is not None and (type(recent_days) is not int or not 1 <= recent_days <= 365):
+        raise errors.invalid_input("recentDays 必须在 1..365")
     return {
         "q": payload.get("q"),
         "libraryId": payload.get("libraryId"),
         "authorId": payload.get("authorId"),
+        "directory": payload.get("directory"),
         "mediaType": media_type,
+        "source": _str_or_list(payload.get("source"), "source"),
+        "character": _str_or_list(payload.get("character"), "character"),
+        "work": _str_or_list(payload.get("work"), "work"),
         "sort": sort,
         "order": order,
+        "includeCos": _bool_query(payload.get("includeCos"), "includeCos"),
+        "cosOnly": _bool_query(payload.get("cosOnly"), "cosOnly"),
+        "missingAuthor": _bool_query(payload.get("missingAuthor"), "missingAuthor"),
+        "sourceOrigin": source_origin,
+        "recentDays": recent_days,
     }
 
 
-def asset_query(ctx, payload: dict) -> dict:
-    filters = _asset_query_args(payload)
-    limit = payload.get("limit")
-    cursor = payload.get("cursor")
-    page = payload.get("page")
+def _is_cos_library(ctx, library_id: str) -> bool:
+    """只读探测目标 libraryId 是否为 COS 库，用于 §19 漏传 includeCos 防误返 0。"""
+    try:
+        libraries = ctx.client.get("/api/v1/libraries")
+    except (http_client.HTTPStatusError, http_client.NetworkError, http_client.ResponseError):
+        return False
+    if not isinstance(libraries, list):
+        return False
+    for lib in libraries:
+        if isinstance(lib, dict) and lib.get("id") == library_id:
+            return lib.get("kind") == "cos"
+    return False
+
+
+def _fetch_asset_page(ctx, filters: dict, *, limit, cursor, page) -> dict:
     if page is None:
         data = ctx.client.get("/api/v1/assets", dict(filters, limit=limit, cursor=cursor))
         if not isinstance(data, dict):
@@ -82,7 +125,7 @@ def asset_query(ctx, payload: dict) -> dict:
         return data
     if cursor:
         raise errors.invalid_input("page 与 cursor 不能同时使用")
-    if not 1 <= page <= MAX_ASSET_PAGE:
+    if type(page) is not int or not 1 <= page <= MAX_ASSET_PAGE:
         raise errors.invalid_input(f"page 必须在 1..{MAX_ASSET_PAGE}")
     page_limit = limit if limit is not None else ASSET_DEFAULT_LIMIT
     next_cursor = None
@@ -104,59 +147,30 @@ def asset_query(ctx, payload: dict) -> dict:
     return data
 
 
-def author_query(ctx, payload: dict) -> dict:
-    """作者服务端子串查询与游标分页；旧 name/page/size 继续作便利别名。"""
-    q = payload.get("q")
-    legacy_name = payload.get("name")
-    if q is not None and legacy_name is not None:
-        raise errors.invalid_input("q 与旧参数 name 不能同时使用")
-    q = legacy_name if q is None else q
-    if q is not None and (not isinstance(q, str) or len(q) > 200):
-        raise errors.invalid_input("q 必须是最多 200 个字符的字符串")
-    q = q.strip() if isinstance(q, str) else ""
-
+def asset_query(ctx, payload: dict) -> dict:
+    filters = _asset_query_args(payload)
     limit = payload.get("limit")
-    legacy_size = payload.get("size")
-    if limit is not None and legacy_size is not None:
-        raise errors.invalid_input("limit 与旧参数 size 不能同时使用")
-    limit = legacy_size if limit is None else limit
-    if limit is None:
-        limit = DEFAULT_AUTHOR_PAGE_SIZE
-    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_AUTHOR_PAGE_SIZE:
-        raise errors.invalid_input(f"limit/size 必须在 1..{MAX_AUTHOR_PAGE_SIZE}")
-
-    page = payload.get("page")
-    if page is not None and (not isinstance(page, int) or isinstance(page, bool)
-                             or not 1 <= page <= MAX_AUTHOR_PAGE):
-        raise errors.invalid_input(f"page 必须在 1..{MAX_AUTHOR_PAGE}")
     cursor = payload.get("cursor")
-    if cursor is not None and (not isinstance(cursor, str) or len(cursor) > 4096):
-        raise errors.invalid_input("cursor 必须是最多 4096 个字符的字符串")
-    if page is not None and cursor:
-        raise errors.invalid_input("page 与 cursor 不能同时使用")
+    page = payload.get("page")
+    data = _fetch_asset_page(ctx, filters, limit=limit, cursor=cursor, page=page)
 
-    def fetch_page(after: str | None) -> dict:
-        params = {"limit": limit}
-        if q:
-            params["q"] = q
-        if after:
-            params["cursor"] = after
-        data = ctx.client.get("/api/v1/authors/query", params)
-        if (not isinstance(data, dict) or not isinstance(data.get("items"), list)
-                or "nextCursor" not in data
-                or (data["nextCursor"] is not None and not isinstance(data["nextCursor"], str))):
-            raise errors.internal_error("作者查询响应不是有效分页对象")
-        return data
-
-    next_cursor = cursor or None
-    if page is not None:
-        next_cursor = None
-        for _ in range(page - 1):
-            current = fetch_page(next_cursor)
-            next_cursor = current["nextCursor"]
-            if not next_cursor:
-                return {"items": [], "nextCursor": None}
-    return fetch_page(next_cursor)
+    # §19 防呆：传了 COS libraryId 但未显式指定 includeCos/cosOnly 且命中 0 条时，
+    # 自动探测库 kind 并带 includeCos=true 重查一次，避免把 COS 库误判为空。
+    if (
+        filters.get("libraryId")
+        and filters.get("includeCos") is None
+        and filters.get("cosOnly") is None
+        and not data.get("items")
+        and _is_cos_library(ctx, str(filters["libraryId"]))
+    ):
+        retry_filters = dict(filters, includeCos="true")
+        data = _fetch_asset_page(ctx, retry_filters, limit=limit, cursor=cursor, page=page)
+        data = {
+            **data,
+            "cosAutoIncluded": True,
+            "hint": "目标库为 COS 库，已自动附加 includeCos=true；建议显式传 includeCos=true 或 cosOnly=true。",
+        }
+    return data
 
 
 def _author_id(payload: dict) -> str:
@@ -178,73 +192,105 @@ def author_sources_read(ctx, payload: dict) -> dict:
     return ctx.client.get("/api/v1/authors/" + parse.quote(author_id, safe="") + "/sources")
 
 
-def maintenance_inventory(ctx, payload: dict) -> dict:
-    """清点作者/库现状；只读、有界，不推断删除候选。"""
-    max_authors = payload.get("maxAuthors", DEFAULT_INVENTORY_MAX_AUTHORS)
-    if not 1 <= max_authors <= MAX_INVENTORY_AUTHORS:
-        raise errors.invalid_input(f"maxAuthors 必须在 1..{MAX_INVENTORY_AUTHORS}")
-    authors = ctx.client.get("/api/v1/authors")
-    libraries = ctx.client.get("/api/v1/libraries")
-    if not isinstance(authors, list):
-        raise errors.internal_error("作者列表响应不是数组")
-    if not isinstance(libraries, list):
-        raise errors.internal_error("库列表响应不是数组")
-    regular = [item for item in authors if isinstance(item, dict) and item.get("type") == "regular"]
-    cos = [item for item in authors if isinstance(item, dict) and item.get("type") == "cos"]
-    zero_assets = [item for item in regular if item.get("fileCount") == 0]
-    selected = zero_assets if payload.get("zeroAssetsOnly") else regular
-    selected = selected[:max_authors]
-    include_profiles = bool(payload.get("includeProfiles"))
-    items = []
-    for author in selected:
-        entry = {
-            "id": author.get("id"),
-            "displayName": author.get("displayName"),
-            "type": author.get("type"),
-            "fileCount": author.get("fileCount"),
-            "followed": author.get("followed"),
-            "viewCount": author.get("viewCount"),
-            "txtOrder": author.get("txtOrder"),
-        }
-        if include_profiles and isinstance(author.get("id"), str):
-            try:
-                entry["profile"] = ctx.client.get(
-                    "/api/v1/authors/" + parse.quote(author["id"], safe="") + "/profile")
-            except http_client.HTTPStatusError as exc:
-                if exc.status != 404:
-                    raise
-                entry["profile"] = None
-        items.append(entry)
-    return {
-        "authors": {
-            "total": len(authors),
-            "regular": len(regular),
-            "cos": len(cos),
-            "zeroAssets": len(zero_assets),
-            "returned": len(items),
-        },
-        "libraries": libraries,
-        "items": items,
-        "limitsApplied": {"maxAuthors": max_authors, "includeProfiles": include_profiles,
-                          "zeroAssetsOnly": bool(payload.get("zeroAssetsOnly"))},
-        "notes": [
-            "本清单只读，不构成删除/合并候选结论；清理候选必须另行 prepare 并人工确认。",
-            "零关联数量只是信号之一，不得单条件删除作者。",
-        ],
+def _author_detail(ctx, author_id: str, *, include_sources: bool) -> dict:
+    """读取单作者详情：COS 作者读 profile.xProfile，绝不误调会返 400 的 /sources。"""
+    encoded = parse.quote(author_id, safe="")
+    profile = ctx.client.get(f"/api/v1/authors/{encoded}/profile")
+    author_meta = None
+    try:
+        authors = ctx.client.get("/api/v1/authors")
+        if isinstance(authors, list):
+            for item in authors:
+                if isinstance(item, dict) and item.get("id") == author_id:
+                    author_meta = item
+                    break
+    except (http_client.HTTPStatusError, http_client.NetworkError, http_client.ResponseError):
+        author_meta = None
+
+    author_type = (author_meta or {}).get("type")
+    if not author_type:
+        author_type = "cos" if author_id.startswith("cos_") else "regular"
+
+    result: dict = {
+        "authorId": author_id,
+        "type": author_type,
+        "author": author_meta,
+        "profile": profile,
     }
+    if include_sources:
+        if author_type == "cos":
+            result["sources"] = None
+            result["sourcesSkippedReason"] = (
+                "COS 作者由目录扫描派生，不支持 /sources 端点；请查看 profile.xProfile。"
+            )
+        else:
+            result["sources"] = ctx.client.get(f"/api/v1/authors/{encoded}/sources")
+    return result
 
 
-def maintenance_status(ctx, payload: dict) -> dict:
-    job_id = payload.get("jobId")
-    if job_id is not None:
-        if not isinstance(job_id, str) or not job_id or any(ord(ch) < 32 for ch in job_id):
-            raise errors.invalid_input("jobId 非法")
-        return {"job": ctx.client.get("/api/v1/maintenance/jobs/" + parse.quote(job_id, safe=""))}
+def author_query(ctx, payload: dict) -> dict:
+    """作者统一查询（§19）：支持 authorId 详情读取与 GET /api/v1/authors(type, q) 检索。"""
+    if payload.get("authorId"):
+        return _author_detail(
+            ctx,
+            _author_id(payload),
+            include_sources=bool(payload.get("includeSources")),
+        )
+
+    author_type = payload.get("type")
+    if author_type is not None and author_type not in ("regular", "cos"):
+        raise errors.invalid_input("type 必须是 regular 或 cos")
+
+    q = payload.get("q")
+    legacy_name = payload.get("name")
+    if q is not None and legacy_name is not None:
+        raise errors.invalid_input("q 与旧参数 name 不能同时使用")
+    q = legacy_name if q is None else q
+    if q is not None and (not isinstance(q, str) or len(q) > 200):
+        raise errors.invalid_input("q 必须是最多 200 个字符的字符串")
+    q = q.strip() if isinstance(q, str) else ""
+
     limit = payload.get("limit")
-    if limit is not None and not 1 <= limit <= 100:
-        raise errors.invalid_input("limit 必须在 1..100")
-    query = {"status": payload.get("status"), "limit": limit, "cursor": payload.get("cursor")}
-    return {"jobs": ctx.client.get("/api/v1/maintenance/jobs", query)}
+    legacy_size = payload.get("size")
+    if limit is not None and legacy_size is not None:
+        raise errors.invalid_input("limit 与旧参数 size 不能同时使用")
+    limit = legacy_size if limit is None else limit
+    if limit is None:
+        limit = DEFAULT_AUTHOR_PAGE_SIZE
+    if type(limit) is not int or not 1 <= limit <= MAX_AUTHOR_PAGE_SIZE:
+        raise errors.invalid_input(f"limit/size 必须在 1..{MAX_AUTHOR_PAGE_SIZE}")
+
+    offset = payload.get("offset")
+    page = payload.get("page")
+    if offset is not None and page is not None:
+        raise errors.invalid_input("offset 与 page 不能同时使用")
+    if page is not None:
+        if type(page) is not int or not 1 <= page <= MAX_AUTHOR_PAGE:
+            raise errors.invalid_input(f"page 必须在 1..{MAX_AUTHOR_PAGE}")
+        offset = (page - 1) * limit
+    elif offset is None:
+        offset = 0
+    elif type(offset) is not int or offset < 0:
+        raise errors.invalid_input("offset 必须是 ≥0 的整数")
+
+    params: dict = {}
+    if author_type:
+        params["type"] = author_type
+    if q:
+        params["q"] = q
+    data = ctx.client.get("/api/v1/authors", params or None)
+    if not isinstance(data, list):
+        raise errors.internal_error("作者列表响应不是数组")
+    total = len(data)
+    sliced = data[offset: offset + limit]
+    return {
+        "items": sliced,
+        "totalMatched": total,
+        "limit": limit,
+        "offset": offset,
+        "hasMore": offset + len(sliced) < total,
+        "nextCursor": None,
+    }
 
 
 def research_context(ctx, payload: dict) -> dict:

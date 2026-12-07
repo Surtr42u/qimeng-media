@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeSystem, sampleNetwork, type NetworkSamples } from './system-monitor'
+import { describeHashBackfill, describeSystem, sampleNetwork, type NetworkSamples } from './system-monitor'
 
 describe('维护页资源与流量展示', () => {
   it('零值是有效读数，缺失数据不伪装成零负载', () => {
@@ -37,5 +37,45 @@ describe('维护页资源与流量展示', () => {
     expect(samples.points).toHaveLength(60)
     samples = sampleNetwork(samples, { appRxBytes: 20000, appTxBytes: 20000 }, 400000)
     expect(samples.points).toHaveLength(1)
+  })
+})
+
+describe('SHA-256 后台补算进度展示', () => {
+  it('未取得状态或旧服务端缺字段时不伪造进度', () => {
+    expect(describeHashBackfill()).toMatchObject({ percent: null, percentLabel: '—', stateLabel: '等待状态', rateLabel: '—' })
+    expect(describeHashBackfill({ cpuPercent: 10 })).toMatchObject({ percent: null, percentLabel: '—', stateLabel: '未提供', rateLabel: '—' })
+  })
+
+  it('补算中、等待让路、全算完与空库分别给出清晰中文口径', () => {
+    expect(describeHashBackfill({
+      hashBackfill: { totalAssets: 200, hashedAssets: 50, pendingAssets: 150, progressPercent: 25, running: true, rateMBps: 40 },
+    })).toEqual({
+      percent: 25,
+      percentLabel: '25%',
+      stateLabel: '补算中',
+      caption: '已算 50 / 200 · 待算 150',
+      rateLabel: '40 MB/s',
+    })
+    expect(describeHashBackfill({
+      hashBackfill: { totalAssets: 200, hashedAssets: 50, pendingAssets: 150, progressPercent: 25.4, running: false, rateMBps: 0 },
+    })).toMatchObject({
+      percentLabel: '25.4%',
+      stateLabel: '等待让路',
+      rateLabel: '不限速',
+    })
+    expect(describeHashBackfill({
+      hashBackfill: { totalAssets: 120, hashedAssets: 120, pendingAssets: 0, progressPercent: 100, running: false, rateMBps: 60 },
+    })).toMatchObject({
+      percent: 100,
+      percentLabel: '100%',
+      stateLabel: '已完成',
+      caption: '全部 120 项已完成 SHA-256 指纹索引',
+    })
+    expect(describeHashBackfill({
+      hashBackfill: { totalAssets: 0, hashedAssets: 0, pendingAssets: 0, progressPercent: 100, running: false, rateMBps: 40 },
+    })).toMatchObject({
+      percent: 100,
+      stateLabel: '暂无资产',
+    })
   })
 })

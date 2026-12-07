@@ -17,6 +17,7 @@ import { CreatorNewWorks } from '@/components/author/CreatorNewWorks'
 import { CreatorProfileCard } from '@/components/author/CreatorProfileCard'
 import { useTags } from '@/hooks/use-tags'
 import { DEFAULT_PAGE_SIZE, LOCALE_ZH } from '@/lib/constants'
+import { formatFacetOptions } from '@/lib/four-dim-filters'
 import { assetDetail } from '@/lib/route-keys'
 
 /**
@@ -84,7 +85,7 @@ export default function CollectionPage() {
   // 常规作者只涉 character、COS 作者只涉 work，另一维状态闲置。
   const isCosAuthor = author?.type === 'cos'
   const attrLabel = isCosAuthor ? '作品' : '角色'
-  const [attrSel, setAttrSel] = useState<string | null>(null)
+  const [attrSel, setAttrSel] = useState<{ value: string; sourceName?: string } | null>(null)
   const [mediaType, setMediaType] = useState<MediaType | null>(null)
   const [dim, setDim] = useState<'attr' | 'type'>('attr')
   // 默认收起（2026-09-17 用户拍板，对齐相册/搜索页「默认收起+按钮点亮」口径）；
@@ -105,6 +106,19 @@ export default function CollectionPage() {
     setExpanded(false) // 重置=回默认态，默认收起（同上）
   }
 
+  const attrQueryParams = useMemo(
+    () =>
+      !attrSel
+        ? {}
+        : isCosAuthor
+          ? { work: attrSel.value }
+          : {
+              character: attrSel.value,
+              ...(attrSel.sourceName ? { source: attrSel.sourceName } : {}),
+            },
+    [attrSel, isCosAuthor],
+  )
+
   // 胶囊计数（排自身口径）：作品/角色维请求缺自身参数（带类型选择），类型维
   // 请求缺 mediaType（带作品/角色选择）；authorId 恒传锁定该作者范围
   const attrFacets = useAssetFacets(
@@ -112,17 +126,17 @@ export default function CollectionPage() {
     !!authorId,
   )
   const typeFacets = useAssetFacets(
-    { authorId, ...(attrSel ? (isCosAuthor ? { work: attrSel } : { character: attrSel }) : {}) },
+    { authorId, ...attrQueryParams },
     !!authorId,
   )
 
   // 作品/角色维候选：facets 角色行=常规角色（kind=character）∪ COS 作品
-  // （kind=work）按分区合并，按作者 type 取对应 kind（authorId 已锁定单一作者）
+  // （kind=work）按分区合并，按作者 type 取对应 kind；常规角色应用 D-12 同名跨出处消歧
   const attrOptions = useMemo(
     () =>
-      (attrFacets.data?.characters ?? [])
-        .filter((b) => b.kind === (isCosAuthor ? 'work' : 'character'))
-        .map((b) => ({ label: b.name, value: b.key, count: b.fileCount })),
+      formatFacetOptions(
+        (attrFacets.data?.characters ?? []).filter((b) => b.kind === (isCosAuthor ? 'work' : 'character')),
+      ),
     [attrFacets.data, isCosAuthor],
   )
   // 类型维候选：facets 固定 all/image/animated_image/video 四项，剔除「全部」
@@ -141,8 +155,8 @@ export default function CollectionPage() {
         authorId: author.id,
         includeCos: true,
         limit: DEFAULT_PAGE_SIZE,
-        // 筛选胶囊选中状态拼进列表参数（work/character 按作者 type 二选一）
-        ...(attrSel ? (isCosAuthor ? { work: attrSel } : { character: attrSel }) : {}),
+        // 筛选胶囊选中状态拼进列表参数（work/character 按作者 type 二选一，消歧角色联动 source）
+        ...attrQueryParams,
         ...(mediaType ? { mediaType } : {}),
       }
     }
@@ -150,7 +164,7 @@ export default function CollectionPage() {
     return tag?.id
       ? { tagIds: [tag.id], tagMode: 'exact', includeCos: true, limit: DEFAULT_PAGE_SIZE }
       : {}
-  }, [isAuthor, author, tag, attrSel, mediaType, isCosAuthor])
+  }, [isAuthor, author, tag, attrQueryParams, mediaType])
 
   const {
     data: pages, isFetchingNextPage, isPlaceholderData, fetchNextPage, hasNextPage,
@@ -221,16 +235,31 @@ export default function CollectionPage() {
             <>
               <div className="pill-row value-row expanded">
                 {dim === 'attr'
-                  ? attrOptions.map((o) => (
-                      <Pill
-                        key={o.value}
-                        active={attrSel === o.value}
-                        onClick={() => setAttrSel((v) => (v === o.value ? null : o.value))}
-                      >
-                        {o.label}
-                        <span className="pill-count">{o.count.toLocaleString(LOCALE_ZH)}</span>
-                      </Pill>
-                    ))
+                  ? attrOptions.map((o) => {
+                      const pickSource = o.disambiguated ? o.sourceName : undefined
+                      const isActive =
+                        attrSel !== null &&
+                        attrSel.value === o.value &&
+                        (attrSel.sourceName !== undefined ? attrSel.sourceName === o.sourceName : !o.disambiguated)
+                      return (
+                        <Pill
+                          key={`${o.value}:${o.sourceName ?? ''}`}
+                          active={isActive}
+                          onClick={() =>
+                            setAttrSel((v) =>
+                              v !== null && v.value === o.value && v.sourceName === pickSource
+                                ? null
+                                : { value: o.value, ...(pickSource ? { sourceName: pickSource } : {}) },
+                            )
+                          }
+                        >
+                          {o.label}
+                          {o.count !== undefined ? (
+                            <span className="pill-count">{o.count.toLocaleString(LOCALE_ZH)}</span>
+                          ) : null}
+                        </Pill>
+                      )
+                    })
                   : (
                     <>
                       <Pill active={mediaType === null} onClick={() => setMediaType(null)}>

@@ -170,13 +170,13 @@ class McpDomainVisibilityTest(unittest.TestCase):
     def test_domain_filter_keeps_discovery_meta_tools(self):
         server = self._server("author")
         visible = {spec.id: spec for spec in server._visible_tools()}
-        self.assertIn("platform.catalog", visible)
-        self.assertIn("platform.context", visible)
-        self.assertIn("platform.rules", visible)
-        self.assertIn("files.storages", visible)
-        self.assertNotIn("files.search", visible)  # 业务工具仍受领域过滤
+        self.assertIn("guide", visible)
+        self.assertIn("read_ref", visible)
+        self.assertIn("health.check", visible)
+        self.assertIn("files.browse", visible)
+        self.assertNotIn("asset.query", visible)  # 业务工具仍受领域过滤
         for tool_id, spec in visible.items():
-            if tool_id.startswith("platform.") or tool_id == "files.storages":
+            if tool_id in mcp_server.DISCOVERY_META_TOOLS:
                 continue
             self.assertEqual("author", spec.domain, tool_id)
 
@@ -185,39 +185,41 @@ class McpDomainVisibilityTest(unittest.TestCase):
         listing = server.handle_message(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, set())
         names = [tool["name"] for tool in listing["result"]["tools"]]
-        self.assertIn("platform.catalog", names)
-        self.assertIn("files.storages", names)
-        self.assertNotIn("files.search", names)
+        self.assertIn("guide", names)
+        self.assertIn("files.browse", names)
+        self.assertNotIn("asset.query", names)
 
         call = server.handle_message(
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-             "params": {"name": "platform.catalog", "arguments": {}}}, set())
+             "params": {"name": "guide", "arguments": {"scene": "author"}}}, set())
         self.assertFalse(call["result"]["isError"])
         payload = json.loads(call["result"]["content"][0]["text"])
         self.assertEqual("ok", payload["status"])
-        self.assertEqual(len(registry.TOOLS), payload["result"]["toolCount"])
+        self.assertEqual("author", payload["result"]["scene"])
 
         storages = server.handle_message(
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-             "params": {"name": "files.storages", "arguments": {}}}, set())
+             "params": {"name": "files.browse", "arguments": {"action": "storages"}}}, set())
         self.assertFalse(storages["result"]["isError"])
 
         hidden = server.handle_message(
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-             "params": {"name": "files.search", "arguments": {}}}, set())
+             "params": {"name": "asset.query", "arguments": {}}}, set())
         self.assertEqual(-32602, hidden["error"]["code"])
 
 
 class ContextRelevanceTest(unittest.TestCase):
     def _context(self, payload, env=None):
-        _spec, result = execution.execute_tool("platform.context", payload,
-                                               config=local_config(env))
-        return result
+        config = local_config(env)
+        ctx = _Ctx(config.rules, env=env, granted=config.granted_permissions)
+        ctx.document = config.document()
+        ctx.rulepack_version = config.rulepack_version
+        return catalog.platform_context(ctx, payload)
 
     def test_media_organize_does_not_return_author_tools(self):
         result = self._context({"task": "media.organize"})
         ids = [item["id"] for item in result["tools"]]
-        self.assertIn("media.organize.prepare", ids)
+        self.assertIn("asset.organize", ids)
         self.assertTrue(all(not tool_id.startswith("author.") for tool_id in ids))
         self.assertNotIn("authorActions", result["rules"])
         self.assertNotIn("fields", result["rules"])
@@ -225,7 +227,7 @@ class ContextRelevanceTest(unittest.TestCase):
     def test_availability_dimensions_are_not_conflated(self):
         config = local_config()
         document = config.document()
-        spec = registry.get("media.organize.prepare")
+        spec = registry.get("asset.organize")
         full = registry.availability(spec, document,
                                      granted_permissions=frozenset({"read"}),
                                      env={})
@@ -258,11 +260,10 @@ class ContextRelevanceTest(unittest.TestCase):
     def test_next_excludes_unpermitted_planned_disabled_deprecated(self):
         env = {"QIMENG_AI_GRANTED_PERMISSIONS": "read"}
         result = self._context({"task": "media.organize"}, env=env)
-        self.assertIn("asset.query", result["next"])
-        self.assertNotIn("media.organize.prepare", result["next"])
-        self.assertNotIn("media.organize.apply", result["next"])
+        self.assertIn("asset.sequence_gaps", result["next"])
+        self.assertNotIn("asset.organize", result["next"])
         # tools 数组本身不因 next 过滤被裁剪或重排
-        self.assertIn("media.organize.prepare",
+        self.assertIn("asset.organize",
                       [item["id"] for item in result["tools"]])
 
         base = registry.get("asset.query")
@@ -283,17 +284,17 @@ class ContextRelevanceTest(unittest.TestCase):
         self.assertNotIn("media.planned", result["next"])
         self.assertNotIn("media.legacy", result["next"])
         self.assertTrue(all(tool_id.startswith("media.") or tool_id.startswith("asset.")
-                            or tool_id.startswith("library.") or tool_id.startswith("trash.")
-                            or tool_id.startswith("files.")
+                            or tool_id.startswith("library.") or tool_id.startswith("duplicate.")
+                            or tool_id.startswith("files.") or tool_id.startswith("twitter.")
                             for tool_id in ids))
 
 
 class RuleDotPathAndTruncationTest(unittest.TestCase):
     def test_dot_path_reads_nested_playbook_and_keeps_key(self):
         config = local_config()
-        _spec, payload = execution.execute_tool(
-            "platform.rules", {"sections": ["playbooks.media.organize", "permissions"]},
-            config=config)
+        payload = catalog.platform_rules(
+            _Ctx(config.rules),
+            {"sections": ["playbooks.media.organize", "permissions"]})
         self.assertEqual(["playbooks.media.organize", "permissions"],
                          list(payload["sections"].keys()))
         self.assertEqual("media", payload["sections"]["playbooks.media.organize"]["domain"])
@@ -301,15 +302,14 @@ class RuleDotPathAndTruncationTest(unittest.TestCase):
 
     def test_unknown_and_illegal_paths_are_invalid(self):
         config = local_config()
+        ctx = _Ctx(config.rules)
         for bad in ("playbooks.no.such", "playbooks..media", "a.b.c.d.e",
                     "playbooks[0]", "  ", "playbooks .media"):
             with self.assertRaises(errors.ToolError) as caught:
-                execution.execute_tool("platform.rules", {"sections": [bad]},
-                                       config=config)
+                catalog.platform_rules(ctx, {"sections": [bad]})
             self.assertEqual("INVALID_INPUT", caught.exception.code)
         with self.assertRaises(errors.ToolError) as caught:
-            execution.execute_tool("platform.rules", {"sections": ["noSuchSection"]},
-                                   config=config)
+            catalog.platform_rules(ctx, {"sections": ["noSuchSection"]})
         self.assertEqual("INVALID_INPUT", caught.exception.code)
         self.assertIn("availableSections", caught.exception.details)
 
@@ -333,9 +333,9 @@ class RuleDotPathAndTruncationTest(unittest.TestCase):
 
     def test_context_marks_tool_truncation(self):
         config = local_config()
-        _spec, result = execution.execute_tool(
-            "platform.context", {"task": "media.organize", "maxTools": 1},
-            config=config)
+        ctx = _Ctx(config.rules)
+        ctx.document = config.document()
+        result = catalog.platform_context(ctx, {"task": "media.organize", "maxTools": 1})
         self.assertTrue(result["truncated"])
         self.assertTrue(result["task"]["truncatedTools"])
         self.assertEqual(1, len(result["tools"]))
@@ -462,16 +462,16 @@ class CliMcpParityTest(unittest.TestCase):
         self.assertEqual(cli_ids, mcp_ids)
         self.assertEqual([spec.id for spec in registry.TOOLS], cli_ids)
 
-        cli_call = run_cli(["tool", "call", "platform.catalog", "--input-json", "{}"],
+        cli_call = run_cli(["tool", "call", "guide", "--input-json", '{"scene":"overview"}'],
                            env=env)
         self.assertEqual(0, cli_call.returncode, cli_call.stderr)
         cli_result = json.loads(cli_call.stdout)["result"]
         mcp_call = server.handle_message(
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-             "params": {"name": "platform.catalog", "arguments": {}}}, set())
+             "params": {"name": "guide", "arguments": {"scene": "overview"}}}, set())
         mcp_result = mcp_call["result"]["structuredContent"]["result"]
-        self.assertEqual(cli_result["toolCount"], mcp_result["toolCount"])
-        self.assertEqual(cli_result["rulepackVersion"], mcp_result["rulepackVersion"])
+        self.assertEqual(cli_result["scene"], mcp_result["scene"])
+        self.assertEqual(cli_result["rulesVersion"], mcp_result["rulesVersion"])
 
 
 class FilesContractTest(unittest.TestCase):
@@ -614,10 +614,10 @@ class FilesContractTest(unittest.TestCase):
 class BoundedOutputTest(unittest.TestCase):
     def test_context_and_catalog_are_bounded(self):
         config = local_config()
-        _spec, context = execution.execute_tool(
-            "platform.context", {"task": "media.organize"}, config=config)
-        _spec, catalog_payload = execution.execute_tool(
-            "platform.catalog", {}, config=config)
+        ctx = _Ctx(config.rules)
+        ctx.document = config.document()
+        context = catalog.platform_context(ctx, {"task": "media.organize"})
+        catalog_payload = catalog.platform_catalog(ctx, {})
         full = execution.tool_listing(config)
         context_chars = len(json.dumps(context, ensure_ascii=False))
         catalog_chars = len(json.dumps(catalog_payload, ensure_ascii=False))

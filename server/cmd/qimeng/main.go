@@ -37,7 +37,6 @@ import (
 	"qimeng-media/server/internal/httpapi"
 	"qimeng-media/server/internal/landiscovery"
 	"qimeng-media/server/internal/libraryrevision"
-	"qimeng-media/server/internal/maintenance"
 	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
@@ -267,8 +266,18 @@ func main() {
 	ioBudget.SetScanProbe(scan.IsScanning)
 
 	revisionService := libraryrevision.NewService(queries, logger, time.Now)
+	// 作者编辑三服务显式装配（ADR-0019：DI 在 main）：attach/mirror 是无外部
+	// 依赖的低层原语宿主，authorEdit 在单事务内组合它们承接作者编辑类用例
+	//（Q1 事务下沉），供 mediawrite 初始入库绑定与 HTTP 共享同一实例。
+	attachService := &authorattach.Service{Logger: logger}
+	mirrorWriter := &authorattach.MirrorWriter{Logger: logger}
+	authorEditService := authoredit.New(authoredit.Options{
+		Conn: conn, Queries: queries, Attach: attachService, Mirror: mirrorWriter,
+		Now: time.Now, Logger: logger,
+	})
 	writeService := mediawrite.New(mediawrite.Options{Conn: conn, Queries: queries, Bus: bus,
-		Config: cfg, Thumbs: thumbs, Logger: logger, Now: time.Now, Enrich: scan.EnrichAsset, Revision: revisionService})
+		Config: cfg, Thumbs: thumbs, Logger: logger, Now: time.Now, Enrich: scan.EnrichAsset,
+		Revision: revisionService, AttachAuthors: authorEditService.ReplaceAssetAuthors})
 	// 启动崩溃意图恢复（Phase 4 D-10）：在扫描器与 HTTP 服务启动前同步收敛残留 in-flight
 	// file_intents，常态为空表零开销；失败记告警并保留原件，不阻断服务启动。
 	if report, err := writeService.RecoverFileIntents(context.Background()); err != nil {
@@ -280,14 +289,14 @@ func main() {
 			"rolledBack", report.RolledBack, "skipped", report.Skipped)
 	}
 	txtService := authorimport.New(conn, queries, time.Now, logger)
-	// 作者编辑三服务显式装配（ADR-0019：DI 在 main）：attach/mirror 是无外部
-	// 依赖的低层原语宿主，authorEdit 在单事务内组合它们承接作者编辑类用例
-	//（Q1 事务下沉），三者与 HTTP 共享同一实例，不建第二套状态。
-	attachService := &authorattach.Service{Logger: logger}
-	mirrorWriter := &authorattach.MirrorWriter{Logger: logger}
-	authorEditService := authoredit.New(authoredit.Options{
-		Conn: conn, Queries: queries, Attach: attachService, Mirror: mirrorWriter,
-		Now: time.Now, Logger: logger,
+	// P2 存量 SHA-256 后台单并发限速补算（Phase 4 D-08 / Phase 5 P5-3）：先构造并注入 HTTP
+	// 以暴露实时进度，在信号上下文就绪后启动后台循环。
+	hashBackfill := hashbackfill.New(hashbackfill.Options{
+		Conn:      conn,
+		Budget:    ioBudget,
+		RateMBps:  cfg.HashBackfill.RateMBps,
+		BootDelay: cfg.Thumbnail.WarmupDelay,
+		Logger:    logger,
 	})
 	creatorProfiles := creatorprofile.New(conn, queries, time.Now, logger)
 	// 媒体研究流水线（ADR-0053）：服务端 provider 网关 + 本机 Lens sidecar。
@@ -309,22 +318,6 @@ func main() {
 			"lensPerDay", cfg.Research.LensPerDay,
 			"providerPerMinute", cfg.Research.ProviderPerMinute)
 	}
-	// 持久维护任务账本 + 内置 worker（ADR-0054 2026-11-07 实现补充）：HTTP
-	// 端点与 worker 共用同一 Service/sql.DB，不建第二套权威状态。worker 默认
-	// 启用但只领取已注册 handler 的 kind（当前仅 backup_export，复用上面同一个
-	// backupMgr，与定时/手动备份共享防重入闸）；未注册 kind（asset_research/
-	// author_cleanup/custom）保持 queued 供外部 AI 执行器。
-	maintenanceService := maintenance.New(maintenance.Options{
-		Conn: conn, Queries: queries, Logger: logger, Now: time.Now,
-	})
-	maintenanceWorker := maintenance.NewWorker(maintenance.WorkerOptions{
-		Service:      maintenanceService,
-		Backups:      backupMgr,
-		Logger:       logger,
-		PollInterval: cfg.MaintenanceWorker.PollInterval,
-		LeaseTTL:     cfg.MaintenanceWorker.LeaseTTL,
-		Concurrency:  cfg.MaintenanceWorker.Concurrency,
-	})
 	apiSrv, err := httpapi.New(httpapi.Deps{
 		CreatorProfiles: creatorProfiles,
 		Revision:        revisionService, Writes: writeService, TXT: txtService,
@@ -337,7 +330,6 @@ func main() {
 		SysStatus:   newSysStatusAdapter(sysCollector, queries, cfg.DataDir, version).snapshot,
 		Metrics:     sysmon.Default.Handler(),
 		Backup:      backupMgr,
-		Maintenance: maintenanceService,
 		MediaSecret: secret,
 		TokenTTL:    cfg.TokenTTL,
 		Logger:      logger,
@@ -345,11 +337,12 @@ func main() {
 		// 上传挂靠编排 + 作者总表镜像 + 作者编辑用例（ADR-0019：DI 在
 		// main；三服务无额外外部依赖，缺省实例即生产实现，这里显式装配是
 		// 规范形态）。
-		Attach:     attachService,
-		Mirror:     mirrorWriter,
-		AuthorEdit: authorEditService,
-		Research:   researchService,
-		BgBudget:   ioBudget,
+		Attach:       attachService,
+		Mirror:       mirrorWriter,
+		AuthorEdit:   authorEditService,
+		Research:     researchService,
+		BgBudget:     ioBudget,
+		HashBackfill: hashBackfill,
 	})
 	if err != nil {
 		logger.Error("组装 HTTP 服务失败", "error", err)
@@ -393,16 +386,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	creatorDone := make(chan struct{})
 	safego.Go(logger, "作者公开资料维护", func() { defer close(creatorDone); creatorProfiles.Run(ctx) })
-	// 维护任务 worker：默认启用；panic 由 worker 内层兜底（只影响单任务），
-	// 进程退出时停止领取并在关库前等在途任务收敛（maintenanceDone）。
-	maintenanceDone := make(chan struct{})
-	if cfg.MaintenanceWorker.Enabled {
-		safego.Go(logger, "维护任务 worker", func() { defer close(maintenanceDone); maintenanceWorker.Start(ctx) })
-	} else {
-		// 未启用：视为已收敛，下方统一等待无需再分支。
-		close(maintenanceDone)
-		logger.Info("维护任务 worker 已禁用（QIMENG_MAINTENANCE_WORKER_ENABLED=false）")
-	}
 	defer stop()
 	closeDiscovery, discoveryErr := landiscovery.Start(cfg.Listen, logger)
 	if discoveryErr != nil {
@@ -413,14 +396,6 @@ func main() {
 	writeService.StartLibraryMetrics(ctx)
 	// 回填主管随进程取消；开机静默窗、变更通知及周期兜底由业务服务统一处理。
 	apiSrv.StartThumbnailWarmup(ctx)
-	// P2 存量 SHA-256 后台单并发限速补算（Phase 4 D-08）：复用开机静默窗并随库变更唤醒。
-	hashBackfill := hashbackfill.New(hashbackfill.Options{
-		Conn:      conn,
-		Budget:    ioBudget,
-		RateMBps:  cfg.HashBackfill.RateMBps,
-		BootDelay: cfg.Thumbnail.WarmupDelay,
-		Logger:    logger,
-	})
 	subscribeHashBackfillWake(bus, hashBackfill, logger)
 	safego.Go(logger, "存量 SHA-256 补算", func() { hashBackfill.Run(ctx) })
 
@@ -485,18 +460,6 @@ func main() {
 	// 最后关库连接——顺序反了会出现"关库后任务/总线还在投递"的竞态窗口。
 	apiSrv.CloseRecommendCache()
 	<-creatorDone
-	// 等 worker 退出再关库：worker 停止领取后仍在途的步骤可能写账本，先于
-	// conn.Close 收敛可避免「写已关闭连接」的噪声失败。用独立超时（shutdownCtx
-	// 可能已被 HTTP 优雅关闭耗尽）：若未来 handler 不响应 ctx 导致在途步骤不
-	// 收敛，记录后继续关库而不是挂死；任务保持原状态，租约到期后重领续跑。
-	workerWaitCtx, workerWaitCancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	select {
-	case <-maintenanceDone:
-	case <-workerWaitCtx.Done():
-		logger.Warn("等待维护任务 worker 收敛超时，继续关闭数据库（在途步骤可能中断，租约到期后重领）",
-			"error", workerWaitCtx.Err())
-	}
-	workerWaitCancel()
 	if err := apiSrv.WaitThumbnailWarmup(shutdownCtx); err != nil {
 		logger.Warn("等待缩略图及图片尺寸回填退出超时", "error", err)
 	}

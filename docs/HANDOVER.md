@@ -1,10 +1,29 @@
 # HANDOVER - 当前工作交接
 
-> 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-02。
+> 只记录当前形态、近期交付边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-07。
+
+## 0.0b 2026-12-07 Phase 5 代码收口与待合并交接（分支 `refactor/phase-5-metadata-ai` / PR #81）
+
+Phase 5（`P5-1`–`P5-6` 全部模块与两轮 `p5-verifier` 独立只读审查）已完成源码交付与本地轻量校验，现进入终推 17/17 云端门禁与用户审阅合并阶段：
+
+- **当前分支与 PR**：分支 `refactor/phase-5-metadata-ai`（代码至 `edd882ba`，待合入本收口分支 `p5/docs-ledger`），[Draft PR #81](https://github.com/Surtr42u/qimeng-media/pull/81)（基于 `master@ed2c970a`，schema 演进至 `0028`；历史迁移 `0001`–`0027` 零改动）。
+- **核心源码交付摘要**：
+  - **服务端与 OpenAPI**：Migration `0028`（`source_origin`、`asset_characters.source_name` 无 `RENAME` 重建与双覆盖索引、`libraries.allowed_media_types`）、显式出处/角色标注与防覆盖、按 `D-02` 拆除重型 `maintenance` 队列（`server/` 整阶段净删减 421 行，拆除队列含生成物与测试共删 6,945 行；保留 `0023` 迁移与平滑剥离旧 scope）、`D-18` 魔数拦截与 `suggestedLibraries`/`sequence-gaps`/`batch-organize`/整批 `ingest-local/batch`/收件箱与作者 `type`/`q` 筛选、`hashbackfill` 进度、按需 JSON `gzip`、`PUT /api/v1/authors/{authorId}/profile/avatar` 离线头像缓存写入（§21）；`codegen.yml` `47623851405` 与 `47669692620` 已回收 `api/sdk.lock` 与 `store/db/`。
+  - **AI 工具平台（`3.0.0 / 4.0.0 / 2026-12-06.1`）**：MCP 56→**19** 工具（`tools/list` ~13.6KB–14.0KB / ≤4,500 tokens，清除 `unavailable` 噪声）、`rules.json` 139,965B（本地备份）/ 115,422B（基线）→ **33,965B**（缩减 75.7%；`P5-4c` 补注后 34,024B）、**11 场景隔离 `guide(scene)` ≤1,221B**、`env_paths.py` 7 个 `QIMENG_*` 环境变量零硬编码与全脱敏、一步直执行（3 项高危保留 `confirm: true`）、原生自包含 `twitter.archive` 引擎（零 ADB、仅入电脑 COS 库）、`AI_PLATFORM_TASKBOOK.md` §19–§21 脱敏落地与 §20 外部机器人清理收敛。
+  - **Web & Android**：Web 6 项 UX `#1–#6`（`P5-5a`）、拆除维护任务中心、状态页 SHA-256 补算进度、详情页无损替换（409 乐观锁）、上传 `duplicatePolicy`；Android 原图秒开（`1024px` 瞬时垫底）、双池缓存隔离（`image_cache_nas` 最高 10GB + `image_cache_original_nas` OFF/512MB–4GB）与内网并发优化（`P5-6`）；双端跨出处同名角色消歧胶囊（`P5-5b-web` / `P5-5b-android`）。
+- **主工作区洁净与本地备份**：主工作区已 100% 干净对齐当前分支，原用户未提交本地改动已吸纳有效规则与脚本修复并完整备份在忽略目录 `build/local-uncommitted-backup-20261206.local/`（保护本地未提交资产与用户配置）。
+- **验证现状与未完成边界（不编造终推 17/17）**：
+  - `p5-verifier` 两轮独立只读审查收口：Round 1（`#23`）5 项服务端缺陷经 `p5-fix-r1`（`88053887`）闭环；Round 2a（`#29`）与 Round 2b-1（`#31`）6 项 MCP 小修经 `P5-4c`（`0676c497`）闭环；Round 2b-2（`#37`）确认 **`0 P0–P2` 阻断问题**。
+  - 中间节点 `642b11a7` `ci.yml` [Run `47752653906`](https://github.com/Surtr42u/qimeng-media/actions/runs/47752653906) 已 6/7 通过（含 `android` 与 `server-windows-filing`，`44fbce04` 对齐 3 处 Go 单测）；`P5-4c`（`0676c497`）本地纯 Python `tools/test_*.py` **481 项通过（7 项无预编译 Go 二进制按设计跳过）**；本次收口通过 `check_docs.py --base origin/master` 与 `check_privacy.py --mode staged`。
+  - **尚未完成**：终推 `17/17` 全量云端门禁（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）待本批文档合入后由主控推送并回填 Run URL / 在 Draft PR #81 验收；Phase 5 代码**尚未合并 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰 `emulator-5554`**。
+- **下一步**：
+  1. 主控合入 `p5/docs-ledger` 并推送 `refactor/phase-5-metadata-ai` 跑完 Draft PR #81 最终 `17/17` CI；
+  2. 等待用户审阅并批准合并 PR #81 至 `master`；
+  3. 合入后按需发包或直接基于新 `master` 启动 **Phase 6**（`P6-1` Migration `0029` 感知哈希 dHash/pHash + `P6-2` Web 相似图候选）。
 
 ## 0.0a 2026-12-02 跨会话交接（Phases 1–4 全绿收口 + 双端静默装机 + Phase 5 蓝图定稿）
 
-Phases 1–4 与子代理治理规范已全部完成云端门禁收口并依次推进至 `master@3954fa33`（**下次新会话直接基于最新 `master` 冷启动 Phase 5 `P5-1`**）：
+Phases 1–4 与子代理治理规范已全部完成云端门禁收口并依次推进至 `master@3954fa33`（Phase 5 源码现已交付至 PR #81，当前交接见 §0.0b）：
 
 - **已合入 `master` 里程碑**：
   - **PR #71（Phase 1，`4ed24a08`）**：单中心瘦身、本地恢复 CLI `restore-snapshot`、热备原子转正与 `.sha256`、研究网关显式代理出口（`D-01`–`D-04`/`D-17`）。
@@ -28,11 +47,11 @@ Phases 1–4 与子代理治理规范已全部完成云端门禁收口并依次�
 - **新会话冷启动 3 步清单**：
   1. 读取 [`AGENTS.md`](../AGENTS.md) 与 [`AI_README_FIRST.md`「多代理协同与子代理规范」](../AI_README_FIRST.md#多代理协同与子代理规范)。
   2. 读取 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md) `§2`（实时进度看板）、`§3`（`D-02`/`D-12`/`D-16`/`D-18`/`D-19`）与 `§4`（`P5-1`–`P5-5`）。
-  3. 全新启用 Phase 5 子代理：核心重构与独立审查（`verifier`）用 **`Neon 高`**，轻量前端/文档用 **`HY 高`**；严格 **≤2 并发**，严守**本地零重型构建**与**先核验落盘再 `kill`**。
+  3. 全新启用 Phase 5 子代理：高风险核心架构/安全与独立审查（`verifier`）用 **`Neon 高`**，边界清晰的端到端实现（Web/Android/常规透传/文档）用 **`HY 极高`**（遇卡点原地升档 `Neon 高`）；严格 **≤2 并发**，严守**本地零重型构建**与**先核验落盘再 `kill`**。
 
 - **安全与现场提醒**：
   1. **真库/设备/部署边界**：`8420` 生产真库严禁测试写入；Android 严禁触碰 `emulator-5554`（仅可指定 `qimeng_api35` 或用户授权真机）；PC 服务端与 Android 真机已完成 2026-12-02 基于 `master@3954fa33` 的静默装机且均保持关闭/未拉起状态待用户自行启动验收，Windows 桌面壳尚未部署装机。
-  2. **保护主工作区本地未提交改动**：本地主工作区存在用户自有的未提交 `tools/ai_maintenance/` 改动（含 `registry.py`、`rules.json`、`tools_ingest.py`、`tools_ingest_local.py`、`versions.py` 与新增 `tools_library_policy.py`、`tools_subtitles.py`），**严禁 `git add -A` 或清理覆盖**；Phase 5 `P5-3`/`P5-4` 调整 AI 工具层前，**必须先向用户核对这些本地改动的去留**（`D-18` 第 6 条已明确吸纳路径）。
+  2. **原主工作区本地未提交改动归档说明**：2026-12-02 时主工作区留存的 `tools/ai_maintenance/` 等未提交改动，已于 Phase 5 全面吸纳有效能力并原样备份至忽略目录 `build/local-uncommitted-backup-20261206.local/`，当前主工作区已 100% 干净。
 
 ## 0.0 2026-12-01 Phase 3 快赢体验批（PR #75，已合入 master@0a6e0e9c / 未装机）
 

@@ -85,4 +85,25 @@ class SplitDiskCacheTest {
         val root = tmp.newFolder("cache")
         assertFalse(cleanupDeprecatedLocalImageCacheDir(root))
     }
+
+    @Test
+    fun `原图临时缓存目录独立统计与清空且不波及缩略图池`() {
+        val root = tmp.newFolder("cache")
+        val nasDir = File(root, NAS_DISK_CACHE_DIR).apply { mkdirs() }
+        File(nasDir, "thumb.1").writeText("thumb-bytes")
+        val origDir = File(root, ORIGINAL_DISK_CACHE_DIR).apply { mkdirs() }
+        File(origDir, "origA.0").writeText("meta")
+        File(origDir, "origA.1").writeText("123456")
+        File(origDir, "origB.1").writeText("1234")
+
+        val (bytes, count) = resolveDiskCacheUsage(origDir)
+        assertEquals(14L, bytes)
+        assertEquals(2, count)
+
+        assertTrue(clearDiskCacheDirectory(origDir))
+        assertFalse(origDir.exists())
+        assertEquals(0L to 0, resolveDiskCacheUsage(origDir))
+        assertTrue(File(nasDir, "thumb.1").isFile)
+        assertEquals("thumb-bytes", File(nasDir, "thumb.1").readText())
+    }
 }

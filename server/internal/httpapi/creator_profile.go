@@ -31,6 +31,17 @@ type creatorXProfileWriteRequest struct {
 	BiographyZh json.RawMessage `json:"biographyZh,omitempty"`
 }
 
+// maxAvatarJSONBody 为 PUT /authors/{authorId}/profile/avatar 的 JSON 请求体上限：
+// 2 MiB 图片经标准 Base64 编码后约 2.67 MiB，预留 3 MiB 包络防止超大请求体 OOM，
+// 同时允许合法 2 MiB 图片完整进入业务层校验。
+const maxAvatarJSONBody = 3 << 20
+
+type creatorProfileAvatarWriteRequest struct {
+	AvatarDataBase64  *string `json:"avatarDataBase64"`
+	ExpectedAvatarURL *string `json:"expectedAvatarUrl"`
+	ExpectedRevision  *int64  `json:"expectedRevision"`
+}
+
 func (s *Server) creatorProfileErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, creatorprofile.ErrNotFound):
@@ -126,4 +137,24 @@ func (s *Server) GetApiV1AuthorsAuthorIdProfileAvatar(w http.ResponseWriter, r *
 	if _, err = w.Write(data); err != nil {
 		s.logger.Debug("写出作者头像失败", "err", err)
 	}
+}
+func (s *Server) PutApiV1AuthorsAuthorIdProfileAvatar(w http.ResponseWriter, r *http.Request, authorId string) {
+	var body creatorProfileAvatarWriteRequest
+	if !decodeJSONWithLimit(w, r, &body, maxAvatarJSONBody) {
+		return
+	}
+	if body.AvatarDataBase64 == nil {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "avatarDataBase64 必填且不能为 null")
+		return
+	}
+	result, err := s.creatorProfiles.SaveAvatar(r.Context(), authorId, creatorprofile.AvatarWrite{
+		DataBase64:        *body.AvatarDataBase64,
+		ExpectedAvatarURL: body.ExpectedAvatarURL,
+		ExpectedRevision:  body.ExpectedRevision,
+	})
+	if err != nil {
+		s.creatorProfileErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }

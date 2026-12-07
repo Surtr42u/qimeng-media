@@ -3,6 +3,7 @@ package media.qimeng.app.core.data.repository
 import kotlinx.coroutines.flow.Flow
 import media.qimeng.app.core.model.ThumbnailCacheProgress
 import media.qimeng.app.core.model.DiskCacheQuota
+import media.qimeng.app.core.model.OriginalDiskCacheQuota
 import media.qimeng.app.core.model.MostViewedEntry
 import media.qimeng.app.core.model.RankingEntry
 import media.qimeng.app.core.model.RecommendPrefsValues
@@ -117,6 +118,34 @@ interface CoilCacheManager {
      * 当前缓存条目数 = 已缓存图片张数（每张缓存图对应一个 `.1` 数据文件）。
      * 谓词单源见 di 包 [media.qimeng.app.core.data.di.isDiskCacheDataFileName]。
      */
+    fun fileCount(): Int
+}
+
+/**
+ * 详情原图临时 LRU 盘缓存档位持久化端口（P5-6 / D-20 第 5 条）：
+ * 容量上限变更重启生效；切换为 `OFF`（0MB）时运行时立即停止向原图盘缓存写入新条目。
+ */
+interface OriginalDiskCachePrefsRepository {
+
+    /** 当前原图盘缓存档位；未持久化时发射默认档 `512MB`。 */
+    val quota: Flow<OriginalDiskCacheQuota>
+
+    suspend fun setQuota(quota: OriginalDiskCacheQuota)
+}
+
+/**
+ * 详情原图临时 LRU 盘缓存管理端口（独立物理目录 `image_cache_original_nas`，
+ * 与缩略图盘缓存 `image_cache_nas` 隔离互不驱逐）。统计与清空属磁盘 IO，须在 IO 线程调用。
+ */
+interface OriginalCoilCacheManager {
+
+    /** 清空原图临时磁盘缓存（耗时 IO，须在 IO 线程调用）。 */
+    fun clear()
+
+    /** 当前实际占用字节数（关闭档下仍可能存在未清理残留，同样统计）。 */
+    fun sizeBytes(): Long
+
+    /** 当前已缓存原图数据文件数（`.1` 数据文件口径）。 */
     fun fileCount(): Int
 }
 

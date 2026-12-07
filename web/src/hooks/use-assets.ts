@@ -22,6 +22,7 @@ import {
 // facets 相关类型本文件也要用，import（而非仅 re-export）才能进当前模块作用域
 import type { AssetFacets, FacetBucket, Partition } from '@/api/generated'
 export type { AssetFacets, FacetBucket, Partition }
+import { formatFacetOptions, type FourDimOption } from '@/lib/four-dim-filters'
 import { getEventLedger } from '@/lib/ledger-instance'
 import type { MediaCardProps } from '@/components/media/MediaCard'
 import { unwrapOffsetPage, unwrapSdkResult } from '@/lib/api-client'
@@ -258,6 +259,7 @@ export function useAssetFacets(
     authorId?: string
     work?: string
     source?: string
+    favorite?: boolean
   } = {},
   enabled = true,
 ) {
@@ -279,12 +281,9 @@ export function useAssetFacets(
  *  work=work——同一胶囊栏混合两种候选时前端按 kind 分派）。 */
 export type FacetOptionKind = NonNullable<FacetBucket['kind']>
 
-/** FacetBucket → 值行胶囊结构（label 用服务端显示名，count 带 fileCount，
- *  kind 供作者/角色混合行分派筛选参数）。 */
-export function facetToOptions(
-  buckets: FacetBucket[],
-): { label: string; value: string; count: number; kind?: FacetOptionKind }[] {
-  return buckets.map((b) => ({ label: b.name, value: b.key, count: b.fileCount, kind: b.kind }))
+/** FacetBucket → 值行胶囊结构（含 D-12 同名跨出处消歧，kind 供作者/角色混合行分派）。 */
+export function facetToOptions(buckets: FacetBucket[]): FourDimOption[] {
+  return formatFacetOptions(buckets)
 }
 
 /** 行为上报（DOMAIN_RULES §5：open/play/dwell；会话去重依赖每标签页 sessionId）。

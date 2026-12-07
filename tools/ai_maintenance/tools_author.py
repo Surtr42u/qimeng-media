@@ -151,6 +151,8 @@ def _manual_value(field: str, value) -> bool:
 def _merge_profile(normalized: dict, changes: dict) -> tuple[dict, list[str]]:
     """把本次明确修改合并进当前档案，返回（目标档案，notice 列表）。"""
     target = {field: normalized.get(field) for field in PROFILE_FIELDS}
+    if "revision" in normalized:
+        target["revision"] = normalized["revision"]
     target["evidenceUrls"] = list(normalized.get("evidenceUrls") or [])
     target["xProfile"] = normalized.get("xProfile")
     notices: list[str] = []

@@ -299,6 +299,44 @@ func idForIndex(i int) string {
 // 第八步验证 0001 down（业务表全删）。
 func TestMigrateDownThenUp(t *testing.T) {
 	conn, _ := openTestDB(t) // 已 up
+	if !columnExists(t, conn, "assets", "source_origin") {
+		t.Fatal("0028 assets.source_origin 列缺失")
+	}
+	if !columnExists(t, conn, "asset_characters", "source_name") {
+		t.Fatal("0028 asset_characters.source_name 列缺失")
+	}
+	if !columnExists(t, conn, "libraries", "allowed_media_types") {
+		t.Fatal("0028 libraries.allowed_media_types 列缺失")
+	}
+	for _, idx := range []string{"idx_asset_characters_source_char_asset", "idx_asset_characters_char_source_asset"} {
+		if !objExists(t, conn, "index", idx) {
+			t.Fatalf("0028 索引 %s 缺失", idx)
+		}
+	}
+	for _, trg := range []string{"asset_characters_fts_ai", "asset_characters_fts_ad"} {
+		if !objExists(t, conn, "trigger", trg) {
+			t.Fatalf("0028 重建 FTS 触发器 %s 缺失", trg)
+		}
+	}
+	// 先验证 0028 down 可逆且不影响 0027 对象与 FTS 触发器。
+	if err := MigrateDown(conn, 1); err != nil {
+		t.Fatalf("MigrateDown(0028) 失败: %v", err)
+	}
+	if columnExists(t, conn, "assets", "source_origin") ||
+		columnExists(t, conn, "asset_characters", "source_name") ||
+		columnExists(t, conn, "libraries", "allowed_media_types") {
+		t.Fatal("0028 down 后新增列未回退")
+	}
+	for _, idx := range []string{"idx_asset_characters_source_char_asset", "idx_asset_characters_char_source_asset"} {
+		if objExists(t, conn, "index", idx) {
+			t.Fatalf("0028 down 后索引 %s 未回退", idx)
+		}
+	}
+	for _, trg := range []string{"asset_characters_fts_ai", "asset_characters_fts_ad"} {
+		if !objExists(t, conn, "trigger", trg) {
+			t.Fatalf("0028 down 后 FTS 触发器 %s 未恢复", trg)
+		}
+	}
 	if !columnExists(t, conn, "assets", "content_sha256") || !columnExists(t, conn, "assets", "content_version") {
 		t.Fatal("0027 content_sha256/content_version 列缺失")
 	}

@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 
 /**
  * 签名直链图片渲染（Coil 3 AsyncImage）：
@@ -34,6 +35,9 @@ import coil3.request.ImageRequest
  *   调用方对**动图原件直链**传 false——原件不落盘（U10-5 口径外延到网格：原件体积大，
  *   落盘会挤爆 LRU 档位把小缩略图淘掉，反向造成「已缓存仍重新下载」；会话内回看由
  *   内存缓存兜底）。静态缩略图直链照常落盘不受影响。
+ * @param allowHardware 是否允许硬件位图（P5-6 / D-20 第 5 条，默认 true 降低静态缩略图
+ *   CPU 软解与堆内存冗余；动图资产 `MediaKind.ANIMATED_IMAGE` 必须传 false，防止
+ *   `AnimatedImageDecoder` 退化为静态首帧）。
  */
 @Composable
 fun QimengThumbnail(
@@ -42,14 +46,19 @@ fun QimengThumbnail(
     contentDescription: String? = null,
     paused: Boolean = false,
     diskCacheEnabled: Boolean = true,
+    allowHardware: Boolean = true,
 ) {
     // 「成功加载过」逐 model 记账：paused 恢复后（或 model 换新）重置，重新参与暂停门控
     var loaded by remember(model) { mutableStateOf(false) }
     val context = LocalContext.current
-    // 不落盘须构造请求级 ImageRequest；remember 防 recomposition 重建请求重复发起
-    val uncachedModel = remember(model, diskCacheEnabled) {
-        model?.takeIf { !diskCacheEnabled }?.let {
-            ImageRequest.Builder(context).data(it).diskCachePolicy(CachePolicy.DISABLED).build()
+    // 禁磁盘或禁硬件位图须构造请求级 ImageRequest；remember 防 recomposition 重建请求重复发起
+    val configuredModel = remember(model, diskCacheEnabled, allowHardware) {
+        model?.takeIf { !diskCacheEnabled || !allowHardware }?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .diskCachePolicy(if (diskCacheEnabled) CachePolicy.ENABLED else CachePolicy.DISABLED)
+                .allowHardware(allowHardware)
+                .build()
         }
     }
     // 占位/错误底：旧版 ?attr/qmColorChipBg → 本项目主题角色映射 secondaryContainer
@@ -57,7 +66,7 @@ fun QimengThumbnail(
     AsyncImage(
         model = when {
             paused && !loaded -> null
-            uncachedModel != null -> uncachedModel
+            configuredModel != null -> configuredModel
             else -> model
         },
         contentDescription = contentDescription,
