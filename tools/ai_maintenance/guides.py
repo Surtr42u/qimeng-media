@@ -85,8 +85,11 @@ SCENE_ALIASES: dict[str, str] = {
     "缺号": "organize",
     "duplicate": "duplicates",
     "dedup": "duplicates",
+    "similar": "duplicates",
     "去重": "duplicates",
     "重复": "duplicates",
+    "相似": "duplicates",
+    "相似图": "duplicates",
     "authors": "author",
     "avatar": "author",
     "profile": "author",
@@ -103,7 +106,7 @@ _KEYWORD_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("手机", "收件箱", "phone"), "phone_inbox"),
     (("字幕", "subtitle", ".ass", ".srt"), "subtitles"),
     (("缺号", "整理", "改名", "命名", "移动"), "organize"),
-    (("重复", "去重", "合并副本", "duplicate"), "duplicates"),
+    (("重复", "去重", "合并副本", "duplicate", "相似", "similar"), "duplicates"),
     (("作者", "头像", "档案", "avatar", "author"), "author"),
     (("入库", "上传", "ingest", "upload"), "regular_ingest"),
 )
@@ -197,10 +200,11 @@ SCENE_CARDS: dict[str, dict] = {
         ],
     },
     "duplicates": {
-        "title": "同指纹重复体检与安全合并",
+        "title": "重复体检、视觉相似审阅与安全合并",
         "tools": ["duplicate.manage", "asset.trash"],
         "rules": [
             "先 duplicate.manage(action='list') 查看同 SHA-256 分组、字幕数与 crossKind/mergeable 标记。",
+            "视觉相似审阅：duplicate.manage(action='similar') 基于 1024px 缩略图 dHash/pHash 只读列出相似候选，仅引导人工对比/替换原件，严禁自动删重或跨 SHA-256 合并。",
             "红线：仅允许同 library.kind 合并（normal↔normal / cos↔cos），跨 kind 仅只读展示。",
             "高危确认与权限红线：duplicate.manage(action='merge') 必须 confirm=true 且仅限管理员会话（AI 客户端凭据 fail-closed 返 403 FORBIDDEN_SCOPE）；副本移入回收站并迁移不冲突字幕。",
         ],

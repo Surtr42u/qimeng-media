@@ -27,7 +27,7 @@
 | `tools_query.py` | 只读查询与研究工具实现。 |
 | `tools_author.py` | 作者档案 prepare/update、清理 prepare/apply、原子合并。 |
 | `tools_asset.py` | 资产作者关联 prepare/apply、asset.trash、asset.tags.replace（标签整体替换）。 |
-| `tools_library.py` / `tools_ingest_v2.py` / `tools_organize.py` / `tools_duplicates.py` / `tools_author_v2.py` | Phase 5 一步直执行核心处理器：动态查库/白名单、批量本机入库（含 `folder` 展开与 COS 门禁）、`batch-organize`/`sequence-gaps`、同指纹合并、作者检索/建档与 `author.avatar.update` 离线头像缓存写入。 |
+| `tools_library.py` / `tools_ingest_v2.py` / `tools_organize.py` / `tools_duplicates.py` / `tools_author_v2.py` | Phase 5/6 一步直执行核心处理器：动态查库/白名单、批量本机入库（含 `folder` 展开与 COS 门禁）、`batch-organize`/`sequence-gaps`、重复资产管理（`duplicate.manage` 支持 `list` 同指纹体检、`similar` 只读视觉相似审阅与 `merge` 同指纹合并）、作者检索/建档与 `author.avatar.update` 离线头像缓存写入。 |
 | `tools_research.py` | research_kit 适配：argv 组装、路径/超时边界、产物枚举（算法仍在 `../research_kit/`）；`research.media.probe` 接受 `fileRefs`，为帧/JSONL 发布 `frameRefs`/`artifactRefs`，返回的 argv 对 fileRef/artifactRef 输入脱敏。 |
 | `tools_research_work.py` | `research.work`：单图/视频只读作品研究；媒体探测/抽帧复用 `media_primitives`，Lens/provider 只作弱线索，输出 candidates/workSources/evidence/excluded/unresolved 且 `businessWrites=0`。 |
 | `tools_files.py` | `files.storages` / `files.search`：授权存储枚举与有界文件搜索，返回不透明 `fileRef` 与相对路径，不返回物理绝对路径。 |
@@ -57,7 +57,7 @@
 | [test_media_naming.py](../test_media_naming.py) | 命名引擎纯函数回归（工作编号/页码/补图/缺页/锁/回读）。 |
 | [test_ai_platform_20261108.py](../test_ai_platform_20261108.py) | 外部 AI 工具平台回归：执行器 200/204/409、研究 argv/边界/超时、回收站与标签。 |
 | [test_ai_platform_20261110.py](../test_ai_platform_20261110.py) | 规则漂移（endpoint+method+必需字段、apiStatus/实现状态分离）、`platform.context` 输出/权限/CLI+MCP 一致性、media.organize scan 的对齐/去重/序号/越界与 apply planned。 |
-| [test_ai_mcp_v4_contract.py](../test_ai_mcp_v4_contract.py) | Phase 5 v4 契约回归：19 工具清单与 token 预算、11 场景 `guide(scene)`、`env_paths` 全脱敏、高危确认护栏、§19 COS/本机入库与 §21 离线头像校验。 |
+| [test_ai_mcp_v4_contract.py](../test_ai_mcp_v4_contract.py) | Phase 5/6 v4 契约回归：19 工具清单与 token 预算、11 场景 `guide(scene)`、`env_paths` 全脱敏、高危确认护栏、§19 COS/本机入库、§21 离线头像校验与 Phase 6 `duplicate.manage(action='similar')` 只读视觉相似审阅回归。 |
 | [test_ai_twitter_archive.py](../test_ai_twitter_archive.py) | 原生 `twitter.archive` 全 5 动作（`status`/`fetch`/`review`/`reject`/`push`）单测：置顶乱序、SHA-256 去重、别名匹配、`[撤回珍藏]` 保护、`rejected_hashes`、401/403/429 保断点与 Go COS 批量入库。 |
 | [test_ai_recipes.py](../test_ai_recipes.py) | recipe/原语回归：任务卡边界、工具引用、门禁与续跑、条件跳过、能力缺失、author.create、name 查重、视频抽帧/dHash 缓存与拼图。 |
 | [test_ai_files_refs.py](../test_ai_files_refs.py) | 本地执行域回归（39 项）：读写根授权、未授权/穿越/链接/junction 拒绝、fileRef 生成/失效/替换、原语只读/权限/门禁、transfer 覆盖与恢复幂等、产物篡改/running 步骤/版本变化、研究结果脱敏。 |
@@ -95,6 +95,8 @@ python -X utf8 tools/ai_maintenance/cli.py tools list
 ## 配置
 
 2026-12-06 Phase 5 两层漏斗重构（`P5-4`）：工具包 **`3.0.0`**、工具契约 **`4.0.0`**、规则包 **`2026-12-06.1`**。破坏性移除已退役的 7 个 `maintenance.*` 工具与 `maintenance.execute` 权限（`D-02`），将 56 工具收口为 **19 个高内聚工具**（4 领域：`system`/`media`/`author`/`research`，6 配方），`tools/list` 体积严控 ≤4.2k tokens；普通写改为一步直执行 + 可选 `dryRun=true`，高危写（`asset.trash(trash)` / `duplicate.manage(merge)` / `author.upsert(merge)`）强制 `confirm=true`。
+
+Phase 6 视觉相似审阅扩展（`P6-2`，源码与纯 Python 单测交付，未装机验收）：保持总工具数 19 不变，在既有 `duplicate.manage` 中新增严格只读 `action="similar"`（调用 `GET /api/v1/duplicates/similar`，支持 `limit` `1..100` 默认 `30`、`offset` `>=0`、`libraryId`、`kind`、`mediaType`、`maxDhashDistance`/`maxPhashDistance` `0..20` 与 `includeExact`，`read` 权限放行且无需 `confirm`，并补充内部别名 `duplicate.similar` 与 `guide(scene="duplicates")` 审阅指引）。遵循 `D-13` 红线：基于 1024px 缩略图 dHash/pHash 仅引导人工对比或替换原件，严禁自动删重或绕过 `merge` 的同 SHA-256 限制。
 
 ### 19 个核心工具清单
 
