@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { describeHashBackfill, describeSystem, sampleNetwork, type NetworkSamples } from './system-monitor'
+import {
+  describeHashBackfill,
+  describePhashBackfill,
+  describeSystem,
+  sampleNetwork,
+  type NetworkSamples,
+} from './system-monitor'
 
 describe('维护页资源与流量展示', () => {
   it('零值是有效读数，缺失数据不伪装成零负载', () => {
@@ -76,6 +82,33 @@ describe('SHA-256 后台补算进度展示', () => {
     })).toMatchObject({
       percent: 100,
       stateLabel: '暂无资产',
+    })
+  })
+})
+
+describe('感知哈希（dHash/pHash）后台补算进度展示', () => {
+  it('未取得状态或旧服务端缺字段时不伪造进度', () => {
+    expect(describePhashBackfill()).toMatchObject({ percent: null, percentLabel: '—', stateLabel: '等待状态', algoLabel: '—' })
+    expect(describePhashBackfill({ cpuPercent: 10 })).toMatchObject({ percent: null, percentLabel: '—', stateLabel: '未提供', algoLabel: '—' })
+  })
+
+  it('透传算法版本、缺缩略图计数与完成状态', () => {
+    expect(describePhashBackfill({
+      phashBackfill: {
+        totalAssets: 300,
+        hashedAssets: 150,
+        pendingAssets: 150,
+        missingThumbAssets: 4,
+        progressPercent: 50,
+        running: true,
+        algoVersion: 'v1',
+      },
+    })).toMatchObject({
+      percent: 50,
+      percentLabel: '50%',
+      stateLabel: '补算中',
+      algoLabel: 'v1',
+      caption: '已算 150 / 300 · 待算 150（含 4 项缺 1024px 缩略图）',
     })
   })
 })

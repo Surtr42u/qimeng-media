@@ -84,16 +84,16 @@ shadcn/ui 组件及 components.json 保留；将唯一被构建消费的 dist/ta
 
 ## 维护仪表盘
 
-维护页使用紧凑概览：服务端运行时长、接收/发送小趋势、CPU小圆环、内存与存储条、SHA-256 指纹补算进度、文件管理/回收站、上传/异常快捷入口。流量卡显示近两分钟趋势、峰值、累计与采样点提示；重复的完整网络图已移除。客户端异常表继续常驻；原服务器目录自动导入（`ServerImportPanel` / `local-sync`）已在 Phase 1 随单中心架构瘦身退役，原只读「维护任务中心」已于 Phase 5 按 D-02 正式拆除（对应服务端 `/api/v1/maintenance/*` 已下线）。颜色/玻璃材质仍消费既有 token，不新增主题或运行时依赖，不改 TopBar/桌面窗口契约。
+维护页使用紧凑概览：服务端运行时长、接收/发送小趋势、CPU小圆环、内存与存储条、SHA-256 指纹补算与感知哈希补算双进度卡、文件管理/回收站、上传/异常快捷入口。流量卡显示近两分钟趋势、峰值、累计与采样点提示；重复的完整网络图已移除。客户端异常表继续常驻；原服务器目录自动导入（`ServerImportPanel` / `local-sync`）已在 Phase 1 随单中心架构瘦身退役，原只读「维护任务中心」已于 Phase 5 按 D-02 正式拆除（对应服务端 `/api/v1/maintenance/*` 已下线）。颜色/玻璃材质仍消费既有 token，不新增主题或运行时依赖，不改 TopBar/桌面窗口契约。
 
-`use-maintenance-monitor` 持有展示转换与最近两分钟、最多60点的网络窗口；成功采样按实际时间差求速率，零累计仍有效，计数器/运行时长回退重新取基线。未取得资源显示缺省符号，失败明确提示并可重试，不将旧读数或缺失值称为实时健康。存储为状态接口监控目录条目的原合计，明细保留全部路径；同卷目录可能重复计入，不称全机去重物理容量。`describeHashBackfill` 将 `SystemStatus.hashBackfill` 映射为进度条百分比、已算/待算/总数、运行态（补算中/等待让路/已完成）与限速（MB/s，0 显示「不限速」），旧服务端缺字段或全算完时友好展示，不伪造零值。
+`use-maintenance-monitor` 持有展示转换与最近两分钟、最多60点的网络窗口；成功采样按实际时间差求速率，零累计仍有效，计数器/运行时长回退重新取基线。未取得资源显示缺省符号，失败明确提示并可重试，不将旧读数或缺失值称为实时健康。存储为状态接口监控目录条目的原合计，明细保留全部路径；同卷目录可能重复计入，不称全机去重物理容量。`describeHashBackfill` 与 `describePhashBackfill`（复用 `lib/similar-duplicates` 的 `describePerceptualHashProgress` 单源口径）分别将 `SystemStatus.hashBackfill` 与 `SystemStatus.phashBackfill` 映射为进度条百分比、已算/待算/缺缩略图/总数、运行态与限速或算法版本，旧服务端缺字段或全算完时友好展示，不伪造零值。
 
-## 重复文件体检（Phase 4 D-11）
+## 重复文件体检与相似图候选（Phase 4 D-11 / Phase 6 D-13）
 
-维护页「常用维护」与数据管理「迁移与恢复」均提供「重复文件体检」（`/app/maintenance/duplicates`）入口，通过 `useDuplicateGroups` / `useMergeDuplicateAssets`（`hooks/use-duplicates`）消费生成 SDK 的 `listDuplicateGroups` / `mergeDuplicateAssets`，纯选择/隔离/确认文案规则集中在 `lib/duplicates`，组件与页面（`DuplicatesPage`、`components/maintenance/Duplicate*`）不直连 API；资产行缩略图按视口经 `useAssetDetail` 懒取既有签名 `thumbUrl`，不手拼旧三档参数。
+维护页「常用维护」与数据管理「迁移与恢复」均提供「重复文件体检」（`/app/maintenance/duplicates`）入口，顶部支持「同指纹重复（SHA-256）」与「相似图候选（dHash/pHash）」双标签页切换（同步 URL `?tab=exact|similar` 并保留 `from=service`）。数据获取全部收口在 `hooks/use-duplicates`（`useDuplicateGroups` / `useSimilarDuplicateGroups` / `useMergeDuplicateAssets`，查询键统一挂载于 `DUPLICATES_QUERY_KEY` 根下随 `invalidateLibraryContent` 同步失效），纯逻辑集中在 `lib/duplicates` 与 `lib/similar-duplicates`，组件与页面（`DuplicatesPage`、`components/maintenance/Duplicate*`、`SimilarDuplicate*`、`PerceptualHashProgressCard`）不直连 API。
 
-- **跨库类型隔离**：常规库（`normal`）与 COS 库（`cos`）严格隔离。`crossKind=true` 分组展示只读隔离提示；同库类型不足 2 条（`mergeable=false`）时禁用合并按钮；混合组（如 2 常规 + 1 COS）仅允许在同类型≥2条的子集内选择主保留项并自动勾选同类型副本，异类型条目显式标为「跨类型不可合并（将保持不动）」。
-- **确认与回收站安全边界**：合并必须人工单选主保留项并通过 `ConfirmDialog` 二次确认，明确告知标签/作者/角色/点赞/收藏/时间轴标签/浏览统计守恒归并并同步作者 TXT、不冲突外挂字幕随动迁移、以及副本物理文件安全移入回收站（可从 `/app/maintenance/trash` 恢复，不直接永久删除）。请求携带稳定 `idempotencyKey`，成功后经 `invalidateLibraryContent` 刷新重复列表、资产列表、回收站与库统计缓存，并展示结构化回执与服务端 `warnings`。
+- **同指纹重复（D-11）**：消费 `listDuplicateGroups` / `mergeDuplicateAssets`；资产行缩略图按视口经 `useAssetDetail` 懒取既有签名 `thumbUrl`。常规库（`normal`）与 COS 库（`cos`）严格隔离：`crossKind=true` 分组展示只读隔离提示，同类型不足 2 条（`mergeable=false`）禁用合并，混合组仅允许合并同类型≥2条的子集并将异类型标为保持不动。合并必须人工单选主保留项并通过 `ConfirmDialog` 二次确认，明确告知关联守恒归并、外挂字幕不冲突随动迁移及副本安全移入回收站（可从 `/app/maintenance/trash` 恢复），携带稳定 `idempotencyKey`，成功后刷新缓存并展示结构化回执与 `warnings`。
+- **相似图候选（D-13 只读审阅）**：消费 `listSimilarDuplicateGroups`（有界 `limit=30` 无限分页 + `keepPreviousData` + 按 `groupId` 去重）；候选行直接渲染服务端下发的签名 1024px `item.thumbUrl`，绝不额外调用 `useAssetDetail`。支持 `PerceptualHashProgress` 补算进度条与 50,000 上限截断提示、库类型/媒体类型/相似度三档预设（具名常量定义，无裸魔法数）及 `includeExact` 开关；展示汉明距离范围、跨库类型只读警示、推荐保留锚点置顶与「建议保留」徽章、分辨率、体积、非空短 SHA-256、统计及外挂字幕轨/语言（D-19）。严禁自动删除，严禁对不同 SHA-256 资产调用 `mergeDuplicateAssets`；每条成员提供「查看详情 / 替换原件」跳至详情页人工处理，若组内检出共享同一非空 SHA-256 的成员则提供一键切至「同指纹重复」标签页的引导。
 
 ## 数据管理工作区
 
