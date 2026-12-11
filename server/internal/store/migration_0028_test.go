@@ -28,10 +28,8 @@ func TestMigration0028BackfillAndConstraints(t *testing.T) {
 	assertMigration0028Backfill(t, conn)
 	assertMigration0028ConstraintsAndFTS(t, conn, now)
 
-	// 验证 down 可安全去重跨出处同名角色并保留 0027 对象，再 up 幂等。
-	if err := MigrateDown(conn, 1); err != nil {
-		t.Fatalf("回退 0028 失败: %v", err)
-	}
+	// 验证 down 可安全去重跨出处同名角色并保留 0027 对象，再 up 幂等（动态回退至 0027，兼容后续新增 migration）。
+	migrateDownTo(t, conn, 27)
 	if columnExists(t, conn, "asset_characters", "source_name") {
 		t.Fatal("0028 down 后 asset_characters.source_name 应已回退")
 	}

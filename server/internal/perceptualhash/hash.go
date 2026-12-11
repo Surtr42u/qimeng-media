@@ -43,6 +43,10 @@ const (
 	// dctZeroEpsilon 抑制纯色/零梯度图像在 IEEE-754 浮点余弦求和下的 ~1e-13 残留噪声，
 	// 保证纯色图在不同 CPU/FMA 架构下稳定输出全 0 的 pHash64。
 	dctZeroEpsilon = 1e-9
+
+	// dhashZeroEpsilon 抑制纯色/零梯度图像在面积平均重采样下的 ~1e-14 浮点残留噪声，
+	// 与 dctZeroEpsilon 同构，保证纯色图在不同 CPU/FMA 架构下稳定输出全 0 的 dHash64。
+	dhashZeroEpsilon = 1e-9
 )
 
 var (
@@ -140,7 +144,7 @@ func computeDHash(gray []float64) uint64 {
 		row := y * dhashWidth
 		for x := 0; x < dhashWidth-1; x++ {
 			hash <<= 1
-			if gray[row+x] > gray[row+x+1] {
+			if gray[row+x]-gray[row+x+1] > dhashZeroEpsilon {
 				hash |= 1
 			}
 		}
@@ -283,14 +287,21 @@ func resample1D(src, dst []float64) {
 				j1 = srcLen
 			}
 			sum := 0.0
+			weightSum := 0.0
 			for j := j0; j < j1; j++ {
 				lo := math.Max(x0, float64(j))
 				hi := math.Min(x1, float64(j+1))
 				if hi > lo {
-					sum += src[j] * (hi - lo)
+					w := hi - lo
+					sum += src[j] * w
+					weightSum += w
 				}
 			}
-			dst[i] = sum / scale
+			if weightSum > 0 {
+				dst[i] = sum / weightSum
+			} else {
+				dst[i] = 0
+			}
 		}
 		return
 	}

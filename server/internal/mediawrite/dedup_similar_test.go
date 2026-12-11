@@ -15,6 +15,7 @@ import (
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/subtitle"
+	"qimeng-media/server/internal/thumbnail"
 )
 
 func seedPerceptualHashForAsset(t *testing.T, svc *Service, assetID string, dhash, phash uint64) {
@@ -24,7 +25,10 @@ func seedPerceptualHashForAsset(t *testing.T, svc *Service, assetID string, dhas
 	if err != nil {
 		t.Fatalf("GetAsset(%s) 失败: %v", assetID, err)
 	}
-	rel := svc.thumbs.StoredRelPath(row.AssetID, row.SizeBytes, row.Mtime)
+	var rel string
+	if svc.thumbs != nil {
+		rel = svc.thumbs.StoredRelPath(row.AssetID, row.SizeBytes, row.Mtime)
+	}
 	affected, err := store.UpsertAssetPerceptualHashIfMatch(ctx, svc.conn, store.PerceptualHashUpsertParams{
 		AssetID:      row.AssetID,
 		LibraryID:    row.LibraryID,
@@ -44,6 +48,8 @@ func seedPerceptualHashForAsset(t *testing.T, svc *Service, assetID string, dhas
 
 func TestListSimilarDuplicateGroupsFiltersCrossKindAndSubtitles(t *testing.T) {
 	svc, normalLib, normalRoot, smallPNG := uploadFixture(t)
+	svc.thumbs = thumbnail.NewGenerator(svc.cfg.DataDir, nil, thumbnail.Options{})
+	t.Cleanup(svc.thumbs.Close)
 	ctx := context.Background()
 	cosLib, _ := createExtraLibrary(t, svc, "coslib", "cos")
 	largePNG := makeLargePNG(t)
@@ -159,5 +165,22 @@ func TestListSimilarDuplicateGroupsFiltersCrossKindAndSubtitles(t *testing.T) {
 	var failure *Failure
 	if !errors.As(err, &failure) || failure.Kind != ContentHashMismatch {
 		t.Fatalf("视觉相似但不同 SHA-256 仍须被 MergeDuplicates 拒绝为 ContentHashMismatch, got %v", err)
+	}
+
+	// 过期 thumb_rel_path（缩略图表示版本漂移）须被 filterFreshSimilarCandidates 自动剔除。
+	if _, err := svc.conn.ExecContext(ctx,
+		`UPDATE asset_perceptual_hashes SET thumb_rel_path = 'stale/old-thumb.webp' WHERE asset_id = ?`,
+		simCos.AssetID,
+	); err != nil {
+		t.Fatalf("模拟过期 thumb_rel_path 失败: %v", err)
+	}
+	resStale, err := svc.ListSimilarDuplicateGroups(ctx, SimilarDuplicateFilter{
+		Limit: 30, MaxDhashDistance: 8, MaxPhashDistance: 10,
+	})
+	if err != nil {
+		t.Fatalf("过期 thumb_rel_path 后 ListSimilarDuplicateGroups 失败: %v", err)
+	}
+	if resStale.TotalGroups != 1 || len(resStale.Groups) != 1 || resStale.ScannedAssets != 5 || resStale.Groups[0].RecommendedKeepAssetID != vid1ID {
+		t.Fatalf("过期 thumb_rel_path 未被过滤: %+v", resStale)
 	}
 }
