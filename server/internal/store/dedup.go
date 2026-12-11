@@ -26,6 +26,8 @@ type DuplicateItemRow struct {
 	RelPath        string
 	FileName       string
 	MediaType      string
+	Width          sql.NullInt64
+	Height         sql.NullInt64
 	SizeBytes      int64
 	Mtime          string
 	ContentSHA256  string

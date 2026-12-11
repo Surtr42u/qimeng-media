@@ -9,11 +9,15 @@ import (
 
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/mediawrite"
+	"qimeng-media/server/internal/perceptualhash"
+	"qimeng-media/server/internal/phashbackfill"
 )
 
 const (
-	defaultDuplicatesLimit = 50
-	maxDuplicatesLimit     = 200
+	defaultDuplicatesLimit        = 50
+	maxDuplicatesLimit            = 200
+	defaultSimilarDuplicatesLimit = 30
+	maxSimilarDuplicatesLimit     = 100
 )
 
 // ListDuplicateGroups 返回启用库内按非空 content_sha256 分组的重复资产体检列表（只读，有界分页）。
@@ -49,6 +53,78 @@ func (s *Server) ListDuplicateGroups(w http.ResponseWriter, r *http.Request, par
 		return
 	}
 	writeJSON(w, http.StatusOK, duplicateGroupListToGen(res))
+}
+
+// ListSimilarDuplicateGroups 返回启用库内基于 1024px 缩略图感知哈希（dHash/pHash）的视觉相似候选列表（只读）。
+func (s *Server) ListSimilarDuplicateGroups(w http.ResponseWriter, r *http.Request, params gen.ListSimilarDuplicateGroupsParams) {
+	s.touchForeground()
+	filter, ok := parseSimilarDuplicatesParams(w, params)
+	if !ok {
+		return
+	}
+	res, err := s.writes.ListSimilarDuplicateGroups(r.Context(), filter)
+	if err != nil {
+		s.writeDuplicateError(w, err)
+		return
+	}
+	progress, err := s.queryPhashBackfillProgress(r.Context())
+	if err != nil {
+		s.internalErr(w, "查询感知哈希补算进度", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.similarDuplicateGroupListToGen(res, progress))
+}
+
+func parseSimilarDuplicatesParams(w http.ResponseWriter, params gen.ListSimilarDuplicateGroupsParams) (mediawrite.SimilarDuplicateFilter, bool) {
+	limit := defaultSimilarDuplicatesLimit
+	if params.Limit != nil {
+		limit = *params.Limit
+	}
+	if limit < 1 || limit > maxSimilarDuplicatesLimit {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "limit 须在 1–100 之间")
+		return mediawrite.SimilarDuplicateFilter{}, false
+	}
+	offset := 0
+	if params.Offset != nil {
+		offset = *params.Offset
+	}
+	if offset < 0 {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "offset 不能为负")
+		return mediawrite.SimilarDuplicateFilter{}, false
+	}
+	maxDhash := perceptualhash.DefaultMaxDhashDistance
+	if params.MaxDhashDistance != nil {
+		maxDhash = *params.MaxDhashDistance
+	}
+	if maxDhash < 0 || maxDhash > perceptualhash.MaxAllowedDistance {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "maxDhashDistance 须在 0–20 之间")
+		return mediawrite.SimilarDuplicateFilter{}, false
+	}
+	maxPhash := perceptualhash.DefaultMaxPhashDistance
+	if params.MaxPhashDistance != nil {
+		maxPhash = *params.MaxPhashDistance
+	}
+	if maxPhash < 0 || maxPhash > perceptualhash.MaxAllowedDistance {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "maxPhashDistance 须在 0–20 之间")
+		return mediawrite.SimilarDuplicateFilter{}, false
+	}
+	filter := mediawrite.SimilarDuplicateFilter{
+		Limit:            limit,
+		Offset:           offset,
+		MaxDhashDistance: maxDhash,
+		MaxPhashDistance: maxPhash,
+		IncludeExact:     params.IncludeExact != nil && *params.IncludeExact,
+	}
+	if params.LibraryId != nil {
+		filter.LibraryID = strings.TrimSpace(*params.LibraryId)
+	}
+	if params.Kind != nil {
+		filter.Kind = string(*params.Kind)
+	}
+	if params.MediaType != nil {
+		filter.MediaType = string(*params.MediaType)
+	}
+	return filter, true
 }
 
 // MergeDuplicateAssets 执行显式人工触发的同指纹重复资产合并（仅管理员会话；AI 默认 403）。
@@ -122,6 +198,65 @@ func duplicateGroupListToGen(src mediawrite.DuplicateGroupList) gen.DuplicateGro
 		TotalGroups:      src.TotalGroups,
 		ReclaimableBytes: src.ReclaimableBytes,
 		Groups:           groups,
+	}
+}
+
+func (s *Server) similarDuplicateGroupListToGen(src mediawrite.SimilarDuplicateGroupList, progress phashbackfill.Progress) gen.SimilarDuplicateGroupList {
+	groups := make([]gen.SimilarDuplicateGroup, 0, len(src.Groups))
+	for _, g := range src.Groups {
+		kinds := make([]gen.DuplicateLibraryKind, 0, len(g.LibraryKinds))
+		for _, k := range g.LibraryKinds {
+			kinds = append(kinds, gen.DuplicateLibraryKind(k))
+		}
+		items := make([]gen.SimilarDuplicateGroupItem, 0, len(g.Items))
+		for _, it := range g.Items {
+			thumb := s.thumbURL(it.AssetID, canonicalThumbQuerySize, s.thumbs.RepresentationVersion(it.SizeBytes, it.Mtime))
+			items = append(items, gen.SimilarDuplicateGroupItem{
+				AssetId:           it.AssetID,
+				LibraryId:         it.LibraryID,
+				LibraryName:       it.LibraryName,
+				LibraryKind:       gen.DuplicateLibraryKind(it.LibraryKind),
+				RelPath:           it.RelPath,
+				FileName:          it.FileName,
+				MediaType:         gen.MediaType(it.MediaType),
+				Width:             it.Width,
+				Height:            it.Height,
+				SizeBytes:         it.SizeBytes,
+				Mtime:             it.Mtime,
+				ContentVersion:    it.ContentVersion,
+				ContentSha256:     it.ContentSHA256,
+				ThumbUrl:          thumb,
+				DhashDistance:     it.DHashDistance,
+				PhashDistance:     it.PHashDistance,
+				TagCount:          it.TagCount,
+				AuthorNames:       it.AuthorNames,
+				LikeCount:         it.LikeCount,
+				Favorited:         it.Favorited,
+				ViewCount:         it.ViewCount,
+				PlayCount:         it.PlayCount,
+				BrowseSeconds:     it.BrowseSeconds,
+				SubtitleCount:     it.SubtitleCount,
+				SubtitleLanguages: it.SubtitleLanguages,
+			})
+		}
+		groups = append(groups, gen.SimilarDuplicateGroup{
+			GroupId:                g.GroupID,
+			MinDhashDistance:       g.MinDhashDistance,
+			MaxDhashDistance:       g.MaxDhashDistance,
+			MinPhashDistance:       g.MinPhashDistance,
+			MaxPhashDistance:       g.MaxPhashDistance,
+			LibraryKinds:           kinds,
+			CrossKind:              g.CrossKind,
+			RecommendedKeepAssetId: g.RecommendedKeepAssetID,
+			Items:                  items,
+		})
+	}
+	return gen.SimilarDuplicateGroupList{
+		TotalGroups:   src.TotalGroups,
+		Truncated:     src.Truncated,
+		ScannedAssets: src.ScannedAssets,
+		Progress:      toGenPerceptualHashProgress(progress),
+		Groups:        groups,
 	}
 }
 

@@ -1,6 +1,7 @@
 # 标签/收藏/点赞/时间轴
 
 > 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
+> **代码落点**：`server/internal/httpapi/{tags,engagement,playback,history}.go`、`server/internal/eventstats/`、`server/internal/store/queries/`。
 
 ## 7. 标签/收藏/点赞/时间轴
 

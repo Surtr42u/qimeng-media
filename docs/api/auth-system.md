@@ -1,6 +1,7 @@
 # API：鉴权、配置与系统
 
 > [API 目录与全局约定](../GUIDE_API.md)。本页解释用法，字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；正文日期只标记机制来源。
+> **代码落点**：`server/internal/httpapi/{authapi,authlimit,aiclient,aiclient_admin,instance,healthz,system,config,clientlogs,thumbnail_warmup}.go`、`server/internal/{auth,aiauth,sysmon,buildinfo}/`。
 
 ## 认证
 

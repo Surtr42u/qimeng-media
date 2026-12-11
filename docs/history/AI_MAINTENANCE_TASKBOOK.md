@@ -1,9 +1,9 @@
 # 外部 AI 维护、后台任务与本地维护权限任务书
 
-> **历史状态（2026-11-07）：本文保留为历史需求与设计来源，不再作为并行执行清单。** 现行执行清单见 [外部 AI 接入平台统一任务书 V2](AI_PLATFORM_TASKBOOK.md)，架构决策见 [ADR-0056](adr/0056-独立AI接入平台架构.md)。本文已确认的用户场景与业务规则继续有效，承接关系见 V2 §0 与 §16；能力状态以 [CAPABILITY_MAP](CAPABILITY_MAP.md) 与 [HANDOVER](HANDOVER.md) 为准。
+> **历史状态（2026-11-07）：本文保留为历史需求与设计来源，不再作为并行执行清单。** 现行执行清单见 [外部 AI 接入平台统一任务书 V2](../AI_PLATFORM_TASKBOOK.md)，架构决策见 [ADR-0056](../adr/0056-独立AI接入平台架构.md)。本文已确认的用户场景与业务规则继续有效，承接关系见 V2 §0 与 §16；能力状态以 [CAPABILITY_MAP](../CAPABILITY_MAP.md) 与 [HANDOVER](../HANDOVER.md) 为准。
 
 > 需求确认与修订日期为2026-11-06。首批需求继续有效；第二批调整范围：取消 AI 生成或写入标签与标签隐私增强；扩大本地可信执行端权限；以手机后台拉取完成跨端应用；作者维护工具化；备份改为两代分代目录。拟交接执行者为用户指定的DeepSeek V4.1。所有阶段初始状态均为待实现，取得交付证据前不得写成已实现或已安装。
-> 方向决策见[ADR-0051](adr/0051-外部AI维护与标签隐私.md)（外部工具、规则包与持久任务方向继续有效）与[ADR-0052](adr/0052-外部AI维护需求修订.md)（本批修订及取代范围）；能力状态见[CAPABILITY_MAP](CAPABILITY_MAP.md)，实际运行包与装机边界见[HANDOVER](HANDOVER.md)。
+> 方向决策见[ADR-0051](../adr/0051-外部AI维护与标签隐私.md)（外部工具、规则包与持久任务方向继续有效）与[ADR-0052](../adr/0052-外部AI维护需求修订.md)（本批修订及取代范围）；能力状态见[CAPABILITY_MAP](../CAPABILITY_MAP.md)，实际运行包与装机边界见[HANDOVER](../HANDOVER.md)。
 
 ## 1. 用户需求原意与完成目标
 
@@ -49,12 +49,12 @@
 
 按任务读取以下正文，规则发生变化时同步权威位置。
 
-- [AGENTS](../AGENTS.md)及[协作规范](../AI_README_FIRST.md)负责范围、云端执行和交付门禁。
-- [OpenAPI](../api/openapi.yaml)及[API导航](GUIDE_API.md)负责字段、方法、状态码和SDK生成。
-- [作者研究指南](../tools/AUTHOR_RESEARCH.md)负责查询、证据、身份及候选认定。
-- [媒体复核流程](../tools/MEDIA_RESEARCH_IMPORT.md)负责工作单、命名、正式写入、双端核对与证据留档。
-- [作者](domain/authors.md)、[文件](domain/files.md)、[匹配](domain/matching.md)、[标签](domain/engagement.md)、[迁移](domain/migration.md)负责具体领域规则。
-- [安全](SECURITY.md)、[架构](ARCHITECTURE.md)及[UI](GUIDE_UI.md)负责信任边界、分层和后台约束。
+- [AGENTS](../../AGENTS.md)及[协作规范](../../AI_README_FIRST.md)负责范围、云端执行和交付门禁。
+- [OpenAPI](../../api/openapi.yaml)及[API导航](../GUIDE_API.md)负责字段、方法、状态码和SDK生成。
+- [作者研究指南](../../tools/AUTHOR_RESEARCH.md)负责查询、证据、身份及候选认定。
+- [媒体复核流程](../../tools/MEDIA_RESEARCH_IMPORT.md)负责工作单、命名、正式写入、双端核对与证据留档。
+- [作者](../domain/authors.md)、[文件](../domain/files.md)、[匹配](../domain/matching.md)、[标签](../domain/engagement.md)、[迁移](../domain/migration.md)负责具体领域规则。
+- [安全](../SECURITY.md)、[架构](../ARCHITECTURE.md)及[UI](../GUIDE_UI.md)负责信任边界、分层和后台约束。
 
 重构必须继承以下行为。
 

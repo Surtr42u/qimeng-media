@@ -3249,8 +3249,44 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 .dup-receipt-warnings strong svg { width: 15px; height: 15px; }
 .dup-receipt-warnings ul { margin: 6px 0 0 18px; font-size: 12px; display: grid; gap: 4px; }
 .dup-pager { display: flex; justify-content: center; padding: 8px 0 4px; }
+/* 重复文件体检双标签与相似图候选（Phase 6 D-13）：仅消费 --qm-* token */
+.dup-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 6px; border: 1px solid var(--qm-border); border-radius: var(--qm-radius); background: var(--qm-surface); }
+.dup-tabs > button { display: flex; justify-content: center; align-items: center; gap: 8px; padding: 12px 10px; border: none; border-radius: var(--qm-radius-sm); background: transparent; color: var(--qm-text-muted); font-size: 13px; cursor: pointer; transition: background var(--qm-duration-fast), color var(--qm-duration-fast); }
+.dup-tabs > button > svg { width: 16px; height: 16px; flex-shrink: 0; }
+.dup-tabs > button:hover:not(:disabled) { background: var(--qm-hover); }
+.dup-tabs > button.active { background: var(--qm-primary-soft); color: var(--qm-primary); font-weight: 600; }
+.dup-tabs > button.active:hover:not(:disabled) { background: var(--qm-primary-soft); }
+.dup-tabs > button:disabled { opacity: 0.55; cursor: not-allowed; }
+.dup-tabs > button:focus-visible { outline: 2px solid var(--qm-primary); outline-offset: 2px; }
+.dup-tab-panel { display: grid; gap: 18px; min-width: 0; }
+.dup-progress-card { padding: 18px; display: grid; gap: 10px; min-width: 0; }
+.dup-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.dup-progress-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dup-progress-title > svg { width: 17px; height: 17px; flex-shrink: 0; color: var(--qm-text-soft); }
+.dup-progress-title h3 { font-size: 14px; font-weight: 600; margin: 0; }
+.dup-progress-percent { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--qm-text); }
+.dup-progress-bar { margin: 2px 0; }
+.dup-progress-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--qm-text-muted); }
+.dup-similar-filters { padding: 16px 18px; display: grid; gap: 10px; min-width: 0; }
+.dup-filter-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dup-filter-row--options { justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--qm-border); }
+.dup-filter-label { font-size: 12px; font-weight: 500; color: var(--qm-text-muted); min-width: 56px; }
+.dup-preset-meta { font-size: 11px; color: inherit; opacity: 0.8; }
+.dup-switch-field { margin-top: 0; font-size: 12px; color: var(--qm-text-soft); }
+.dup-similar-item { grid-template-columns: 84px minmax(0, 1fr); }
+.dup-recommend-badge { display: inline-flex; align-items: center; gap: 4px; }
+.dup-recommend-badge svg { width: 12px; height: 12px; flex-shrink: 0; }
+.dup-distance-badge { padding: 2px 8px; border-radius: var(--qm-radius-full); background: var(--qm-chip-bg); color: var(--qm-text-soft); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dup-distance-badge--anchor { background: var(--qm-primary-soft); color: var(--qm-primary-strong); }
+.dup-sha-inline { padding: 1px 6px; border-radius: var(--qm-radius-sm); background: var(--qm-hover); color: var(--qm-text-soft); font-size: 11px; }
+.dup-similar-bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.dup-similar-action { display: inline-flex; align-items: center; gap: 5px; text-decoration: none; font-size: 12px; }
+.dup-similar-action svg { width: 13px; height: 13px; flex-shrink: 0; }
+.dup-exact-hint { background: var(--qm-info-bg); color: var(--qm-info-text); }
 @media (max-width: 640px) {
-  .dup-item { grid-template-columns: 1fr; }
+  .dup-item, .dup-similar-item { grid-template-columns: 1fr; }
   .dup-item-select { grid-auto-flow: column; justify-content: start; gap: 16px; }
   .dup-filter-hint { margin-left: 0; }
+  .dup-tabs > button { padding: 10px 6px; font-size: 12px; gap: 5px; }
+  .dup-filter-label { min-width: auto; }
 }

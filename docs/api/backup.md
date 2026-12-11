@@ -1,6 +1,7 @@
 # API：库文件热备快照
 
 > [API 目录与全局约定](../GUIDE_API.md)。本页解释用法，字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；正文日期只标记机制来源。跨端 JSON 便携导入导出端点（`POST /import/qimeng-backup`、`GET /export/qimeng-backup`）已于 Phase 1 退役，历史记录见 [便携迁移退役说明](../domain/migration.md)。
+> **代码落点**：`server/internal/httpapi/backups.go`、`server/internal/backup/`、`server/internal/store/vacuum.go`、`server/cmd/qimeng/`（`restore-snapshot`）。
 
 ## 备份热备
 

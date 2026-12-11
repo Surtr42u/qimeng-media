@@ -27,6 +27,7 @@ import (
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/libraryrevision"
 	"qimeng-media/server/internal/mediawrite"
+	"qimeng-media/server/internal/phashbackfill"
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/sourcematcher"
@@ -204,6 +205,9 @@ type Deps struct {
 	// HashBackfill 存量 SHA-256 后台补算器（Phase 5 P5-3）：供 /system/status 与
 	// /system/hash-backfill 读取运行态；nil 时退化为只读 DB 统计（running=false）。
 	HashBackfill *hashbackfill.Worker
+	// PhashBackfill 感知哈希（dHash/pHash）后台补算器（Phase 6 P6-1）：供 /system/status、
+	// /system/phash-backfill 与 /duplicates/similar 读取运行态；nil 时退化为只读统计。
+	PhashBackfill *phashbackfill.Worker
 }
 
 // Server 实现 gen.ServerInterface，并持有跨 handler 共享的状态。
@@ -259,10 +263,11 @@ type Server struct {
 	// Cfg.DataDir 构造，时钟/日志与 Server 同源注入）。
 	uploads *uploadsess.Manager
 	// txt 为跨入口共用作者导入服务。
-	txt          *authorimport.Service
-	thumbWarmup  *thumbnailwarmup.Service
-	bgBudget     *bgbudget.Budget
-	hashBackfill *hashbackfill.Worker
+	txt           *authorimport.Service
+	thumbWarmup   *thumbnailwarmup.Service
+	bgBudget      *bgbudget.Budget
+	hashBackfill  *hashbackfill.Worker
+	phashBackfill *phashbackfill.Worker
 	// instanceID 与 version 服务 GET /api/v1/instance（启动期一次性落库并缓存，无每次请求 DB 读）。
 	instanceID string
 	version    string
@@ -358,6 +363,7 @@ func New(deps Deps) (*Server, error) {
 	}
 	s.bgBudget = deps.BgBudget
 	s.hashBackfill = deps.HashBackfill
+	s.phashBackfill = deps.PhashBackfill
 	s.thumbWarmup = thumbnailwarmup.New(s.q, s.thumbs, logger, s.startedAt.Add(s.cfg.Thumbnail.WarmupDelay), s.bus)
 	s.thumbWarmup.SetBudget(deps.BgBudget)
 	if s.writes == nil {

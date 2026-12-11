@@ -38,7 +38,7 @@
 | trash_items / trash_bytes（Gauge） | 回收站条目数与占用 |
 | backup_last_success_timestamp（Gauge） | 最近一次成功备份快照的完成时刻（Unix 秒；0=进程内尚无成功快照，2026-09-19 任务Q 批B 起） |
 
-系统快照 `sysmon.Collector.Snapshot()` 输出与 openapi SystemStatus 对齐；PerCore（按核 CPU 明细）已补进协议并接线 `/api/v1/system/status` 与 `/metrics`（Bearer 鉴权，httpapi/system.go，2026-08-27 M2 后端）。Phase 5 P5-3 起 `SystemStatus` 附带可选 `hashBackfill`（存量内容指纹 SHA-256 后台补算实时进度：`totalAssets`/`hashedAssets`/`pendingAssets`/`progressPercent`/`running`/`rateMBps`），并提供独立只读端点 `GET /api/v1/system/hash-backfill`（向 AI `read` scope 开放，`/api/v1/system/status` 仍维持仅管理员会话可见）。
+系统快照 `sysmon.Collector.Snapshot()` 输出与 openapi SystemStatus 对齐；PerCore（按核 CPU 明细）已补进协议并接线 `/api/v1/system/status` 与 `/metrics`（Bearer 鉴权，httpapi/system.go，2026-08-27 M2 后端）。Phase 5 P5-3 起 `SystemStatus` 附带可选 `hashBackfill`（存量内容指纹 SHA-256 后台补算实时进度：`totalAssets`/`hashedAssets`/`pendingAssets`/`progressPercent`/`running`/`rateMBps`），并提供独立只读端点 `GET /api/v1/system/hash-backfill`（向 AI `read` scope 开放，`/api/v1/system/status` 仍维持仅管理员会话可见）。Phase 6 P6-1 起 `SystemStatus` 另附可选 `phashBackfill`（感知哈希 dHash/pHash 后台补算实时进度：`totalAssets`/`hashedAssets`/`pendingAssets`/`missingThumbAssets`/`progressPercent`/`running`/`algoVersion`，生产启用 15s 短缓存并在变更/补算结束时即时失效），并提供独立只读端点 `GET /api/v1/system/phash-backfill`（同向 AI `read` scope 开放）。
 
 ### 指标埋点接线与口径注记
 

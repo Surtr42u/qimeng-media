@@ -43,6 +43,7 @@ from ai_maintenance import (
     rulepack,
     schema,
     tools_author_v2,
+    tools_duplicates,
     tools_ingest_v2,
     tools_organize,
     tools_query,
@@ -151,6 +152,7 @@ class V4ContractAndBudgetTests(unittest.TestCase):
             self.assertNotIn("当前状态", item["description"])
 
         dup_desc = next(item["description"] for item in tools if item["name"] == "duplicate.manage")
+        self.assertIn("similar", dup_desc)
         self.assertIn("管理员会话", dup_desc)
         self.assertIn("403", dup_desc)
 
@@ -198,6 +200,30 @@ class V4ContractAndBudgetTests(unittest.TestCase):
             ),
         )
 
+        # P6-2: duplicate.manage 支持 action="similar" 及视觉相似筛选参数 + 别名映射
+        dup_schema = registry.get("duplicate.manage").input_schema
+        self.assertEqual(
+            [],
+            schema.validate(
+                {
+                    "action": "similar",
+                    "limit": 30,
+                    "offset": 0,
+                    "libraryId": "lib-1",
+                    "kind": "normal",
+                    "mediaType": "image",
+                    "maxDhashDistance": 8,
+                    "maxPhashDistance": 10,
+                    "includeExact": False,
+                },
+                dup_schema,
+            ),
+        )
+        self.assertEqual(
+            ("duplicate.manage", {"action": "similar", "limit": 20}),
+            registry.resolve_alias("duplicate.similar", {"limit": 20}),
+        )
+
 
 class GuideScenesAndTgBoundaryTests(unittest.TestCase):
     def test_all_11_scenes_under_2048_bytes_with_zero_truncation(self):
@@ -226,6 +252,8 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             ("字幕", "subtitles"),
             ("缺号", "organize"),
             ("去重", "duplicates"),
+            ("similar", "duplicates"),
+            ("相似图", "duplicates"),
             ("头像", "author"),
         )
         for alias, expected in cases:
@@ -248,10 +276,18 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
 
     def test_duplicates_guide_documents_admin_session_boundary(self):
         rules = rulepack.load_rules(RULES)
-        card = guides.render_guide("duplicates", rules=rules)
-        joined = "\n".join(card["rules"])
-        self.assertIn("管理员会话", joined)
-        self.assertIn("403", joined)
+        for source_rules in (rules, {}):
+            card = guides.render_guide("duplicates", rules=source_rules)
+            raw = json.dumps(card, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES)
+            self.assertFalse(card.get("truncated", False))
+            joined = "\n".join(card["rules"])
+            self.assertIn("管理员会话", joined)
+            self.assertIn("403", joined)
+            self.assertIn("action='similar'", joined)
+            self.assertIn("1024px", joined)
+            self.assertIn("严禁自动删重", joined)
+            self.assertIn("跨 SHA-256", joined)
 
 
 class EnvPathsRedactionTests(unittest.TestCase):
@@ -1012,6 +1048,265 @@ class PilotRegressionTests(unittest.TestCase):
         })
         self.assertTrue(wrong_url["isError"])
         self.assertEqual(409, wrong_url["structuredContent"]["status"])
+
+
+class DuplicateSimilarReviewTests(unittest.TestCase):
+    """Phase 6 P6-2：duplicate.manage(action="similar") 只读视觉相似审阅回归。"""
+
+    def test_similar_forward_defaults_filters_and_response_validation(self):
+        sample_resp = {
+            "totalGroups": 1,
+            "truncated": False,
+            "scannedAssets": 12,
+            "progress": {"pending": 0, "ready": 12, "failed": 0, "running": False},
+            "groups": [
+                {
+                    "groupId": "0123456789abcdef",
+                    "minDhashDistance": 2,
+                    "maxDhashDistance": 2,
+                    "minPhashDistance": 3,
+                    "maxPhashDistance": 3,
+                    "libraryKinds": ["normal"],
+                    "crossKind": False,
+                    "recommendedKeepAssetId": "a1",
+                    "items": [],
+                }
+            ],
+        }
+        client = _StubClient(
+            get_map={
+                "/api/v1/duplicates/similar": sample_resp,
+                "/api/v1/duplicates": {"totalGroups": 0, "groups": []},
+            }
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+
+        # 1) 默认参数：limit=30, offset=0，不透传未传的 None 键
+        res_default = tools_duplicates.duplicate_manage(ctx, {"action": "similar"})
+        self.assertEqual("similar", res_default["action"])
+        self.assertEqual(1, res_default["totalGroups"])
+        self.assertEqual(12, res_default["scannedAssets"])
+        self.assertEqual("0123456789abcdef", res_default["groups"][0]["groupId"])
+        self.assertEqual(
+            ("GET", "/api/v1/duplicates/similar", {"limit": 30, "offset": 0}),
+            client.calls[0],
+        )
+
+        # 2) 全量参数透传（含边界值 0 / 20 / 100、libraryId 去首尾空白、includeExact=True/False）
+        tools_duplicates.duplicate_manage(
+            ctx,
+            {
+                "action": "similar",
+                "limit": 100,
+                "offset": 10,
+                "libraryId": "  lib-cos  ",
+                "kind": "cos",
+                "mediaType": "animated_image",
+                "maxDhashDistance": 0,
+                "maxPhashDistance": 20,
+                "includeExact": True,
+            },
+        )
+        self.assertEqual(
+            (
+                "GET",
+                "/api/v1/duplicates/similar",
+                {
+                    "limit": 100,
+                    "offset": 10,
+                    "libraryId": "lib-cos",
+                    "kind": "cos",
+                    "mediaType": "animated_image",
+                    "maxDhashDistance": 0,
+                    "maxPhashDistance": 20,
+                    "includeExact": "true",
+                },
+            ),
+            client.calls[1],
+        )
+
+        tools_duplicates.duplicate_manage(ctx, {"action": "similar", "includeExact": False})
+        self.assertEqual("false", client.calls[2][2]["includeExact"])
+
+        # 3) action="list" 零回归：仍允许 limit=200 并走 GET /api/v1/duplicates
+        res_list = tools_duplicates.duplicate_manage(ctx, {"action": "list", "limit": 200})
+        self.assertEqual("list", res_list["action"])
+        self.assertEqual("/api/v1/duplicates", client.calls[3][1])
+        self.assertEqual(200, client.calls[3][2]["limit"])
+
+        # 4) 非对象响应报错 INTERNAL_ERROR
+        bad_client = _StubClient(get_map={"/api/v1/duplicates/similar": []})
+        with self.assertRaises(errors.ToolError) as caught:
+            tools_duplicates.duplicate_manage(ToolContext(client=bad_client, rules={}, env={}), {"action": "similar"})
+        self.assertEqual("INTERNAL_ERROR", caught.exception.code)
+
+    def test_similar_rejects_invalid_inputs_without_network_call(self):
+        client = _StubClient()
+        ctx = ToolContext(client=client, rules={}, env={})
+        bad_payloads = (
+            {"action": "similar", "limit": 0},
+            {"action": "similar", "limit": 101},
+            {"action": "similar", "limit": True},
+            {"action": "similar", "limit": "30"},
+            {"action": "similar", "offset": -1},
+            {"action": "similar", "offset": False},
+            {"action": "similar", "libraryId": ""},
+            {"action": "similar", "libraryId": "   "},
+            {"action": "similar", "libraryId": 123},
+            {"action": "similar", "kind": "unknown"},
+            {"action": "similar", "mediaType": "audio"},
+            {"action": "similar", "mediaType": "gif"},
+            {"action": "similar", "maxDhashDistance": -1},
+            {"action": "similar", "maxDhashDistance": 21},
+            {"action": "similar", "maxDhashDistance": True},
+            {"action": "similar", "maxPhashDistance": -1},
+            {"action": "similar", "maxPhashDistance": 21},
+            {"action": "similar", "maxPhashDistance": False},
+            {"action": "similar", "includeExact": 1},
+            {"action": "similar", "includeExact": 0},
+            {"action": "similar", "includeExact": "true"},
+            {"action": "similar", "includeExact": "false"},
+            {"action": "auto_delete"},
+        )
+        for payload in bad_payloads:
+            with self.assertRaises(errors.ToolError, msg=f"payload={payload!r}") as caught:
+                tools_duplicates.duplicate_manage(ctx, payload)
+            self.assertEqual("INVALID_INPUT", caught.exception.code, f"payload={payload!r}")
+        self.assertEqual([], client.calls)
+
+    def test_similar_readonly_no_confirm_and_merge_guard_via_mcp(self):
+        dup_spec = registry.get("duplicate.manage")
+        self.assertEqual(("read", True, False, True), registry.effective_policy(dup_spec, {"action": "similar"}))
+        self.assertFalse(registry.is_unconfirmed_preview(dup_spec, {"action": "similar"}))
+        self.assertTrue(registry.is_unconfirmed_preview(dup_spec, {"action": "merge"}))
+
+        recorded_queries: list[dict] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def _send_json(self, code: int, payload: dict):
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = urlparse.urlsplit(self.path)
+                if parsed.path == "/api/v1/duplicates/similar":
+                    recorded_queries.append(urlparse.parse_qs(parsed.query))
+                    self._send_json(
+                        200,
+                        {
+                            "totalGroups": 0,
+                            "truncated": False,
+                            "scannedAssets": 5,
+                            "progress": {"pending": 0, "ready": 5, "failed": 0, "running": False},
+                            "groups": [],
+                        },
+                    )
+                    return
+                if parsed.path in ("/api/v1/assets/a1", "/api/v1/assets/a2"):
+                    aid = parsed.path.rsplit("/", 1)[-1]
+                    self._send_json(200, {"id": aid, "fileName": f"{aid}.jpg", "libraryId": "lib-1", "relPath": f"{aid}.jpg", "sizeBytes": 100})
+                    return
+                self._send_json(404, {"code": "NOT_FOUND"})
+
+        srv, base_url = _start_loopback_stub(Handler)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        # 1) read 权限 + QIMENG_AI_READONLY=1 下：similar 无需 confirm 直接放行，且正确编码查询串
+        ro_env = {
+            "QIMENG_API_BASE": base_url,
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "read",
+            "QIMENG_AI_READONLY": "1",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        }
+        ro_server = _make_mcp_server(ro_env)
+        sim_resp = _call_mcp_tool(
+            ro_server,
+            "duplicate.manage",
+            {
+                "action": "similar",
+                "mediaType": "image",
+                "maxDhashDistance": 6,
+                "maxPhashDistance": 8,
+                "includeExact": False,
+            },
+        )
+        self.assertFalse(sim_resp["isError"], sim_resp)
+        sim_result = sim_resp["structuredContent"]["result"]
+        self.assertEqual("similar", sim_result["action"])
+        self.assertEqual(5, sim_result["scannedAssets"])
+        self.assertEqual(1, len(recorded_queries))
+        self.assertEqual(
+            {
+                "limit": ["30"],
+                "offset": ["0"],
+                "mediaType": ["image"],
+                "maxDhashDistance": ["6"],
+                "maxPhashDistance": ["8"],
+                "includeExact": ["false"],
+            },
+            recorded_queries[0],
+        )
+
+        # 2) MCP 层非法参数被拦截（limit>100 / maxDhashDistance>20 / 非法 mediaType / includeExact 非 bool），零额外 HTTP
+        for bad_args in (
+            {"action": "similar", "limit": 101},
+            {"action": "similar", "maxDhashDistance": 21},
+            {"action": "similar", "mediaType": "audio"},
+            {"action": "similar", "includeExact": "true"},
+        ):
+            bad_resp = _call_mcp_tool(ro_server, "duplicate.manage", bad_args)
+            self.assertTrue(bad_resp["isError"], bad_args)
+            self.assertEqual("INVALID_INPUT", bad_resp["structuredContent"]["error"])
+        self.assertEqual(1, len(recorded_queries))
+
+        # 3) 只读模式或仅 read 权限下 merge 被拦截（similar 仍放行）；授予全部权限但未传 confirm=true 时仍要求 CONFIRM_REQUIRED
+        denied_merge = _call_mcp_tool(
+            ro_server,
+            "duplicate.manage",
+            {"action": "merge", "keepAssetId": "a1", "mergeAssetIds": ["a2"], "confirm": True},
+        )
+        self.assertTrue(denied_merge["isError"])
+        self.assertEqual("TOOL_DISABLED", denied_merge["structuredContent"]["error"])
+
+        read_only_perm_server = _make_mcp_server({
+            "QIMENG_API_BASE": base_url,
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "read",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        })
+        sim_read_perm = _call_mcp_tool(read_only_perm_server, "duplicate.manage", {"action": "similar"})
+        self.assertFalse(sim_read_perm["isError"], sim_read_perm)
+        merge_read_perm = _call_mcp_tool(
+            read_only_perm_server,
+            "duplicate.manage",
+            {"action": "merge", "keepAssetId": "a1", "mergeAssetIds": ["a2"], "confirm": True},
+        )
+        self.assertTrue(merge_read_perm["isError"])
+        self.assertEqual("PERMISSION_DENIED", merge_read_perm["structuredContent"]["error"])
+
+        rw_server = _make_mcp_server({
+            "QIMENG_API_BASE": base_url,
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        })
+        unconfirmed_merge = _call_mcp_tool(
+            rw_server,
+            "duplicate.manage",
+            {"action": "merge", "keepAssetId": "a1", "mergeAssetIds": ["a2"]},
+        )
+        self.assertTrue(unconfirmed_merge["isError"])
+        self.assertEqual("CONFIRM_REQUIRED", unconfirmed_merge["structuredContent"]["error"])
+        self.assertIn("preview", unconfirmed_merge["structuredContent"]["details"])
 
 
 if __name__ == "__main__":
