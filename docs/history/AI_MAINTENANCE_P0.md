@@ -1,28 +1,28 @@
 # 外部AI维护 P0：现状、缺口与最小阶段方案
 
 > [!NOTE]
-> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-06/08 历史阶段底稿。Phase 1（`P1-2`–`P1-4`）已**整体退役并移除** `server/internal/deviceapply`、`server/internal/syncchannel`、`server/internal/portablebackup`、`server/internal/localsync`、`DeviceApply*`、`/api/v1/device/apply-tasks*`、`/api/v1/import|export/qimeng-backup`、Android 内嵌 Go 服务及 `device.apply.*` / `backup.export` AI 工具；`maintenance` 包按 `D-02` 冻结保留至 Phase 5 终审。当前权威调度、工具平台与架构请分别见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)、[tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [CAPABILITY_MAP](CAPABILITY_MAP.md)。
+> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-06/08 历史阶段底稿。Phase 1 与 Phase 5 已**整体退役并移除** `deviceapply`、`syncchannel`、`portablebackup`、`localsync`、`maintenance` 异步队列、`DeviceApply*`、`/api/v1/device/apply-tasks*`、`/api/v1/maintenance/*`、`/api/v1/import|export/qimeng-backup`、Android 内嵌 Go 服务及对应 AI 工具（历史迁移保留）；`tools/ai_maintenance/` 现已于 Phase 5 收口为 19 工具（`3.0.0/4.0.0`）。Phase 1–5 历史台账见 [REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md)，现行权威调度与工具平台请见 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md)、[tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md) 与 [CAPABILITY_MAP](../CAPABILITY_MAP.md)。
 
-> **历史状态（2026-11-07）：本文保留为历史基线，不再作为并行执行清单。** 现行执行清单见 [外部 AI 接入平台统一任务书 V2](AI_PLATFORM_TASKBOOK.md)；文中已完成事项迁入 V2 状态表与 [HANDOVER](HANDOVER.md)，未完成方案按 V2 R0–R8 推进。
+> **历史状态（2026-11-07）：本文保留为历史基线，不再作为并行执行清单。** 现行执行清单见 [外部 AI 接入平台统一任务书 V2](../AI_PLATFORM_TASKBOOK.md)；文中已完成事项迁入 V2 状态表与 [HANDOVER](../HANDOVER.md)，未完成方案按 V2 R0–R8 推进。
 
-> 状态：P0 底稿（2026-11-06），P1/P2 已落地部分能力，P3 第一刀与 P4 服务端第一刀已落地（2026-11-07）。依据[外部AI维护任务书](AI_MAINTENANCE_TASKBOOK.md)与 [ADR-0052](adr/0052-外部AI维护需求修订.md) 撰写；第六百九十一/六百九十二笔已落地作者合并端点与规则包/只读 CLI，第六百九十六笔落地持久任务账本与端点（worker 待做），第六百九十七笔落地设备结果包服务端 API（Android Worker/配对/真机同步待做），其余默认方案仍待推进。
+> 状态：P0 底稿（2026-11-06），P1/P2 已落地部分能力，P3 第一刀与 P4 服务端第一刀已落地（2026-11-07）。依据[外部AI维护任务书](AI_MAINTENANCE_TASKBOOK.md)与 [ADR-0052](../adr/0052-外部AI维护需求修订.md) 撰写；第六百九十一/六百九十二笔已落地作者合并端点与规则包/只读 CLI，第六百九十六笔落地持久任务账本与端点（worker 待做），第六百九十七笔落地设备结果包服务端 API（Android Worker/配对/真机同步待做），其余默认方案仍待推进。
 > 边界：本文为纯文档底稿，不涉及真实库/8420/设备操作；作者合并与规则包实现的验证边界见 CHANGELOG 第六百九十一/六百九十二笔。
 > 事实基线：现装仍为 796d813f、0.2.1/schema22（arm64 code35）；维护目录三代同目录、标签明文；PC→手机仅有**服务端结果包 API**，Android Worker/配对/真机同步仍未实现。规则包与只读 CLI、作者合并端点已于 2026-11-06 落地（第六百九十一/六百九十二笔）；持久任务队列已落地**仅账本与端点**（第六百九十六笔，worker 待做，未安装）；设备结果包服务端已落地 7 端点与段存储（第六百九十七笔，未安装）；两代分代目录、Android Worker/配对、`author.cleanup.*`、Web 任务中心与 MCP 适配仍属**待实现**项，未取得交付证据前不得写成已实现或已安装。
 >
-> **2026-11-08 状态增量**：外部执行器受控通道、AI 客户端 HTTP 管理/审计/限流、设备权威回读（migration 0026）与 Android 全量翻页/本机设备令牌均已实现源码并通过本机定向测试；仍未安装、未真机、合并后云端 CI 待跑。现行状态见[统一任务书 §13](AI_PLATFORM_TASKBOOK.md)与 [HANDOVER §10](HANDOVER.md)；本文其余内容保持 2026-11-06/07 历史基线。
+> **2026-11-08 状态增量**：外部执行器受控通道、AI 客户端 HTTP 管理/审计/限流、设备权威回读（migration 0026）与 Android 全量翻页/本机设备令牌均已实现源码并通过本机定向测试；仍未安装、未真机、合并后云端 CI 待跑。现行状态见[统一任务书 §13](../AI_PLATFORM_TASKBOOK.md)与 [HANDOVER §10](../HANDOVER.md)；本文其余内容保持 2026-11-06/07 历史基线。
 
 ## 1. 核对基线
 
 | 项 | 本次核对结果（源码只读） |
 | --- | --- |
 | 源码 | HEAD `426c6055`，分支 `codex/api-maintenance-20261107`（本次交付提交前状态；工作区含未提交改动） |
-| 协议 | [api/openapi.yaml](../api/openapi.yaml) 本次交付前 85 个 `/api/v1` 路径；第六百九十七笔新增设备结果包 7 个路径（登记/列表/详情/领取/段下载/回传/取消）后为 **92** 个 |
-| migration | [server/migrations](../server/migrations) 最新为 `0024_device_apply_tasks`，共 24 对 48 个文件；下一个可用编号 **0025** |
-| 生成链 | `make sdk` = redocly 校验 → 清生成物 → oapi-codegen（Go 接口层）→ @hey-api/openapi-ts（TS）→ openapi-generator-cli（Kotlin `:sdk`）→ `api/sdk.lock` 三端指纹；生成物不入库、禁止手改（[api/sdk.lock](../api/sdk.lock)、[Makefile](../Makefile)、[ARCHITECTURE](ARCHITECTURE.md)） |
-| CI | [.github/workflows](../.github/workflows) 现有 6 个 workflow：`ci.yml`、`codegen.yml`、`docs.yml`、`security.yml`、`build-pc.yml`、`build-apk.yml`；`docs.yml` 运行 tools 自测、`check_migrations.py` 与 `check_docs.py` |
-| 现装 | PC 与 Web 796d813f/0.2.1/schema22，arm64 内嵌 796d813f/0.2.1/code35；三代备份、标签明文继续有效；设备结果包只有服务端 API，无 Android Worker/配对，见 [HANDOVER](HANDOVER.md) 第 2、5、8 节 |
+| 协议 | [api/openapi.yaml](../../api/openapi.yaml) 本次交付前 85 个 `/api/v1` 路径；第六百九十七笔新增设备结果包 7 个路径（登记/列表/详情/领取/段下载/回传/取消）后为 **92** 个 |
+| migration | [server/migrations](../../server/migrations) 最新为 `0024_device_apply_tasks`，共 24 对 48 个文件；下一个可用编号 **0025** |
+| 生成链 | `make sdk` = redocly 校验 → 清生成物 → oapi-codegen（Go 接口层）→ @hey-api/openapi-ts（TS）→ openapi-generator-cli（Kotlin `:sdk`）→ `api/sdk.lock` 三端指纹；生成物不入库、禁止手改（[api/sdk.lock](../../api/sdk.lock)、[Makefile](../../Makefile)、[ARCHITECTURE](../ARCHITECTURE.md)） |
+| CI | [.github/workflows](../../.github/workflows) 现有 6 个 workflow：`ci.yml`、`codegen.yml`、`docs.yml`、`security.yml`、`build-pc.yml`、`build-apk.yml`；`docs.yml` 运行 tools 自测、`check_migrations.py` 与 `check_docs.py` |
+| 现装 | PC 与 Web 796d813f/0.2.1/schema22，arm64 内嵌 796d813f/0.2.1/code35；三代备份、标签明文继续有效；设备结果包只有服务端 API，无 Android Worker/配对，见 [HANDOVER](../HANDOVER.md) 第 2、5、8 节 |
 | 数据库 | `server/migrations` 建表 24 张（assets/authors/asset_authors/tags/view_events/kv_settings/auth_sessions 等）；0023 起有 `maintenance_jobs/steps/artifacts` 三表，0024 起有 `device_apply_tasks/segments` 两表 |
-| 服务端包 | `server/internal` 已有 `maintenance`（任务账本）与 `deviceapply`（设备结果包）包，全仓 Go 源码无 MCP 引用；模块边界由 `.golangci.yml` 的 depguard 两条红线加 AST 回归强制（[ARCHITECTURE](ARCHITECTURE.md) 第 5.1 节） |
+| 服务端包 | `server/internal` 已有 `maintenance`（任务账本）与 `deviceapply`（设备结果包）包，全仓 Go 源码无 MCP 引用；模块边界由 `.golangci.yml` 的 depguard 两条红线加 AST 回归强制（[ARCHITECTURE](../ARCHITECTURE.md) 第 5.1 节） |
 
 核对结论：协议与领域服务已能覆盖「查询 + 单对象写」，缺的是**事务性合并**、**可执行的计划层**、**持久任务账本**、**跨端结果包**与**两代目录**五类结构性能力；这些缺口都不是现有端点的参数问题。
 
@@ -53,14 +53,14 @@
 | `GET /export/qimeng-backup`、`POST /import/qimeng-backup` | v2 便携备份，同一只读快照导出；导入分段提交、事件身份幂等合并、TXT keep 重建、作者档案保留本端并补缺；请求上限 64MiB | 无「包指纹/段清单/期望回读」结构；导入不接受外部编排的幂等键 |
 | `POST/GET /backups`、`PUT /backups/schedule`、`GET /backups/{name}/file`、`DELETE /backups/{name}` | SQLite 热备快照（VACUUM INTO）落 `DataDir/backups`，手动与定时共用防重入闸，含口令哈希（敏感） | 与资料维护目录的文本备份是两套机制，不能互相替代 |
 | `server/internal/authorattach/mirror.go` | `writeMasterFile` 在**同一目录**轮换 `作者总表.txt`、`（上次）`、`（上上次）` 三代，含摘要校验与「外部编辑则拒写」 | 三代同目录，无 `当前/`、`上次/` 代目录概念 |
-| `web/src/lib/maintenance-folder.ts` | File System Access API 选目录，`writeGeneration` 同名三代轮换；维护根下建 `作者资料/`、`备份/`、`上传归档/` 与 `目录说明.md` | 同上；且 [HANDOVER](HANDOVER.md) 记录内置浏览器目录选择仍返回 AbortError（现场保留） |
+| `web/src/lib/maintenance-folder.ts` | File System Access API 选目录，`writeGeneration` 同名三代轮换；维护根下建 `作者资料/`、`备份/`、`上传归档/` 与 `目录说明.md` | 同上；且 [HANDOVER](../HANDOVER.md) 记录内置浏览器目录选择仍返回 AbortError（现场保留） |
 | `android/…/backup/MaintenanceFolderRepository.kt` | 同名三代轮换，`AtomicFile` 写入；写入前校验「所有文件访问权限」与规范化路径 | 与旧备份目录的 SAF 树 URI 是**两套权限模型**，需统一口径 |
 | `android/…/backup/AutoBackupRunner.kt` | 冷启动判定 24h 自动备份；注释明确「不做 WorkManager 后台」，理由是导出依赖服务端在线 | 这正是 P4 必须解决的前置矛盾 |
 
 ### 2.3 鉴权与会话
 
 - 单用户 Bearer session token：migration `0011_auth_sessions` 建会话表，token 只存哈希，多会话并存；登录面为 `/auth/setup|login|logout|verify|dev-login`，**无 scope/角色/设备维度**。
-- dev 免密例外只在受信本机/内网成立，风险与适用范围见 [SECURITY](SECURITY.md)「开发模式」。
+- dev 免密例外只在受信本机/内网成立，风险与适用范围见 [SECURITY](../SECURITY.md)「开发模式」。
 - 缺口：没有面向外部执行端的「配对/一次性授权」语义，也没有区分「PC 实例凭据」与「手机本机实例凭据」的协议表达——第一版只能靠运维约定（见 4.6、4.5）。
 
 ### 2.4 后台与客户端
@@ -74,18 +74,18 @@
 
 | 需求 | 现状 | 缺口 | 最小实现 | 涉及路径 | 阶段 |
 | --- | --- | --- | --- | --- | --- |
-| 规则包与 `project.context` | 规则散在 [AGENTS](../AGENTS.md)、任务书、[tools/AUTHOR_RESEARCH.md](../tools/AUTHOR_RESEARCH.md)、[tools/MEDIA_RESEARCH_IMPORT.md](../tools/MEDIA_RESEARCH_IMPORT.md) 与领域专题 | 曾无机器可读、可离线自包含、带指纹的固定入口 | **已落地（第六百九十二笔）**：`tools/ai_maintenance/` 规则源 `rules.json` + `rulepack.py` 生成器 + 只读 CLI；指纹 = schemaVersion + rulesVersion + OpenAPI 原始字节 SHA-256，端点缺失自动降级 planned | `tools/ai_maintenance/`；只读 [api/openapi.yaml](../api/openapi.yaml) | P1（已落地） |
-| 工具适配层/CLI/MCP | 只有一次性脚本（`audit_library.py`、`import_creator_profiles.py`）与三端 SDK | 无统一动作契约、无状态化调用、无 MCP | **CLI 已落地（第六百九十二笔）**：`tools/ai_maintenance/cli.py` 提供 context/health/查询动作与 `--json` 输出；MCP 只做后续 stdio 适配 | `tools/ai_maintenance/`；MCP 待建；[tools/README.md](../tools/README.md) | P1（CLI 已落地）、P3（MCP 适配） |
+| 规则包与 `project.context` | 规则散在 [AGENTS](../../AGENTS.md)、任务书、[tools/AUTHOR_RESEARCH.md](../../tools/AUTHOR_RESEARCH.md)、[tools/MEDIA_RESEARCH_IMPORT.md](../../tools/MEDIA_RESEARCH_IMPORT.md) 与领域专题 | 曾无机器可读、可离线自包含、带指纹的固定入口 | **已落地（第六百九十二笔）**：`tools/ai_maintenance/` 规则源 `rules.json` + `rulepack.py` 生成器 + 只读 CLI；指纹 = schemaVersion + rulesVersion + OpenAPI 原始字节 SHA-256，端点缺失自动降级 planned | `tools/ai_maintenance/`；只读 [api/openapi.yaml](../../api/openapi.yaml) | P1（已落地） |
+| 工具适配层/CLI/MCP | 只有一次性脚本（`audit_library.py`、`import_creator_profiles.py`）与三端 SDK | 无统一动作契约、无状态化调用、无 MCP | **CLI 已落地（第六百九十二笔）**：`tools/ai_maintenance/cli.py` 提供 context/health/查询动作与 `--json` 输出；MCP 只做后续 stdio 适配 | `tools/ai_maintenance/`；MCP 待建；[tools/README.md](../../tools/README.md) | P1（CLI 已落地）、P3（MCP 适配） |
 | 查询与计划工具 | 端点齐全，但每次调用都要重读文档拼参数 | 无有界分页封装、无「当前 revision/受保护字段」聚合返回、无计划结构 | `library.query`/`asset.query`/`author.query`/`author.profile.prepare`/`maintenance.inventory`/`maintenance.plan` 组合现有 GET，输出固定 JSON 与错误码 | `server/internal/httpapi`（仅读）、`server/internal/store`（只读理解） | P1 |
 | 作者清理 prepare/apply | 删除/改名/改挂可单点执行，无批量口径 | 无候选清点、无影响数量、无计划指纹与幂等 | `author.cleanup.prepare` 只读组合查询输出候选与影响数量；`apply` 按计划绑定指纹+幂等键逐项调用现有端点并回读 | 工具侧新增；服务端不改 | P2 |
-| 重复作者合并 | 改名撞身份 409 且不合并 | 曾缺事务性合并与逐项计数 | **已实现（第六百九十一笔）**：`POST /api/v1/authors/merge`（sourceAuthorId/targetAuthorId）单事务迁移关联、合并 TXT 块、关注并集、档案保留目标/空目标迁入源、上传条目改指并删除源作者；不可撤销，无撤销端点 | [api/openapi.yaml](../api/openapi.yaml)、`server/internal/authoredit`、`server/internal/authorattach`、`server/internal/authoring` | 已完成（原 P2） |
+| 重复作者合并 | 改名撞身份 409 且不合并 | 曾缺事务性合并与逐项计数 | **已实现（第六百九十一笔）**：`POST /api/v1/authors/merge`（sourceAuthorId/targetAuthorId）单事务迁移关联、合并 TXT 块、关注并集、档案保留目标/空目标迁入源、上传条目改指并删除源作者；不可撤销，无撤销端点 | [api/openapi.yaml](../../api/openapi.yaml)、`server/internal/authoredit`、`server/internal/authorattach`、`server/internal/authoring` | 已完成（原 P2） |
 | 持久任务队列与状态机 | 无 job 表、无租约、无状态机；只有进程内守护循环 | 重启/断网/部分成功无法恢复 | **已落地（仅队列与端点，worker 待做）**：`server/internal/maintenance` + migration `0023_maintenance_jobs` 的 jobs/steps/artifacts + `/api/v1/maintenance/jobs` 六个端点；worker 执行器、Web 任务中心与桥接仍待做（**2026-11-08 更新：worker、外部执行器受控通道与 Web 任务中心均已实现源码，未安装**） | `server/migrations`、`server/internal/maintenance`、`server/internal/httpapi`、`api/openapi.yaml` | P3（第一刀已落地） |
 | 两代备份分代目录 | 三代同目录（Go/TS/Kotlin 三处同名轮换） | 无 `当前/`、`上次/` 代目录；无迁移与清理授权流程 | 目录改为 `资料维护/{当前,上次}/{作者资料,备份}`；服务端镜像按配置推导上一代路径；旧上上次按授权清理 | `server/internal/authorattach/mirror.go`、`web/src/lib/maintenance-folder.ts`、`android/…/MaintenanceFolderRepository.kt` | P3 |
-| 本地权限与凭据 | 单用户 admin Bearer；数据目录可由本机进程读取；维护目录由各端自行授权 | 无「宿主数据只读」的机制化约束；凭据存放无统一约定 | 沿用 admin Bearer + 忽略的本地配置（`QIMENG_*`/`*.local`）；工具只以只读方式打开 SQLite（`mode=ro`、`query_only=ON`）；维护目录限授权根 | [SECURITY](SECURITY.md)、工具侧配置 | P1 起 |
+| 本地权限与凭据 | 单用户 admin Bearer；数据目录可由本机进程读取；维护目录由各端自行授权 | 无「宿主数据只读」的机制化约束；凭据存放无统一约定 | 沿用 admin Bearer + 忽略的本地配置（`QIMENG_*`/`*.local`）；工具只以只读方式打开 SQLite（`mode=ro`、`query_only=ON`）；维护目录限授权根 | [SECURITY](../SECURITY.md)、工具侧配置 | P1 起 |
 | 无前台手机桥接（结果包/配对/worker） | 手机与 PC 是两个独立实例；无服务端→手机回写通道；手机无后台拉取 Worker | 无结果包协议、无配对流程、无后台应用链路 | PC 端 `device.apply.*` 端点登记/领取/回传/状态；Android 新 Worker 在充电+Wi-Fi 下拉取、先导出两代、再按段应用、回读、回传（**2026-11-08 更新：Worker 源码已交付；配对/设备身份证明、临时包 GC 与真机后台未做**） | `server/internal/httpapi`、`server/internal/store`、`android/core/data` | P4 |
 | Web 任务中心 | 维护页只有概览与目录卡 | 无任务列表/详情/取消/逐项报告 | 只读任务列表 + 详情 + 取消，TanStack Query hooks + 组件渲染 | `web/src/pages/MaintenancePage.tsx`、`web/src/hooks/` | P3 |
 | 测试夹具 | 云端有 `ui-preview` 合成夹具与各领域单测 | 无规则包/计划/队列/桥接的共享合成夹具 | 固定合成作者/TXT/备份/结果包夹具，供工具、Go、Web、Android 单测共用 | `tools/` 新增夹具目录、`web/tests` | P1 起，逐阶段扩充 |
-| NAS 执行器 | 无 NAS 硬件，部署文档与容器基座已有 | 无常驻执行器形态、无目标硬件验证 | 同一 PC 执行器按配置部署到 NAS；补资源预算、断线恢复与目标硬件验收 | [deploy/README.md](../deploy/README.md) | P5 |
+| NAS 执行器 | 无 NAS 硬件，部署文档与容器基座已有 | 无常驻执行器形态、无目标硬件验证 | 同一 PC 执行器按配置部署到 NAS；补资源预算、断线恢复与目标硬件验收 | [deploy/README.md](../../deploy/README.md) | P5 |
 
 ## 4. 关键设计默认方案
 
@@ -105,7 +105,7 @@
 
 ### 4.2 持久任务队列
 
-**状态（2026-11-07）：已落地（仅队列与端点，worker 待做）。** migration `0023_maintenance_jobs` 已新增 `maintenance_jobs`/`maintenance_steps`/`maintenance_artifacts` 三表；`server/internal/maintenance` 已提供状态机、幂等、租约字段与步骤/工件索引；`POST/GET /api/v1/maintenance/jobs`、`GET /api/v1/maintenance/jobs/{id}`、`POST …/{id}/pause|resume|cancel` 已进 OpenAPI 并生成三端 SDK/锁。**worker 执行器、Web 任务中心与 PC→手机桥接仍未实现**；创建的任务不会被自动消费，租约 `Claim/Heartbeat/Complete` 只是包内原语。详细语义见 [维护任务 API](api/maintenance.md) 与 [ADR-0054](adr/0054-持久维护任务队列.md)。
+**状态（2026-11-07）：已落地（仅队列与端点，worker 待做）。** migration `0023_maintenance_jobs` 已新增 `maintenance_jobs`/`maintenance_steps`/`maintenance_artifacts` 三表；`server/internal/maintenance` 已提供状态机、幂等、租约字段与步骤/工件索引；`POST/GET /api/v1/maintenance/jobs`、`GET /api/v1/maintenance/jobs/{id}`、`POST …/{id}/pause|resume|cancel` 已进 OpenAPI 并生成三端 SDK/锁。**worker 执行器、Web 任务中心与 PC→手机桥接仍未实现**；创建的任务不会被自动消费，租约 `Claim/Heartbeat/Complete` 只是包内原语。详细语义见 [维护任务 API](../api/maintenance.md) 与 [ADR-0054](../adr/0054-持久维护任务队列.md)。
 
 > **2026-11-08 更新（源码 + 本机定向测试，未安装）**：worker 与外部执行器受控通道（`/api/v1/maintenance/executor/*`，fencing `leaseToken` 30–1800 秒，旧 token 409 `LEASE_LOST`）已实现，Web 任务中心已交付；真实外部执行器、多执行器并发与真机/安装仍未验收。
 
@@ -120,7 +120,7 @@
 
 ### 4.3 作者合并
 
-**现状（2026-11-06 已实现）**：`POST /api/v1/authors/merge` 已按本方案落地，请求 `{sourceAuthorId, targetAuthorId}`，OpenAPI、`make sdk` 与 [api/sdk.lock](../api/sdk.lock) 同批更新。服务端在**单事务**内由 `authoredit` 用例编排、`authorattach` 做片段手术与表写入、httpapi 只做校验与错误映射（ADR-0019）；详细语义以 [docs/api/authors.md](api/authors.md) 与 [docs/domain/authors.md](domain/authors.md) 为准。
+**现状（2026-11-06 已实现）**：`POST /api/v1/authors/merge` 已按本方案落地，请求 `{sourceAuthorId, targetAuthorId}`，OpenAPI、`make sdk` 与 [api/sdk.lock](../../api/sdk.lock) 同批更新。服务端在**单事务**内由 `authoredit` 用例编排、`authorattach` 做片段手术与表写入、httpapi 只做校验与错误映射（ADR-0019）；详细语义以 [docs/api/authors.md](../api/authors.md) 与 [docs/domain/authors.md](../domain/authors.md) 为准。
 
 1. `asset_authors` 源→目标改挂；同一资产双端都关联时保留目标既有行（origin/created_at 原样）、删除源行，其余迁移行保留原溯源（ADR-0032 不伪造）；
 2. TXT 片段：源块从全部片段移除，别名/作品行/来源词按「目标现有顺序 + 源未出现者」保序去重并入目标块（目标块原位保留；目标无块时在首个源块所在片段新建目标块；目标多个同名块只并入首个）；
@@ -196,7 +196,7 @@
 
 ### 4.6 本地权限与凭据
 
-**推荐做法**：第一版沿用单用户 admin Bearer，凭据只放忽略的本地配置（`QIMENG_*` 环境变量或 `*.local`），运行时不写日志、不入任务记录、不入结果包、不下发给模型。数据目录只读靠两层：OS 权限 + 工具纪律（只以 `mode=ro`、`query_only=ON`、deferred 读事务打开，参照 [tools/audit_library.py](../tools/audit_library.py)），并明确「只读副本不是业务真相」。维护目录写入限于用户授权根，写前校验规范化路径仍在根内。业务写入一律走正式 API。8420 真库禁止测试写入。
+**推荐做法**：第一版沿用单用户 admin Bearer，凭据只放忽略的本地配置（`QIMENG_*` 环境变量或 `*.local`），运行时不写日志、不入任务记录、不入结果包、不下发给模型。数据目录只读靠两层：OS 权限 + 工具纪律（只以 `mode=ro`、`query_only=ON`、deferred 读事务打开，参照 [tools/audit_library.py](../../tools/audit_library.py)），并明确「只读副本不是业务真相」。维护目录写入限于用户授权根，写前校验规范化路径仍在根内。业务写入一律走正式 API。8420 真库禁止测试写入。
 
 **最小改动**：不新增服务端 scope/角色；不新增凭据类型；只在工具侧固化「只读打开 + 根内校验 + 环境变量取 token」三条约束并写进规则包。
 
@@ -212,14 +212,14 @@
 | 阶段 | 交付物 | 验收 | 门禁 |
 | --- | --- | --- | --- |
 | P1 规则包 + 查询工具 | **已落地（第六百九十二笔）**：`tools/ai_maintenance/` 规则源与生成器、只读 CLI、README 指南；AI 客户端接入模板、合成夹具与 MCP 适配待做 | 新 AI 只靠规则包与示例完成：查作者、生成合法档案计划、读懂冲突码；指纹变化时重新取上下文（CLI 22 项 unittest 已覆盖规则包/CLI 合同） | 只读、无 OpenAPI/migration 变更；`check_docs.py`、`check_privacy.py`；合成数据 |
-| P2 合并端点 + 清理工具 | **合并端点已落地（第六百九十一笔）**：`POST /authors/merge`、OpenAPI 与 SDK/锁、事务编排；`author.cleanup.prepare/apply` 待做 | 合并先出影响数量、执行后回读一致、409 不静默合并、事务回滚无残留；清理计划绑定指纹与幂等键（待验收） | OpenAPI 先行 → `make sdk` → 同批 [api/sdk.lock](../api/sdk.lock)；migration 只增（本阶段应为零）；隔离实例合成数据 |
+| P2 合并端点 + 清理工具 | **合并端点已落地（第六百九十一笔）**：`POST /authors/merge`、OpenAPI 与 SDK/锁、事务编排；`author.cleanup.prepare/apply` 待做 | 合并先出影响数量、执行后回读一致、409 不静默合并、事务回滚无残留；清理计划绑定指纹与幂等键（待验收） | OpenAPI 先行 → `make sdk` → 同批 [api/sdk.lock](../../api/sdk.lock)；migration 只增（本阶段应为零）；隔离实例合成数据 |
 | P3 队列 + PC worker + 两代布局 + Web 任务中心 | **第一刀已落地（仅队列与端点，worker 待做）**：`server/internal/maintenance`、migration `0023_maintenance_jobs`、`/maintenance/jobs` 六端点；PC worker、两代目录（服务端/Web/Android）、Web 任务列表与详情仍待做（**2026-11-08 更新：worker、外部执行器通道、两代布局与 Web 任务中心均已实现源码，未安装**） | 账本已覆盖创建/幂等/列表/详情/暂停/恢复/取消/终态不可变与 404/409 映射；重启/断网/取消/部分成功的 worker 执行恢复、两代轮换与 Web 场景待 worker/客户端落地后验收 | 已跑 `check_migrations.py`、OpenAPI → SDK → 锁、`go build ./...`、`gofmt`、`go vet`；depguard 与 `go test ./...`（云端）、Web 合成场景待后续 |
 | P4 Android 无前台桥接 | **服务端第一刀已落地（第六百九十七笔）**：`/api/v1/device/apply-tasks` 七端点、migration 0024 两表、结果包段文件存储与 SHA-256 校验；Android Worker、配对/设备身份与真机后台同步待做（**2026-11-08 更新：Android Worker 源码、设备权威回读/0026、全量翻页与本机设备令牌已交付；配对/真机未做**） | 服务端已覆盖登记/领取/段下载/回传/取消、404/409/413 与幂等；「不打开 App 前台、不接 USB 完成拉取与应用」仍需 Android Worker + `qimeng_api35`/用户真机验收，当前不成立 | 已跑 `check_migrations.py`、OpenAPI → SDK → 锁（355 项）、`go build ./...`、`gofmt`、`go vet`；Android JVM/真机验收未跑 |
 | P5 NAS 执行器 | 执行器部署说明、资源预算、断线/重启/掉电恢复、目标硬件记录 | 目标 NAS 上完整链路与预算实测通过 | 部署与恢复文档同步；设备/NAS 验收记录独立于云端自动化 |
 
-全部阶段的共同门禁：`python -X utf8 tools/check_docs.py`（文档与链接）、`check_privacy.py`（新增敏感串）、结构变更时 `check_migrations.py`（历史迁移只加不改）；任何协议改动必须 OpenAPI 先行 → `make sdk` → 同批 [api/sdk.lock](../api/sdk.lock)；所有验证只用隔离实例、临时数据与合成媒体，不向 8420 写入测试数据。
+全部阶段的共同门禁：`python -X utf8 tools/check_docs.py`（文档与链接）、`check_privacy.py`（新增敏感串）、结构变更时 `check_migrations.py`（历史迁移只加不改）；任何协议改动必须 OpenAPI 先行 → `make sdk` → 同批 [api/sdk.lock](../../api/sdk.lock)；所有验证只用隔离实例、临时数据与合成媒体，不向 8420 写入测试数据。
 
-阶段推进纪律：每阶段先更新 [CAPABILITY_MAP](CAPABILITY_MAP.md) 与 [HANDOVER](HANDOVER.md) 的「实际状态」，再改代码；完成项必须有交付证据，受限或未跑的检查如实标注。
+阶段推进纪律：每阶段先更新 [CAPABILITY_MAP](../CAPABILITY_MAP.md) 与 [HANDOVER](../HANDOVER.md) 的「实际状态」，再改代码；完成项必须有交付证据，受限或未跑的检查如实标注。
 
 ## 6. 测试矩阵
 
@@ -250,5 +250,5 @@
 
 1. 用户对第 4 节 4.1–4.6 与第 7 节五个确认点给出结论；有调整的项就地改写本节默认方案并标注日期。
 2. 确认后进入 P1：先落 `project.context` 与只读查询工具、规则包生成器与中文指南，不碰服务端与协议。
-3. P1 交付时同批更新 [CAPABILITY_MAP](CAPABILITY_MAP.md) 对应能力域与 [CHANGELOG](CHANGELOG.md)，并在 [HANDOVER](HANDOVER.md) 记录实际安装/验证边界。
+3. P1 交付时同批更新 [CAPABILITY_MAP](../CAPABILITY_MAP.md) 对应能力域与 [CHANGELOG](../CHANGELOG.md)，并在 [HANDOVER](../HANDOVER.md) 记录实际安装/验证边界。
 4. 本文不改代码、协议、migration、SDK；后续任何协议改动仍遵守「OpenAPI 先行 → `make sdk` → 同批 `api/sdk.lock`」，任何结构改动仍只新增 migration。

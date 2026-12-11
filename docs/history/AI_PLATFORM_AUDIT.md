@@ -1,10 +1,10 @@
 # AI 接入平台 R0 定向审计
 
 > [!NOTE]
-> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-07 R0 审计历史阶段基线。Phase 1（`P1-2`、`P1-4`）已**整体退役并移除**文中提及的 `server/internal/deviceapply/`、`/api/v1/device/apply-tasks*`、`/api/v1/import|export/qimeng-backup` 及 `backup.export` / `device.apply.*` 工具与能力条目，并将 `tools/ai_maintenance/` 升级至 `2.0.0` / 契约 `3.0.0` / 规则 `2026-11-30.1`（54 个工具）；`maintenance` 包按 `D-02` 冻结保留至 Phase 5 终审。请以 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md) 与 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 为当前权威，切勿把本文退役路径误读为现行实现。
+> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-07 R0 审计历史阶段基线。Phase 1 与 Phase 5 已**整体退役并移除**文中提及的 `deviceapply`、`maintenance` 异步队列、`/api/v1/device/apply-tasks*`、`/api/v1/maintenance/*`、`/api/v1/import|export/qimeng-backup` 及对应工具，并将 `tools/ai_maintenance/` 收口升级至 `3.0.0` / 契约 `4.0.0` / 规则 `2026-12-06.1`（19 个高内聚工具）。请以 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md)、[REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md) 与 [tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md) 为当前权威，切勿把本文退役路径误读为现行实现。
 
 > 审计对象：外部 AI 接入平台的现有脚本、服务端能力、接口依赖与规则包漂移。
-> 审计依据：[外部 AI 接入平台统一任务书 V2](AI_PLATFORM_TASKBOOK.md) §3、[ADR-0056 独立 AI 接入平台架构](adr/0056-独立AI接入平台架构.md)。
+> 审计依据：[外部 AI 接入平台统一任务书 V2](../AI_PLATFORM_TASKBOOK.md) §3、[ADR-0056 独立 AI 接入平台架构](../adr/0056-独立AI接入平台架构.md)。
 > 审计时点：2026-11-07（Asia/Shanghai）；基线分支 `codex/api-worker-20261107`，基线 HEAD `f26dcebd`。
 > 只读边界：本次审计是只读工作，唯一产物是本文档。未修改代码、协议、数据库或迁移，未启动或连接任何服务实例，未访问真实库 `8420` 及其数据/媒体，未运行构建、业务测试或 Gradle。本文所有"测试存在"只表示代码库中存在对应自动化测试，不代表本轮已执行。
 > 证据口径：所有结论以仓库内文件路径与行号为证据；行号以审计时点读取到的内容为准。部分并发队友正在修改 `tools/ai_maintenance/`、`server/internal/maintenance/`、`docs/api/authors.md`，行号可能随其实施漂移，引用时以文件当前内容复核。
@@ -215,7 +215,7 @@
 - **F2（P2，R2+R5/R6）已有服务端能力未进规则包**：`rules.json` 的 capabilities 中没有 `maintenance.inventory`/`maintenance.status`，也没有 `device.apply.*` 的真实端点。但 `/api/v1/maintenance/jobs`（列表/详情/暂停/恢复/取消，`api/openapi.yaml:1553`–`:1651`）与 `/api/v1/device/apply-tasks`（创建/列表/详情/claim/段下载/result/cancel，`:1656`–`:1792`）都已存在；`deviceapply` 的状态机与段存储已在 `server/internal/deviceapply/doc.go:1` 说明。规则包落后于协议，会误导 AI 认为这些能力未实现。
 - **F3（P3，R3）backup.export 端点存在但工具 planned**：`rules.json:151`–`:155` 与 `api/openapi.yaml:1371`。这是"实现缺口"不是"错误声明"，但必须保持诚实状态，禁止在 R3 前写成 available。
 - **F4（P1，R1/R3）写入状态与实现分裂**：`rules.json:162`–`:166` 把 `author.profile.update` 标 planned，而唯一实际写入者是 `import_creator_profiles.py:158`–`:190`。若不迁移，"唯一权威实现"只存在于规则包之外；若直接改状态为 supported，又会出现"支持的写工具未注册"。正确做法是先迁移实现，再由注册表宣布 supported。
-- **F5（P3，R2 文档）规则来源指针过时**：`rules.json:4` 的 `source.taskbook` 指向 `docs/AI_MAINTENANCE_TASKBOOK.md`；`tools/ai_maintenance/README.md:5`、`:230`–`:231` 仍将其列为权威。ADR-0056 §10 已把该文档标记为历史来源，现行清单是 [任务书 V2](AI_PLATFORM_TASKBOOK.md)。规则包的 source 只作溯源，可保留历史指针，但 README 的"权威关系"必须改为 V2 + ADR-0056。
+- **F5（P3，R2 文档）规则来源指针过时**：`rules.json:4` 的 `source.taskbook` 指向 `docs/AI_MAINTENANCE_TASKBOOK.md`；`tools/ai_maintenance/README.md:5`、`:230`–`:231` 仍将其列为权威。ADR-0056 §10 已把该文档标记为历史来源，现行清单是 [任务书 V2](../AI_PLATFORM_TASKBOOK.md)。规则包的 source 只作溯源，可保留历史指针，但 README 的"权威关系"必须改为 V2 + ADR-0056。
 - **F6（P3，R7 同批）备份代际陈述将过期**：`rules.json:423`（"当前装机仍是三代同目录；两代分代目录属于 planned"）与 `tools/MEDIA_RESEARCH_IMPORT.md:57`（"最新、上次、上上次三份"）在 R7 落地后都会错误。R7 完成时必须同批更新这两处并 bump `rulesVersion`，否则规则包与文档互相矛盾。
 - **F7（P2，R3）规则只存在于文档、服务端未校验**（逐条确认）：
 

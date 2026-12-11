@@ -1,6 +1,7 @@
 # API：媒体研究流水线（provider 网关与 Lens sidecar）
 
 > [API 目录与全局约定](../GUIDE_API.md)。字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；本页解释用法、限额与边界。决策见 [ADR-0053](../adr/0053-研究流水线API集成.md)。
+> **代码落点**：`server/internal/httpapi/research.go`、`server/internal/research/`（`client.go` / `sidecar.go` / `service.go`）。
 
 研究流水线面向"作者/作品核验与反查"：服务端原生纯 HTTP provider 网关 + PC 本地 Lens sidecar 代理。**默认关闭**（`research.enabled=false`），嵌入式/Android 单机形态同样默认关闭且不新增任何监听面——三个端点都挂在既有服务端上。
 

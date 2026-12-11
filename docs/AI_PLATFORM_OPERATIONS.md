@@ -1,7 +1,7 @@
 # 独立 AI 平台：部署、升级与运行边界
 
 > [!NOTE]
-> **现状对齐说明（2026-12-01，Phase 1 收口）**：Phase 1（`P1-2`–`P1-4`）已退役 Android 内嵌 Go 服务及 `backup.export` / `device.apply.*` / `local.device` 等跨端工具与权限；当前工具包版本为 `platformVersion 2.0.0`、`toolContractVersion 3.0.0`、`rulesVersion 2026-11-30.1`（54 个注册工具），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+> **现状对齐说明（2026-12-11，Phase 1–5 收口对齐）**：Phase 1 与 Phase 5 已退役 Android 内嵌 Go 服务、`maintenance` 异步队列及 `backup.export` / `device.apply.*` / `maintenance.*` / `local.device` 等跨端与队列工具；当前工具包版本为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulesVersion 2026-12-06.1`（19 个高内聚工具 + 11 场景 `guide(scene)`），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
 
 > 状态：2026-11-07 用户追加「独立部署与扩展」要求后的实现说明（已同步 Phase 1 收口指针）。平台代码在 [`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，业务底座仍是 Go `/api/v1`；本文不替代 [任务书](AI_PLATFORM_TASKBOOK.md)、[ADR-0056](adr/0056-独立AI接入平台架构.md) 与 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。
 

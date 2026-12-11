@@ -1,6 +1,7 @@
 # 出处与角色匹配引擎（SourceMatcher 规则）
 
 > 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
+> **代码落点**：`server/internal/sourcematcher/`（纯函数）、`server/internal/scanner/enrich.go`、`server/internal/mediawrite/source_characters.go`、`server/internal/httpapi/{sources,source_groups,asset_source_characters}.go`。
 
 ## 4. 出处与角色匹配引擎（SourceMatcher 规则）
 

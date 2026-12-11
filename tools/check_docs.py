@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""仓库文档门禁：内联本地链接、ADR 索引、入口路径、归档和改动影响。
+"""仓库文档门禁：内联本地链接、代码落点路径实盘核验、ADR 索引、入口路径、归档、体积提醒和改动影响。
 
-选型四问：通用 Markdown linter 能检查排版，不能检查本仓 ADR/归档/同步责任；
-本工具只用标准库检查已采用的内联链接语法，不实现完整 Markdown 解析器。
+选型四问：通用 Markdown linter 能检查排版，不能检查本仓 ADR/归档/代码落点/同步责任；
+本工具只用标准库检查已采用的内联链接与代码地图约定，不实现完整 Markdown 解析器。
 引入引用式链接/MDX 时复查成熟解析库；统一工具具备这些仓库规则时整件替换。
 语义是否准确仍由实现、测试与交付说明核实，不能用本工具证明。
 """
@@ -18,6 +18,24 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[1]
 RECENT_ENTRIES = 30
 DOC_SUFFIXES = {'.md', '.txt'}
+# 活跃核心文档体积软告警阈值（字节）：超限仅告警提醒归档/覆写现态，不阻断 CI，防止不为达标删公式/边界。
+DOC_SIZE_WARN_BYTES = {
+    'docs/HANDOVER.md': 16 * 1024,
+    'docs/GUIDE_UI.md': 24 * 1024,
+    'docs/SECURITY.md': 32 * 1024,
+    'docs/CHANGELOG.md': 35 * 1024,
+    'web/README.md': 20 * 1024,
+    'android/README.md': 20 * 1024,
+    'server/README.md': 20 * 1024,
+    'desktop/README.md': 20 * 1024,
+    'tools/README.md': 20 * 1024,
+}
+CODE_MAP_HEADING_KEYWORDS = ('代码地图', '按任务跳转与代码落点')
+CODE_PATH_PREFIXES = (
+    'server/', 'web/', 'android/', 'desktop/', 'tools/', 'api/', 'docs/', 'deploy/',
+    'internal/', 'cmd/', 'migrations/', 'src/', 'pages/', 'components/', 'hooks/',
+    'app/', 'core/', 'feature/',
+)
 IMPACT_RULES = (
     ('api/', ('docs/api/',), 'API 专题及 sdk.lock'),
     ('server/internal/recommend/', ('docs/domain/recommendation.md',), '推荐规则'),
@@ -124,6 +142,93 @@ def check_structure(root: Path) -> list[str]:
     return errors
 
 
+def _expand_brace_path(raw: str) -> list[str]:
+    """展开单层花括号路径简写，如 a/{x,y}.go -> ['a/x.go', 'a/y.go']。"""
+    m = re.search(r'\{([^{}]+)\}', raw)
+    if not m:
+        return [raw]
+    prefix, suffix = raw[:m.start()], raw[m.end():]
+    expanded: list[str] = []
+    for part in m.group(1).split(','):
+        part = part.strip()
+        if part:
+            expanded.extend(_expand_brace_path(f'{prefix}{part}{suffix}'))
+    return expanded
+
+
+def _extract_code_map_lines(text: str) -> list[str]:
+    """提取活跃文档中权威代码地图块：`> **代码落点**：...` 与标题含代码地图的表格行。"""
+    selected: list[str] = []
+    in_map_section = False
+    map_level = 0
+    for line in visible_markdown(text).splitlines():
+        heading = re.match(r'^(#{1,6})\s+(.+)$', line)
+        if heading:
+            level = len(heading.group(1))
+            title = heading.group(2)
+            if any(k in title for k in CODE_MAP_HEADING_KEYWORDS):
+                in_map_section = True
+                map_level = level
+            elif in_map_section and level <= map_level:
+                in_map_section = False
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith('> **代码落点**'):
+            selected.append(line)
+        elif in_map_section and stripped.startswith('|') and not re.match(r'^\|[\s:|-]+\|?$', stripped):
+            selected.append(line)
+    return selected
+
+
+def _resolve_code_path(root: Path, doc_path: Path, candidate: str) -> bool:
+    rel = candidate.rstrip('/')
+    bases = [root, doc_path.parent]
+    if doc_path.parent == root / 'web':
+        bases.append(root / 'web/src')
+    return any((base / rel).exists() for base in bases)
+
+
+def check_code_maps(root: Path, names: list[str]) -> list[str]:
+    """核验活跃文档的代码地图/`代码落点`中引用的源码路径真实存在于磁盘。"""
+    errors: list[str] = []
+    for name in names:
+        if not name.endswith('.md') or name.startswith(('docs/history/', 'docs/adr/')):
+            continue
+        doc_path = root / name
+        text = doc_path.read_text(encoding='utf-8-sig')
+        for line in _extract_code_map_lines(text):
+            for match in re.finditer(r'`([^`\s]+/[^`\s]*)`', line):
+                raw = match.group(1)
+                if raw.startswith(('/', 'http://', 'https://')):
+                    continue
+                if any(tok in raw for tok in ('*', '<', '>', '...', '=', ':')):
+                    continue
+                if not raw.startswith(CODE_PATH_PREFIXES):
+                    continue
+                for candidate in _expand_brace_path(raw):
+                    if not _resolve_code_path(root, doc_path, candidate):
+                        errors.append(f'{name}: 代码落点路径不存在：{candidate}')
+    return errors
+
+
+def check_doc_budgets(root: Path, names: list[str]) -> list[str]:
+    """对核心活跃文档体积发出软告警，防止规范文档回弹膨胀。"""
+    warnings: list[str] = []
+    present = set(names)
+    for rel, limit in DOC_SIZE_WARN_BYTES.items():
+        if rel not in present:
+            continue
+        path = root / rel
+        if not path.is_file():
+            continue
+        size = path.stat().st_size
+        if size > limit:
+            warnings.append(
+                f'{rel}: 体积 {size / 1024:.1f} KB 超过软阈值 {limit // 1024} KB；请覆写现态、去重或归档历史内容'
+            )
+    return warnings
+
+
 def check_workflows(root: Path) -> list[str]:
     """只检查本仓约定的 Actions 引用与顶层权限，不替代 YAML/actionlint。"""
     errors = []
@@ -144,7 +249,13 @@ def main() -> int:
     args = parser.parse_args()
     names = sorted(set(git('ls-files').splitlines() + git('ls-files', '--others', '--exclude-standard').splitlines()))
     docs = [p for p in names if (p.endswith('.md') or p == 'llms.txt') and (ROOT / p).is_file()]
-    errors = check_links(ROOT, docs) + check_structure(ROOT) + check_workflows(ROOT)
+    errors = (
+        check_links(ROOT, docs)
+        + check_code_maps(ROOT, docs)
+        + check_structure(ROOT)
+        + check_workflows(ROOT)
+    )
+    warnings = check_doc_budgets(ROOT, docs)
     if args.base:
         changed = git('diff', '--name-only', args.base, 'HEAD').splitlines()
         event = json.loads(args.event_path.read_text(encoding='utf-8')) if args.event_path else {}
@@ -153,9 +264,12 @@ def main() -> int:
         for hint in hints:
             print('文档影响候选：' + hint)
         errors += impact_errors
+    for warning in warnings:
+        print('WARN: ' + warning)
     for error in errors:
         print('ERROR: ' + error)
-    print(f'文档检查：{len(docs)} 个文件，{len(errors)} 项错误；不替代语义复核。')
+    warn_suffix = f'，{len(warnings)} 项提醒' if warnings else ''
+    print(f'文档检查：{len(docs)} 个文件，{len(errors)} 项错误{warn_suffix}；不替代语义复核。')
     return bool(errors)
 
 

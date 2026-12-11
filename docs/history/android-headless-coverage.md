@@ -1,16 +1,16 @@
 # Android 前台能力与无头执行覆盖
 
 > [!NOTE]
-> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-08 历史对照表。Phase 1（`P1-2`–`P1-4`）已**退役并移除** Android 内嵌 Go 服务、设备结果包 Worker 与 `/device/apply-tasks*`、`/export|import/qimeng-backup`、`backup.export` / `device.apply.*` 及两代备份维护根。Android 现行纯客户端架构与 AI 工具现状请见 [android/README.md](../android/README.md)、[tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-08 历史对照表。Phase 1（`P1-2`–`P1-4`）已**退役并移除** Android 内嵌 Go 服务、设备结果包 Worker 与 `/device/apply-tasks*`、`/export|import/qimeng-backup`、`backup.export` / `device.apply.*` 及两代备份维护根。Android 现行纯客户端架构与 AI 工具现状请见 [android/README.md](../../android/README.md)、[tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md) 与 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md)。
 
-> 维护日期：2026-11-08。说明 Android 各业务操作在前台、Go API、AI 工具与后台 Worker 四条通道上的覆盖情况；协议以 [api/openapi.yaml](../api/openapi.yaml) 为准，设备结果包细节见 [设备 API](api/device.md)，维护账本见 [维护 API](api/maintenance.md)，AI 工具见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)。
+> 维护日期：2026-11-08。说明 Android 各业务操作在前台、Go API、AI 工具与后台 Worker 四条通道上的覆盖情况；协议以 [api/openapi.yaml](../../api/openapi.yaml) 为准，设备结果包细节见 [设备 API](../api/device.md)，维护账本见 [维护 API](../api/maintenance.md)，AI 工具见 [tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md)。
 
 ## 1. 结论
 
 - 绝大多数业务写入都由 Android 前台通过正式 Go API 完成；同一 API 已向独立 AI 工具开放的部分可以直接无头调用。
 - 真正只能前台完成的只剩**本机系统交互**：SAF/目录选择器、"所有文件访问"授权、通知权限、分享/系统文件选择、应用内登录。
 - 后台执行目前只有三类：设备结果包 Worker（15 分钟周期 + 立即链）、上传队列 Worker、浏览事件补传 Worker。其余操作需要前台进程或外部 AI 执行器经 API 触发。
-- 手机内嵌单机模式的设备令牌由 App 用本机管理员会话经 `POST /api/v1/ai-clients` 自助生成；PC/NAS 模式仍由服务端本机 CLI 生成后填入。详见 [设备 API](api/device.md)。
+- 手机内嵌单机模式的设备令牌由 App 用本机管理员会话经 `POST /api/v1/ai-clients` 自助生成；PC/NAS 模式仍由服务端本机 CLI 生成后填入。详见 [设备 API](../api/device.md)。
 
 ## 2. 覆盖矩阵
 
@@ -56,8 +56,8 @@
 
 ## 5. 相关文档
 
-- [设备结果包 API](api/device.md)（manifest、expectedState、权威回读、状态机、错误码）
-- [维护任务 API](api/maintenance.md)（账本、外部执行器受控领取、LEASE_LOST）
+- [设备结果包 API](../api/device.md)（manifest、expectedState、权威回读、状态机、错误码）
+- [维护任务 API](../api/maintenance.md)（账本、外部执行器受控领取、LEASE_LOST）
 - [Android 后台执行分析](android-background-execution.md)（系统限制与待验证清单）
-- [AI 工具平台](../tools/ai_maintenance/README.md)（工具目录、权限、计划/确认/回读）
-- [SECURITY](SECURITY.md#独立-ai-客户端凭据scope-与审计adr-0057-p1p22026-11-08)（scope、限流、执行器租约）
+- [AI 工具平台](../../tools/ai_maintenance/README.md)（工具目录、权限、计划/确认/回读）
+- [SECURITY](../SECURITY.md#独立-ai-客户端凭据scope-与审计adr-0057-p1p22026-11-08)（scope、限流、执行器租约）

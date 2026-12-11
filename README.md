@@ -100,7 +100,7 @@ CI 覆盖协议、多平台服务端、Web、SDK 生成链、Android 与桌面�
 | `docs/PROJECT_PLAN.md` | 已收官里程碑与未来储备，按需追溯 |
 | [GUIDE_UI](docs/GUIDE_UI.md) | 本仓现行交互约束与各端入口 |
 | [HANDOVER](docs/HANDOVER.md) | 当前源码、运行包与验证边界 |
-| [性能与可靠性任务书](docs/OPTIMIZATION_TASKBOOK_20261025.md) | 已实施范围、基线审查与未完成验收清单 |
+| [性能与可靠性任务书](docs/history/OPTIMIZATION_TASKBOOK_20261025.md) | 已实施范围、基线审查与未完成验收清单 |
 | [RESTORE](docs/RESTORE.md) | 备份类型、停服恢复与隔离演练 |
 | [历史索引](docs/history/INDEX.md) | 近期/分期 CHANGELOG，按编号关键词查 |
 | `docs/adr/` | 架构决策记录（每个重大决策的"为什么"，索引见 `docs/adr/INDEX.md`） |

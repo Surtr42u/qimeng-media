@@ -1,6 +1,7 @@
 # API：行为、标签、推荐与统计
 
 > [API 目录与全局约定](../GUIDE_API.md)。本页解释用法，字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；正文日期只标记机制来源。
+> **代码落点**：`server/internal/httpapi/{discoveries,recommendations,rankings,stats,stats_review,stats_top,tags,engagement,playback,history,prefs}.go`、`server/internal/{recommend,recommendfeed,ranking,stats,statsread}/`。
 
 ## 此刻发现（旧客户端兼容）
 

@@ -5,7 +5,17 @@
 
 ## 阅读范围
 
-只读任务命中章节：系统/选型 §2–4，服务端边界 §5/§5.1，身份/事件 §6–7，客户端 §8，部署 §9，CI §10，迁移 §11。当前使用形态与验证边界见 [HANDOVER](HANDOVER.md)；历史决策先查 ADR 索引。
+只读任务命中章节；当前使用形态与验证边界见 [HANDOVER](HANDOVER.md)，历史决策先查 [ADR 索引](adr/INDEX.md)。
+
+| 关注问题 | 跳转章节 |
+|---|---|
+| 产品定位、十条需求与不做清单 | [§1 需求起源与产品定位](#1-需求起源与产品定位) |
+| 总体形态、技术栈与三层 UI 解耦 | [§2 总体形态](#2-总体形态) / [§3 技术选型定论](#3-技术选型定论) / [§4 三层 UI 解耦](#4-三层-ui-解耦需求-2-的落地) |
+| Go 服务端包职责、依赖方向与 `depguard` 门禁 | [§5 服务端模块边界](#5-服务端模块边界serverinternal) / [§5.1 模块边界强制与防漂移](#51-模块边界强制与防漂移adr-0010--adr-0009--adr-0011--adr-0019) |
+| `asset_id` 身份守恒与数据流模型 | [§6 数据身份机制](#6-数据身份机制adr0004本项目最重要的设计) / [§7 数据流模型](#7-数据流模型与旧项目的本质差异) |
+| Web / Android / 桌面端职责矩阵与部署形态 | [§8 客户端矩阵与职责](#8-客户端矩阵与职责) / [§9 部署与运行环境](#9-部署与运行环境) |
+| CI 门禁清单与数据迁移一致性 | [§10 工程基础设施](#10-工程基础设施) / [§11 数据迁移与表示一致性](#11-数据迁移与表示一致性) |
+| 外部 AI 接入平台（CLI/MCP）与退役说明 | [外部 AI 接入平台与维护执行面](#外部-ai-接入平台与维护执行面) |
 
 ## 1. 需求起源与产品定位
 
@@ -49,7 +59,7 @@
                       │  （其他包未画入图：auth/aiauth 鉴权/备份快照 backup/
                       │   配置 config/库修订号 libraryrevision/
                       │   断点续传会话 uploadsess/作者挂靠 authorattach/
-                      │   事件统计 eventstats/维护队列 maintenance——职责见 §5 边界表）│
+                      │   事件统计 eventstats——职责见 §5 边界表）                  │
                       │  SQLite(单文件) + 数据目录(缩略图/回收站)   │
                       │  /media 媒体库目录(可写,受控操作)          │
                       └──────────────────────────────────────┘
@@ -132,7 +142,7 @@
 ### 5.1 模块边界强制与防漂移（ADR-0010 / ADR-0009 / ADR-0011 / ADR-0019）
 
 **编排下沉（ADR-0019）**：多步业务编排（上传落盘入库、移动先文件后库行、统计事件重建等）必须放在专职编排包（如 `mediawrite`、`authoredit`、`authorimport` 等等价 app 层，不要求固定 `orchestration` 目录），`httpapi` 禁止业务编排，只保留鉴权、参数校验、序列化与对编排入口的一次调用。既有厚 handler 增量迁移；新增多步流一律不得在 httpapi 落地。不引入编排框架，`cmd/qimeng` 仍为唯一组合根。
-**当前迁移状态（2026-11-30，Phase 1 瘦身更新）**：以等价业务包落实编排层，不要求固定 orchestration 目录。authorattach/eventstats 已承载相应业务；authoredit 已承接作者编辑类六用例的事务宿主（词表预填/来源区/作者建改删/资产作者替换，2026-10-24 Q1 批，author_edit.go/authors_manage.go 不再持事务，AST 门禁防回流）；mediawrite 已迁入上传、本机直入库、回收站删除/恢复/物理清理及到期清扫，httpapi/upload(s)/trash(_sweeper).go 只保留协议与生命周期适配。恢复分为文件落点/意图复核、原身份/日统计同事务提交、提交后通知；修订号与 HTTP 共享唯一服务。authorimport 承接 TXT 导入/保护/移除/重建事务。移动/改名已迁入 mediawrite，HTTP filing.go 只作存在性/JSON 校验及错误映射；业务在库锁内复核身份/路径/根，文件先行、库行失败无覆盖回滚，提交后才富化与通知。缩略图回填和覆盖统计已迁入 thumbnailwarmup，HTTP 只映射生命周期、通知和进度响应；业务复用扫描元数据及有界资产/库/全量范围待办和游标查询，内部事件范围不进入 SSE 载荷；全量兜底独立计时，局部结果不发布全库覆盖，thumbnail 负责实际生成时的原件校验。原 `deviceapply`/`portablebackup`/`localsync`/`syncchannel` 四包已随 Phase 1 `P1-2` 退役删除，`maintenance` 按 `D-02` 在 Phase 1 冻结保留。其他存量 handler（engagement/tags 单对读写）按触碰继续收敛，不据此宣称全部 HTTP 编排已清空。
+**当前迁移状态（2026-11-30，Phase 1 瘦身更新）**：以等价业务包落实编排层，不要求固定 orchestration 目录。authorattach/eventstats 已承载相应业务；authoredit 已承接作者编辑类六用例的事务宿主（词表预填/来源区/作者建改删/资产作者替换，2026-10-24 Q1 批，author_edit.go/authors_manage.go 不再持事务，AST 门禁防回流）；mediawrite 已迁入上传、本机直入库、回收站删除/恢复/物理清理及到期清扫，httpapi/upload(s)/trash(_sweeper).go 只保留协议与生命周期适配。恢复分为文件落点/意图复核、原身份/日统计同事务提交、提交后通知；修订号与 HTTP 共享唯一服务。authorimport 承接 TXT 导入/保护/移除/重建事务。移动/改名已迁入 mediawrite，HTTP filing.go 只作存在性/JSON 校验及错误映射；业务在库锁内复核身份/路径/根，文件先行、库行失败无覆盖回滚，提交后才富化与通知。缩略图回填和覆盖统计已迁入 thumbnailwarmup，HTTP 只映射生命周期、通知和进度响应；业务复用扫描元数据及有界资产/库/全量范围待办和游标查询，内部事件范围不进入 SSE 载荷；全量兜底独立计时，局部结果不发布全库覆盖，thumbnail 负责实际生成时的原件校验。原 `deviceapply`/`portablebackup`/`localsync`/`syncchannel` 四包已随 Phase 1 `P1-2` 退役删除，`maintenance` 队列已于 Phase 5 `P5-3a` 按 `D-02` 正式拆除（历史迁移 `0023` 按 ADR-0011 保留）。其他存量 handler（engagement/tags 单对读写）按触碰继续收敛，不据此宣称全部 HTTP 编排已清空。
 
 边界不是口头约定，是**三层机器强制**（决策见 ADR-0010）：
 
@@ -223,7 +233,7 @@ SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取
 eventstats 编排在写事务内读取真相并重建派生统计；stats/materialize 保持纯函数。回收站恢复在原资产事务内调用单资产重建；缩略图表示版本贯通 URL/磁盘/客户端预取，规则见 [缩略图专题](domain/thumbnails.md)。
 ## 外部 AI 接入平台与维护执行面
 
-用户按 ADR-[0051](adr/0051-外部AI维护与标签隐私.md)、[0052](adr/0052-外部AI维护需求修订.md) 确认外部工具、规则包、持久后台执行与本地维护权限方向；2026-11-07 统一下发[外部 AI 接入平台统一任务书 V2](AI_PLATFORM_TASKBOOK.md)，并以 ADR-[0056](adr/0056-独立AI接入平台架构.md) 冻结分层。原[外部 AI 维护任务书](AI_MAINTENANCE_TASKBOOK.md)与 [P0 底稿](AI_MAINTENANCE_P0.md)转为历史需求来源，不再作为并行执行清单。
+用户按 ADR-[0051](adr/0051-外部AI维护与标签隐私.md)、[0052](adr/0052-外部AI维护需求修订.md) 确认外部工具、规则包、持久后台执行与本地维护权限方向；2026-11-07 统一下发[外部 AI 接入平台统一任务书 V2](AI_PLATFORM_TASKBOOK.md)，并以 ADR-[0056](adr/0056-独立AI接入平台架构.md) 冻结分层。原[外部 AI 维护任务书](history/AI_MAINTENANCE_TASKBOOK.md)与 [P0 底稿](history/AI_MAINTENANCE_P0.md)转为历史需求来源，不再作为并行执行清单。
 
 ```text
 外部 AI（Codex / 其他工具型 AI / 未来模型）
@@ -234,7 +244,7 @@ eventstats 编排在写事务内读取真相并重建派生统计；stats/materi
   → plans/确认/执行/回读 → 结构化报告；凭据只在此进程环境
         │  正式业务 API /api/v1（管理员 Bearer 由可信执行端持有）
         ▼
-Go 业务核心（领域服务唯一实现：作者、文件、备份、维护账本、研究网关）
+Go 业务核心（领域服务唯一实现：作者、文件、备份、研究网关）
         ▼
 SQLite / TXT / 媒体文件 / 备份
 
@@ -246,7 +256,7 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 - **两层接口独立**：AI 工具名/参数/工作流/版本可独立演进；主 API 仍由 [OpenAPI](../api/openapi.yaml) 定义。AI 工具层只做适配、计划、安全与核验，不复制业务规则，不直写 SQLite/TXT，不建第二事实。新增普通 AI 工具不改三端。
 - **规则与版本分离**：规则源 `rules.json` + 生成器 `rulepack.py` + CLI/MCP 共用同一 dispatch；平台版本、工具契约版本、规则包版本、OpenAPI 来源指纹各自独立；工具按声明的端点+方法+字段独立核对，缺失即 unavailable/incompatible，路径存在不等于可用。
 - **受控写入**：查询现状 → 生成计划（影响数量/旧新值/证据/前置版本/指纹/幂等键/预期回读）→ 确认 → 正式 API 执行 → 回读 → 结构化报告；作者链复用既有原子合并端点与档案 revision 语义，人工字段优先保护；高风险操作先预览影响。工具层声明权限不等于服务端已实现最小权限，正式开放 AI 写入前仍需评审受限凭据或不可绕过的执行端隔离。
-- **后台任务唯一账本**：复用 `server/internal/maintenance` + migration 0023 + `/api/v1/maintenance/jobs`；Go 内部 worker 仅领取已注册 handler 的 kind（`backup_export`），有界并发、租约/心跳、逐步记录、暂停/取消恢复、重启续跑不重复副作用；无 handler 的 kind 保持 queued 供未来外部 AI 执行器，不向普通客户端开放领取端点，不建第二套任务库。同幂等键不同载荷指纹返回 409。
+- **维护任务队列（Phase 5 已退役）**：原 `server/internal/maintenance` 与 `/api/v1/maintenance/*` 异步队列/执行器通道已于 Phase 5 `P5-3a` 按 `D-02` 正式拆除（日常维护由对话 AI 通过 19 个高内聚 MCP 工具直调 Go 权威原语完成）；历史迁移 `0023` 三表按 ADR-0011 原样保留，存量 `maintenance.*` scope 由 `aiauth` 平滑剥离并记 Warn，详情见 [maintenance API](api/maintenance.md)。
 - **跨设备结果包（Phase 1 已退役）**：原 `server/internal/deviceapply` 与 `/api/v1/device/apply-tasks` 已随 Phase 1 `P1-2` 移除；历史表迁移 0024/0026 按 ADR-0011 保持不变，详情留档见 [device API](api/device.md)。
 - **两代备份布局**：维护目录统一为 `当前/` 与 `上次/`（各含作者资料与完整备份及独立摘要）；服务端作者镜像按已配置 path 的祖先目录命名（`当前`/`current`）推导上一代 `上次`/`previous` 同根兄弟路径，推导失败保持旧 flat3 三代语义并保留回退；Web/Android 使用同一约定；旧布局迁移只读核对+复制，不自动删除历史文件。
 - **组图命名与作品编号**：作品编号按作品递增、组内页码独立（`作品名 11 (1).ext` … `11 (n).ext`，一组只占一个作品编号）；命名解析是共享 Go 纯函数（文件族/主编号/页号），AI 工具层负责计划、预览与执行校验；写入后回读实际文件名，服务端自动改名不得当作成功。组图内部页码不进入作品编号序列。
@@ -255,6 +265,6 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 
 实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：AI 工具层核心、工具注册与版本/兼容核对、统一 CLI、作者链受控写入、`backup.export` 与组图命名引擎、MCP stdio 适配器、维护 worker、两代布局（服务端/Web/Android）、搜索语义与双端文件名显示为 2026-11-07 源码交付并随云端 CI 验证；未安装到现装 PC/手机，MCP 仅在协议层用合成客户端验证，Android 真机、设备配对、NAS 与真实媒体整理仍未验收。
 
-### 维护任务账本（2026-11-07 落地，Phase 1 按 `D-02` 冻结保留）
+### 维护任务账本与设备结果包（历史表保留，代码与端点已退役）
 
-migration 0023 新增 `maintenance_jobs`/`maintenance_steps`/`maintenance_artifacts`，维护队列账本记录状态机、幂等键、租约与步骤/工件索引，对外提供 `/api/v1/maintenance/jobs` 与 `/api/v1/maintenance/executor/*` 族端点。`server/internal/maintenance` 只依赖 store/领域包、不依赖 httpapi；Go worker 随组合根启动（仅处理已注册 kind），Phase 1 冻结不扩、留待 Phase 5 终审去留（`D-02`）。原 migration 0024/0026 对应的 `device_apply_tasks`/`device_apply_segments` 历史表按 ADR-0011 保留不改，服务端 `deviceapply` 包与 `/api/v1/device/apply-tasks*` 端点已于 Phase 1 `P1-2` 退役移除。
+migration 0023 对应的 `maintenance_jobs`/`maintenance_steps`/`maintenance_artifacts` 历史表按 ADR-0011 原样保留不改不删，原 `server/internal/maintenance` 包、Go worker 与 `/api/v1/maintenance/*` 端点已于 Phase 5 `P5-3a` 按 `D-02` 正式退役移除（详见 [maintenance API](api/maintenance.md)）。同理，原 migration 0024/0026 对应的 `device_apply_tasks`/`device_apply_segments` 历史表按 ADR-0011 保留不改，服务端 `deviceapply` 包与 `/api/v1/device/apply-tasks*` 端点已于 Phase 1 `P1-2` 退役移除（详见 [device API](api/device.md)）。
