@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import { Activity, ArrowDown, ArrowUp, ChevronRight, CopyCheck, Cpu, FileWarning, FolderSearch, HardDrive, MemoryStick, Server, Trash2, Upload } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ChevronRight, CopyCheck, Cpu, FileWarning, FolderSearch, HardDrive, Image as ImageIcon, MemoryStick, Server, Trash2, Upload } from 'lucide-react'
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { TIP_STYLE } from '@/components/data/chart-shared'
 import type { useMaintenanceMonitor } from '@/hooks/use-maintenance-monitor'
@@ -45,7 +45,7 @@ function TrafficCard({ traffic, points }: { traffic: Monitor['traffic'][number];
 export function MaintenanceOverview({ monitor, trashLabel, logsLabel }: {
   monitor: Monitor; trashLabel: string; logsLabel: string
 }) {
-  const { resources, hashBackfill } = monitor
+  const { resources, hashBackfill, phashBackfill } = monitor
   return <>
     <div className="monitor-grid">
       <section className="chart-card monitor-server monitor-span-2">
@@ -81,7 +81,7 @@ export function MaintenanceOverview({ monitor, trashLabel, logsLabel }: {
         <p>{resources.diskCaption} · 约 {resources.diskFree} 可用</p>
         <Link className="monitor-storage-link" to={MAINTENANCE_STORAGE_PATH}>查看存储明细 <span>{resources.disks.length} 项</span><ChevronRight aria-hidden="true" /></Link>
       </section>
-      <section className="chart-card monitor-hash-backfill monitor-span-full" aria-label="SHA-256 指纹补算">
+      <section className="chart-card monitor-hash-backfill monitor-span-2" aria-label="SHA-256 指纹补算">
         <CardHeading icon={<CopyCheck aria-hidden="true" />}>内容指纹补算（SHA-256）</CardHeading>
         <div className="monitor-row">
           <span>{hashBackfill.stateLabel} · 限速 {hashBackfill.rateLabel}</span>
@@ -90,12 +90,21 @@ export function MaintenanceOverview({ monitor, trashLabel, logsLabel }: {
         <ResourceBar value={hashBackfill.percent} label="SHA-256 指纹补算进度" />
         <p className="monitor-muted">{hashBackfill.caption}</p>
       </section>
+      <section className="chart-card monitor-phash-backfill monitor-span-2" aria-label="感知哈希补算">
+        <CardHeading icon={<ImageIcon aria-hidden="true" />}>感知哈希补算（dHash/pHash）</CardHeading>
+        <div className="monitor-row">
+          <span>{phashBackfill.stateLabel} · 算法 {phashBackfill.algoLabel}</span>
+          <strong>{phashBackfill.percentLabel}</strong>
+        </div>
+        <ResourceBar value={phashBackfill.percent} label="感知哈希补算进度" secondary />
+        <p className="monitor-muted">{phashBackfill.caption}</p>
+      </section>
       <section className="chart-card monitor-span-2">
         <CardHeading icon={<FolderSearch aria-hidden="true" />}>常用维护</CardHeading>
         <div className="monitor-shortcuts">
           <Link className="monitor-shortcut" to={MAINTENANCE_FILES_PATH}><FolderSearch aria-hidden="true" /><span><strong>文件管理</strong><small>目录、注册与扫描</small></span><ChevronRight aria-hidden="true" /></Link>
           <Link className="monitor-shortcut" to="/app/maintenance/trash"><Trash2 aria-hidden="true" /><span><strong>回收站</strong><small>{trashLabel}</small></span><ChevronRight aria-hidden="true" /></Link>
-          <Link className="monitor-shortcut" to={serviceUploadPath(MAINTENANCE_DUPLICATES_PATH)}><CopyCheck aria-hidden="true" /><span><strong>重复文件体检</strong><small>指纹查重与安全合并</small></span><ChevronRight aria-hidden="true" /></Link>
+          <Link className="monitor-shortcut" to={serviceUploadPath(MAINTENANCE_DUPLICATES_PATH)}><CopyCheck aria-hidden="true" /><span><strong>重复文件体检</strong><small>指纹查重合并与相似图审阅</small></span><ChevronRight aria-hidden="true" /></Link>
         </div>
       </section>
       <section className="chart-card monitor-span-2">

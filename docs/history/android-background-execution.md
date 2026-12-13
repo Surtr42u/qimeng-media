@@ -1,9 +1,9 @@
 # Android 后台执行、文件权限与内嵌服务限制（历史分析留档，Phase 1 已退役）
 
 > [!NOTE]
-> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-07 历史分析与实现记录。Phase 1（`P1-2`/`P1-3`）已将 Android 收口为**纯客户端轻量 APK**，整体**退役并移除**内嵌 Go 服务端（`EmbeddedServer*`）、`DeviceApply*` 后台结果包 Worker、`server/internal/deviceapply`、`/api/v1/device/apply-tasks*`、`/api/v1/import/qimeng-backup` 与 `device.apply` scope。当前 Android 架构与上传/事件后台任务边界请见 [android/README.md](../android/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+> **现状与退役说明（2026-12-01，Phase 1 收口）**：本文为 2026-11-07 历史分析与实现记录。Phase 1（`P1-2`/`P1-3`）已将 Android 收口为**纯客户端轻量 APK**，整体**退役并移除**内嵌 Go 服务端（`EmbeddedServer*`）、`DeviceApply*` 后台结果包 Worker、`server/internal/deviceapply`、`/api/v1/device/apply-tasks*`、`/api/v1/import/qimeng-backup` 与 `device.apply` scope。当前 Android 架构与上传/事件后台任务边界请见 [android/README.md](../../android/README.md) 与 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md)。
 
-> 状态：2026-11-07 用户追加「Android 后台执行与 AI 权限适配」要求后的实现与分析说明。**本轮只交付代码与文档，未做完整测试、真机验收或安装**；实现状态见 [HANDOVER](HANDOVER.md)，协议以 [api/openapi.yaml](../api/openapi.yaml) 与 [设备结果包文档](api/device.md) 为准。
+> 状态：2026-11-07 用户追加「Android 后台执行与 AI 权限适配」要求后的实现与分析说明。**本轮只交付代码与文档，未做完整测试、真机验收或安装**；实现状态见 [HANDOVER](../HANDOVER.md)，协议以 [api/openapi.yaml](../../api/openapi.yaml) 与 [设备结果包文档](../api/device.md) 为准。
 
 ## 1. 目标与边界
 
@@ -20,7 +20,7 @@
 | 既有后台任务 | `EventSyncWorker`/`EventSyncScheduler`、上传相关 Worker；`QimengApplication` 自定义 `Configuration.Provider + HiltWorkerFactory`，Manifest 移除默认 initializer |
 | token 存储 | `ServerConfigDataSource`（DataStore）保存服务端地址与登录 token；本轮新增设备标签/专用设备令牌键，不复用管理员会话 token 做设备级授权。设备令牌由服务端主机 CLI（`qimeng ai-client create`）写入该服务端 SQLite，**没有 HTTP/Android 创建入口**；因此纯本机内嵌单机模式暂无法配置令牌，后台领取当前仅远端模式（连接 PC/NAS 服务端）可用 |
 | 维护目录 | `MaintenanceFolderRepository`/`BackupDirAccess`/`MaintenanceBackupSlots`：当前/上次两代 + 旧 flat3 只读兼容；写入依赖用户已持久化的维护根 + App 已声明的所有文件访问权限（`MANAGE_EXTERNAL_STORAGE`），不新增任意路径写入 |
-| 设备结果包服务端 | `/api/v1/device/apply-tasks*`（migration 0024）；领取幂等、终态不可覆盖、段下载校验 sha256/size；详见 [设备结果包](api/device.md) |
+| 设备结果包服务端 | `/api/v1/device/apply-tasks*`（migration 0024）；领取幂等、终态不可覆盖、段下载校验 sha256/size；详见 [设备结果包](../api/device.md) |
 | 设备授权 | ADR-0057 P1：AI 客户端 scope `device.apply` + `ai_clients.device_ids`；设备令牌只能访问绑定设备的结果包（创建/列表/详情/领取/段下载/回传/取消均校验），管理员会话不受限 |
 
 ## 3. Android 系统限制（决定哪些能后台做）

@@ -1,7 +1,7 @@
 # Go 业务 API 缺口与 AI 客户端权限模型（方案）
 
 > [!NOTE]
-> **现状与退役说明（2026-12-01，Phase 1 收口）**：Phase 1（`P1-2`、`D-01`/`D-02`）已**退役移除** `server/internal/deviceapply/`、`portablebackup`、`localsync`、`syncchannel` 及其对应的 `device.apply` / `backup.restore` scope（`aiauth` 加载存量凭据时平滑剥离并记 Warn）；`maintenance` 包按 `D-02` 冻结保留至 Phase 5 终审。现行协议与 AI 工具权限边界请见 [api/openapi.yaml](../api/openapi.yaml)、[REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md) 与 [SECURITY](SECURITY.md)。
+> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：Phase 1 与 Phase 5 已**退役移除** `deviceapply`、`portablebackup`、`localsync`、`syncchannel`、`maintenance` 异步队列及其对应的 `device.apply` / `backup.restore` / `maintenance.*` scope（`aiauth` 加载存量凭据时平滑剥离并记 Warn；历史迁移 `0023`/`0024`/`0026` 保留）。现行协议与 AI 工具权限边界请见 [api/openapi.yaml](../api/openapi.yaml)、[REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md) 与 [SECURITY](SECURITY.md)。
 
 > 状态：2026-11-07 用户追加长期架构要求后的**方案文档**。P0 只收尾现有代码与测试；**P1 首批（AI 客户端凭据/scope/审计/设备级绑定）已于 2026-11-07 落地**。**P2 首批已于 2026-11-08 落地**：AI 客户端 HTTP 管理端点、审计查询、按客户端限流（G1/G2/G8 的查询与限流面）与外部执行器受控领取通道（G4，ADR-0058）。剩余缺口见第 3 节标注。
 > 决策记录见 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。现行协议仍以 [api/openapi.yaml](../api/openapi.yaml) 为准；本文不替代协议、领域或安全专题。

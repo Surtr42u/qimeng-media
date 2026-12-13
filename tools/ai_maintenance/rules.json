@@ -159,10 +159,11 @@
       ]
     },
     "duplicates": {
-      "title": "同指纹重复资产体检与安全合并",
+      "title": "重复资产体检、视觉相似审阅与安全合并",
       "tools": ["duplicate.manage", "asset.detail", "asset.trash"],
       "rules": [
         "先调 duplicate.manage(action='list') 查看同 SHA-256 分组、每项资产库类型、字幕数、crossKind 与 mergeable 标记。",
+        "视觉相似审阅：调 duplicate.manage(action='similar') 基于 1024px 缩略图 dHash/pHash 只读查看视觉相似候选，仅引导人工对比或替换原件，严禁自动删重或跨 SHA-256 合并。",
         "同 kind 铁律：仅允许同 library.kind 资产合并（normal↔normal 或 cos↔cos）；跨 kind（normal↔cos）仅只读提示，服务端强制拒绝合并。",
         "高危确认与权限红线：duplicate.manage(action='merge', keepAssetId=..., mergeAssetIds=[...], confirm=true) 须先展示预览获确认且仅限管理员会话（AI 客户端凭据 fail-closed 返 403 FORBIDDEN_SCOPE）。",
         "合并事务效果：保留主资产合并浏览事件与标签，其余副本安全移入回收站（可经 asset.trash(restore) 恢复），不冲突外挂字幕自动随迁，冲突留 warnings 绝不覆盖。"
@@ -188,7 +189,13 @@
       "asset.detail": {"endpoint": "GET /api/v1/assets/{assetId}", "implementationStatus": "implemented"},
       "asset.sequence_gaps": {"endpoint": "GET /api/v1/assets/sequence-gaps", "implementationStatus": "implemented"},
       "author.query": {"endpoint": "GET /api/v1/authors", "implementationStatus": "implemented"},
-      "duplicate.manage": {"endpoint": "GET /api/v1/duplicates", "implementationStatus": "implemented"}
+      "duplicate.manage": {
+        "endpoints": [
+          {"method": "GET", "path": "/api/v1/duplicates"},
+          {"method": "GET", "path": "/api/v1/duplicates/similar"}
+        ],
+        "implementationStatus": "implemented"
+      }
     },
     "write": {
       "library.manage": {
@@ -523,7 +530,7 @@
     },
     "duplicates.cleanup": {
       "domain": "media",
-      "title": "同指纹重复资产体检与合并",
+      "title": "重复资产体检、视觉相似审阅与合并",
       "baseTools": ["guide", "duplicate.manage", "asset.detail", "asset.trash"],
       "ruleSections": ["subtitles", "permissions"]
     },

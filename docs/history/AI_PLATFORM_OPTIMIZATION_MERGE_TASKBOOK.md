@@ -86,7 +86,7 @@
 
 ## 3. 执行约束与按需阅读
 
-先读当前根 AGENTS.md，再按任务读 `AI_README_FIRST.md` 的验证、同步矩阵。现行权威入口是 [AI_PLATFORM_TASKBOOK](AI_PLATFORM_TASKBOOK.md)、[工具说明](../tools/ai_maintenance/README.md)、[HANDOVER](HANDOVER.md)。本文件只规定本轮工作，不替代安全/业务/协议权威。
+先读当前根 AGENTS.md，再按任务读 `AI_README_FIRST.md` 的验证、同步矩阵。现行权威入口是 [AI_PLATFORM_TASKBOOK](../AI_PLATFORM_TASKBOOK.md)、[工具说明](../../tools/ai_maintenance/README.md)、[HANDOVER](../HANDOVER.md)。本文件只规定本轮工作，不替代安全/业务/协议权威。
 
 针对本轮补读：
 

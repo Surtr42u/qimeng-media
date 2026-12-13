@@ -13,6 +13,7 @@ import (
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi"
+	"qimeng-media/server/internal/phashbackfill"
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/scanner"
 	"qimeng-media/server/internal/sourcematcher"
@@ -181,6 +182,27 @@ func subscribeHashBackfillWake(bus *events.Bus, worker *hashbackfill.Worker, log
 	safego.Go(logger, "SHA-256 补算唤醒订阅", func() {
 		for event := range sub.C {
 			if event.LibraryChange != nil && event.LibraryChange.MetadataOnly {
+				continue
+			}
+			worker.Notify()
+		}
+	})
+}
+
+// subscribePhashBackfillWake 监听库变更与缩略图进度事件并防抖唤醒感知哈希补算 Worker
+// （忽略纯尺寸补齐事件），总线关闭时协程自动退出。
+func subscribePhashBackfillWake(bus *events.Bus, worker *phashbackfill.Worker, logger *slog.Logger) {
+	if bus == nil || worker == nil {
+		return
+	}
+	sub, err := bus.Subscribe(events.TopicLibraryChanged, events.TopicThumbnailProgress)
+	if err != nil {
+		logger.Warn("订阅感知哈希补算唤醒事件失败（仅依赖周期兜底）", "err", err)
+		return
+	}
+	safego.Go(logger, "感知哈希补算唤醒订阅", func() {
+		for event := range sub.C {
+			if event.Topic == events.TopicLibraryChanged && event.LibraryChange != nil && event.LibraryChange.MetadataOnly {
 				continue
 			}
 			worker.Notify()

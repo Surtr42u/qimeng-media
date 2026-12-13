@@ -2,7 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_docs import check_impact, check_links, check_workflows
+from check_docs import (
+    check_code_maps,
+    check_doc_budgets,
+    check_impact,
+    check_links,
+    check_workflows,
+)
 
 
 class DocumentationGateTest(unittest.TestCase):
@@ -46,6 +52,51 @@ class DocumentationGateTest(unittest.TestCase):
     def test_actual_topic_update_satisfies_impact(self):
         _, errors = check_impact(['server/internal/stats/aggregate.go', 'docs/domain/statistics.md'], '')
         self.assertFalse(errors)
+
+    def test_code_maps_expand_braces_and_catch_missing_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'server/internal/httpapi').mkdir(parents=True)
+            (root / 'server/internal/httpapi/a.go').write_text('package httpapi\n', encoding='utf-8')
+            (root / 'docs/api').mkdir(parents=True)
+            doc = root / 'docs/api/demo.md'
+            doc.write_text(
+                '> **代码落点**：`server/internal/httpapi/{a,missing}.go`\n',
+                encoding='utf-8',
+            )
+            errors = check_code_maps(root, ['docs/api/demo.md'])
+            self.assertEqual(len(errors), 1)
+            self.assertIn('server/internal/httpapi/missing.go', errors[0])
+
+    def test_code_map_table_checks_relative_paths_and_ignores_history(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'web/src/pages').mkdir(parents=True)
+            (root / 'web/src/pages/HomePage.tsx').write_text('', encoding='utf-8')
+            (root / 'web/README.md').write_text(
+                '## 1. 代码地图\n\n| 页面 | 文件 |\n|---|---|\n| 首页 | `pages/HomePage.tsx`、`pages/Gone.tsx` |\n',
+                encoding='utf-8',
+            )
+            (root / 'docs/history').mkdir(parents=True)
+            (root / 'docs/history/old.md').write_text(
+                '> **代码落点**：`server/internal/deleted/x.go`\n',
+                encoding='utf-8',
+            )
+            errors = check_code_maps(root, ['web/README.md', 'docs/history/old.md'])
+            self.assertEqual(len(errors), 1)
+            self.assertIn('pages/Gone.tsx', errors[0])
+
+    def test_doc_budgets_warn_only_when_exceeding_threshold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'docs').mkdir(parents=True)
+            handover = root / 'docs/HANDOVER.md'
+            handover.write_text('x' * 1024, encoding='utf-8')
+            self.assertEqual(check_doc_budgets(root, ['docs/HANDOVER.md']), [])
+            handover.write_text('x' * (17 * 1024), encoding='utf-8')
+            warnings = check_doc_budgets(root, ['docs/HANDOVER.md'])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('docs/HANDOVER.md', warnings[0])
 
 
 if __name__ == '__main__':

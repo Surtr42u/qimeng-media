@@ -1,7 +1,13 @@
 /** 维护概览的数据转换/网络窗口归本 hook，渲染组件不计算采样或资源口径。 */
 import { useEffect, useMemo, useState } from 'react'
 import { useSystemStatus } from './use-system-status'
-import { describeHashBackfill, describeSystem, sampleNetwork, type NetworkSamples } from '@/lib/system-monitor'
+import {
+  describeHashBackfill,
+  describePhashBackfill,
+  describeSystem,
+  sampleNetwork,
+  type NetworkSamples,
+} from '@/lib/system-monitor'
 import { formatBytes } from '@/lib/format'
 
 export function useMaintenanceMonitor() {
@@ -13,6 +19,7 @@ export function useMaintenanceMonitor() {
   }, [status, dataUpdatedAt])
   const resources = useMemo(() => describeSystem(status), [status])
   const hashBackfill = useMemo(() => describeHashBackfill(status), [status])
+  const phashBackfill = useMemo(() => describePhashBackfill(status), [status])
   const traffic = useMemo(() => (['rx', 'tx'] as const).map(direction => {
     const values = samples.points.map(p => p[direction])
     return {
@@ -27,5 +34,5 @@ export function useMaintenanceMonitor() {
   const stateLabel = query.isError
     ? (status ? '更新失败 · 保留上次读数' : '监控暂不可用')
     : status ? '正在自动更新' : '正在读取状态'
-  return { ...query, resources, hashBackfill, traffic, points: samples.points, stateLabel }
+  return { ...query, resources, hashBackfill, phashBackfill, traffic, points: samples.points, stateLabel }
 }

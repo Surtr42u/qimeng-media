@@ -1,6 +1,7 @@
 # 浏览与分组展示规则
 
 > 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
+> **代码落点**：`server/internal/httpapi/{assets_list,assets_list_date,assets_detail,history,dirs}.go`、`server/internal/store/queries/browse.sql`。
 
 ## 8. 浏览与分组展示规则
 

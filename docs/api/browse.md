@@ -1,6 +1,7 @@
 # API：媒体浏览、检索与直链
 
 > [API 目录与全局约定](../GUIDE_API.md)。本页解释用法，字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；正文日期只标记机制来源。
+> **代码落点**：`server/internal/httpapi/{libraries,assets,assets_list,assets_detail,assets_subtitle,facets,suggestions,media,dirs}.go`、`server/internal/{scanner,subtitle,thumbnail}/`。
 
 ## 库管理
 

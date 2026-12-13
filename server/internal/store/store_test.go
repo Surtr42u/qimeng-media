@@ -299,6 +299,22 @@ func idForIndex(i int) string {
 // 第八步验证 0001 down（业务表全删）。
 func TestMigrateDownThenUp(t *testing.T) {
 	conn, _ := openTestDB(t) // 已 up
+	if !tableExists(t, conn, "asset_perceptual_hashes") {
+		t.Fatal("0029 asset_perceptual_hashes 表缺失")
+	}
+	if !objExists(t, conn, "index", "idx_asset_phash_algo_asset") {
+		t.Fatal("0029 索引 idx_asset_phash_algo_asset 缺失")
+	}
+	// 先验证 0029 down 可逆且不影响 0028 列/索引/触发器。
+	if err := MigrateDown(conn, 1); err != nil {
+		t.Fatalf("MigrateDown(0029) 失败: %v", err)
+	}
+	if tableExists(t, conn, "asset_perceptual_hashes") {
+		t.Fatal("0029 down 后 asset_perceptual_hashes 表未回退")
+	}
+	if objExists(t, conn, "index", "idx_asset_phash_algo_asset") {
+		t.Fatal("0029 down 后索引 idx_asset_phash_algo_asset 未回退")
+	}
 	if !columnExists(t, conn, "assets", "source_origin") {
 		t.Fatal("0028 assets.source_origin 列缺失")
 	}
@@ -641,6 +657,9 @@ func TestMigrateDownThenUp(t *testing.T) {
 	}
 	if !objExists(t, conn, "index", "idx_assets_content_sha256") || !objExists(t, conn, "index", "idx_assets_size_bytes") {
 		t.Error("二次迁移后缺少 0027 索引")
+	}
+	if !tableExists(t, conn, "asset_perceptual_hashes") || !objExists(t, conn, "index", "idx_asset_phash_algo_asset") {
+		t.Error("二次迁移后缺少 0029 表/索引")
 	}
 }
 

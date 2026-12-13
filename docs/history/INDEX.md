@@ -4,6 +4,13 @@
 
 | 范围 | 文件 |
 |---|---|
+| 2026-12-07 & 2026-12-11 真机现场取证与双频（2.4G/5G）调度深潜实证详录 | [真机性能实证归档](PERF-AUDIT-20261207-20261211.md) |
+| 2026-11-30～12-07 原地重构 Phase 1–5（`P1-1`–`P5-6` / `D-01`–`D-20`）已结项台账与任务卡 | [Phase 1–5 重构归档](REFACTOR-PHASE-1-5.md) |
+| 2026-11-06～12-07 外部 AI 平台交付、旧双端装机与 Phase 1–5 阶段交接快照 | [交付记录归档](DELIVERY-20261106-20261207.md) |
+| 第七百二十～七百四十一笔，2026-11-08～11-28 | [分期历史档](CHANGELOG-20261108-20261128.md) |
+| 2026-11-06～11-14 AI 接入平台历史任务书、R0 审计、P0 底稿与旧版 v1–v3 手册 | [V2 任务书 §0–§18](AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md) / [R0 审计](AI_PLATFORM_AUDIT.md) / [P0 底稿](AI_MAINTENANCE_P0.md) / [旧任务书](AI_MAINTENANCE_TASKBOOK.md) / [合并任务书](AI_PLATFORM_OPTIMIZATION_MERGE_TASKBOOK.md) / [旧版工具手册](AI_MAINTENANCE_README_PRE_V4.md) |
+| 已退役 Phase 1 协议与 Android 后台同步/无头覆盖历史说明 | [设备结果包旧协议](API-DEVICE-RETIRED.md) / [Android 后台执行](android-background-execution.md) / [无头覆盖对照](android-headless-coverage.md) |
+| 2026-10-25 性能/质量改进任务书与早期代码质量任务书（已结项，含 R01–R07 候选） | [性能与质量任务书](OPTIMIZATION_TASKBOOK_20261025.md) / [代码质量任务书](CODE_QUALITY_TASKBOOK.md) |
 | 第七百零五～七百一十九笔，2026-11-08 | [分期历史档](CHANGELOG-20261108.md) |
 | 2026-11-04～06 作者资料、双端安装与统一维护的阶段快照 | [交付记录归档](DELIVERY-20261104-20261106.md) |
 | 2026-10-26～31 已结项候选、安装与维护快照 | [交付记录归档](DELIVERY-20261026-20261031.md) |

@@ -2,6 +2,7 @@
 import type { HashBackfillProgress, SystemStatus } from '@/api/generated'
 import { LOCALE_ZH, STATUS_POLL_INTERVAL_MS } from './constants'
 import { formatBytes, formatDurationSeconds } from './format'
+import { describePerceptualHashProgress, type PerceptualHashProgressView } from './similar-duplicates'
 
 /** 两分钟窗口与既有 2s 轮询同源；缺帧按实际时间差计算，最多保留 60 个采样点。 */
 const SAMPLE_LIMIT = 60
@@ -115,4 +116,15 @@ export function describeHashBackfill(status?: SystemStatus): HashBackfillView {
     caption,
     rateLabel: hb.rateMBps > 0 ? `${hb.rateMBps} MB/s` : '不限速',
   }
+}
+
+/** 感知哈希（dHash/pHash）后台补算进度展示模型（Phase 6 P6-2）；与相似图页共用同一格式化口径。 */
+export function describePhashBackfill(status?: SystemStatus): PerceptualHashProgressView {
+  if (!status) {
+    return describePerceptualHashProgress(null, { missingReason: 'loading' })
+  }
+  if (!status.phashBackfill) {
+    return describePerceptualHashProgress(null, { missingReason: 'unsupported' })
+  }
+  return describePerceptualHashProgress(status.phashBackfill)
 }

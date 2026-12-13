@@ -1,6 +1,7 @@
 # 统计口径
 
 > 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
+> **代码落点**：`server/internal/stats/`（纯函数）、`server/internal/statsread/`、`server/internal/eventstats/`、`server/internal/httpapi/{stats,stats_review,stats_top,playback}.go`。
 
 ## 5. 统计口径
 

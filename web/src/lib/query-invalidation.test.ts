@@ -42,13 +42,16 @@ describe('库内容变更缓存刷新', () => {
     } finally { unsubscribe(); client.clear() }
   })
 
-  it('库内容变更同时失效重复体检与回收站缓存', () => {
+  it('库内容变更同时失效同指纹重复、相似图候选与回收站缓存', () => {
     const client = new QueryClient()
     const dupKey = [...DUPLICATES_QUERY_KEY, 'list', 'all', 50]
+    const similarKey = [...DUPLICATES_QUERY_KEY, 'similar', 'all', 'all', 'standard', false, 30]
     client.setQueryData(dupKey, { totalGroups: 1, reclaimableBytes: 10, groups: [] })
+    client.setQueryData(similarKey, { totalGroups: 1, truncated: false, scannedAssets: 10, groups: [] })
     client.setQueryData(TRASH_QUERY_KEY, [])
     invalidateLibraryContent(client)
     expect(client.getQueryState(dupKey)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(similarKey)?.isInvalidated).toBe(true)
     expect(client.getQueryState(TRASH_QUERY_KEY)?.isInvalidated).toBe(true)
     client.clear()
   })

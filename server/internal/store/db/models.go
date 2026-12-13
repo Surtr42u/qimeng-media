@@ -89,6 +89,15 @@ type AssetMerge struct {
 	CreatedAt          string
 }
 
+type AssetPerceptualHash struct {
+	AssetID      string
+	ThumbRelPath string
+	Dhash64      int64
+	Phash64      int64
+	AlgoVersion  string
+	ComputedAt   string
+}
+
 type AssetSearchText struct {
 	AssetID string
 	AllText interface{}

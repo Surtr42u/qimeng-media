@@ -808,6 +808,29 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /api/v1/duplicates/similar:
+    get:
+      operationId: listSimilarDuplicateGroups
+      summary: 视觉相似候选分组列表（基于 1024px 缩略图 dHash/pHash，只读审阅）
+      description: |
+        基于 Phase 2 生成的 1024px 缩略图纯 Go 计算的 dHash64/pHash64 感知哈希，
+        在启用媒体库内执行有界（上限 50,000 候选）、防链式漂移的锚点星型聚类（Phase 6 D-13）。
+        仅提供只读相似候选对比与推荐保留建议（recommendedKeepAssetId），绝不自动删除原件；
+        默认排除整组共享同一非空 content_sha256 的精确同指纹组（includeExact=false）。
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 30 }, description: 每页最多返回的相似候选组数（默认 30，上限 100） }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: 分页偏移量 }
+        - { name: libraryId, in: query, schema: { type: string }, description: 可选，仅返回包含该媒体库资产的相似组 }
+        - { name: kind, in: query, schema: { $ref: "#/components/schemas/DuplicateLibraryKind" }, description: 可选，仅返回包含该库类型资产的相似组 }
+        - { name: mediaType, in: query, schema: { $ref: "#/components/schemas/MediaType" }, description: 可选，按媒体类型过滤候选（image/animated_image/video） }
+        - { name: maxDhashDistance, in: query, schema: { type: integer, minimum: 0, maximum: 20, default: 8 }, description: 允许的最大 dHash 汉明距离（0..20，默认 8） }
+        - { name: maxPhashDistance, in: query, schema: { type: integer, minimum: 0, maximum: 20, default: 10 }, description: 允许的最大 pHash 汉明距离（0..20，默认 10） }
+        - { name: includeExact, in: query, schema: { type: boolean, default: false }, description: 是否包含全组成员共享同一非空 content_sha256 的精确同指纹组（默认 false 跳过） }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SimilarDuplicateGroupList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
   /api/v1/duplicates/merge:
     post:
       operationId: mergeDuplicateAssets
@@ -1647,6 +1670,17 @@ paths:
         后台补算器当前是否运行及限速配置（MB/s）。纯只读统计无副作用。
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HashBackfillProgress" } } } }
+
+  /api/v1/system/phash-backfill:
+    get:
+      operationId: getApiV1SystemPhashBackfill
+      summary: 感知哈希（dHash/pHash）后台补算进度（只读，AI read scope 可访问，Phase 6 P6-1）
+      description: |
+        实时汇总启用媒体库资产总量、已完成当前缩略图版本与算法版本（v1）感知哈希补算数量、
+        待补算数量、因 1024px 缩略图尚未生成而暂跳过的资产数、完成百分比及后台运行状态。纯只读统计无副作用。
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PerceptualHashProgress" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
 
   # ---------- 备份热备（库文件在线快照） ----------
   /api/v1/backups:
@@ -2906,6 +2940,70 @@ components:
         subtitleCount:     { type: integer, minimum: 0 }
         subtitleLanguages: { type: array, items: { type: string } }
 
+    SimilarDuplicateGroupList:
+      description: 视觉相似候选分组分页列表（GET /api/v1/duplicates/similar，Phase 6 P6-1）
+      type: object
+      required: [totalGroups, truncated, scannedAssets, progress, groups]
+      properties:
+        totalGroups:   { type: integer, minimum: 0, description: 符合筛选条件的相似候选组总数 }
+        truncated:     { type: boolean, description: "候选资产是否超出单次聚类上限（50,000）被截断" }
+        scannedAssets: { type: integer, minimum: 0, description: 本次实际参与聚类的已算感知哈希资产数 }
+        progress:      { $ref: "#/components/schemas/PerceptualHashProgress", description: 当前感知哈希后台补算进度快照 }
+        groups:
+          type: array
+          items: { $ref: "#/components/schemas/SimilarDuplicateGroup" }
+
+    SimilarDuplicateGroup:
+      description: 视觉相似候选分组（锚点星型聚类，无链式漂移）
+      type: object
+      required: [groupId, minDhashDistance, maxDhashDistance, minPhashDistance, maxPhashDistance, libraryKinds, crossKind, recommendedKeepAssetId, items]
+      properties:
+        groupId:                { type: string, description: 基于组内成员 assetId 集合计算的确定性 16 位 hex 组标识 }
+        minDhashDistance:       { type: integer, minimum: 0, maximum: 64, description: 组内非锚点成员相对推荐锚点的最小 dHash 汉明距离 }
+        maxDhashDistance:       { type: integer, minimum: 0, maximum: 64, description: 组内非锚点成员相对推荐锚点的最大 dHash 汉明距离 }
+        minPhashDistance:       { type: integer, minimum: 0, maximum: 64, description: 组内非锚点成员相对推荐锚点的最小 pHash 汉明距离 }
+        maxPhashDistance:       { type: integer, minimum: 0, maximum: 64, description: 组内非锚点成员相对推荐锚点的最大 pHash 汉明距离 }
+        libraryKinds:
+          type: array
+          items: { $ref: "#/components/schemas/DuplicateLibraryKind" }
+          description: 组内涉及的库类型去重升序列表
+        crossKind:              { type: boolean, description: 是否跨 normal/cos 库类型（true 时仅作跨类型只读提示） }
+        recommendedKeepAssetId: { type: string, description: 确定性启发式推荐保留的锚点资产 ID（分辨率→体积→收藏/点赞/标签/浏览→assetId，仅作只读建议） }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SimilarDuplicateGroupItem" }
+
+    SimilarDuplicateGroupItem:
+      description: 视觉相似候选组内的单条资产详情摘要
+      type: object
+      required: [assetId, libraryId, libraryName, libraryKind, relPath, fileName, mediaType, sizeBytes, mtime, contentVersion, thumbUrl, dhashDistance, phashDistance, tagCount, authorNames, likeCount, favorited, viewCount, playCount, browseSeconds, subtitleCount, subtitleLanguages]
+      properties:
+        assetId:           { type: string }
+        libraryId:         { type: string }
+        libraryName:       { type: string }
+        libraryKind:       { $ref: "#/components/schemas/DuplicateLibraryKind" }
+        relPath:           { type: string }
+        fileName:          { type: string }
+        mediaType:         { $ref: "#/components/schemas/MediaType" }
+        width:             { type: [integer, "null"], description: 资产像素宽度（未探测时为 null） }
+        height:            { type: [integer, "null"], description: 资产像素高度（未探测时为 null） }
+        sizeBytes:         { type: integer, format: int64 }
+        mtime:             { type: string }
+        contentVersion:    { type: integer, format: int64, minimum: 1 }
+        contentSha256:     { type: [string, "null"], description: 原件内容 SHA-256（未算完时为 null） }
+        thumbUrl:          { type: string, description: 复用 Phase 2 v5 策略的签名 1024px 缩略图直链 }
+        dhashDistance:     { type: integer, minimum: 0, maximum: 64, description: 相对本组 recommendedKeepAssetId 锚点的 dHash 汉明距离（锚点自身为 0） }
+        phashDistance:     { type: integer, minimum: 0, maximum: 64, description: 相对本组 recommendedKeepAssetId 锚点的 pHash 汉明距离（锚点自身为 0） }
+        tagCount:          { type: integer, minimum: 0 }
+        authorNames:       { type: array, items: { type: string } }
+        likeCount:         { type: integer, minimum: 0 }
+        favorited:         { type: boolean }
+        viewCount:         { type: integer, minimum: 0 }
+        playCount:         { type: integer, minimum: 0 }
+        browseSeconds:     { type: integer, format: int64, minimum: 0 }
+        subtitleCount:     { type: integer, minimum: 0 }
+        subtitleLanguages: { type: array, items: { type: string } }
+
     MergeDuplicatesRequest:
       description: 同指纹重复资产合并请求（POST /api/v1/duplicates/merge）
       type: object
@@ -3504,6 +3602,7 @@ components:
         version:       { type: string }
         devMode:       { type: boolean, description: 开发模式（auth_dev_mode 免密登录）是否开启——Web 维护页「开发模式未关」提醒条数据源（2026-09-30 批A）；生产部署应为 false }
         hashBackfill:  { $ref: "#/components/schemas/HashBackfillProgress", description: '存量内容指纹（SHA-256）后台补算实时进度（Phase 5 P5-3）' }
+        phashBackfill: { $ref: "#/components/schemas/PerceptualHashProgress", description: '感知哈希（dHash/pHash）后台补算实时进度（Phase 6 P6-1）' }
 
     HashBackfillProgress:
       type: object
@@ -3516,3 +3615,16 @@ components:
         progressPercent: { type: number, format: double, minimum: 0, maximum: 100, description: 补算完成百分比（0~100；空库返回 100） }
         running:         { type: boolean, description: 后台补算器当前是否正在执行一轮扫描/计算 }
         rateMBps:        { type: integer, minimum: 0, description: 当前配置的 P2 补算限速（MB/s；0=不限速） }
+
+    PerceptualHashProgress:
+      type: object
+      description: 感知哈希（dHash/pHash）后台补算实时进度（GET /api/v1/system/phash-backfill、SystemStatus.phashBackfill 与 SimilarDuplicateGroupList.progress 共用）
+      required: [totalAssets, hashedAssets, pendingAssets, missingThumbAssets, progressPercent, running, algoVersion]
+      properties:
+        totalAssets:        { type: integer, format: int64, minimum: 0, description: 启用媒体库内资产总数 }
+        hashedAssets:       { type: integer, format: int64, minimum: 0, description: 已完成当前缩略图版本与算法版本感知哈希计算的资产数 }
+        pendingAssets:      { type: integer, format: int64, minimum: 0, description: 尚未完成最新感知哈希计算的资产数（含缺缩略图资产） }
+        missingThumbAssets: { type: integer, format: int64, minimum: 0, description: 待补算资产中当前磁盘尚无规范 1024px 缩略图的数量 }
+        progressPercent:    { type: number, format: double, minimum: 0, maximum: 100, description: 补算完成百分比（0~100；空库返回 100） }
+        running:            { type: boolean, description: 后台补算器当前是否正在执行一轮扫描/计算 }
+        algoVersion:        { type: string, description: 当前生效的感知哈希算法版本号（如 v1） }

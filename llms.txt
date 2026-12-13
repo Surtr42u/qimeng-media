@@ -8,14 +8,10 @@
 - [AI_README_FIRST.md](AI_README_FIRST.md)：按任务读取的协作、验证和文档维护规范
 - [README.md](README.md)：产品总览与常用命令
 - [HANDOVER](docs/HANDOVER.md)：当前形态、工作事项与验证边界
-- [原地重构总控流程书](docs/REFACTOR_RUNBOOK.md)：本轮 Phase 1–7 原地重构的冷启动接手协议、实时进度总控看板、冻结架构裁决与模块化子代理任务卡
-- [外部AI接入平台统一任务书 V2](docs/AI_PLATFORM_TASKBOOK.md)：现行执行清单（R0–R8：审计、工具核心与版本、受控写入、CLI/MCP、维护 Worker、跨端与两代备份）
-- [后续优化与合并任务书](docs/AI_PLATFORM_OPTIMIZATION_MERGE_TASKBOOK.md)：纯素材研究、受控产物、可信恢复、分发与最终合并的交接执行清单
+- [原地重构总控流程书](docs/REFACTOR_RUNBOOK.md)：在途 Phase 6 / 6.5 / 7 与 §7 OBS 的冷启动接手协议、实时进度看板、现行架构裁决与任务卡（已结项 Phase 1–5 归档于 [Phase 1–5 重构归档](docs/history/REFACTOR-PHASE-1-5.md)）
+- [外部AI接入平台现行任务与边界契约](docs/AI_PLATFORM_TASKBOOK.md)：现行 19 工具基线、命名/整理硬契约与 §19–§21 运维边界（原 R0–R8 历史正文见 [归档](docs/history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md)）
 - [AI 工具平台分发与接入](docs/AI_PLATFORM_DISTRIBUTION.md)：最小可移植 bundle、来源清单、依赖检查与仓外接入
-- [R0 平台审计](docs/AI_PLATFORM_AUDIT.md)：脚本清单、复用/退役映射与规则漂移证据
-- [外部AI维护任务书（历史）](docs/AI_MAINTENANCE_TASKBOOK.md)：用户场景与需求来源，执行清单已由 V2 取代
-- [性能与质量改进任务书](docs/OPTIMIZATION_TASKBOOK_20261025.md)：已实施范围、逐项验收缺口、基线审查记录与待选产品；不新增默认必读项
-- [此前代码质量任务书](docs/CODE_QUALITY_TASKBOOK.md)：此前职责整理的范围、参考代码和验收标准；交付状态查 HANDOVER，不重复立项
+- [历史任务书与阶段归档索引](docs/history/INDEX.md)：已结项的 Phase 1–5、R0 审计、性能/质量任务书、交付快照与退役协议留档（仅追溯时按需读取）
 
 ## 当前规范
 
@@ -49,7 +45,7 @@
 - [上传/整理/回收站](docs/api/files.md)
 - [热备快照与恢复](docs/api/backup.md)：在线 SQLite 快照与离线 `restore-snapshot`（原 `qimeng-backup` 便携迁移已于 Phase 1 退役）
 - [研究/核验](docs/api/research.md)：provider 网关与 Lens sidecar（默认关闭）
-- [维护任务队列](docs/api/maintenance.md)：持久账本、状态机、幂等、Go worker 与幂等冲突保护（Phase 1 按 D-02 冻结保留至 Phase 5 终审）
+- [维护任务队列（已退役）](docs/api/maintenance.md)：已于 Phase 5 `P5-3a` 按 `D-02` 退役移除（保留历史迁移 `0023` 与退役说明）
 - [设备结果包（已退役）](docs/api/device.md)：已于 Phase 1 退役移除（仅保留历史协议迁移说明与退役记录）
 - [Makefile](Makefile)：构建与检查命令
 - [服务端](server/README.md)

@@ -157,8 +157,9 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 	case path == "/metrics" || path == "/api/v1/client-logs" ||
 		path == "/api/v1/config" || path == "/api/v1/system/status":
 		return "", "", false
-	// 存量 SHA-256 补算进度是只读业务状态（不含系统运维敏感指标），向 AI read 开放（Phase 5 P5-3）。
-	case path == "/api/v1/system/hash-backfill" && read:
+	// 存量 SHA-256 与感知哈希（dHash/pHash）补算进度及视觉相似只读体检均属只读业务状态
+	// （不含系统运维敏感指标），向 AI read 开放（Phase 5 P5-3 / Phase 6 P6-1）。
+	case (path == "/api/v1/system/hash-backfill" || path == "/api/v1/system/phash-backfill" || path == "/api/v1/duplicates/similar") && read:
 		return aiauth.ScopeRead, "read", true
 	case strings.HasPrefix(path, "/api/v1/backups"):
 		return aiauth.ScopeBackupExport, "backup.export", true
