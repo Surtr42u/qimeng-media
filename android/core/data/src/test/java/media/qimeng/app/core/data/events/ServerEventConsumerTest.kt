@@ -159,17 +159,30 @@ class ServerEventConsumerTest {
         val source = FakeEventSource(req)
 
         listener.onEvent(source, "1", "library.changed", "{\"assetId\":\"a1\",\"metadataOnly\":true}")
+        // 字段顺序变化 + 未知嵌套对象与数组仍准确识别顶层 metadataOnly=true
+        listener.onEvent(
+            source,
+            "2",
+            "library.changed",
+            "{\"metadataOnly\":true,\"extra\":{\"nested\":true},\"tags\":[\"a\",\"b\"],\"assetId\":\"a1b\"}",
+        )
         assertEquals(0L, signal.snapshot().library)
-        assertEquals(1L, signal.metadataOnlyLibraryCount())
+        assertEquals(2L, signal.metadataOnlyLibraryCount())
 
-        // 缺省 / null / false / 畸形 JSON 全部保守按 false 处理（触发资产刷新）
-        listener.onEvent(source, "2", "library.changed", "{\"assetId\":\"a2\",\"metadataOnly\":false}")
-        listener.onEvent(source, "3", "library.changed", "{\"assetId\":\"a3\",\"metadataOnly\":null}")
-        listener.onEvent(source, "4", "library.changed", "null")
-        listener.onEvent(source, "5", "library.changed", "")
-        listener.onEvent(source, "6", "library.changed", "{malformed")
-        assertEquals(5L, signal.snapshot().library)
-        assertEquals(1L, signal.metadataOnlyLibraryCount())
+        // 缺省 / null / 非布尔类型 / 仅嵌套同名字段 / 畸形 JSON 全部保守按 false 处理（触发资产刷新）
+        listener.onEvent(source, "3", "library.changed", "{\"assetId\":\"a2\",\"metadataOnly\":false}")
+        listener.onEvent(source, "4", "library.changed", "{\"assetId\":\"a3\",\"metadataOnly\":null}")
+        listener.onEvent(source, "5", "library.changed", "{\"assetId\":\"a4\",\"metadataOnly\":\"true\"}")
+        listener.onEvent(source, "6", "library.changed", "{\"assetId\":\"a5\",\"metadataOnly\":1}")
+        listener.onEvent(source, "7", "library.changed", "{\"assetId\":\"a6\",\"metadataOnly\":{}}")
+        listener.onEvent(source, "8", "library.changed", "{\"nested\":{\"metadataOnly\":true},\"assetId\":\"a7\"}")
+        listener.onEvent(source, "9", "library.changed", "[{\"metadataOnly\":true}]")
+        listener.onEvent(source, "10", "library.changed", "null")
+        listener.onEvent(source, "11", "library.changed", "")
+        listener.onEvent(source, "12", "library.changed", "{malformed")
+        listener.onEvent(source, "13", "library.changed", "{\"metadataOnly\":true} trailing")
+        assertEquals(11L, signal.snapshot().library)
+        assertEquals(2L, signal.metadataOnlyLibraryCount())
     }
 
     // ---------- ② 连接生命周期（fake 工厂 + 虚拟时间） ----------

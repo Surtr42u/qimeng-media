@@ -78,9 +78,9 @@ internal enum class ExifTransform(
     FLIP_HORIZONTAL(0, true),
     ROTATE_180(180, false),
     FLIP_VERTICAL(180, true),
-    TRANSPOSE(90, true),
+    TRANSPOSE(270, true),
     ROTATE_90(90, false),
-    TRANSVERSE(270, true),
+    TRANSVERSE(90, true),
     ROTATE_270(270, false),
     ;
 

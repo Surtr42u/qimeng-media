@@ -129,7 +129,8 @@ internal class OkHttpStreamEngine(
     private var eofReached: Boolean = false
 
     private var windowBytes: Long = 0L
-    private var windowStartNs: Long = 0L
+    // 仅累加每次阻塞 stream.read 的实际读耗时（ns），隔离 Media3 缓冲触顶停读与用户暂停间隔。
+    private var windowReadNs: Long = 0L
     private var totalSessionBytes: Long = 0L
 
     fun open(
@@ -220,8 +221,8 @@ internal class OkHttpStreamEngine(
         bytesReadInOpen = 0L
         eofReached = bytesToRead == 0L
         windowBytes = 0L
+        windowReadNs = 0L
         totalSessionBytes = 0L
-        windowStartNs = nanoClock()
         return bytesToRead
     }
 
@@ -243,7 +244,9 @@ internal class OkHttpStreamEngine(
             flushWindow(forceForClose = true)
             return -1
         }
+        val beforeNs = nanoClock()
         val read = stream.read(buffer, offset, maxRead)
+        val afterNs = nanoClock()
         if (read == -1) {
             if (bytesToRead != STREAM_LENGTH_UNSET && bytesReadInOpen < bytesToRead) {
                 throw EOFException("Unexpected EOF while reading HTTP stream ($bytesReadInOpen / $bytesToRead)")
@@ -252,6 +255,7 @@ internal class OkHttpStreamEngine(
             flushWindow(forceForClose = true)
             return -1
         }
+        windowReadNs += (afterNs - beforeNs).coerceAtLeast(0L)
         bytesReadInOpen += read.toLong()
         if (bytesToRead != STREAM_LENGTH_UNSET && bytesReadInOpen >= bytesToRead) {
             eofReached = true
@@ -314,16 +318,20 @@ internal class OkHttpStreamEngine(
 
     private fun flushWindow(forceForClose: Boolean) {
         val pending = windowBytes
-        if (pending <= 0L) return
-        if (forceForClose && pending < minCloseReportBytes && totalSessionBytes < reportWindowBytes) {
-            windowBytes = 0L
+        val readNs = windowReadNs
+        if (pending <= 0L) {
+            windowReadNs = 0L
             return
         }
-        val nowNs = nanoClock()
-        val elapsedMs = ((nowNs - windowStartNs) / NS_PER_MS).coerceAtLeast(1L)
+        if (forceForClose && pending < minCloseReportBytes && totalSessionBytes < reportWindowBytes) {
+            windowBytes = 0L
+            windowReadNs = 0L
+            return
+        }
+        val elapsedMs = (readNs / NS_PER_MS).coerceAtLeast(1L)
         schedulingSignals?.recordTransfer(bytes = pending, durationMs = elapsedMs)
         windowBytes = 0L
-        windowStartNs = nowNs
+        windowReadNs = 0L
     }
 
     private fun skipFully(stream: InputStream, bytesToSkip: Long) {

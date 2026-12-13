@@ -277,14 +277,12 @@ internal fun ZoomableOriginalImage(
                                 if (outcome.precomputedLuminance == null) {
                                     val tempLease = outcome.luminanceLease
                                     val localFile = tempLease?.file ?: outcome.retainedLease?.file
-                                    launch {
-                                        try {
-                                            sampleTopLuminanceAsync(context, thumbLoader, thumbUrl, localFile)
-                                                ?.let { currentOnLuminance(it) }
-                                        } finally {
-                                            tempLease?.close()
-                                        }
+                                    val job = launch {
+                                        sampleTopLuminanceAsync(context, thumbLoader, thumbUrl, localFile)
+                                            ?.let { currentOnLuminance(it) }
                                     }
+                                    // 挂在 Job 完成回调上：即便父作用域在调度执行前即被取消，也确保幂等释放租约。
+                                    job.invokeOnCompletion { tempLease?.close() }
                                 } else {
                                     outcome.luminanceLease?.close()
                                 }

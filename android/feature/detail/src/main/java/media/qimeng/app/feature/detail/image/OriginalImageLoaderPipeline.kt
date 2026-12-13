@@ -103,6 +103,7 @@ internal suspend fun loadOriginalImagePipeline(
     }
 
     var pendingLease: OriginalFileLease? = null
+    var pendingController: TiledOriginalImageController? = null
     try {
         val lease = originalFileStore.acquire(url, onProgress)
         pendingLease = lease
@@ -132,15 +133,18 @@ internal suspend fun loadOriginalImagePipeline(
                 bounds = probedBounds,
                 initialPressure = memoryPressureProvider(),
             )
-            currentCoroutineContext().ensureActive()
             if (controller != null) {
+                // open() 成功后立即把 lease 所有权移交给 controller，取消/异常时统一由 controller.release() 回收。
+                pendingController = controller
                 pendingLease = null
+                currentCoroutineContext().ensureActive()
                 val luminance = withContext(Dispatchers.Default) {
                     val base = controller.baseBitmap
                     if (base.isRecycled) null
                     else sampleTopRegionLuminance(base.width, base.height, base::getPixel)
                 }
-                return OriginalImageLoadOutcome.TiledReady(
+                currentCoroutineContext().ensureActive()
+                val outcome = OriginalImageLoadOutcome.TiledReady(
                     controller = controller,
                     width = controller.logicalWidth,
                     height = controller.logicalHeight,
@@ -148,14 +152,18 @@ internal suspend fun loadOriginalImagePipeline(
                     decodeElapsedMs = elapsedMsSince(decodeStartNs),
                     precomputedLuminance = luminance,
                 )
+                pendingController = null
+                return outcome
             }
+            currentCoroutineContext().ensureActive()
             // 冷门格式（如 AVIF）不支持 BitmapRegionDecoder：优雅降级为整图解码，不崩溃不白屏。
             val fallbackResult = decodeLocalFileWithCoil(context, originalLoader, lease.file, stableKey, allowHardware = false)
             currentCoroutineContext().ensureActive()
             val luminance = sampleTopLuminanceAsync(context, thumbLoader, thumbUrl, lease.file)
-            lease.close()
-            pendingLease = null
+            currentCoroutineContext().ensureActive()
             if (fallbackResult is SuccessResult) {
+                lease.close()
+                pendingLease = null
                 val image = fallbackResult.image
                 return OriginalImageLoadOutcome.DrawableReady(
                     drawable = image.asDrawable(context.resources),
@@ -180,8 +188,7 @@ internal suspend fun loadOriginalImagePipeline(
         }
         val image = result.image
         val isAnimated = finalRoute == OriginalImageRenderRoute.ANIMATED
-        pendingLease = null
-        return OriginalImageLoadOutcome.DrawableReady(
+        val outcome = OriginalImageLoadOutcome.DrawableReady(
             drawable = image.asDrawable(context.resources),
             width = image.width,
             height = image.height,
@@ -192,10 +199,14 @@ internal suspend fun loadOriginalImagePipeline(
             luminanceLease = if (isAnimated) null else lease,
             precomputedLuminance = null,
         )
+        pendingLease = null
+        return outcome
     } catch (cancelled: CancellationException) {
+        pendingController?.release()
         pendingLease?.close()
         throw cancelled
     } catch (error: Throwable) {
+        pendingController?.release()
         pendingLease?.close()
         throw error
     }
@@ -321,6 +332,7 @@ internal suspend fun sampleTopLuminanceAsync(
             }
         }
     }
+    currentCoroutineContext().ensureActive()
 
     if (localFile != null && localFile.isFile) {
         return withContext(Dispatchers.IO) {

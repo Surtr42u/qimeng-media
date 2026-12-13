@@ -290,6 +290,84 @@ class OkHttpStreamDataSourceTest {
     }
 
     @Test
+    fun `两次read之间模拟30秒空闲停顿不污染SchedulingSignals的FAST带宽分档`() {
+        val windowBytes = 64 * 1024
+        val windowCount = 6
+        val payload = ByteArray(windowBytes * windowCount) { 0x3B }
+        val client = OkHttpClient()
+        var nowNs = 1_000_000_000L
+        var inRead = false
+        val perReadDurationNs = 200_000L // 0.2 ms/次：单窗 4~8 次仅 ~1 ms (FAST)
+        val pauseGapNs = 30_000_000_000L // 模拟触顶停读或暂停播放 30 秒
+        val signals = SchedulingSignals(initialTransport = NetworkTransportKind.WIFI_OR_LAN)
+
+        LoopbackHttpServer { _, socket ->
+            val out = socket.getOutputStream()
+            out.write(
+                ("HTTP/1.1 200 OK\r\n" +
+                    "Content-Length: ${payload.size}\r\n" +
+                    "Connection: close\r\n\r\n").toByteArray(),
+            )
+            out.write(payload)
+            out.flush()
+        }.use { server ->
+            val engine = OkHttpStreamEngine(
+                callFactory = client,
+                schedulingSignals = signals,
+                reportWindowBytes = windowBytes.toLong(),
+                minCloseReportBytes = 4L * 1024L,
+                nanoClock = {
+                    if (inRead) {
+                        nowNs += perReadDurationNs
+                        inRead = false
+                    } else {
+                        inRead = true
+                    }
+                    nowNs
+                },
+            )
+            try {
+                assertEquals(payload.size.toLong(), engine.open(server.url("/paused-stream.mp4")))
+                // 首个 64 KiB 窗口建立 FAST 基线
+                readExactBytes(engine, windowBytes)
+                val firstSnapshot = signals.currentSnapshot()
+                assertEquals(1L, firstSnapshot.sampleCount)
+                assertEquals(BandwidthTier.FAST, firstSnapshot.bandwidthTier)
+
+                // 后续 5 个窗口每次在半窗之间模拟 30 秒停顿，仅累计真实 read 阻塞时间，EWMA 绝不掉档
+                repeat(windowCount - 1) {
+                    readExactBytes(engine, windowBytes / 2)
+                    nowNs += pauseGapNs
+                    readExactBytes(engine, windowBytes / 2)
+                }
+                assertEquals(-1, engine.read(ByteArray(16), 0, 16))
+            } finally {
+                engine.close()
+            }
+            val endSnapshot = signals.currentSnapshot()
+            assertEquals(windowCount.toLong(), endSnapshot.sampleCount)
+            assertEquals(BandwidthTier.FAST, endSnapshot.bandwidthTier)
+            assertTrue(
+                "30s 空闲停顿不应拉低实测吞吐档位，ewma=${endSnapshot.ewmaBytesPerSec}",
+                endSnapshot.ewmaBytesPerSec >= SchedulingSignals.FAST_BANDWIDTH_BYTES_PER_SEC,
+            )
+        }
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+    }
+
+    private fun readExactBytes(engine: OkHttpStreamEngine, totalBytes: Int) {
+        val chunk = ByteArray(16 * 1024)
+        var remaining = totalBytes
+        while (remaining > 0) {
+            val step = minOf(remaining, chunk.size)
+            val n = engine.read(chunk, 0, step)
+            assertTrue("流意外提前结束，剩余=$remaining", n > 0)
+            remaining -= n
+        }
+    }
+
+    @Test
     fun `提前close取消在途传输且不触发无限阻塞或泄漏`() {
         val payload = ByteArray(128 * 1024) { 0x11 }
         val client = OkHttpClient()

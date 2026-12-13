@@ -1,9 +1,9 @@
 package media.qimeng.app.core.data.events
 
 import android.util.Log
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import com.squareup.moshi.JsonReader
 import dagger.Lazy
+import okio.Buffer
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -209,19 +209,33 @@ class ServerEventConsumer @Inject constructor(
         val trimmed = rawData.trim()
         if (trimmed.isEmpty() || trimmed == "null") return false
         return runCatching {
-            libraryChangedPayloadAdapter.fromJson(trimmed)?.metadataOnly == true
+            // 使用无反射 JsonReader 解析，免疫 Release R8 混淆并忽略未知扩展字段。
+            JsonReader.of(Buffer().writeUtf8(trimmed)).use { reader ->
+                if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) return@use false
+                var metadataOnly = false
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        FIELD_METADATA_ONLY -> {
+                            if (reader.peek() == JsonReader.Token.BOOLEAN) {
+                                metadataOnly = reader.nextBoolean()
+                            } else {
+                                metadataOnly = false
+                                reader.skipValue()
+                            }
+                        }
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                if (reader.peek() != JsonReader.Token.END_DOCUMENT) return@use false
+                metadataOnly
+            }
         }.getOrDefault(false)
     }
 
-    private data class LibraryChangedPayload(
-        val metadataOnly: Boolean? = null,
-    )
-
     private companion object {
-        private val libraryChangedPayloadAdapter = Moshi.Builder()
-            .add(KotlinJsonAdapterFactory())
-            .build()
-            .adapter(LibraryChangedPayload::class.java)
+        const val FIELD_METADATA_ONLY = "metadataOnly"
         /**
          * SSE 端点路径（openapi.yaml /api/v1/events；GUIDE_API「实时推送」行同源）。与协议
          * 联动的字符串：协议侧路径改动须同步此处，反之亦然（代码卫生约束 3）。

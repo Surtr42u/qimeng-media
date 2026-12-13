@@ -168,4 +168,62 @@ class TileViewportPlannerTest {
         assertEquals(ExifTransform.ROTATE_270, exifTransformFromTag(8))
         assertEquals(ExifTransform.NORMAL, exifTransformFromTag(1))
     }
+
+    @Test
+    fun `EXIF全部8个方向角点变换与逻辑到原始区域映射数学一致`() {
+        val rawW = 4000
+        val rawH = 2000
+
+        // 先验证 TRANSPOSE (tag 5) 与 TRANSVERSE (tag 7) 的旋转与镜像组合（先水平镜像再顺时针旋转）
+        assertEquals(ExifTransform.TRANSPOSE, exifTransformFromTag(5))
+        assertEquals(270, ExifTransform.TRANSPOSE.rotationDegrees)
+        assertTrue(ExifTransform.TRANSPOSE.flipHorizontal)
+
+        assertEquals(ExifTransform.TRANSVERSE, exifTransformFromTag(7))
+        assertEquals(90, ExifTransform.TRANSVERSE.rotationDegrees)
+        assertTrue(ExifTransform.TRANSVERSE.flipHorizontal)
+
+        fun applyForwardExifPoint(x: Int, y: Int, transform: ExifTransform): Pair<Int, Int> {
+            val fx = if (transform.flipHorizontal) rawW - x else x
+            val fy = y
+            return when (transform.rotationDegrees) {
+                90 -> (rawH - fy) to fx
+                180 -> (rawW - fx) to (rawH - fy)
+                270 -> fy to (rawW - fx)
+                else -> fx to fy
+            }
+        }
+
+        // 核对 tag 5 (TRANSPOSE): (x, y) -> (y, x)；tag 7 (TRANSVERSE): (x, y) -> (H - y, W - x)
+        assertEquals(300 to 100, applyForwardExifPoint(100, 300, ExifTransform.TRANSPOSE))
+        assertEquals((rawH - 300) to (rawW - 100), applyForwardExifPoint(100, 300, ExifTransform.TRANSVERSE))
+
+        val logicalSample = PixelRect(100, 200, 500, 700)
+        for (tag in 1..8) {
+            val transform = exifTransformFromTag(tag)
+            val expectedDims = if (tag in 5..8) rawH to rawW else rawW to rawH
+            assertEquals("tag=$tag 逻辑宽高", expectedDims, logicalDimensionsForExif(rawW, rawH, transform))
+
+            val rawRect = mapLogicalRectToRawRect(
+                logicalRect = logicalSample,
+                rawWidth = rawW,
+                rawHeight = rawH,
+                transform = transform,
+            )
+            // 把逆映射得到的原始矩形 4 个角点正变换回展示坐标，必须精确还原 logicalSample
+            val corners = listOf(
+                applyForwardExifPoint(rawRect.left, rawRect.top, transform),
+                applyForwardExifPoint(rawRect.right, rawRect.top, transform),
+                applyForwardExifPoint(rawRect.left, rawRect.bottom, transform),
+                applyForwardExifPoint(rawRect.right, rawRect.bottom, transform),
+            )
+            val roundTripped = PixelRect(
+                left = corners.minOf { it.first },
+                top = corners.minOf { it.second },
+                right = corners.maxOf { it.first },
+                bottom = corners.maxOf { it.second },
+            )
+            assertEquals("tag=$tag 往返角点还原", logicalSample, roundTripped)
+        }
+    }
 }
