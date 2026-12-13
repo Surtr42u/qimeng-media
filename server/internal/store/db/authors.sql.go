@@ -295,7 +295,7 @@ SELECT a.asset_id         AS asset_id,
        l.kind             AS library_kind
 FROM assets AS a
 JOIN libraries AS l ON l.id = a.library_id
-ORDER BY a.file_name, a.rel_path, a.asset_id
+ORDER BY qimeng_natural_sort_key(a.file_name), qimeng_natural_sort_key(a.rel_path), a.asset_id
 `
 
 type ExportListAssetsRow struct {
@@ -315,7 +315,7 @@ type ExportListAssetsRow struct {
 }
 
 // ExportListAssets: full asset dump used by authorattach.MasterTXT to project
-// author-work lines in deterministic (file_name, rel_path, asset_id) order.
+// author-work lines in deterministic natural (file_name, rel_path, asset_id) order.
 func (q *Queries) ExportListAssets(ctx context.Context) ([]ExportListAssetsRow, error) {
 	rows, err := q.db.QueryContext(ctx, exportListAssets)
 	if err != nil {
