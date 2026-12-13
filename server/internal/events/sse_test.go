@@ -271,3 +271,64 @@ func TestSSEBusCloseEndsStream(t *testing.T) {
 		t.Fatalf("总线关闭后流应结束(EOF)，得到 err = %v", err)
 	}
 }
+
+// TestSSELibraryChangedMetadataOnlyPayload（OBS-1）：验证 MetadataOnly library.changed
+// 序列化为对齐 OpenAPI LibraryChangedEvent 的 JSON（含 metadataOnly=true 与零值计数），
+// 同时普通 Payload==nil 广播（含非 MetadataOnly 的 LibraryChangeScope）仍输出 data: null。
+func TestSSELibraryChangedMetadataOnlyPayload(t *testing.T) {
+	bus := NewBus(nil, 0)
+	defer bus.Close()
+	h := NewHandler(bus, WithHeartbeat(time.Hour))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, r := sseGet(t, srv, ctx)
+	readFrame(t, r) // retry
+	readFrame(t, r) // hello
+
+	// 1. thumbnailwarmup 典型广播：Payload==nil + LibraryChange.MetadataOnly==true
+	if err := bus.Publish(Event{
+		Topic:         TopicLibraryChanged,
+		LibraryChange: &LibraryChangeScope{MetadataOnly: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFrame(t, r),
+		"event: library.changed\ndata: {\"libraryId\":\"\",\"added\":0,\"updated\":0,\"moved\":0,\"removed\":0,\"metadataOnly\":true}\nid: 1\n\n"; got != want {
+		t.Fatalf("MetadataOnly 帧逐字节不符:\n got  %q\n want %q", got, want)
+	}
+
+	// 2. 指定库 ID 的 MetadataOnly 广播：保留 libraryId
+	if err := bus.Publish(Event{
+		Topic:         TopicLibraryChanged,
+		LibraryChange: &LibraryChangeScope{LibraryID: "lib-1", MetadataOnly: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFrame(t, r),
+		"event: library.changed\ndata: {\"libraryId\":\"lib-1\",\"added\":0,\"updated\":0,\"moved\":0,\"removed\":0,\"metadataOnly\":true}\nid: 2\n\n"; got != want {
+		t.Fatalf("带 libraryId 的 MetadataOnly 帧逐字节不符:\n got  %q\n want %q", got, want)
+	}
+
+	// 3. 普通 Payload==nil 广播（无 LibraryChange 或 MetadataOnly==false）保持 data: null
+	if err := bus.Publish(Event{Topic: TopicLibraryChanged}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFrame(t, r),
+		"event: library.changed\ndata: null\nid: 3\n\n"; got != want {
+		t.Fatalf("普通 nil 广播帧逐字节不符:\n got  %q\n want %q", got, want)
+	}
+
+	if err := bus.Publish(Event{
+		Topic:         TopicLibraryChanged,
+		LibraryChange: &LibraryChangeScope{LibraryID: "lib-2", MetadataOnly: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFrame(t, r),
+		"event: library.changed\ndata: null\nid: 4\n\n"; got != want {
+		t.Fatalf("非 MetadataOnly 范围广播帧逐字节不符:\n got  %q\n want %q", got, want)
+	}
+}

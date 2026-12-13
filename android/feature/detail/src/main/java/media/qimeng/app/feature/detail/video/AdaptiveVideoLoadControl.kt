@@ -1,0 +1,309 @@
+package media.qimeng.app.feature.detail.video
+
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.upstream.DefaultAllocator
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
+import kotlin.math.roundToLong
+import media.qimeng.app.core.data.prefetch.BandwidthTier
+
+/** 自适应视频缓冲档位（按序递增：速率越弱或重缓冲后，抬高缓冲时长但仍受 32 MiB 硬顶限制）。 */
+internal enum class VideoBufferTier {
+    FAST,
+    MEDIUM,
+    SLOW;
+
+    fun nextUp(): VideoBufferTier = when (this) {
+        FAST -> MEDIUM
+        MEDIUM -> SLOW
+        SLOW -> SLOW
+    }
+}
+
+/**
+ * 不可变视频缓冲配置快照（P6.5-4c / 根因 #11）：
+ * `prioritizeTimeOverSizeThresholds` 强制为 `false`，确保 `targetBufferBytes`（24~32 MiB）
+ * 作为绝对硬顶截断超额预拉，防止 5 GHz 下狂拉数 GB 数据与百兆 LOS 堆垃圾。
+ */
+internal data class VideoBufferProfile(
+    val tier: VideoBufferTier,
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val bufferForPlaybackMs: Int,
+    val bufferForPlaybackAfterRebufferMs: Int,
+    val targetBufferBytes: Int,
+    val prioritizeTimeOverSizeThresholds: Boolean = false,
+) {
+    init {
+        require(targetBufferBytes in MIN_TARGET_BUFFER_BYTES..MAX_TARGET_BUFFER_BYTES) {
+            "targetBufferBytes ($targetBufferBytes) must stay within 24..32 MiB"
+        }
+        require(!prioritizeTimeOverSizeThresholds) {
+            "prioritizeTimeOverSizeThresholds must be false so byte cap stays hard"
+        }
+        require(maxBufferMs >= minBufferMs)
+        require(minBufferMs >= bufferForPlaybackAfterRebufferMs)
+        require(bufferForPlaybackAfterRebufferMs >= bufferForPlaybackMs)
+    }
+
+    companion object {
+        const val MIN_TARGET_BUFFER_BYTES = 24 * 1024 * 1024
+        const val MAX_TARGET_BUFFER_BYTES = 32 * 1024 * 1024
+    }
+}
+
+/**
+ * 纯逻辑自适应缓冲策略（无 Android 依赖，JVM 单测直测）：
+ * - `FAST`（5 GHz）：`10s / 15s`、`1s / 2s`、`24 MiB`；
+ * - `MEDIUM`（2.4 GHz）：`12s / 20s`、`1.5s / 2.5s`、`28 MiB`；
+ * - `SLOW`（弱网或连续重缓冲升档）：`15s / 30s`、`2s / 4s`、`32 MiB` 硬顶。
+ */
+internal class AdaptiveVideoBufferPolicy(
+    private val bandwidthTierProvider: () -> BandwidthTier,
+) {
+    @Volatile
+    private var sessionFloorTier: VideoBufferTier = VideoBufferTier.FAST
+
+    fun currentTier(): VideoBufferTier {
+        val networkTier = when (bandwidthTierProvider()) {
+            BandwidthTier.FAST -> VideoBufferTier.FAST
+            BandwidthTier.MEDIUM -> VideoBufferTier.MEDIUM
+            BandwidthTier.SLOW -> VideoBufferTier.SLOW
+        }
+        return if (networkTier.ordinal >= sessionFloorTier.ordinal) networkTier else sessionFloorTier
+    }
+
+    fun currentProfile(): VideoBufferProfile = profileFor(currentTier())
+
+    /** 会话内发生非 seek 触发的重缓冲：把本次会话下限抬升一档（FAST → MEDIUM → SLOW）。 */
+    fun onRebuffer(): VideoBufferProfile {
+        val next = currentTier().nextUp()
+        if (next.ordinal > sessionFloorTier.ordinal) {
+            sessionFloorTier = next
+        }
+        return currentProfile()
+    }
+
+    /** 切换新视频或池复位时恢复会话下限，重新随实测带宽起步。 */
+    fun resetSession() {
+        sessionFloorTier = VideoBufferTier.FAST
+    }
+
+    companion object {
+        private const val US_PER_MS = 1_000L
+        private const val MIN_BUFFER_US_FLOOR = 500_000L
+
+        val FAST_PROFILE = VideoBufferProfile(
+            tier = VideoBufferTier.FAST,
+            minBufferMs = 10_000,
+            maxBufferMs = 15_000,
+            bufferForPlaybackMs = 1_000,
+            bufferForPlaybackAfterRebufferMs = 2_000,
+            targetBufferBytes = 24 * 1024 * 1024,
+            prioritizeTimeOverSizeThresholds = false,
+        )
+
+        val MEDIUM_PROFILE = VideoBufferProfile(
+            tier = VideoBufferTier.MEDIUM,
+            minBufferMs = 12_000,
+            maxBufferMs = 20_000,
+            bufferForPlaybackMs = 1_500,
+            bufferForPlaybackAfterRebufferMs = 2_500,
+            targetBufferBytes = 28 * 1024 * 1024,
+            prioritizeTimeOverSizeThresholds = false,
+        )
+
+        val SLOW_PROFILE = VideoBufferProfile(
+            tier = VideoBufferTier.SLOW,
+            minBufferMs = 15_000,
+            maxBufferMs = 30_000,
+            bufferForPlaybackMs = 2_000,
+            bufferForPlaybackAfterRebufferMs = 4_000,
+            targetBufferBytes = 32 * 1024 * 1024,
+            prioritizeTimeOverSizeThresholds = false,
+        )
+
+        fun profileFor(tier: VideoBufferTier): VideoBufferProfile = when (tier) {
+            VideoBufferTier.FAST -> FAST_PROFILE
+            VideoBufferTier.MEDIUM -> MEDIUM_PROFILE
+            VideoBufferTier.SLOW -> SLOW_PROFILE
+        }
+
+        /**
+         * 纯逻辑 `shouldContinueLoading` 裁决：
+         * 只要已分配缓冲达到 `profile.targetBufferBytes`（且 `prioritizeTimeOverSizeThresholds == false`），
+         * 无论当前时长缓冲是否低于 `minBufferMs`，立即停止继续拉流。
+         */
+        fun evaluateShouldContinueLoading(
+            profile: VideoBufferProfile,
+            allocatedBytes: Int,
+            bufferedDurationUs: Long,
+            playbackSpeed: Float,
+            previousLoading: Boolean,
+        ): Boolean {
+            val targetBufferSizeReached = allocatedBytes >= profile.targetBufferBytes
+            if (!profile.prioritizeTimeOverSizeThresholds && targetBufferSizeReached) {
+                return false
+            }
+            var minBufferUs = mediaDurationForPlayoutUs(profile.minBufferMs * US_PER_MS, playbackSpeed)
+            minBufferUs = max(minBufferUs, MIN_BUFFER_US_FLOOR)
+            val maxBufferUs = max(minBufferUs, profile.maxBufferMs * US_PER_MS)
+            return when {
+                bufferedDurationUs < minBufferUs -> profile.prioritizeTimeOverSizeThresholds || !targetBufferSizeReached
+                bufferedDurationUs >= maxBufferUs || targetBufferSizeReached -> false
+                else -> previousLoading
+            }
+        }
+
+        /**
+         * 纯逻辑 `shouldStartPlayback` 裁决：
+         * 当缓冲时长达到起播/重缓冲恢复门槛，或已触及字节硬顶（避免高码率片在字节封顶后永远卡住 BUFFERING）时放行。
+         */
+        fun evaluateShouldStartPlayback(
+            profile: VideoBufferProfile,
+            allocatedBytes: Int,
+            bufferedDurationUs: Long,
+            playbackSpeed: Float,
+            rebuffering: Boolean,
+        ): Boolean {
+            val playoutDurationUs = playoutDurationForMediaUs(bufferedDurationUs, playbackSpeed)
+            val requiredMs = if (rebuffering) {
+                profile.bufferForPlaybackAfterRebufferMs
+            } else {
+                profile.bufferForPlaybackMs
+            }
+            val targetBufferSizeReached = allocatedBytes >= profile.targetBufferBytes
+            return playoutDurationUs >= requiredMs * US_PER_MS ||
+                (!profile.prioritizeTimeOverSizeThresholds && targetBufferSizeReached)
+        }
+
+        private fun mediaDurationForPlayoutUs(playoutDurationUs: Long, playbackSpeed: Float): Long {
+            if (playbackSpeed == 1f || playbackSpeed <= 0f) return playoutDurationUs
+            return (playoutDurationUs.toDouble() * playbackSpeed.toDouble()).roundToLong()
+        }
+
+        private fun playoutDurationForMediaUs(mediaDurationUs: Long, playbackSpeed: Float): Long {
+            if (playbackSpeed == 1f || playbackSpeed <= 0f) return mediaDurationUs
+            return (mediaDurationUs.toDouble() / playbackSpeed.toDouble()).roundToLong()
+        }
+    }
+}
+
+/**
+ * 纯 JVM 会话级重缓冲探测器：
+ * 仅在进入过 `STATE_READY` 之后、非 seek 引起的 `STATE_BUFFERING`（且 `playWhenReady == true`）时触发升档，
+ * 避免起播首次缓冲、用户暂停或主动拖动进度条被误判为弱网卡顿。
+ */
+internal class RebufferDetector(
+    private val seekGraceMs: Long = DEFAULT_SEEK_GRACE_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private var hasReachedReady = false
+    private var lastSeekAtMs = Long.MIN_VALUE
+
+    fun onNewMediaItem() {
+        hasReachedReady = false
+        lastSeekAtMs = Long.MIN_VALUE
+    }
+
+    fun onSeekDiscontinuity() {
+        lastSeekAtMs = clockMs()
+    }
+
+    /** 返回 true 表示确认为一次网络/缓冲不足引发的重缓冲，应抬升会话缓冲档位。 */
+    fun onPlaybackStateChanged(playbackState: Int, playWhenReady: Boolean): Boolean {
+        return when (playbackState) {
+            STATE_READY -> {
+                hasReachedReady = true
+                lastSeekAtMs = Long.MIN_VALUE
+                false
+            }
+            STATE_BUFFERING -> {
+                val now = clockMs()
+                val withinSeekGrace = lastSeekAtMs != Long.MIN_VALUE && (now - lastSeekAtMs) <= seekGraceMs
+                hasReachedReady && playWhenReady && !withinSeekGrace
+            }
+            STATE_IDLE, STATE_ENDED -> {
+                hasReachedReady = false
+                false
+            }
+            else -> false
+        }
+    }
+
+    companion object {
+        const val DEFAULT_SEEK_GRACE_MS = 1_500L
+        const val STATE_IDLE = 1
+        const val STATE_BUFFERING = 2
+        const val STATE_READY = 3
+        const val STATE_ENDED = 4
+    }
+}
+
+/**
+ * 字节封顶自适应 Media3 [LoadControl]（P6.5-4c / 根因 #11）：
+ * 委托 [DefaultLoadControl] 管理 `Allocator` 与生命周期回调，并在每次加载/起播裁决时
+ * 实时读取 [AdaptiveVideoBufferPolicy] 的当前档位配置（硬顶 `24~32 MiB` 且字节上限优先）。
+ */
+@UnstableApi
+internal class AdaptiveVideoLoadControl private constructor(
+    private val policy: AdaptiveVideoBufferPolicy,
+    private val allocator: DefaultAllocator,
+    private val delegate: DefaultLoadControl,
+) : LoadControl by delegate {
+
+    constructor(
+        policy: AdaptiveVideoBufferPolicy,
+        allocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+    ) : this(
+        policy = policy,
+        allocator = allocator,
+        delegate = DefaultLoadControl.Builder()
+            .setAllocator(allocator)
+            .setBufferDurationsMs(
+                AdaptiveVideoBufferPolicy.SLOW_PROFILE.minBufferMs,
+                AdaptiveVideoBufferPolicy.SLOW_PROFILE.maxBufferMs,
+                AdaptiveVideoBufferPolicy.SLOW_PROFILE.bufferForPlaybackMs,
+                AdaptiveVideoBufferPolicy.SLOW_PROFILE.bufferForPlaybackAfterRebufferMs,
+            )
+            .setTargetBufferBytes(VideoBufferProfile.MAX_TARGET_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build(),
+    )
+
+    private val loadingByPlayer = ConcurrentHashMap<PlayerId, Boolean>()
+
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        val profile = policy.currentProfile()
+        val prevLoading = loadingByPlayer[parameters.playerId] ?: false
+        val nextLoading = AdaptiveVideoBufferPolicy.evaluateShouldContinueLoading(
+            profile = profile,
+            allocatedBytes = allocator.totalBytesAllocated,
+            bufferedDurationUs = parameters.bufferedDurationUs,
+            playbackSpeed = parameters.playbackSpeed,
+            previousLoading = prevLoading,
+        )
+        if (loadingByPlayer.size > MAX_TRACKED_PLAYERS) {
+            loadingByPlayer.clear()
+        }
+        loadingByPlayer[parameters.playerId] = nextLoading
+        return nextLoading
+    }
+
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
+        AdaptiveVideoBufferPolicy.evaluateShouldStartPlayback(
+            profile = policy.currentProfile(),
+            allocatedBytes = allocator.totalBytesAllocated,
+            bufferedDurationUs = parameters.bufferedDurationUs,
+            playbackSpeed = parameters.playbackSpeed,
+            rebuffering = parameters.rebuffering,
+        )
+
+    private companion object {
+        const val MAX_TRACKED_PLAYERS = 8
+    }
+}

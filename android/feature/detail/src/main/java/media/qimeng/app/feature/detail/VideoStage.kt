@@ -41,6 +41,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
+import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import media.qimeng.app.core.model.AssetDetail
@@ -232,24 +233,24 @@ internal fun VideoStage(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val playerState = rememberVideoPlayerState()
-    val machine = remember { VideoStageStateMachine() }
+    val ownerId = remember(asset.id) { "${asset.id}:${UUID.randomUUID()}" }
+    val machine = remember(ownerId) { VideoStageStateMachine() }
     // UI 侧镜像（machine 为逻辑真源；写入点全在主线程：起播 / ENDED / 恢复播放回调）
-    var stageMode by remember { mutableStateOf(VideoStageMode.POSTER) }
+    var stageMode by remember(ownerId) { mutableStateOf(VideoStageMode.POSTER) }
     // 桥接视图引用（3d：标签 update / seek / 暂停恢复 / 当前位置都走公开面）
-    var playerView by remember { mutableStateOf<BiliPlayerView?>(null) }
+    var playerView by remember(ownerId) { mutableStateOf<BiliPlayerView?>(null) }
     // 播放失败轻提示（2026-09-13 BUG-B 次修）：错误回海报态后短暂展示「播放失败，点按重试」，
     // 由 handlePlayerError 置位、下方 LaunchedEffect 到点熄灭
-    var showPlayFailedHint by remember { mutableStateOf(false) }
+    var showPlayFailedHint by remember(ownerId) { mutableStateOf(false) }
     // 播放中镜像（进度轮询的开关；onIsPlayingChanged 主线程写入）
-    var isPlaying by remember { mutableStateOf(false) }
+    var isPlaying by remember(ownerId) { mutableStateOf(false) }
     // G6 全屏防抖时间戳（factory 一次性闭包经 State 捕获最新值；仅算间隔不参与业务口径）
-    var lastFullscreenToggleAt by remember { mutableLongStateOf(0L) }
+    var lastFullscreenToggleAt by remember(ownerId) { mutableLongStateOf(0L) }
     // K2 单级全屏：层级显式态（fullscreenMachine 为逻辑真源，镜像同 stageMode 模式）。
     // 全屏钮进/退裁决（含竖屏视频 no-op）全在状态机；方向写入集中在
     // applyFullscreenCommand（全仓唯一方向写入点语义延续）
-    val fullscreenMachine = remember { VideoFullscreenStateMachine() }
-    var fullscreenLevel by remember { mutableStateOf(VideoFullscreenLevel.NONE) }
+    val fullscreenMachine = remember(ownerId) { VideoFullscreenStateMachine() }
+    var fullscreenLevel by remember(ownerId) { mutableStateOf(VideoFullscreenLevel.NONE) }
 
     // K2 横屏视频判定（旧版「仅横屏视频可全屏」的放行门槛）：宽高取服务端探测落库的
     // AssetDetail.width/height；任一缺失按非横屏处理 → 全屏钮 no-op（未知尺寸不放行，
@@ -287,14 +288,34 @@ internal fun VideoStage(
         fullscreenMachine.onExitRequested()?.let(::applyFullscreenCommand)
     }
 
+    // P6.5-4c：海报态零 ExoPlayer 实例；仅点击起播时向全局单实例复用池懒借用，
+    // 若被新详情页抢占则退回海报态并摘除视图绑定。
+    val playerState = rememberVideoPlayerState(
+        ownerId = ownerId,
+        onPreempted = {
+            exitFullscreenLevel()
+            machine.exitToPoster()
+            stageMode = machine.mode
+            playerView?.detachPlayer()
+            playerView = null
+            isPlaying = false
+        },
+    )
+    val activePlayer = playerState.player
+
     // 播放器 → 状态机/回调同步：ENDED 记账（G9），恢复播放补账（视图内再播路径）；
     // isPlaying 翻转同时驱动打点 play（VM 侧幂等去重，重复回调安全）与进度轮询开关
-    DisposableEffect(playerState) {
+    DisposableEffect(activePlayer) {
+        if (activePlayer == null) {
+            isPlaying = false
+            return@DisposableEffect onDispose {}
+        }
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     machine.onPlaybackEnded()
                     stageMode = machine.mode
+                    playerState.onPlaybackEnded()
                 }
             }
 
@@ -302,13 +323,15 @@ internal fun VideoStage(
                 if (playing) {
                     machine.onPlaybackStarted()
                     stageMode = machine.mode
+                    playerState.onPlaybackStarted()
                     onPlaybackStarted()
                 }
                 isPlaying = playing
             }
         }
-        playerState.player.addListener(listener)
-        onDispose { playerState.player.removeListener(listener) }
+        activePlayer.addListener(listener)
+        isPlaying = activePlayer.isPlaying
+        onDispose { activePlayer.removeListener(listener) }
     }
 
     // K2 配置变化监听（仅随配置变化评估——键不含层级镜像）：LANDSCAPE 锁被外力破（分屏/
@@ -345,10 +368,11 @@ internal fun VideoStage(
     }
 
     // 进度轮询（3d 设计从简）：播放中每 1s 读 ExoPlayer 位置喂 VM 节流策略；
-    // 暂停/ENDED 自然停轮询（isPlaying=false），补报由 VM 侧生命周期 force 承担
-    LaunchedEffect(isPlaying) {
-        while (isPlaying) {
-            onPositionChanged(playerState.player.currentPosition / 1000.0)
+    // 暂停/ENDED/退回海报自然停轮询（isPlaying=false），补报由 VM 侧生命周期 force 承担
+    LaunchedEffect(isPlaying, activePlayer, stageMode) {
+        val current = activePlayer ?: return@LaunchedEffect
+        while (isPlaying && stageMode != VideoStageMode.POSTER) {
+            onPositionChanged(current.currentPosition / 1000.0)
             delay(POSITION_POLL_INTERVAL_MS)
         }
     }
@@ -408,27 +432,20 @@ internal fun VideoStage(
         val uri = asset.origUrl ?: return
         // 幂等起播：已 PLAYING 直接返回（状态机拦下重复点击）
         val command = machine.start() ?: return
-        stageMode = machine.mode
-        // 同源续播（I7）：播放中按返回退 chrome 浏览模式（不销毁播放器）后再次起播，播放器
-        // 仍持有已 prepare 的同源媒体 → 只续播不重装源（进度不归零，GUIDE_UI L165 同款语义；
-        // ENDED 态先 seek 回 0 对齐控件内 startPlayback 口径）；仅首次/换源才 prepare
-        val currentUri = playerState.player.currentMediaItem?.localConfiguration?.uri?.toString()
-        val sameSourcePrepared = currentUri == uri &&
-            playerState.player.playbackState != Player.STATE_IDLE
-        if (sameSourcePrepared) {
-            if (playerState.player.playbackState == Player.STATE_ENDED) {
-                playerState.player.seekTo(0L)
-            }
-        } else {
-            // ENDED 路径 restartFromZero=true → 回 0（G9；实际该路径由控件内按钮承担，此处对齐口径）。
-            // 外挂字幕随视频源一次装配（asset.subtitles 为空时与旧实现完全一致）。
-            playerState.prepare(
-                uri,
-                asset.subtitles,
-                if (command.restartFromZero) 0L else startPositionMs,
+        // P6.5-4c：仅在点击起播时向单实例复用池懒借用；同源已 prepare 则保留位置续播，
+        // 切源仅 stop + clearMediaItems + setMediaItem + prepare，绝不冷销毁/重建 MediaCodec。
+        if (!playerState.acquireAndPlay(
+                uri = uri,
+                subtitles = asset.subtitles,
+                startPositionMs = startPositionMs,
+                restartFromZero = command.restartFromZero,
             )
+        ) {
+            machine.exitToPoster()
+            stageMode = machine.mode
+            return
         }
-        playerState.play()
+        stageMode = machine.mode
     }
 
     /** 关标签对话框并按快照恢复播放（dismiss/添加共用；恢复走 startPlayback=ENDED 回 0 同口径） */
@@ -448,11 +465,12 @@ internal fun VideoStage(
     }
 
     /** 播放中按返回 → 退 chrome 浏览模式（I7，GUIDE_UI L168/L279：暂停 + 海报态 + chrome
-     *  显示）。播放器不销毁：进度保留（同源续播不归零），海报重挂载显示缩略图 */
+     *  显示）。播放器不销毁：进度保留（同源续播不归零），立即释放 P0/VIDEO_PLAYING 调度占位 */
     fun exitToChromeBrowseMode() {
-        playerState.player.pause()
+        playerState.pauseForBrowseMode()
         machine.exitToPoster()
         stageMode = machine.mode
+        isPlaying = false
         onExitToChromeBrowse()
     }
 
@@ -470,6 +488,8 @@ internal fun VideoStage(
         exitFullscreenLevel()
         machine.exitToPoster()
         stageMode = machine.mode
+        playerState.onPlaybackError()
+        isPlaying = false
         showPlayFailedHint = true
     }
 
@@ -604,7 +624,7 @@ internal fun VideoStage(
                     )
                 }
             }
-        } else {
+        } else if (activePlayer != null) {
             // 播放态（含暂停/ENDED）：BiliPlayerView 整体桥接，触摸全归播放器手势循环。
             // V2 修复播放器贴顶：必须显式 fillMaxSize 填满舞台盒——缺 modifier 时 AndroidView
             // 走 wrap-content 测量，PlayerView 尺寸塌缩贴顶不居中；PlayerView 默认
@@ -613,7 +633,7 @@ internal fun VideoStage(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     BiliPlayerView(ctx).apply {
-                        setPlayer(playerState.player)
+                        setPlayer(activePlayer, adoptCurrentState = true)
                         // K2 单级全屏：本视图只上报点击，进/退由状态机裁决（横屏视频才放行；
                         // 防抖共用，覆盖层视图同键同窗）
                         onFullscreen = { requestFullscreenToggle() }
@@ -633,6 +653,10 @@ internal fun VideoStage(
                         // 起播（内含 ENDED 回 0 口径）；此后触摸由控件手势循环接管
                         startPlayback()
                     }.also { playerView = it }
+                },
+                onRelease = { view ->
+                    view.detachPlayer()
+                    if (playerView === view) playerView = null
                 },
                 update = { view ->
                     // G6 注释修订（层级真源自 D2 起为 Compose 侧 VideoFullscreenStateMachine，
@@ -706,15 +730,17 @@ internal fun VideoStage(
     // 整屏（选型依据同图片覆盖层，Dialog+insets 骨架共享 FullscreenOverlayShell）；同一
     // ExoPlayer 双视图交接——挂载即接管画面播放零中断，关闭时 surface 迁回排版态视图。
     // 退出回排版态（系统返回/覆盖层顶栏返回经状态机裁决，写 PORTRAIT）
-    if (fullscreenLevel == VideoFullscreenLevel.LANDSCAPE) {
+    if (fullscreenLevel == VideoFullscreenLevel.LANDSCAPE && activePlayer != null) {
         VideoFullScreenOverlay(
-            player = playerState.player,
+            player = activePlayer,
             tagEntities = tagEntities,
             onFullscreenToggle = ::requestFullscreenToggle,
             onExit = ::exitFullscreenLevel,
             onBookmarkTap = ::handlePlayerBookmark,
             onTagChipLongPress = { entity -> menuTag = entity },
-            onReleasePlayerSurface = { playerView?.rebindPlayer(playerState.player) },
+            onReleasePlayerSurface = {
+                playerState.player?.let { current -> playerView?.rebindPlayer(current) }
+            },
         )
     }
 }

@@ -47,7 +47,7 @@ import media.qimeng.app.feature.detail.video.TimelineTagEntity
 @UnstableApi
 @Composable
 internal fun VideoFullScreenOverlay(
-    player: ExoPlayer,
+    player: ExoPlayer?,
     tagEntities: List<TimelineTagEntity>,
     onFullscreenToggle: () -> Unit,
     onExit: () -> Unit,
@@ -55,6 +55,7 @@ internal fun VideoFullScreenOverlay(
     onTagChipLongPress: (TimelineTagEntity) -> Unit,
     onReleasePlayerSurface: () -> Unit,
 ) {
+    val activePlayer = player ?: return
     // 桥接视图引用（退场清理 + 标签同步用；factory 一次性闭包经 State 捕获）
     var bridgeView by remember { mutableStateOf<BiliPlayerView?>(null) }
     // 控制条显隐镜像（任务S S9）：桥接件 showController 单点上报（单击切换/G9 自动隐/
@@ -65,7 +66,7 @@ internal fun VideoFullScreenOverlay(
 
     // 退场序列：先摘听众/断引用，再交还 surface（顺序无关二重保险：rebind 直接底层重绑
     // 画面目标，detach 的置空只作用于本退场视图，见 BiliPlayerView 两方法 KDoc）
-    DisposableEffect(player) {
+    DisposableEffect(activePlayer) {
         onDispose {
             bridgeView?.detachPlayer()
             onReleasePlayerSurface()
@@ -81,7 +82,7 @@ internal fun VideoFullScreenOverlay(
         AndroidView(
             factory = { ctx ->
                 BiliPlayerView(ctx).apply {
-                    setPlayer(player, adoptCurrentState = true)
+                    setPlayer(activePlayer, adoptCurrentState = true)
                     // S9 控制器显隐上报接线（须先于 setFullscreen 挂线——其内部
                     // showController(false) 即上报初值，与镜像初值一致）
                     onControllerVisibilityChanged = { controllerVisible = it }
@@ -90,14 +91,18 @@ internal fun VideoFullScreenOverlay(
                     setFullscreen(true)
                     // ENDED 态换 surface 不产生新帧（解码器已释放）→ 覆盖层黑屏；
                     // 同位 seek 强制重渲染末帧（G9 口径内：ENDED 本就停在末帧位置）
-                    if (player.playbackState == Player.STATE_ENDED) {
-                        player.seekTo(player.currentPosition)
+                    if (activePlayer.playbackState == Player.STATE_ENDED) {
+                        activePlayer.seekTo(activePlayer.currentPosition)
                     }
                     onFullscreen = onFullscreenToggle
                     onBack = onExit
                     onBookmark = { onBookmarkTap(this) }
                     onTagLongPress = onTagChipLongPress
                 }.also { bridgeView = it }
+            },
+            onRelease = { view ->
+                view.detachPlayer()
+                if (bridgeView === view) bridgeView = null
             },
             modifier = Modifier.fillMaxSize(),
         )
