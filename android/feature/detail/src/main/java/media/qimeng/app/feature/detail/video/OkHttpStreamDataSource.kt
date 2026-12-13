@@ -56,7 +56,7 @@ internal fun buildHttpRangeHeader(position: Long, length: Long): String? {
     return builder.toString()
 }
 
-/** 解析 `Content-Range: bytes start-end/total`（或 `bytes start-end/*`）；非法返回 null。 */
+/** 解析 `Content-Range: bytes start-end/total`（或未知总长星号格式）；非法返回 null。 */
 internal fun parseContentRange(headerValue: String?): ParsedContentRange? {
     val raw = headerValue?.trim() ?: return null
     val match = CONTENT_RANGE_SPAN_REGEX.matchEntire(raw) ?: return null

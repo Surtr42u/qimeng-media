@@ -189,7 +189,8 @@ class VideoPlayerPool @Inject constructor(
         scheduleIdleRelease = { delayMs, action ->
             val task = Runnable { action() }
             mainHandler.postDelayed(task, delayMs)
-            { mainHandler.removeCallbacks(task) }
+            val cancel: () -> Unit = { mainHandler.removeCallbacks(task) }
+            cancel
         },
     )
 
