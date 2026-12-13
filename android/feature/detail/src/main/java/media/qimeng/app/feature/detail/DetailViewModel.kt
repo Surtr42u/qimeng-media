@@ -16,7 +16,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -36,8 +38,10 @@ import media.qimeng.app.core.data.repository.FavoriteMutationTracker
 import media.qimeng.app.core.data.repository.LikeMutationTracker
 import media.qimeng.app.core.data.repository.MediaBatchIndex
 import media.qimeng.app.core.data.repository.MoveConflictException
+import media.qimeng.app.core.data.repository.OriginalDiskCachePrefsRepository
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.MediaKind
+import media.qimeng.app.core.model.OriginalDiskCacheQuota
 import media.qimeng.app.core.model.ViewEventKind
 import media.qimeng.app.feature.detail.playback.DirectAnalyticsReporter
 import media.qimeng.app.feature.detail.playback.ProgressThrottlePolicy
@@ -66,6 +70,7 @@ class DetailViewModel @Inject constructor(
     private val preloadConcurrencyAdvisor: PreloadConcurrencyAdvisor,
     private val schedulingSignals: SchedulingSignals,
     private val laneCoordinator: SchedulingLaneCoordinator,
+    private val originalDiskCachePrefs: OriginalDiskCachePrefsRepository,
     // 本地点赞变更指纹（任务I I7 接线，I1 批交付的消费端基座）：点赞成功处上报，
     // 首页 ON_RESUME 对比指纹变化重拉推荐/排行榜（GUIDE_UI §下拉刷新 L89「点赞后返回
     // 自动重排」；SSE 无 like 事件，本地感知是协议内唯一路径——tracker KDoc 口径）
@@ -182,6 +187,23 @@ class DetailViewModel @Inject constructor(
             preloadConcurrencyAdvisor.concurrency.collect { concurrency ->
                 _uiState.value = _uiState.value.copy(preloadConcurrency = concurrency)
             }
+        }
+        viewModelScope.launch {
+            originalDiskCachePrefs.quota.collect { quota ->
+                val enabled = quota != OriginalDiskCacheQuota.OFF
+                if (originalDiskCacheEnabled != enabled) {
+                    originalDiskCacheEnabled = enabled
+                    publishPreloadTargets()
+                }
+            }
+        }
+        viewModelScope.launch {
+            schedulingSignals.snapshot
+                .map { it.memoryPressure to it.bandwidthTier }
+                .distinctUntilChanged()
+                .collect {
+                    publishPreloadTargets()
+                }
         }
         loadDetail()
     }
@@ -350,6 +372,9 @@ class DetailViewModel @Inject constructor(
     /** 窗口内邻位详情取到的目标（id → target；就绪一个发布一个） */
     private val preloadTargetsById = mutableMapOf<String, DetailPreloadTarget>()
 
+    /** 原图临时盘缓存是否开启（供 `DISK_ONLY` 预热准入；关闭档自动降级为 `SKIP`） */
+    private var originalDiskCacheEnabled: Boolean = true
+
     /** 本 VM 生命周期内已发起过详情取数的预载 id（去重：标签保存重拉不重复预载） */
     private val prefetchedIds = mutableSetOf<String>()
 
@@ -418,16 +443,27 @@ class DetailViewModel @Inject constructor(
         val isVideo = neighbor.mediaType == MediaKind.VIDEO
         val url = if (isVideo) neighbor.thumbUrl else neighbor.origUrl
         if (url != null) {
-            preloadTargetsById[neighbor.id] =
-                DetailPreloadTarget(neighbor.id, url, isVideo, neighbor.sizeBytes, imageDimCache.dimsOf(neighbor.id))
+            preloadTargetsById[neighbor.id] = DetailPreloadTarget(
+                assetId = neighbor.id,
+                url = url,
+                isVideo = isVideo,
+                sizeBytes = neighbor.sizeBytes,
+                dims = imageDimCache.dimsOf(neighbor.id),
+                isAnimated = neighbor.mediaType == MediaKind.ANIMATED_IMAGE,
+            )
         }
     }
 
-    /** 按窗口序发布目标清单（只含 url 已就绪的邻位） */
+    /** 按窗口序与当前自适应调度信号（内存水位 + EWMA 预估耗时 + 盘缓存开关）发布预热清单 */
     private fun publishPreloadTargets() {
+        val snapshot = schedulingSignals.currentSnapshot()
         _uiState.value = _uiState.value.copy(
             preloadTargets = DetailPreloadPolicy.eligibleTargets(
-                preloadWindowOrder.mapNotNull(preloadTargetsById::get), heapUsedRatioProvider(),
+                targets = preloadWindowOrder.mapNotNull(preloadTargetsById::get),
+                heapUsedRatio = heapUsedRatioProvider(),
+                memoryPressure = snapshot.memoryPressure,
+                estimatedTransferSeconds = schedulingSignals::estimatedTransferSeconds,
+                diskCacheEnabled = originalDiskCacheEnabled,
             ),
         )
     }

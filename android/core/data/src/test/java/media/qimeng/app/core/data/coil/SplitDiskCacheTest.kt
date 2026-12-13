@@ -106,4 +106,21 @@ class SplitDiskCacheTest {
         assertTrue(File(nasDir, "thumb.1").isFile)
         assertEquals("thumb-bytes", File(nasDir, "thumb.1").readText())
     }
+
+    @Test
+    fun `清理残留原图即用即删目录不波及双池缓存`() {
+        val root = tmp.newFolder("cache")
+        val nasDir = File(root, NAS_DISK_CACHE_DIR).apply { mkdirs() }
+        File(nasDir, "thumb.1").writeText("thumb")
+        val origDir = File(root, ORIGINAL_DISK_CACHE_DIR).apply { mkdirs() }
+        File(origDir, "orig.1").writeText("orig")
+        val ephemeral = File(root, ORIGINAL_EPHEMERAL_CACHE_DIR).apply { mkdirs() }
+        File(ephemeral, "orig_stale.tmp").writeText("stale")
+
+        assertTrue(cleanupOriginalEphemeralDir(root))
+        assertFalse(ephemeral.exists())
+        assertFalse(cleanupOriginalEphemeralDir(root))
+        assertTrue(File(nasDir, "thumb.1").isFile)
+        assertTrue(File(origDir, "orig.1").isFile)
+    }
 }

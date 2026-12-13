@@ -131,6 +131,7 @@ internal fun DetailMediaStage(
     onExitDetail: () -> Unit = {},
     onImageLoading: () -> Unit = {},
     onImageLoaded: (Int, Int, Double?) -> Unit = { _, _, _ -> },
+    onLuminanceSampled: (Double) -> Unit = {},
     /** 起播回调（3d 打点 play 用；图片舞台无此语义不传） */
     onPlaybackStarted: () -> Unit,
     /** 播放进度 tick 秒（3d 节流上报用） */
@@ -177,6 +178,7 @@ internal fun DetailMediaStage(
                 onExitDetail = onExitDetail,
                 onImageLoading = onImageLoading,
                 onImageLoaded = onImageLoaded,
+                onLuminanceSampled = onLuminanceSampled,
             )
         }
     }

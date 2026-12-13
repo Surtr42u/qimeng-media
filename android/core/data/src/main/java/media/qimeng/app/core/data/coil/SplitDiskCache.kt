@@ -18,6 +18,9 @@ internal const val ORIGINAL_DISK_CACHE_DIR = "image_cache_original_nas"
 /** 已退役的旧内嵌本地端缓存目录名（初始化时安全静默清理，回收手机存储空间） */
 internal const val DEPRECATED_LOCAL_DISK_CACHE_DIR = "image_cache_local"
 
+/** 原图临时即用即删目录名（用户设 `OriginalDiskCacheQuota.OFF` 时承接单页原图文件，离页立即删） */
+internal const val ORIGINAL_EPHEMERAL_CACHE_DIR = "image_original_ephemeral"
+
 /**
  * 存量缓存迁移（幂等）：将旧版 [LEGACY_DISK_CACHE_DIR] 整体重命名为 [NAS_DISK_CACHE_DIR]。
  * 仅在「旧目录存在且目标目录不存在」时执行，两目录并存时保持现状不合并。
@@ -65,6 +68,15 @@ internal fun resolveDiskCacheUsage(cacheDir: File): Pair<Long, Int> {
 internal fun clearDiskCacheDirectory(cacheDir: File): Boolean {
     if (!cacheDir.exists()) return false
     return runCatching { cacheDir.deleteRecursively() }.getOrDefault(false)
+}
+
+/**
+ * 清理原图即用即删目录中的历史残留临时文件（进程被强杀时可能遗留），绝不触碰缩略图池或原图 LRU 池。
+ */
+internal fun cleanupOriginalEphemeralDir(cacheRoot: File): Boolean {
+    val ephemeralDir = File(cacheRoot, ORIGINAL_EPHEMERAL_CACHE_DIR)
+    if (!ephemeralDir.exists()) return false
+    return runCatching { ephemeralDir.deleteRecursively() }.getOrDefault(false)
 }
 
 /** logcat 标签单源（CoilModule 装配/清空日志共用） */

@@ -62,8 +62,9 @@ data class DetailUiState(
 )
 
 /**
- * 单个预加载目标（3b）。isVideo 决定 UI 侧请求形态：图片按原图尺寸（口径②不降采样），
- * 视频海报帧是小缩略图按默认档即可。
+ * 单个预加载目标（3b + P6.5-4b 智能预热分级）：
+ * - [isVideo] 决定只取海报缩略图；
+ * - [mode] 区分 `MEMORY_AND_DISK`（常规 `≤4096` 内存+盘预热）与 `DISK_ONLY`（超大图/中压仅落盘不占 RAM）。
  */
 data class DetailPreloadTarget(
     val assetId: String,
@@ -71,4 +72,6 @@ data class DetailPreloadTarget(
     val isVideo: Boolean,
     val sizeBytes: Long? = null,
     val dims: ImageDims? = null,
+    val isAnimated: Boolean = false,
+    val mode: PreloadMode = PreloadMode.MEMORY_AND_DISK,
 )

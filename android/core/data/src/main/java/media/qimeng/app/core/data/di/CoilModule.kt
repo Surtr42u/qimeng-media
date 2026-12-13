@@ -15,6 +15,8 @@ import coil3.network.ConnectivityChecker
 import coil3.network.NetworkFetcher
 import coil3.request.allowHardware
 import coil3.request.crossfade
+import coil3.request.maxBitmapSize
+import coil3.size.Size
 import dagger.Lazy
 import dagger.Module
 import dagger.Provides
@@ -36,16 +38,22 @@ import media.qimeng.app.core.data.coil.LEGACY_DISK_CACHE_DIR
 import media.qimeng.app.core.data.coil.LOG_TAG
 import media.qimeng.app.core.data.coil.NAS_DISK_CACHE_DIR
 import media.qimeng.app.core.data.coil.ORIGINAL_DISK_CACHE_DIR
+import media.qimeng.app.core.data.coil.OriginalFileStore
 import media.qimeng.app.core.data.coil.OriginalImageLoader
 import media.qimeng.app.core.data.coil.OriginalImageLoaderAccess
+import media.qimeng.app.core.data.coil.RealOriginalFileStore
 import media.qimeng.app.core.data.coil.SignedMediaDiskKeyInterceptor
 import media.qimeng.app.core.data.coil.SignedMediaUriKeyer
+import media.qimeng.app.core.data.coil.TransferMetricsInterceptor
 import media.qimeng.app.core.data.coil.cleanupDeprecatedLocalImageCacheDir
 import media.qimeng.app.core.data.coil.clearDiskCacheDirectory
+import media.qimeng.app.core.data.coil.computeMemoryCacheMaxBytes
 import media.qimeng.app.core.data.coil.migrateLegacyImageCacheDir
+import media.qimeng.app.core.data.coil.registerMemoryCacheTrimCallbacks
 import media.qimeng.app.core.data.coil.resolveDiskCacheUsage
 import media.qimeng.app.core.data.diagnostics.ClientLogRecorder
 import media.qimeng.app.core.data.diagnostics.CoilErrorLogListener
+import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.data.repository.DiskCachePrefsRepository
 import media.qimeng.app.core.data.repository.OriginalDiskCachePrefsRepository
 import media.qimeng.app.core.model.DiskCacheQuota
@@ -79,9 +87,13 @@ class OriginalDiskCacheHolder(
  * - **共享内存与连接池**：两套 [ImageLoader] 共享同一 [MemoryCache] 单例与同一 [OkHttpClient]
  *   （`maxRequestsPerHost = 16`、`maxRequests = 64`、空闲连接池 `16` 槽保活 5 分钟），既防止内存翻倍
  *   OOM，又消除 HTTP/1.1 默认单主机 5 并发排队瓶颈；
- * - **精细化硬件位图**：全局缩略图/网格默认 `allowHardware(true)` 降低 Java/native 内存冗余与软解
- *   CPU 压力；动图请求及详情原图（`ZoomImageView` 超 4096 回退 `LAYER_TYPE_SOFTWARE` 且 `StatusBarLuminance`
- *   调 `getPixel`）显式走 `allowHardware(false)` 保零崩溃、不断动画；
+ * - **精细化硬件位图与零缩图（P6.5-4b / D-23 #1）**：全局缩略图与 `≤ 4096px` 详情原图均启用
+ *   `allowHardware(true)` GPU 直出，`@OriginalImageLoader` 同步设置 `maxBitmapSize(Size.ORIGINAL)`
+ *   覆盖 Coil 3 默认 4096 静默缩图；`> 4096px` 静态超大图在详情侧走 `OriginalFileStore` +
+ *   `BitmapRegionDecoder` 1:1 分块瓦片渲染；动图保持 `AnimatedImageDecoder`；
+ * - **内存池封顶与分级修剪（D-23 #6）**：共享 [MemoryCache] 由 [computeMemoryCacheMaxBytes] 按堆保守封顶
+ *   （正常设备 ≤ 128 MiB、低内存设备 ≤ 64 MiB），并在 `applicationContext` 注册 `ComponentCallbacks2`
+ *   分级响应 `onTrimMemory`（中压减半 / 临界与退后台清空）；
  * - **视频源文件仍严禁落盘**：视频播放走 Media3 流式、详情预载只取视频缩略图海报帧。
  */
 @Module
@@ -112,21 +124,24 @@ object CoilModule {
         .build()
 
     /**
-     * 全局共享内存缓存：
-     * - 应用已声明 `android:largeHeap="true"`（典型 512MB 堆，低配机 256MB）：正常设备取 30%
-     *   （512MB 堆 ≈ 154MB），足以留存当前原图 + 1~2 张已预载邻位原图 + 活跃缩略图，同时保留 70%
-     *   （≈358MB）余量且仅为 `DetailPreloadPolicy.HEAP_PRESSURE_RATIO`（60%）的一半，留足解码瞬时峰值空间；
-     * - `ActivityManager.isLowRamDevice` 设备保守取 20%，防止低内存机 OOM。
+     * 全局共享内存缓存（`P6.5-4b` / `D-23` #6）：
+     * - 通过纯函数 [computeMemoryCacheMaxBytes] 保守封顶（正常设备 ≤ 128 MiB，低内存设备 ≤ 64 MiB），
+     *   告别 `768 MiB largeHeap × 30% ≈ 230 MiB` 虚高内存池引发的 LMK 压缩；
+     * - 通过 `applicationContext.registerComponentCallbacks` 接入 `onTrimMemory` 分级修剪
+     *   （中度压力减半 `trimToSize(maxSize / 2)`，临界/退后台 `clear()`）。
      */
     @Provides
     @Singleton
     fun provideMemoryCache(@ApplicationContext context: Context): MemoryCache {
         val isLowRam = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
-        val percent = if (isLowRam) MEMORY_CACHE_PERCENT_LOW_RAM else MEMORY_CACHE_PERCENT_LARGE_HEAP
-        Log.i(LOG_TAG, "MemoryCache 装配 percent=$percent isLowRam=$isLowRam")
-        return MemoryCache.Builder()
-            .maxSizePercent(context, percent)
+        val maxHeapBytes = Runtime.getRuntime().maxMemory()
+        val maxBytes = computeMemoryCacheMaxBytes(maxHeapBytes = maxHeapBytes, isLowRam = isLowRam)
+        Log.i(LOG_TAG, "MemoryCache 装配 maxBytes=$maxBytes maxHeapBytes=$maxHeapBytes isLowRam=$isLowRam")
+        val memoryCache = MemoryCache.Builder()
+            .maxSizeBytes(maxBytes)
             .build()
+        registerMemoryCacheTrimCallbacks(context, memoryCache)
+        return memoryCache
     }
 
     @Provides
@@ -137,6 +152,7 @@ object CoilModule {
         memoryCache: Lazy<MemoryCache>,
         diskCache: Lazy<DiskCache>,
         clientLogRecorder: ClientLogRecorder,
+        schedulingSignals: SchedulingSignals,
     ): ImageLoader = buildImageLoader(
         context = context,
         coilOkHttpClient = coilOkHttpClient,
@@ -144,13 +160,15 @@ object CoilModule {
         diskCacheProvider = { diskCache.get() },
         allowHardware = true,
         includeVideoDecoder = true,
+        maxOriginalBitmapSize = false,
         clientLogRecorder = clientLogRecorder,
+        schedulingSignals = schedulingSignals,
     )
 
     /**
-     * 详情原图专用 ImageLoader（独立盘池 `image_cache_original_nas`，`allowHardware=false`）：
-     * 详情页 `ZoomImageView` 对长边 > 4096 图使用 `LAYER_TYPE_SOFTWARE` 且 `StatusBarLuminance`
-     * 调用 `Bitmap.getPixel`，Android 禁止在软件层绘制或读取 Hardware Bitmap，因此原图加载器默认关闭硬件位图。
+     * 详情原图专用 ImageLoader（独立盘池 `image_cache_original_nas`，`allowHardware=true`，`maxBitmapSize=ORIGINAL`）：
+     * `StatusBarLuminance` 已解耦至缩略图/小缩样，`> 4096px` 静态原图走 `BitmapRegionDecoder` 1:1 瓦片管线，
+     * 因此 `≤ 4096px` 静态原图恢复 GPU 硬件位图直出并覆盖 Coil 3 默认 4096 静默缩图上限。
      */
     @Provides
     @Singleton
@@ -161,15 +179,22 @@ object CoilModule {
         memoryCache: Lazy<MemoryCache>,
         originalDiskCacheHolder: Lazy<OriginalDiskCacheHolder>,
         clientLogRecorder: ClientLogRecorder,
+        schedulingSignals: SchedulingSignals,
     ): ImageLoader = buildImageLoader(
         context = context,
         coilOkHttpClient = coilOkHttpClient,
         memoryCache = memoryCache,
         diskCacheProvider = { originalDiskCacheHolder.get().diskCache },
-        allowHardware = false,
+        allowHardware = true,
         includeVideoDecoder = false,
+        maxOriginalBitmapSize = true,
         clientLogRecorder = clientLogRecorder,
+        schedulingSignals = schedulingSignals,
     )
+
+    @Provides
+    @Singleton
+    fun provideOriginalFileStore(impl: RealOriginalFileStore): OriginalFileStore = impl
 
     // OptIn 范围最小化：仅本装配函数引用 ExperimentalCoilApi 标记的 ConnectivityChecker.ONLINE
     // （Coil 3.6.2 ConnectivityChecker.kt：fun interface ConnectivityChecker 整体 @ExperimentalCoilApi）。
@@ -181,14 +206,23 @@ object CoilModule {
         diskCacheProvider: () -> DiskCache?,
         allowHardware: Boolean,
         includeVideoDecoder: Boolean,
+        maxOriginalBitmapSize: Boolean,
         clientLogRecorder: ClientLogRecorder,
+        schedulingSignals: SchedulingSignals,
     ): ImageLoader = ImageLoader.Builder(context)
         .components {
             add(SignedMediaDiskKeyInterceptor())
             add(SignedMediaUriKeyer())
             add(
                 NetworkFetcher.Factory(
-                    networkClient = { CancellableCoilNetworkClient(coilOkHttpClient.get()) },
+                    networkClient = {
+                        // 派生客户端与 @CoilHttpClient 共享同一 ConnectionPool 与 Dispatcher，仅挂载吞吐统计。
+                        val meteredClient = coilOkHttpClient.get()
+                            .newBuilder()
+                            .addInterceptor(TransferMetricsInterceptor(schedulingSignals::recordTransfer))
+                            .build()
+                        CancellableCoilNetworkClient(meteredClient)
+                    },
                     connectivityChecker = { ConnectivityChecker.ONLINE },
                 ),
             )
@@ -204,6 +238,11 @@ object CoilModule {
         .memoryCache { memoryCache.get() }
         .diskCache(diskCacheProvider)
         .allowHardware(allowHardware)
+        .apply {
+            if (maxOriginalBitmapSize) {
+                maxBitmapSize(Size.ORIGINAL)
+            }
+        }
         .crossfade(false)
         .eventListener(CoilErrorLogListener(clientLogRecorder))
         .build()
@@ -263,12 +302,6 @@ object CoilModule {
         Log.i(LOG_TAG, "OriginalDiskCache 装配 dir=$ORIGINAL_DISK_CACHE_DIR maxSize=$quotaBytes")
         return OriginalDiskCacheHolder(dir = dir, diskCache = diskCache)
     }
-
-    /** 正常 largeHeap 设备内存缓存比例（30% ≈ 154MB@512MB 堆，兼顾原图回看命中率与 OOM 余量）。 */
-    private const val MEMORY_CACHE_PERCENT_LARGE_HEAP = 0.30
-
-    /** 低内存设备（isLowRamDevice=true）内存缓存保守比例（20%）。 */
-    private const val MEMORY_CACHE_PERCENT_LOW_RAM = 0.20
 
     /** Coil 传输并发上限：总 64 / 同主机 16（消除 HTTP/1.1 默认同主机 5 并发瓶颈）。 */
     private const val COIL_MAX_REQUESTS = 64

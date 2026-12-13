@@ -1,5 +1,6 @@
 package media.qimeng.app.feature.detail
 
+import media.qimeng.app.core.data.prefetch.MemoryPressure
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -112,6 +113,73 @@ class DetailPreloadPolicyTest {
         assertEquals(
             listOf("c"),
             DetailPreloadPolicy.computePreload(0, ids, ::noDims, heapUsedRatio = 0f),
+        )
+    }
+
+    @Test
+    fun `智能邻位预热决策 - 按内存水位与带宽耗时区分SKIP和DISK_ONLY与MEMORY_AND_DISK`() {
+        val normalImg = target("normal", size = 2L * 1024 * 1024, dims = ImageDims(2048, 2048))
+        val hugeImg = target("huge", size = 18L * 1024 * 1024, dims = ImageDims(6000, 6000))
+        val largeFile = target("large", size = 12L * 1024 * 1024, dims = ImageDims(3000, 3000))
+        val videoPoster = target("video", size = null, dims = null, video = true)
+
+        // 1. CRITICAL 内存水位：全部图片 SKIP，仅视频海报放行
+        assertEquals(
+            PreloadMode.SKIP,
+            DetailPreloadPolicy.decidePreloadMode(normalImg, MemoryPressure.CRITICAL, 0.3f, 0.1, diskCacheEnabled = true),
+        )
+        assertEquals(
+            PreloadMode.MEMORY_AND_DISK,
+            DetailPreloadPolicy.decidePreloadMode(videoPoster, MemoryPressure.CRITICAL, 0.9f, null, diskCacheEnabled = false),
+        )
+
+        // 2. 慢速大体积（预计耗时 > 4s）：SKIP 防堵管
+        assertEquals(
+            PreloadMode.SKIP,
+            DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 5.5, diskCacheEnabled = true),
+        )
+
+        // 3. >4096px 超大图 / MODERATE 水位 / 大文件：盘缓存开启 → DISK_ONLY；关闭档 → SKIP
+        assertEquals(
+            PreloadMode.DISK_ONLY,
+            DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 0.8, diskCacheEnabled = true),
+        )
+        assertEquals(
+            PreloadMode.SKIP,
+            DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 0.8, diskCacheEnabled = false),
+        )
+        assertEquals(
+            PreloadMode.DISK_ONLY,
+            DetailPreloadPolicy.decidePreloadMode(normalImg, MemoryPressure.MODERATE, 0.3f, 0.2, diskCacheEnabled = true),
+        )
+        assertEquals(
+            PreloadMode.DISK_ONLY,
+            DetailPreloadPolicy.decidePreloadMode(largeFile, MemoryPressure.NORMAL, 0.3f, 0.6, diskCacheEnabled = true),
+        )
+
+        // 4. 常规 ≤4096px + 内存充裕 + 预计传输快：MEMORY_AND_DISK
+        assertEquals(
+            PreloadMode.MEMORY_AND_DISK,
+            DetailPreloadPolicy.decidePreloadMode(normalImg, MemoryPressure.NORMAL, 0.3f, 0.3, diskCacheEnabled = true),
+        )
+
+        // 5. eligibleTargets 混合编排与 DISK_ONLY 限量（最多 2 张）
+        val huge2 = target("huge2", size = 14L * 1024 * 1024, dims = ImageDims(5000, 5000))
+        val huge3 = target("huge3", size = 16L * 1024 * 1024, dims = ImageDims(5500, 5500))
+        val planned = DetailPreloadPolicy.eligibleTargets(
+            targets = listOf(normalImg, hugeImg, huge2, huge3),
+            heapUsedRatio = 0.2f,
+            memoryPressure = MemoryPressure.NORMAL,
+            estimatedTransferSeconds = { bytes -> bytes.toDouble() / (20.0 * 1024.0 * 1024.0) },
+            diskCacheEnabled = true,
+        )
+        assertEquals(
+            listOf(
+                "normal" to PreloadMode.MEMORY_AND_DISK,
+                "huge" to PreloadMode.DISK_ONLY,
+                "huge2" to PreloadMode.DISK_ONLY,
+            ),
+            planned.map { it.assetId to it.mode },
         )
     }
 }
