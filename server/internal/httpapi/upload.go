@@ -102,7 +102,7 @@ func (s *Server) assembleUploadDetail(asset db.Asset) gen.AssetDetail {
 	if asset.ContentVersion > 0 {
 		detail.ContentVersion = ptr(asset.ContentVersion)
 	}
-	orig := s.signedMediaURL(mediaPathOrig + asset.AssetID)
+	orig := s.origURL(asset.AssetID, asset.ContentVersion)
 	detail.OrigUrl = &orig
 	if asset.DurationMs.Valid {
 		detail.DurationMs = ptr(asset.DurationMs.Int64)

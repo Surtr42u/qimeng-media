@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	"qimeng-media/server/internal/httpapi/gen"
@@ -67,6 +68,9 @@ func TestHTTPDirectUploadDuplicatePolicyAndReplaceFlow(t *testing.T) {
 	}
 	if d1.ContentSha256 == nil || *d1.ContentSha256 == "" || d1.ContentVersion == nil || *d1.ContentVersion != 1 {
 		t.Fatalf("首次直传缺少 contentSha256/contentVersion: sha=%v ver=%v", d1.ContentSha256, d1.ContentVersion)
+	}
+	if d1.OrigUrl == nil || !strings.Contains(*d1.OrigUrl, "&v=1") {
+		t.Fatalf("首次直传 origUrl 应附 &v=1: %v", d1.OrigUrl)
 	}
 
 	// 2) 同内容 duplicatePolicy=skip：200 + duplicateSkipped=true + duplicateMatches。
@@ -136,6 +140,9 @@ func TestHTTPDirectUploadDuplicatePolicyAndReplaceFlow(t *testing.T) {
 	if detail.ContentSha256 == nil || *detail.ContentSha256 != *d1.ContentSha256 || detail.ContentVersion == nil || *detail.ContentVersion != 1 {
 		t.Fatalf("详情缺少 contentSha256/contentVersion: sha=%v ver=%v", detail.ContentSha256, detail.ContentVersion)
 	}
+	if detail.OrigUrl == nil || !strings.Contains(*detail.OrigUrl, "&v=1") {
+		t.Fatalf("替换前详情 origUrl 应附 &v=1: %v", detail.OrigUrl)
+	}
 
 	// 5) POST /api/v1/assets/{id}/replace（file 字段在 expectedContentVersion 之前传入）：200 + contentVersion=2。
 	ct, body := buildReplaceMultipart(t, true, "base_v2.jpg", 1, jpg2)
@@ -157,6 +164,23 @@ func TestHTTPDirectUploadDuplicatePolicyAndReplaceFlow(t *testing.T) {
 	}
 	if repRes.AssetId != d1.Id.String() || repRes.Path != "base_v2.jpg" || repRes.ContentVersion != 2 || repRes.PreviousTrashId == "" {
 		t.Fatalf("replace 结果不符: %+v", repRes)
+	}
+
+	// 5b) 替换后重新拉取详情：origUrl 必须升级至 &v=2 且直链验签通过、返回新内容 bytes。
+	detailAfter := env.detail(t, d1.Id.String())
+	if detailAfter.ContentVersion == nil || *detailAfter.ContentVersion != 2 {
+		t.Fatalf("替换后详情 contentVersion = %v, want 2", detailAfter.ContentVersion)
+	}
+	if detailAfter.OrigUrl == nil || !strings.Contains(*detailAfter.OrigUrl, "&v=2") || *detailAfter.OrigUrl == *detail.OrigUrl {
+		t.Fatalf("替换后 origUrl 未随版本轮换: before=%v after=%v", detail.OrigUrl, detailAfter.OrigUrl)
+	}
+	origResp, err := http.Get(env.ts.URL + *detailAfter.OrigUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBody := readAll(t, origResp)
+	if origResp.StatusCode != http.StatusOK || !bytes.Equal(origBody, jpg2) {
+		t.Fatalf("替换后带 &v=2 的 origUrl 验签或内容失败: status=%d len=%d", origResp.StatusCode, len(origBody))
 	}
 
 	// 6) 用旧版本号 1 再次 replace：409 CONTENT_VERSION_CONFLICT。

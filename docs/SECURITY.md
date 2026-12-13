@@ -37,7 +37,7 @@
 - **多设备并发会话（ADR-0021）**：首次 `POST /api/v1/auth/setup` 设密码（argon2id）；有效 token SHA-256 存 `auth_sessions`（每用户上限 16，超限裁最旧），每次登录签独立会话，多端互不挤兑；`POST /auth/logout` 仅吊销当前会话（**重新登录不再吊销旧 token**；应急全量吊销须停服清空 `auth_sessions`）。
 - **认证端点限速**：`setup`/`login`/`dev-login` 共享进程内固定窗口（默认 10 次/分，429 `RATE_LIMITED`）；仅在真正进入凭据校验前计数（dev 关闭 404 与格式非法不消耗配额）；按进程共享不区分 IP 属单用户内网已知边界。
 - **安全响应头**：全站固定 `X-Content-Type-Options: nosniff` + `X-Frame-Options: DENY`（防 MIME 嗅探与 iframe 点击劫持）。
-- **窗口对齐 HMAC 签名直链（ADR-0027）**：`/media/orig/...` 与 `/media/sub/{assetId}?lang=...` 共用签名（仅签路径+`exp`），`exp = 下一窗口上界 + TTL`（默认 6h，实际有效期 ∈ `(6h, 12h]`），同窗签出逐字节一致 URL 以命中浏览器缓存；总闸吊销 = 删除 `media-secret` 文件换密钥。外挂字幕只从 `<库根父目录>/5  字幕/<库名>/` 经 `PathWithinRoot` 与目录枚举读取，单文件上限 `8 MiB`（超限 413），转码 UTF-8/VTT 仅在内存完成不写盘。
+- **窗口对齐 HMAC 签名直链（ADR-0027）**：`/media/orig/...` 与 `/media/sub/{assetId}?lang=...` 共用签名（仅签路径+`exp`），`exp = 下一窗口上界 + TTL`（默认 6h，实际有效期 ∈ `(6h, 12h]`），同窗签出逐字节一致 URL 以命中浏览器缓存；原件直链在 `contentVersion > 0` 时另附 `&v=<contentVersion>`（不入签名，仅用于无损替换后同窗驱逐脏缓存），响应头仍严守 `Cache-Control: private, max-age=<ttl>` 短 TTL 边界（不改 `immutable`）；总闸吊销 = 删除 `media-secret` 文件换密钥。外挂字幕只从 `<库根父目录>/5  字幕/<库名>/` 经 `PathWithinRoot` 与目录枚举读取，单文件上限 `8 MiB`（超限 413），转码 UTF-8/VTT 仅在内存完成不写盘。
 
 ---
 

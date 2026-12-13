@@ -4,6 +4,7 @@
  * 详情带签名原件直链（origUrl，"查看永远发原件"）。
  */
 
+import { useCallback, useEffect, useState } from 'react'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   getApiV1Assets,
@@ -27,7 +28,14 @@ import { getEventLedger } from '@/lib/ledger-instance'
 import type { MediaCardProps } from '@/components/media/MediaCard'
 import { unwrapOffsetPage, unwrapSdkResult } from '@/lib/api-client'
 import { searchResultTitle } from '@/lib/search-mapping'
-import { DEFAULT_PAGE_SIZE } from '@/lib/constants'
+import {
+  orderedNeighborIds,
+  resolvePreloadDirection,
+  sameNavSequence,
+  shouldPreloadOriginalImage,
+  shouldTriggerPointerPrefetch,
+} from '@/lib/asset-preload'
+import { DEFAULT_PAGE_SIZE, QUERY_STALE_TIME_MS } from '@/lib/constants'
 import { deviceTzOffsetMinutes, formatCardUp, formatDuration, formatShortDate } from '@/lib/format'
 import { offsetPageItems } from '@/lib/pagination'
 import {
@@ -221,16 +229,151 @@ export function searchAssetToCard(a: AssetSummary): MediaCardProps {
   return { ...assetToCard(a), title: fileName, fullTitle: fileName, singleLineTitle: true }
 }
 
+/** 详情查询选项单源（供 useAssetDetail、卡片意图预取与邻图预载共用，保证同键同 fetcher） */
+export function assetDetailQueryOptions(assetId: string) {
+  return {
+    queryKey: [...ASSETS_QUERY_KEY, 'detail', assetId] as const,
+    queryFn: ({ signal }: { signal?: AbortSignal }) =>
+      unwrapSdkResult(getApiV1AssetsByAssetId({ path: { assetId }, signal })),
+  }
+}
+
 /** 资产详情（签名原件直链/编码信息/标签作者——详情页与播放兼容性判断数据源）。
  *  E1：详情→详情（右栏换资产）换键重取期间保留上一资产占位，到货即整体切换
  *  ——不闪整页「加载中…」；仅直达冷启动（真无数据）由消费方显示加载态。 */
 export function useAssetDetail(assetId?: string) {
   return useQuery({
-    queryKey: [...ASSETS_QUERY_KEY, 'detail', assetId],
-    queryFn: () => unwrapSdkResult(getApiV1AssetsByAssetId({ path: { assetId: assetId! } })),
+    ...assetDetailQueryOptions(assetId ?? ''),
     enabled: !!assetId,
     placeholderData: keepPreviousData,
   })
+}
+
+let lastPointerPrefetch: { id: string | null; at: number } = { id: null, at: 0 }
+
+/** 卡片 pointerdown 轻量意图预取详情元数据（复用 useAssetDetail 查询键，零重复请求） */
+export function usePrefetchAssetDetail() {
+  const qc = useQueryClient()
+  return useCallback(
+    (assetId?: string, pointerType = 'mouse', button = 0) => {
+      const now = Date.now()
+      if (
+        !shouldTriggerPointerPrefetch(
+          pointerType,
+          button,
+          assetId,
+          lastPointerPrefetch.id,
+          lastPointerPrefetch.at,
+          now,
+        )
+      ) {
+        return
+      }
+      const opts = assetDetailQueryOptions(assetId)
+      const state = qc.getQueryState(opts.queryKey)
+      if (state?.fetchStatus === 'fetching') return
+      lastPointerPrefetch = { id: assetId, at: now }
+      void qc.prefetchQuery({
+        ...opts,
+        staleTime: QUERY_STALE_TIME_MS,
+        retry: 0,
+      })
+    },
+    [qc],
+  )
+}
+
+/**
+ * 详情页方向感知 N+1/N-1 受控预载（D-22）：
+ * 仅在当前详情就绪且存在批次上下文时预取邻项元数据，对非视频且 ≤30 MiB 图片发起
+ * 原生 new Image() + img.decode()；切走或卸载时通过 AbortController 取消未落盘预取并释放引用。
+ */
+export function useNeighborAssetPreload(
+  assetId: string | undefined,
+  nav: { ids: readonly string[]; index: number } | null,
+  ready: boolean,
+): void {
+  const qc = useQueryClient()
+  const [navTrack, setNavTrack] = useState<{
+    ids: readonly string[]
+    index: number
+    direction: 1 | -1
+  } | null>(null)
+  const navChanged =
+    nav === null
+      ? navTrack !== null
+      : navTrack === null || navTrack.index !== nav.index || !sameNavSequence(navTrack.ids, nav.ids)
+  let direction: 1 | -1 = navTrack?.direction ?? 1
+  if (navChanged) {
+    direction = resolvePreloadDirection(navTrack, nav)
+    setNavTrack(nav ? { ids: nav.ids, index: nav.index, direction } : null)
+  }
+
+  const neighborIds = nav ? orderedNeighborIds(nav.ids, nav.index, direction) : []
+  const neighborKey = neighborIds.join('\0')
+
+  useEffect(() => {
+    if (!ready || !assetId || !neighborKey) return
+    const targets = neighborKey.split('\0').filter(Boolean)
+    if (targets.length === 0) return
+
+    const controller = new AbortController()
+    const inFlightKeys = new Map<string, readonly unknown[]>()
+    const activeImages = new Set<HTMLImageElement>()
+
+    void (async () => {
+      for (const targetId of targets) {
+        if (controller.signal.aborted) return
+        const opts = assetDetailQueryOptions(targetId)
+        inFlightKeys.set(targetId, opts.queryKey)
+        let detail: AssetDetail | undefined
+        try {
+          detail = await qc.fetchQuery({
+            ...opts,
+            staleTime: QUERY_STALE_TIME_MS,
+            retry: 0,
+          })
+        } catch {
+          inFlightKeys.delete(targetId)
+          continue
+        }
+        inFlightKeys.delete(targetId)
+        if (controller.signal.aborted || !shouldPreloadOriginalImage(detail)) continue
+
+        const img = new Image()
+        img.decoding = 'async'
+        activeImages.add(img)
+        img.src = detail.origUrl
+        try {
+          if (typeof img.decode === 'function') await img.decode()
+        } catch {
+          // 邻图预解码失败静默忽略，切换后由主舞台直接呈现
+        } finally {
+          activeImages.delete(img)
+        }
+      }
+    })()
+
+    return () => {
+      controller.abort()
+      for (const img of activeImages) {
+        if (!img.complete) img.src = ''
+      }
+      activeImages.clear()
+      if (inFlightKeys.size > 0) {
+        const pendingKeys = Array.from(inFlightKeys.values())
+        inFlightKeys.clear()
+        queueMicrotask(() => {
+          for (const queryKey of pendingKeys) {
+            const query = qc.getQueryCache().find({ queryKey, exact: true })
+            if (!query || query.getObserversCount() === 0) {
+              void qc.cancelQueries({ queryKey, exact: true })
+            }
+          }
+        })
+      }
+    }
+  }, [qc, assetId, ready, neighborKey])
 }
 
 /** 出处分组计数（搜索页/集合页来源维度；null 名 = 前端兜底"其他"） */

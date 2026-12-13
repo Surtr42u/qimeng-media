@@ -1,20 +1,35 @@
 /**
- * SSE（Server-Sent Events）纯逻辑层：帧解析与 fetch 流式订阅。
+ * SSE（Server-Sent Events）纯逻辑层：帧解析、fetch 流式订阅与多标签页 BroadcastChannel 共享。
  *
  * 为什么不用 EventSource：服务端 SSE 端点要求 Bearer 鉴权（见业务事实），
  * EventSource 无法带自定义 Header，必须用 fetch 流式 + 手动解析帧。
  *
- * 本文件不关心具体事件主题（hooks/use-sse-events.ts 负责把消息翻译成业务回调），
- * 职责边界：连接管理（auth/重连/取消）+ WHATWG 帧语法解析。
+ * 为什么跨标签页共享单条 SSE（Phase 6.5 D-22）：HTTP/1.1 同源通常仅 6 个并发连接槽，
+ * 多开标签页各自长连 /api/v1/events 会挤占原图与列表请求通道；支持 BroadcastChannel 的
+ * 浏览器环境由单个 Leader 标签页维持一条 SSE 并向 Follower 广播帧，Leader 关闭/崩溃或
+ * 登出/401-403 鉴权失效时自动接棒或同步清理，不支持或异常时平滑回落直连。
  */
 
-import { emitAuthFailed, getAuthHeaders } from './api-client'
+import { emitAuthFailed, getAuthHeaders, getToken, subscribeToken } from './api-client'
 import {
   EVENTS_PATH,
   SSE_MAX_RECONNECT_DELAY_MS,
   SSE_MIN_RECONNECT_DELAY_MS,
   SSE_RECONNECT_DELAY_MS,
+  TOKEN_STORAGE_KEY,
 } from './constants'
+import { randomUUID } from './uuid'
+
+/** 同源 BroadcastChannel 频道前缀（按事件流 URL 隔离） */
+const SSE_CHANNEL_PREFIX = 'qimeng_sse_channel:'
+/** 同源 Web Locks 锁名前缀（可用时实现 0ms 原子选主与崩溃交棒） */
+const SSE_LOCK_PREFIX = 'qimeng_sse_leader:'
+/** 心跳选主（无 navigator.locks 的纯局域网 HTTP 降级路径）：Leader 心跳间隔（ms） */
+export const SSE_LEADER_HEARTBEAT_MS = 3000
+/** 心跳选主：Follower 判定 Leader 失联的看门狗超时（ms，需 > 2 倍心跳间隔） */
+export const SSE_LEADER_TIMEOUT_MS = 8000
+/** 心跳选主：启动或故障转移时等待现有 Leader 应答的选举窗口（ms） */
+export const SSE_ELECTION_WAIT_MS = 120
 
 /** 一个解析完成的 SSE 帧（WHATWG：event/data 多行 data 拼接，id/retry 可选） */
 export interface SSEMessage {
@@ -105,15 +120,13 @@ export interface SubscribeSSEOptions {
   onError?: (error: unknown) => void
 }
 
-/**
- * 订阅 SSE 流（fetch 流式 + 自动重连）。
- * @returns 取消函数：调用后中止 fetch/定时器并停止重连（组件卸载时必须调用）。
- *
- * 重连策略（为什么无限重连）：媒体库首页/相册靠 SSE 获得"扫描完成/上传完成"通知，
- * 中途断开（服务端重启、网络闪断、代理超时）后必须自动恢复，否则 UI 会停留在旧状态。
- * 延迟取 retry: 帧值（夹在 [SSE_MIN_, SSE_MAX_]），无帧时用 SSE_RECONNECT_DELAY_MS。
- */
-export function subscribeSSE(options: SubscribeSSEOptions): () => void {
+interface DirectSSEHooks {
+  /** 鉴权失败（401/403）前回调，供共享 Leader 在停连同时向 Follower 广播失效 */
+  onAuthFailed?: (status: number) => void
+}
+
+/** 直连单条 SSE 流（fetch 流式 + 自动重连）；不涉及跨标签协调。 */
+function subscribeDirectSSE(options: SubscribeSSEOptions, hooks?: DirectSSEHooks): () => void {
   let cancelled = false
   let controller: AbortController | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -123,7 +136,10 @@ export function subscribeSSE(options: SubscribeSSEOptions): () => void {
   const cancel = (): void => {
     cancelled = true
     controller?.abort()
-    if (retryTimer !== null) clearTimeout(retryTimer)
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
   }
 
   const connect = async (): Promise<void> => {
@@ -138,8 +154,11 @@ export function subscribeSSE(options: SubscribeSSEOptions): () => void {
       if (!response.ok) {
         const status = response.status
         if (status === 401 || status === 403) {
-          // SSE 是裸 fetch，不走 api-client 拦截器，这里手动广播鉴权失败让 AuthGate 接管；
-          // 同时停止重连——token 已失效，重连只会空转
+          // SSE 是裸 fetch，不走 api-client 拦截器，交由共享宿主广播或本页直接触发鉴权失效并停止重连
+          if (hooks?.onAuthFailed) {
+            hooks.onAuthFailed(status)
+            return
+          }
           emitAuthFailed()
           options.onError?.(new Error(`SSE 鉴权失败（HTTP ${status}）`))
           return
@@ -179,6 +198,305 @@ export function subscribeSSE(options: SubscribeSSEOptions): () => void {
 
   void connect()
   return cancel
+}
+
+type SharedSSEPacket =
+  | { type: 'hello'; from: string }
+  | { type: 'leader'; from: string; open: boolean }
+  | { type: 'open'; from: string }
+  | { type: 'event'; from: string; msg: SSEMessage }
+  | { type: 'resign'; from: string }
+  | { type: 'auth_failed'; from: string; status?: number }
+
+/**
+ * 跨标签页共享单条 SSE 连接（BroadcastChannel + Web Locks / 心跳选主降级）。
+ * 构造 BroadcastChannel 抛错时直接抛出，由调用方平滑回落直连模式。
+ */
+function subscribeSharedSSE(options: SubscribeSSEOptions): () => void {
+  const channel = new BroadcastChannel(`${SSE_CHANNEL_PREFIX}${options.url}`)
+  const tabId = randomUUID()
+
+  let cancelled = false
+  let role: 'electing' | 'leader' | 'follower' = 'electing'
+  let leaderId: string | null = null
+  let streamOpen = false
+  let followerNotifiedOpen = false
+
+  let directCancel: (() => void) | null = null
+  let releaseLock: (() => void) | null = null
+  let lockAbort: AbortController | null = null
+  let electionTimer: ReturnType<typeof setTimeout> | null = null
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  let watchdogTimer: ReturnType<typeof setTimeout> | null = null
+
+  const post = (packet: SharedSSEPacket): void => {
+    try {
+      channel.postMessage(packet)
+    } catch {
+      // 频道已关闭等瞬态异常静默忽略，不打断连接清理
+    }
+  }
+
+  const clearTimers = (): void => {
+    if (electionTimer !== null) {
+      clearTimeout(electionTimer)
+      electionTimer = null
+    }
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = null
+    }
+    if (watchdogTimer !== null) {
+      clearTimeout(watchdogTimer)
+      watchdogTimer = null
+    }
+  }
+
+  const stopDirect = (): void => {
+    streamOpen = false
+    if (directCancel) {
+      directCancel()
+      directCancel = null
+    }
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = null
+    }
+  }
+
+  const teardown = (reason: 'cancel' | 'auth_failed'): void => {
+    if (cancelled) return
+    cancelled = true
+    const wasLeader = role === 'leader'
+    clearTimers()
+    lockAbort?.abort()
+    lockAbort = null
+    stopDirect()
+    if (releaseLock) {
+      const release = releaseLock
+      releaseLock = null
+      release()
+    }
+    if (reason === 'cancel' && wasLeader) {
+      post({ type: 'resign', from: tabId })
+    }
+    offToken()
+    if (typeof window.removeEventListener === 'function') {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+    channel.close()
+  }
+
+  const handleAuthTerminated = (broadcast: boolean, status?: number): void => {
+    if (cancelled) return
+    if (broadcast) post({ type: 'auth_failed', from: tabId, status })
+    teardown('auth_failed')
+    emitAuthFailed()
+    options.onError?.(
+      new Error(status ? `SSE 鉴权失败（HTTP ${status}）` : 'SSE 鉴权已失效（跨标签同步）'),
+    )
+  }
+
+  const resetWatchdog = (): void => {
+    if (lockAbort !== null) return
+    if (watchdogTimer !== null) clearTimeout(watchdogTimer)
+    watchdogTimer = setTimeout(() => {
+      if (cancelled || role !== 'follower') return
+      leaderId = null
+      followerNotifiedOpen = false
+      startHeartbeatElection()
+    }, SSE_LEADER_TIMEOUT_MS)
+  }
+
+  const startLeaderStream = (withHeartbeat: boolean): void => {
+    if (cancelled) return
+    clearTimers()
+    role = 'leader'
+    leaderId = tabId
+    streamOpen = false
+    followerNotifiedOpen = false
+    post({ type: 'leader', from: tabId, open: false })
+    if (withHeartbeat) {
+      heartbeatTimer = setInterval(() => {
+        if (!cancelled && role === 'leader') {
+          post({ type: 'leader', from: tabId, open: streamOpen })
+        }
+      }, SSE_LEADER_HEARTBEAT_MS)
+    }
+    directCancel = subscribeDirectSSE(
+      {
+        url: options.url,
+        onOpen: () => {
+          if (cancelled || role !== 'leader') return
+          streamOpen = true
+          post({ type: 'leader', from: tabId, open: true })
+          post({ type: 'open', from: tabId })
+          options.onOpen?.()
+        },
+        onMessage: (msg) => {
+          if (cancelled || role !== 'leader') return
+          post({ type: 'event', from: tabId, msg })
+          options.onMessage(msg)
+        },
+        onError: (err) => {
+          if (!cancelled && role === 'leader') options.onError?.(err)
+        },
+      },
+      {
+        onAuthFailed: (status) => handleAuthTerminated(true, status),
+      },
+    )
+  }
+
+  function startHeartbeatElection(): void {
+    if (cancelled) return
+    clearTimers()
+    role = 'electing'
+    leaderId = null
+    post({ type: 'hello', from: tabId })
+    electionTimer = setTimeout(() => {
+      electionTimer = null
+      if (!cancelled && role === 'electing') startLeaderStream(true)
+    }, SSE_ELECTION_WAIT_MS)
+  }
+
+  const onPacket = (raw: unknown): void => {
+    if (cancelled || typeof raw !== 'object' || raw === null) return
+    const pkt = raw as SharedSSEPacket
+    if (pkt.from === tabId) return
+
+    switch (pkt.type) {
+      case 'hello':
+        if (role === 'leader') post({ type: 'leader', from: tabId, open: streamOpen })
+        break
+      case 'leader':
+        if (role === 'leader') {
+          // 并发双主竞态按 tabId 字典序确定让位，确保全同源仅保留单连接
+          if (pkt.from < tabId) {
+            stopDirect()
+            role = 'follower'
+            leaderId = pkt.from
+            resetWatchdog()
+          } else {
+            post({ type: 'leader', from: tabId, open: streamOpen })
+          }
+          break
+        }
+        if (electionTimer !== null) {
+          clearTimeout(electionTimer)
+          electionTimer = null
+        }
+        role = 'follower'
+        leaderId = pkt.from
+        resetWatchdog()
+        if (pkt.open && !followerNotifiedOpen) {
+          followerNotifiedOpen = true
+          options.onOpen?.()
+        }
+        break
+      case 'open':
+        if (role === 'leader') break
+        if (electionTimer !== null) {
+          clearTimeout(electionTimer)
+          electionTimer = null
+        }
+        role = 'follower'
+        leaderId = pkt.from
+        followerNotifiedOpen = true
+        resetWatchdog()
+        options.onOpen?.()
+        break
+      case 'event':
+        if (role === 'leader') break
+        if (electionTimer !== null) {
+          clearTimeout(electionTimer)
+          electionTimer = null
+        }
+        role = 'follower'
+        leaderId = pkt.from
+        resetWatchdog()
+        options.onMessage(pkt.msg)
+        break
+      case 'resign':
+        if (role === 'follower' && pkt.from === leaderId) {
+          leaderId = null
+          followerNotifiedOpen = false
+          if (watchdogTimer !== null) {
+            clearTimeout(watchdogTimer)
+            watchdogTimer = null
+          }
+          if (lockAbort === null) startHeartbeatElection()
+        }
+        break
+      case 'auth_failed':
+        handleAuthTerminated(false, pkt.status)
+        break
+    }
+  }
+
+  channel.onmessage = (event: MessageEvent<unknown>) => onPacket(event.data)
+
+  const offToken = subscribeToken(() => {
+    if (!getToken() && !cancelled) handleAuthTerminated(true)
+  })
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key === TOKEN_STORAGE_KEY && !event.newValue && !cancelled) {
+      handleAuthTerminated(false)
+    }
+  }
+  const onPageHide = (): void => {
+    if (role === 'leader' && !cancelled) teardown('cancel')
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('pagehide', onPageHide)
+  }
+
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  if (locks && typeof locks.request === 'function') {
+    role = 'follower'
+    post({ type: 'hello', from: tabId })
+    lockAbort = new AbortController()
+    void locks
+      .request(
+        `${SSE_LOCK_PREFIX}${options.url}`,
+        { signal: lockAbort.signal },
+        () =>
+          new Promise<void>((resolve) => {
+            if (cancelled) {
+              resolve()
+              return
+            }
+            releaseLock = resolve
+            startLeaderStream(false)
+          }),
+      )
+      .catch(() => {
+        // 锁被取消属于正常退订；非取消异常（如受限沙箱拒绝锁）清空锁标记并降级心跳选主
+        lockAbort = null
+        if (!cancelled && role !== 'leader') startHeartbeatElection()
+      })
+  } else {
+    startHeartbeatElection()
+  }
+
+  return () => teardown('cancel')
+}
+
+/**
+ * 订阅 SSE 流（支持 BroadcastChannel 时跨标签页共享单连接 + 故障转移；否则直连）。
+ * @returns 取消函数：调用后中止连接/定时器并清理跨标签通道（组件卸载时必须调用）。
+ */
+export function subscribeSSE(options: SubscribeSSEOptions): () => void {
+  if (typeof window !== 'undefined' && typeof BroadcastChannel === 'function') {
+    try {
+      return subscribeSharedSSE(options)
+    } catch {
+      // BroadcastChannel 构造失败（隐私受限上下文等）平滑回落既有直连模式
+    }
+  }
+  return subscribeDirectSSE(options)
 }
 
 /** 事件流端点常量导出：use-sse-events 默认订阅路径（协议 GET /api/v1/events） */
