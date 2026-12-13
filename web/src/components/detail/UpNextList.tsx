@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { Shuffle } from 'lucide-react'
 import type { AssetSummary } from '@/api/generated'
-import { useUpNextList, type MediaType } from '@/hooks/use-assets'
+import { usePrefetchAssetDetail, useUpNextList, type MediaType } from '@/hooks/use-assets'
 import { formatDuration } from '@/lib/format'
 import { assetDetailWithSearch, readBackdropKey, type OverlayDetailState } from '@/lib/route-keys'
 import { QueryNotice } from '@/components/ui/query-notice'
@@ -25,6 +25,7 @@ export function UpNextList({
 }) {
   const [seed, setSeed] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
+  const prefetch = usePrefetchAssetDetail()
   // P1（E1 返工）：行跳转原样携带当前查询串（?tab/?period）——叠加组导航
   // 统一走 assetDetailWithSearch，否则详情→详情丢查询串，底衬 HomePage 翻回
   // recommend、CosRecommendTab 卸载（换一批 seed 丢失），返回时流已重置
@@ -68,6 +69,7 @@ export function UpNextList({
             key={a.id}
             to={assetDetailWithSearch(a.id, search)}
             state={{ ids: navIds, index: i, ...(backdrop ? { backdrop } : {}) } satisfies OverlayDetailState}
+            onPointerDown={(event) => prefetch(a.id, event.pointerType, event.button)}
           >
             <span className="upnext-thumb">
               {a.thumbUrl ? <img src={a.thumbUrl} alt={a.fileName ?? ''} loading="lazy" /> : null}

@@ -11,7 +11,8 @@
  * 这两项为可选 props，其他页面保持原两行 clamp 与 cosWork 标题口径。
  */
 
-import { memo } from 'react'
+import { memo, type PointerEvent as ReactPointerEvent } from 'react'
+import { usePrefetchAssetDetail } from '@/hooks/use-assets'
 
 export interface MediaCardProps {
   /** 资产标识（阶段 A mock 传视频 id；阶段 B 换 assetId，用于点击跳详情） */
@@ -37,12 +38,17 @@ export interface MediaCardProps {
 }
 
 function MediaCardImpl({ id, cover, title, fullTitle, singleLineTitle, duration, up, date, onClick, onOpen }: MediaCardProps) {
+  const prefetch = usePrefetchAssetDetail()
   const handleClick = onClick ?? (onOpen ? () => onOpen(id) : undefined)
   const accessibleTitle = fullTitle ?? title
+  const handlePointerDown = handleClick && id
+    ? (event: ReactPointerEvent<HTMLDivElement>) => prefetch(id, event.pointerType, event.button)
+    : undefined
   return (
     <div
       className="card"
       data-id={id}
+      onPointerDown={handlePointerDown}
       onClick={handleClick}
       role={handleClick ? 'button' : undefined}
       tabIndex={handleClick ? 0 : undefined}

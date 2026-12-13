@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router'
 import { ChevronLeft, ChevronRight, Pencil, Star, ThumbsUp } from 'lucide-react'
 import {
   useAssetDetail,
+  useNeighborAssetPreload,
   useReportView,
   useSetFavorite,
   useToggleLike,
@@ -159,6 +160,9 @@ export default function AssetDetailPage() {
     },
     [nav, navigate, search, backdrop],
   )
+
+  // D-22 方向感知 N+1/N-1 受控预载：当前详情就绪后预取邻项元数据并预解码非视频 ≤30 MiB 原图
+  useNeighborAssetPreload(assetId, nav, !!d && !isPlaceholderData)
 
   // 相邻预载直链：按 PRELOAD_AROUND 从快照 origUrls 切片（现有列表类型无该
   // 字段 → 空数组 = 邻项不预载，切换时走详情接口 origUrl 的短暂加载态）

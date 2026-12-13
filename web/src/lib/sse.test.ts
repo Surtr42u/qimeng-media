@@ -15,7 +15,13 @@ vi.stubGlobal('localStorage', {
   removeItem: () => {},
 })
 
-const { createSSEParser, subscribeSSE } = await import('./sse')
+const {
+  SSE_ELECTION_WAIT_MS,
+  SSE_LEADER_HEARTBEAT_MS,
+  SSE_LEADER_TIMEOUT_MS,
+  createSSEParser,
+  subscribeSSE,
+} = await import('./sse')
 // 与 sse.ts 内部引用同一 api-client 模块实例：用 onAuthFailed 注册监听即可
 // 观测 emitAuthFailed 广播，无需模块 mock（本文件禁止 unstubAllGlobals——
 // 会连 localStorage 桩一起拆掉，后续 connect 取 headers 时 ReferenceError）
@@ -84,9 +90,161 @@ function streamResponse(chunks: string[]): Response {
   return { ok: true, status: 200, body: { getReader: () => reader } } as unknown as Response
 }
 
+/** 构造挂起不关流的 SSE Response 桩，可按需手动推送 chunk */
+function controlledStreamResponse(): {
+  response: Response
+  push: (chunk: string) => void
+  close: () => void
+} {
+  const encoder = new TextEncoder()
+  const queue: string[] = []
+  let closed = false
+  let waiter: ((res: { done: boolean; value?: Uint8Array }) => void) | null = null
+  const reader = {
+    read: (): Promise<{ done: boolean; value?: Uint8Array }> => {
+      if (queue.length > 0) {
+        return Promise.resolve({ done: false, value: encoder.encode(queue.shift()!) })
+      }
+      if (closed) return Promise.resolve({ done: true })
+      return new Promise((resolve) => {
+        waiter = resolve
+      })
+    },
+  }
+  return {
+    response: { ok: true, status: 200, body: { getReader: () => reader } } as unknown as Response,
+    push: (chunk: string) => {
+      if (waiter) {
+        const resolve = waiter
+        waiter = null
+        resolve({ done: false, value: encoder.encode(chunk) })
+      } else {
+        queue.push(chunk)
+      }
+    },
+    close: () => {
+      closed = true
+      if (waiter) {
+        const resolve = waiter
+        waiter = null
+        resolve({ done: true })
+      }
+    },
+  }
+}
+
+/** 内存同源 BroadcastChannel 桩，用于模拟多标签页同源消息广播 */
+function installMockBroadcastHub() {
+  const channelsByName = new Map<string, Set<MockChannel>>()
+
+  class MockChannel {
+    readonly name: string
+    onmessage: ((event: MessageEvent<unknown>) => void) | null = null
+    closed = false
+
+    constructor(name: string) {
+      this.name = name
+      let set = channelsByName.get(name)
+      if (!set) {
+        set = new Set()
+        channelsByName.set(name, set)
+      }
+      set.add(this)
+    }
+
+    postMessage(data: unknown): void {
+      if (this.closed) return
+      const peers = Array.from(channelsByName.get(this.name) ?? [])
+      for (const peer of peers) {
+        if (peer !== this && !peer.closed) {
+          peer.onmessage?.({ data } as MessageEvent<unknown>)
+        }
+      }
+    }
+
+    close(): void {
+      this.closed = true
+      channelsByName.get(this.name)?.delete(this)
+    }
+  }
+
+  return MockChannel
+}
+
+/** 内存同源 Web Locks 桩，模拟独占锁获取与 AbortSignal 退出 */
+function installMockWebLocks() {
+  type Waiter = {
+    cb: () => Promise<void>
+    reject: (err: unknown) => void
+  }
+  const held = new Map<string, boolean>()
+  const queues = new Map<string, Waiter[]>()
+
+  const pump = (name: string) => {
+    if (held.get(name)) return
+    const q = queues.get(name)
+    if (!q || q.length === 0) return
+    const next = q.shift()!
+    held.set(name, true)
+    void next.cb().finally(() => {
+      held.delete(name)
+      pump(name)
+    })
+  }
+
+  return {
+    request: (
+      name: string,
+      options: { signal?: AbortSignal },
+      cb: () => Promise<void>,
+    ): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        if (options.signal?.aborted) {
+          reject(new Error('AbortError'))
+          return
+        }
+        const entry: Waiter = {
+          cb: async () => {
+            try {
+              await cb()
+              resolve()
+            } catch (err) {
+              reject(err)
+            }
+          },
+          reject,
+        }
+        const q = queues.get(name) ?? []
+        q.push(entry)
+        queues.set(name, q)
+        options.signal?.addEventListener(
+          'abort',
+          () => {
+            const list = queues.get(name)
+            if (!list) return
+            const idx = list.indexOf(entry)
+            if (idx >= 0) {
+              list.splice(idx, 1)
+              reject(new Error('AbortError'))
+            }
+          },
+          { once: true },
+        )
+        pump(name)
+      }),
+  }
+}
+
 describe('subscribeSSE', () => {
+  const originalWindow = globalThis.window
+  const originalBroadcastChannel = globalThis.BroadcastChannel
+  const originalNavigator = globalThis.navigator
+
   afterEach(() => {
     vi.useRealTimers()
+    vi.stubGlobal('window', originalWindow)
+    vi.stubGlobal('BroadcastChannel', originalBroadcastChannel)
+    vi.stubGlobal('navigator', originalNavigator)
   })
 
   it('retry 帧低于下限：重连延迟夹到 SSE_MIN_RECONNECT_DELAY_MS', async () => {
@@ -160,5 +318,191 @@ describe('subscribeSSE', () => {
       off()
       cancel()
     }
+  })
+
+  it('多标签页 Web Locks + BroadcastChannel：单 Leader 持连接并广播事件，关闭即秒级接棒', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', new EventTarget())
+    vi.stubGlobal('BroadcastChannel', installMockBroadcastHub())
+    vi.stubGlobal('navigator', { locks: installMockWebLocks() })
+
+    const stream1 = controlledStreamResponse()
+    const stream2 = controlledStreamResponse()
+    const streams = [stream1.response, stream2.response]
+    const fetchMock = vi.fn(async () => streams.shift()!)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const tab1Msgs: string[] = []
+    const tab2Msgs: string[] = []
+    const tab2Open = vi.fn()
+
+    const cancel1 = subscribeSSE({
+      url: '/api/v1/events',
+      onMessage: (m) => tab1Msgs.push(`${m.event}:${m.data}`),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 标签1成为 Leader
+
+    const cancel2 = subscribeSSE({
+      url: '/api/v1/events',
+      onOpen: tab2Open,
+      onMessage: (m) => tab2Msgs.push(`${m.event}:${m.data}`),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 标签2作为 Follower 不新建 SSE 连接
+    expect(tab2Open).toHaveBeenCalledTimes(1)
+
+    stream1.push('event: library.changed\ndata: {"libraryId":"lib1"}\n\n')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tab1Msgs).toEqual(['library.changed:{"libraryId":"lib1"}'])
+    expect(tab2Msgs).toEqual(['library.changed:{"libraryId":"lib1"}'])
+
+    // Leader 关闭，释放 Web Lock，Follower 自动接棒新开 SSE
+    cancel1()
+    stream1.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(tab2Open).toHaveBeenCalledTimes(2)
+
+    stream2.push('event: upload.done\ndata: {"assetId":"a2"}\n\n')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tab2Msgs).toEqual([
+      'library.changed:{"libraryId":"lib1"}',
+      'upload.done:{"assetId":"a2"}',
+    ])
+
+    cancel2()
+    stream2.close()
+  })
+
+  it('纯局域网 HTTP 无 navigator.locks 时降级心跳选主，超时与 401 同步清理', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', new EventTarget())
+    vi.stubGlobal('BroadcastChannel', installMockBroadcastHub())
+    vi.stubGlobal('navigator', {})
+
+    const stream1 = controlledStreamResponse()
+    const stream2 = controlledStreamResponse()
+    let callIdx = 0
+    const fetchMock = vi.fn(async () => {
+      callIdx++
+      if (callIdx === 1) return stream1.response
+      if (callIdx === 2) return stream2.response
+      return { ok: false, status: 401 } as unknown as Response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const tab2Msgs: string[] = []
+    const cancel1 = subscribeSSE({ url: '/api/v1/events', onMessage: () => {} })
+    await vi.advanceTimersByTimeAsync(SSE_ELECTION_WAIT_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const tab2Error = vi.fn()
+    const cancel2 = subscribeSSE({
+      url: '/api/v1/events',
+      onMessage: (m) => tab2Msgs.push(m.event),
+      onError: tab2Error,
+    })
+    await vi.advanceTimersByTimeAsync(SSE_ELECTION_WAIT_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 心跳响应使标签2保持 Follower
+
+    // Leader 心跳持续期间不触发篡位
+    await vi.advanceTimersByTimeAsync(SSE_LEADER_HEARTBEAT_MS * 2)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    stream1.push('event: like.changed\ndata: {"assetId":"a1"}\n\n')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tab2Msgs).toEqual(['like.changed'])
+
+    // Leader 主动关闭发 resign → 标签2经过选举窗接棒
+    cancel1()
+    stream1.close()
+    await vi.advanceTimersByTimeAsync(SSE_ELECTION_WAIT_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(SSE_LEADER_TIMEOUT_MS).toBeGreaterThan(SSE_LEADER_HEARTBEAT_MS * 2)
+
+    // 再新增标签3，测试新 Leader（标签2）在断流重连命中 401 时，向 Follower（标签3）同步广播鉴权失败
+    const tab3Error = vi.fn()
+    const authFailed = vi.fn()
+    const off = onAuthFailed(authFailed)
+    const cancel3 = subscribeSSE({
+      url: '/api/v1/events',
+      onMessage: () => {},
+      onError: tab3Error,
+    })
+    await vi.advanceTimersByTimeAsync(SSE_ELECTION_WAIT_MS)
+    // 标签2断流后重连（callIdx === 3）返回 401：Leader 与 Follower 同步清理并触发 emitAuthFailed
+    stream2.close()
+    await vi.advanceTimersByTimeAsync(SSE_RECONNECT_DELAY_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(authFailed).toHaveBeenCalledTimes(2)
+    expect(tab2Error).toHaveBeenCalledTimes(1)
+    expect(tab3Error).toHaveBeenCalledTimes(1)
+    off()
+    cancel2()
+    cancel3()
+  })
+
+  it('纯局域网心跳模式：Leader 静默崩溃停止心跳后，Follower 看门狗超时自动接棒', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', new EventTarget())
+    const MockChannel = installMockBroadcastHub()
+    const channels: InstanceType<typeof MockChannel>[] = []
+    class TrackedChannel extends MockChannel {
+      constructor(name: string) {
+        super(name)
+        channels.push(this)
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', TrackedChannel)
+    vi.stubGlobal('navigator', {})
+
+    const stream1 = controlledStreamResponse()
+    const stream2 = controlledStreamResponse()
+    const streams = [stream1.response, stream2.response]
+    const fetchMock = vi.fn(async () => streams.shift()!)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const cancel1 = subscribeSSE({ url: '/api/v1/events', onMessage: () => {} })
+    await vi.advanceTimersByTimeAsync(SSE_ELECTION_WAIT_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const cancel2 = subscribeSSE({ url: '/api/v1/events', onMessage: () => {} })
+    await vi.advanceTimersByTimeAsync(SSE_ELECTION_WAIT_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 模拟标签1崩溃失联（不发 resign，直接切断其 BroadcastChannel）
+    channels[0].close()
+    await vi.advanceTimersByTimeAsync(SSE_LEADER_TIMEOUT_MS + SSE_ELECTION_WAIT_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(2) // 标签2看门狗超时并完成接棒
+
+    cancel1()
+    cancel2()
+    stream1.close()
+    stream2.close()
+  })
+
+  it('BroadcastChannel 构造异常时平滑回落既有直连模式', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', new EventTarget())
+    class BrokenChannel {
+      constructor() {
+        throw new Error('blocked')
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', BrokenChannel)
+
+    const fetchMock = vi.fn(async () => streamResponse(['event: ping\ndata: ok\n\n']))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const events: string[] = []
+    const cancel = subscribeSSE({
+      url: '/api/v1/events',
+      onMessage: (m) => events.push(m.event),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(events).toEqual(['ping'])
+    cancel()
   })
 })

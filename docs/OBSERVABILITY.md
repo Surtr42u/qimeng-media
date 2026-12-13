@@ -91,7 +91,7 @@
 - `推荐预热共享输入装载完成`：本轮首次需要冷算时记录 candidates/elapsedMs（查询、映射及 Item 转换），另记 prepareMs 表示本轮只执行一次的 seed 无关算法准备；elapsedMs 仍只含装载转换。两个 seed 独立评分，完成日志统计整轮耗时；全命中不记录装载日志。结构性失效中止预热记 Debug，读取/计算错误记 Warn，不写展示计数。
 
 - 等级：默认 info；`QIMENG_LOG_LEVEL=debug` 排障；循环内禁止逐条日志（旧项目"50 次记 1 条采样"经验保留）。
-- 后台轮询和事件触发的整库扫描完成日志包含 `libraryId/scanned/elapsedMs/added/updated/moved/removed`；耗时不含等待跨库后台扫描名额的时间。四个变更计数全零时为 debug，有变化时为 info；错误仍为 warn/error，不能从控制台不再刷空扫推断扫描已停止。`scan_duration_seconds` 的“上次成功全量扫描”口径保持，新增日志提供分库证据，不新增带库 ID 标签的指标序列。
+- 后台轮询和事件触发的整库扫描完成日志包含 `libraryId/scanned/elapsedMs/added/updated/moved/removed`；耗时不含等待跨库后台扫描名额的时间。四个变更计数全零时为 debug，有变化时为 info；错误仍为 warn/error，不能从控制台不再刷空扫推断扫描已停止。`scan_duration_seconds` 的“上次成功全量扫描”口径保持，新增日志提供分库证据，不新增带库 ID 标签的指标序列。`scanner.Scan`（遍历与搬家哈希）接入可选 `bgbudget`，在 P0 前台活跃 5 秒窗口内按 P1 步进温和让路，前台空闲时不引入退避耗时。
 
 缩略图回填仅在有实际投递时记录 Info：`candidates` 为本轮分页检查资产数、`submitted` 为成功投递数、`full` 区分全量和局部范围、`elapsedMs` 为整轮耗时（含队列背压，不等于全部生成完成）。局部 candidates 不作为覆盖进度分母；空轮不记 Info，查询或投递失败记 Warn，保留范围待办按变更合并间隔重试；停机取消/池关闭不作为业务故障：生成侧按服务根context区分失败，即使ffmpeg仅返回signal killed也不递增failed；工作池在根取消后仅记Debug停机信息，panic仍保留Error。队列指标继续沿用既有出口。全量回填成功完成后按 1 小时冷却周期触发缩略图孤儿对账，有待回收孤儿或实际清理时记录 Info（字段仅含计数/字节/耗时，不含路径或资产 ID），无孤儿时记 Debug，失败记 Warn 并待下轮重试。
 

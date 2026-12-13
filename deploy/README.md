@@ -85,6 +85,16 @@ docker pull docker.m.daocloud.io/library/debian:bookworm-slim
 | `QIMENG_TRUSTED_HOSTS` | 允许的 Host 域名白名单（默认只放行 IP 直连与 localhost；用域名/魔法 DNS 访问时配置） |
 | `QIMENG_BACKUP_ENABLED` / `QIMENG_BACKUP_INTERVAL` / `QIMENG_BACKUP_RETENTION` | 备份调度（compose 注释亦引用此族）：库文件热备快照 开关（默认 true）/ 间隔（默认 24h）/ 轮转保留份数（默认 7 份）。通过 `PUT /api/v1/backups/schedule` 保存过调度参数后（kv 覆盖），这三键即不再生效（优先级 kv>env>yaml>默认，热生效免重启；Web 调度卡已撤下，详见 [备份专题](../docs/api/backup.md)） |
 
+### Linux / NAS 内核网络调优（推荐，防空闲后慢启动）
+
+内网浏览原图/视频通常存在数秒思考或切换空窗；Linux 内核默认启用 `tcp_slow_start_after_idle = 1`，连接空闲超过 1 个 RTO 后会将拥塞窗口重置回初始慢启动，导致大原图首屏与连续翻图重启慢。在宿主机（Linux / NAS）执行并持久化以下参数，可保持高带宽内网窗口不回落（需宿主机权限，容器内默认只读不代改，未来 NAS 硬件仍须现场实测）：
+
+```bash
+sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0
+# 持久化写入 /etc/sysctl.d/99-qimeng-network.conf
+echo 'net.ipv4.tcp_slow_start_after_idle = 0' | sudo tee /etc/sysctl.d/99-qimeng-network.conf
+```
+
 ## 安全红线（部署时逐条自查）
 
 - 不在公网暴露端口：8420 只在内网/隧道（Tailscale）可达；

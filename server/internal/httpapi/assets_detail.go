@@ -241,7 +241,12 @@ func (s *Server) fillAssetDetailMedia(ctx context.Context, row db.GetAssetWithLi
 			detail.Subtitles = &subs
 		}
 	}
-	orig := s.signedMediaURL(mediaPathOrig + row.AssetID)
+	s.fillAssetContentMeta(ctx, row.AssetID, detail)
+	var contentVersion int64
+	if detail.ContentVersion != nil {
+		contentVersion = *detail.ContentVersion
+	}
+	orig := s.origURL(row.AssetID, contentVersion)
 	detail.OrigUrl = &orig
 	version := s.thumbs.RepresentationVersion(row.SizeBytes, row.Mtime)
 	thumb := s.thumbURL(row.AssetID, canonicalThumbQuerySize, version)
@@ -267,7 +272,6 @@ func (s *Server) fillAssetDetailMedia(ctx context.Context, row db.GetAssetWithLi
 	if row.AudioCodec.Valid {
 		detail.AudioCodec = ptr(row.AudioCodec.String)
 	}
-	s.fillAssetContentMeta(ctx, row.AssetID, detail)
 	if lv, ok := st.lastViewed.(string); ok && lv != "" {
 		if t := parseStoreTime(lv); !t.IsZero() {
 			ms := t.UnixMilli()
