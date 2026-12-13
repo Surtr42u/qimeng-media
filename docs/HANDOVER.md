@@ -3,28 +3,26 @@
 > 只记录当前形态、最新装机/源码边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-13。
 
 <a id="00d-2026-12-11-phase-5-装机现场phase-6-pr-83-审查断点与-phase-65-冻结"></a>
-## 0.0d 2026-12-13 Phase 5 装机现场、Phase 6 PR #83 合入 master、上游安全修复与 Phase 6.5 准备
+## 0.0d 2026-12-13 Phase 5 装机现场、Phase 6 & 安全修复合入 master 与 Phase 6.5 断点
 
 - **Phase 1–5（`master@fe7afaae`，schema `0028`）已于 2026-12-07 装机 PC 8420 与真机**：
   - **装机基线**：PC `qimeng-server 0.2.3 / fe7afaae / schema 28`（升级前真库冷备 `qimeng-data/backups/qimeng-pre-upgrade-phase5-20261207.db`，全库 SHA-256 补算 100% 完成，`/readyz` 正常）；Android 纯客户端 `0.2.3 / versionCode 38`（真机 `NX721J`，未触碰 `emulator-5554`）；Windows 桌面壳与未来 NAS 仍未装机验收。
   - **现场反馈与取证**：2026-12-07 现场记录的 `OBS-1`–`OBS-5`（含返回首页刷新门根因与切换视频 Surface 重建空窗记录，未复现 ANR/崩溃）保留于 [`REFACTOR_RUNBOOK.md §7`](REFACTOR_RUNBOOK.md#7-稳定性与可观测性专项2026-12-07-用户现场反馈obs-1obs-5)。
-- **Phase 6（[PR #83](https://github.com/Surtr42u/qimeng-media/pull/83)，已合入 `master@b8a8f9fb`）**：
-  - **`P6-1` + `P6-2` 与收口已合入 `master`**：在 `3c418c92`–`15c6e935`（`P6-1` 感知哈希、`bc6e0f49` Web 相似图候选、`15c6e935` MCP `duplicate.manage(action="similar")`）及 `1c1d61a5`（文档瘦身与代码地图防漂移）基础上，`ccde5c2c` 完成全部 6 项收口、`c16f2edd` 完成台账同步；严守 `D-13`/`D-19` 仅人工审阅不自动删重。
-  - **独立只读审查与云端 GitHub Actions**：
-    - `p6-verifier`（Gemini 4 Neon，高思考强度）独立只读审查结论：**`0 P0 / 0 P1 / 0 P2 / 0 P3`**；
-    - `ccde5c2c` 与 `c16f2edd` 合入前均已取得 `ci.yml`（[`49085973191`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973191) / [`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) **7/7 ✓**）、`docs.yml`（[`49085973209`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973209) / [`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) **2/2 ✓**）、`ai-api-pilot.yml`（[`49085973182`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973182) / [`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) **1/1 ✓**），PR #83 `security.yml` 2 项失败已核实为 `master` 既有 Go/Cargo 上游依赖告警；PR #83 现已以保留历史方式合入 `master@b8a8f9fb`（`master` `docs.yml` [`49088886262`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088886262) ✓）。
-  - **上游依赖安全补丁（`chore/security-deps-20261213`）**：基于 `master@b8a8f9fb` 将 `server/go.mod` 升级至 `go 1.27.5`、`golang.org/x/net v0.64.0`（关联 `golang.org/x/crypto v0.60.0`），将 `desktop/src-tauri/Cargo.lock` 与 `desktop/vendor/glib/Cargo.lock` 中 `serde_json` 升级至 `1.0.157`（`glib` 补丁快照零改动），消除 `GO-2026-7037`–`7052` 与 `RUSTSEC-2026-0649/0650/0659` 既有告警。
-  - **状态边界**：Phase 6 及本安全补丁 **尚未装机 PC 8420 / Android 真机 / Windows 桌面壳 / 未来 NAS**。
-- **2026-12-11 Android 双频真机调度深潜与 Phase 6.5 冻结（`D-21`–`D-23`）**：
-  - 在真机 `NX721J` 上完成 2.4 GHz（`130 Mbps`）与 5 GHz（`866 Mbps`）两轮只读实测取证并源码逐行定位 12 条深层瓶颈（脱敏实证与预期量化收益见 [`REFACTOR_RUNBOOK.md §7.7`](REFACTOR_RUNBOOK.md#77-2026-12-11-双频24-ghz--5-ghz真机调度深潜实证与-12-条根因闭环)），按用户拍板在 Phase 7 纯结构收口前插入 **Phase 6.5（`P6.5-1`–`P6.5-4c`，当前仅为冻结规划，尚未写业务代码）**：
-    1. `P6.5-1`（`D-21` #1）：PC/Web 搜索页纳入叠加保态（解决选「常规/COS」看详情返回退回「全部」缺陷，同步获得上一件/下一件）；
-    2. `P6.5-2`（`D-21` #2）：全链路文件名自然排序（纯 Go `natsort` + SQLite 确定性函数 `qimeng_natural_sort_key`，零 Migration，根治末尾 `1 2 ... 10` 字节序）；
-    3. `P6.5-3`（`D-22`）：Web/Go 服务端纯内网原图零改动提速（PC 端不做 `1024px` 缩略图垫底、多标签共享 SSE、原图 URL 附 `v=content_version`、缩略图命中去双读盘）；
-    4. `P6.5-4a/4b/4c`（`D-23`）：Android 闭环自适应调度（`SchedulingSignals` EWMA+内存+交互态+四级通道）、原图零让步 1:1 像素无损渲染（覆盖 Coil 3 默认 4096 上限、`≤4096` 硬件直出、`>4096` `BitmapRegionDecoder` 1:1 分块瓦片）、彻底去除详情 `1024px` 缩略图占位改 `>150 ms` 真实百分比进度环、视频单实例复用池 + 共享 `OkHttpDataSource` + `24~32 MB` 字节封顶缓冲，并顺带闭环 `OBS-1`、网格空解码、打点 SQLite 风暴与 `facets` 8→1 去重。
-- **总控任务书瘦身与规范对齐**：已将结项的 Phase 1–5（`P1-1`–`P5-6`、`D-01`–`D-20`）完整退役归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md)，现行 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md) 仅保留在途 Phase 6 / 6.5 / 7 与 §7 OBS。
+- **Phase 6（[PR #83](https://github.com/Surtr42u/qimeng-media/pull/83)）与上游安全修复（[PR #85](https://github.com/Surtr42u/qimeng-media/pull/85)）均已全绿合入 `master@3b4daaf9`**：
+  - **PR #83 → `master@b8a8f9fb`**：`P6-1` + `P6-2` + 6 项收口（`ccde5c2c`）+ 台账（`c16f2edd`），`p6-verifier` 独立只读审查 **`0 P0 / 0 P1 / 0 P2 / 0 P3`**，合入前 `ci.yml`（[`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) 7/7 ✓）、`docs.yml`（[`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) 2/2 ✓）、`ai-api-pilot.yml`（[`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) 1/1 ✓）全绿。
+  - **PR #85 → `master@3b4daaf9`**：升级 `server/go.mod` 至 `go 1.27.5` / `golang.org/x/net v0.64.0`（`x/crypto v0.60.0`）及桌面/vendor glib 锁文件 `serde_json 1.0.157`（`glib` 补丁源码零改动），取得 **17/17 全绿**（含 `security.yml` [`49089848381`](https://github.com/Surtr42u/qimeng-media/actions/runs/49089848381) **7/7 全部转绿**）后合入 `master`。
+  - **状态边界**：Phase 6 及 PR #85 均 **尚未装机 PC 8420 / Android 真机 / Windows 桌面壳 / 未来 NAS**。
+- **Phase 6.5（分支 `refactor/phase-6.5-ux-perf`，基于 `master@3b4daaf9`）已落地前四卡并暂停于清晰断点**：
+  - 基于 2026-12-11 真机 `NX721J` 双频实测 12 条根因（[`REFACTOR_RUNBOOK.md §7.7`](REFACTOR_RUNBOOK.md#77-2026-12-11-双频24-ghz--5-ghz真机调度深潜实证与-12-条根因闭环)）推进：
+    1. `P6.5-1`（`a28968e9`，`D-21` #1）：已完成并合入——PC/Web 搜索页纳入叠加保态与批次翻图，同步闭环 `CollectionPage` 筛选 URL 保态与 `RanksPage` 批次翻图；
+    2. `P6.5-2`（`59c28536` + `codegen` [`49091314975`](https://github.com/Surtr42u/qimeng-media/actions/runs/49091314975) `a67dd460`，`D-21` #2）：已完成并合入——纯 Go `natsort` + SQLite `qimeng_natural_sort_key` + 目录树/作者/Web/Android「文件名」排序，零 Migration；
+    3. `P6.5-3`（`61f8caf7`，`D-22`）：已完成并合入——Web `pointerdown` 抢跑 + 邻图 `img.decode()`、多标签 `BroadcastChannel` 共享 SSE、Go 原图 `v=content_version`、缩略图单次读盘、`scanner` 接入 `bgbudget` 与 NAS TCP 文档；
+    4. `P6.5-4a`（`36dd0c56`，`D-23` #3/#5 + `OBS-1`）：已完成并合入——Android `SchedulingSignals` + `Lane P0`–`P3` 调度底座、网格 `PrefetchDiskProbe` 短路+Fling 暂停、打点前台防抖合并、详情 SWR/`PUT /progress` 去重/删死接口、`facets` 去重、冷启让路与 `OBS-1` 客户端刷新门（另查明服务端 `events/bus.go` `MetadataOnly` 带 `json:"-"`，下批补齐序列化）；
+    5. **剩余待做**：`P6.5-4b`（Android 原图 1:1 像素无损瓦片管线与去缩略图占位改 `>150ms` 进度环）、`P6.5-4c`（Android 视频单实例复用池 + 共享 `OkHttpDataSource` + `24~32 MB` 缓冲封顶）、服务端 `metadataOnly` 载荷补齐、`p65-verifier` 独立只读终审与全套云端 `ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml` 验收（当前分支尚未开 PR，尚未经过云端全量 `ci.yml` 验证，活跃子代理为 0）。
+- **总控任务书瘦身与规范对齐**：已将结项的 Phase 1–5（`P1-1`–`P5-6`、`D-01`–`D-20`）完整退役归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md)，现行 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md) 仅保留在途 Phase 6.5 / 7 与 §7 OBS。
 - **当前接手清单与工作区提醒**：
   1. **主工作区保护**：用户本机若仍有未提交的 `tools/ai_maintenance/rules.json`、`tools/twitter_skill/` 与未跟踪 `server/console-buffer-20261207.txt`，接手或合批时**严禁 `git add -A` 或覆盖用户未提交文件**；
-  2. **合入安全补丁并推进 Phase 6.5**：PR #83 已合入 `master@b8a8f9fb`；当前由 `chore/security-deps-20261213` 清零 Go/Cargo 上游安全告警后，按 `docs/REFACTOR_RUNBOOK.md §4` 切 `refactor/phase-6.5-ux-perf`（严格 ≤2 并发）推进 Phase 6.5，完成后连同 Phase 6 合批云端出包并做 PC 8420 / 真机验收，随后再推进 `OBS-2`–`OBS-5` 与 Phase 7 纯包结构收口。
+  2. **接续 Phase 6.5 收尾**：额度重置后在 `refactor/phase-6.5-ux-perf` 上按 `docs/REFACTOR_RUNBOOK.md §4` 并行派发 `P6.5-4b`（`Neon 高`）与 `P6.5-4c`（`HY 极高`，顺补服务端 `metadataOnly` JSON 序列化）→ 开 PR 跑云端全量 CI 并派 `p65-verifier`（`Neon 高`）终审 → 全绿请示合入 `master` → 连同 Phase 6 合批云端出包做 PC 8420 / 真机验收，随后推进 `OBS-2`–`OBS-5` 与 Phase 7。
 
 ## 1. 当前使用形态
 
@@ -45,8 +43,8 @@
 | **PC 服务端 + Web（8420 真机装机）** | `master@fe7afaae`（`0.2.3 / schema 28`，2026-12-07 装机） | `/readyz` 正常、全库 SHA-256 补算 100% 完成；升级前冷备 `qimeng-pre-upgrade-phase5-20261207.db`；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询与 `OBS-4` 日志落盘仍待验收/补齐 |
 | **Android 真机（`NX721J`）** | `master@fe7afaae`（`0.2.3 / versionCode 38`，2026-12-07 装机） | 2026-12-11 完成 2.4 GHz / 5 GHz 双频只读实测（`0 ANR / 0 Crash`），12 条调度与渲染瓶颈已冻结进 Phase 6.5 `P6.5-4`；蜂窝↔Wi-Fi 实网切网、首帧字幕复验与 `OBS-2` 视频卡死取证待续 |
 | **Tauri 2 桌面连接壳** | `master@fe7afaae`（源码已合入） | Windows 桌面壳尚未发新包实跑验收 |
-| **Phase 6（PR #83，已合入 `master@b8a8f9fb`）** | `master@b8a8f9fb`（代码头 `ccde5c2c` + 台账 `c16f2edd`，schema `0029`） | **已合入 `master@b8a8f9fb`，尚未装机 PC 8420 / 真机 / 桌面壳 / 未来 NAS**；`p6-verifier` 独立审查 `0 P0 / 0 P1 / 0 P2 / 0 P3`，合入前 `ci.yml` 7/7、`docs.yml` 2/2、`ai-api-pilot.yml` 1/1 全绿；上游安全告警正由 `chore/security-deps-20261213` 独立补丁修复 |
-| **Phase 6.5（已冻结规划）** | `D-21`–`D-23`（`P6.5-1`–`P6.5-4c`） | 仅文档冻结，**尚未编写业务代码**；待 Phase 6 合入后按 [`REFACTOR_RUNBOOK.md §4`](REFACTOR_RUNBOOK.md) 启动 |
+| **Phase 6 & 安全修复（PR #83 / #85）** | `master@3b4daaf9`（PR #83 `b8a8f9fb` + PR #85 `3b4daaf9`，schema `0029`） | **均已 17/17 全绿合入 `master`（`security.yml` 7/7 ✓），尚未装机 PC 8420 / 真机 / 桌面壳 / 未来 NAS** |
+| **Phase 6.5 在途分支** | `refactor/phase-6.5-ux-perf`（代码头 `f697ff99`，零 Migration） | `P6.5-1`/`P6.5-2`(+codegen `49091314975`)/`P6.5-3`/`P6.5-4a` 已合入推送；**剩余 `P6.5-4b`、`P6.5-4c`、服务端 `metadataOnly` 载荷与 `p65-verifier` 终审，尚未开 PR / 尚未跑云端 `ci.yml`** |
 | **未来 NAS 硬件** | `deploy/` amd64 Compose | 当前无 NAS 硬件，未来设备须重新部署与掉电/权限验收 |
 
 ## 3. 本地操作与安全约定
