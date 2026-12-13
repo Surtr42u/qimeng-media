@@ -1,3 +1,16 @@
+## feat(phase6): Phase 6 视觉相似图去重（dHash/pHash）全栈落地、审查收口与云端全绿（2026-12-13 第七百五十一笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度，主控协调与收口实现）+ Gemini 4 Neon（高思考强度，独立只读审查）+ Gemini 4 Hydrogen（极高思考强度，台账文档同步）；前序 `3c418c92`–`15c6e935` 阶段提交由当轮阶段子代理（Gemini 4 Neon）完成，全仓文档瘦身 `1c1d61a5` 沿用其既有署名。
+
+- **交付范围**（[PR #83](https://github.com/Surtr42u/qimeng-media/pull/83)，分支 `refactor/phase-6-perceptual-hash`，基于 `master@fe7afaae` 至已验证代码 SHA `ccde5c2c`，仅新增 Migration `0029`，历史迁移 `0001`–`0028` 零改动）：
+  - **`P6-1`（`3c418c92` / `47184fde` / `5e8e0b0d` / `1b3d0734`，`D-13`/`D-11`/`D-19`）**：新增 Migration `0029_asset_perceptual_hash`（`asset_perceptual_hashes` 独立表及索引）；落地纯 Go `server/internal/perceptualhash`（`golang.org/x/image v0.48.0`，仅解码 `1024px` 缩略图计算 `dHash64`/`pHash64`、MIH 6 档精确召回与锚点星型聚类、默认排除纯同 SHA-256 组）；`server/internal/phashbackfill` `os.Root(dataDir/thumbs)` P2 限速后台补算；新增只读 `GET /api/v1/duplicates/similar`、`GET /api/v1/system/phash-backfill` 与 `SystemStatus.phashBackfill`，回收云端 `codegen` [`47771575820`](https://github.com/Surtr42u/qimeng-media/actions/runs/47771575820) 并修复 `resample1D`、`dhashZeroEpsilon`、VP8L 样本与迁移单测兼容性。
+  - **`P6-2`（`bc6e0f49` / `15c6e935`，`D-13`）**：Web 扩展 `/app/maintenance/duplicates?tab=exact|similar`「相似图候选」标签页与 `MaintenanceOverview` `phashBackfill` 进度卡片（仅人工审阅并引导替换/同指纹合并）；MCP 扩展 `duplicate.manage` 只读 `action="similar"`（`read` scope、无需确认，保持 `merge` 四重红线）。
+  - **审查收口（`ccde5c2c`）**：完成全部 6 项收口——修复 `server/internal/perceptualhash/hash_test.go` 超大 PNG 夹具 IHDR IEEE CRC32；`server/internal/httpapi/media.go` `GetMediaThumbAssetId` 改为仅缩略图未命中缓存触发懒生成时调用 `phashBackfill.Notify()` 并补 `TestMediaThumbNotifyOnlyOnLazyGeneration`（`P2-1`）；`server/internal/mediawrite/dedup_similar.go` 过滤陈旧路径前前置判定 `sqlTruncated`（`P3-1`）并在二阶段切换 `keepID` 时校验星型汉明距离上限及补 4 场景单测（`P3-2`）；微调 `PerceptualHashProgressCard.tsx` 截断提示文案（`P3-3`）与对齐 `tools/test_ai_mcp_v4_contract.py` `PerceptualHashProgress` 字段（`P3-4`）。
+- **审查、云端验收与现行边界**：
+  - `p6-verifier` 独立只读审查结论：**`0 P0 / 0 P1 / 0 P2 / 0 P3`**，满足合入 `master` 放行条件；
+  - `ccde5c2c` 云端 GitHub Actions 验收：`ci.yml` [`49085973191`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973191) **7/7 全部通过**（`openapi` / `server-windows-filing` / `sdk-chain` / `desktop` / `web` / `server` `-race` + lint / `android`）、`docs.yml` [`49085973209`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973209) **2/2 全部通过**、`ai-api-pilot.yml` [`49085973182`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973182) **1/1 通过**、`security.yml` [`49085973301`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973301) **5/7 通过**（`privacy` / `dependency-review` / `npm(web)` / `npm(desktop)` / `glib-regression` 全绿；失败 2 项已逐条核实均为 `master` 既有上游依赖告警：`go-vulnerabilities` 为 Go 1.27.4 标准库 6 项 + `x/net`，零 `golang.org/x/image` 漏洞；`cargo-vulnerabilities` 为桌面端 `serde_json 1.0.154` 3 项，PR #83 未改 Rust 依赖）；
+  - **未合入 / 未装机边界**：本收口同步于分支 `p6/docs-close` 更新 `docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md` 与本记录；PR #83 当前处于「全绿待用户批准合入 `master`」状态，**尚未合入 `master`、尚未装机 8420 PC / Android 真机 / Windows 桌面壳 / 未来 NAS**，Phase 6.5 仍为冻结规划，待 PR #83 合入后启动。
+
 ## docs(repo): 全仓文档瘦身、代码地图全覆盖、Phase 6.5 规划冻结与文档门禁防漂移加固（2026-12-11 第七百五十笔）
 
 执行 AI：未知（当前会话元数据未暴露实际模型型号；主会话直接完成全仓文档瘦身、历史归档与 `tools/check_docs.py` 门禁增强，未派发子代理）
