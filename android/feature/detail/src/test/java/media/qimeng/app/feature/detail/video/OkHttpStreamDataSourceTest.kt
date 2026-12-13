@@ -9,7 +9,6 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import media.qimeng.app.core.data.prefetch.BandwidthTier
 import media.qimeng.app.core.data.prefetch.SchedulingSignals
-import media.qimeng.app.core.network.NetworkTransportKind
 import media.qimeng.app.core.network.di.NetworkModule
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
@@ -242,7 +241,7 @@ class OkHttpStreamDataSourceTest {
         val payload = ByteArray(80 * 1024) { 0x2A }
         val client = OkHttpClient()
         var nowNs = 1_000_000_000L
-        val signals = SchedulingSignals(initialTransport = NetworkTransportKind.WIFI_OR_LAN)
+        val signals = SchedulingSignals()
 
         LoopbackHttpServer { _, socket ->
             val out = socket.getOutputStream()
@@ -254,30 +253,32 @@ class OkHttpStreamDataSourceTest {
             out.write(payload)
             out.flush()
         }.use { server ->
+            var inRead = false
             val engine = OkHttpStreamEngine(
                 callFactory = client,
                 schedulingSignals = signals,
                 reportWindowBytes = 64L * 1024L,
                 minCloseReportBytes = 4L * 1024L,
-                nanoClock = { nowNs },
+                nanoClock = {
+                    if (inRead) {
+                        nowNs += 250_000L
+                        inRead = false
+                    } else {
+                        inRead = true
+                    }
+                    nowNs
+                },
             )
             try {
                 assertEquals(payload.size.toLong(), engine.open(server.url("/stream.mp4")))
-                val chunk = ByteArray(16 * 1024)
-                // 前 4 次读满 64 KiB（耗时 2ms → 32 MiB/s → FAST）触发第一次窗口汇报
-                nowNs += 2_000_000L
-                repeat(4) {
-                    val n = engine.read(chunk, 0, chunk.size)
-                    assertEquals(16 * 1024, n)
-                }
+                // 读满 64 KiB 触发第一次窗口汇报（FAST）
+                readExactBytes(engine, 64 * 1024)
                 val midSnapshot = signals.currentSnapshot()
                 assertEquals(1L, midSnapshot.sampleCount)
                 assertEquals(BandwidthTier.FAST, midSnapshot.bandwidthTier)
 
-                // 剩余 16 KiB 在 close/EOF 冲刷汇报（耗时 1ms → 16 MiB/s → 维持 FAST）
-                nowNs += 1_000_000L
-                val tailRead = engine.read(chunk, 0, chunk.size)
-                assertEquals(16 * 1024, tailRead)
+                // 剩余 16 KiB 在 close 时作为尾块冲刷汇报（维持 FAST）
+                readExactBytes(engine, 16 * 1024)
             } finally {
                 engine.close()
             }
@@ -299,7 +300,7 @@ class OkHttpStreamDataSourceTest {
         var inRead = false
         val perReadDurationNs = 200_000L // 0.2 ms/次：单窗 4~8 次仅 ~1 ms (FAST)
         val pauseGapNs = 30_000_000_000L // 模拟触顶停读或暂停播放 30 秒
-        val signals = SchedulingSignals(initialTransport = NetworkTransportKind.WIFI_OR_LAN)
+        val signals = SchedulingSignals()
 
         LoopbackHttpServer { _, socket ->
             val out = socket.getOutputStream()
