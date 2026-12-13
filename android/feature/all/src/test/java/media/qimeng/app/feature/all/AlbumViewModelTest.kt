@@ -99,7 +99,8 @@ class AlbumViewModelTest {
         }
 
         companion object {
-            const val FACETS_PER_BATCH = 4
+            /** 默认未筛选时四维查询同参，每批去重后仅发 1 次 /assets/facets 请求。 */
+            const val FACETS_PER_BATCH = 1
         }
     }
 
@@ -530,6 +531,62 @@ class AlbumViewModelTest {
             assertFalse(viewModel.uiState.value.isSelectionMode)
             assertTrue(viewModel.uiState.value.selectedAssetIds.isEmpty())
             assertTrue(viewModel.uiState.value.userNoticeMessage?.contains("TestAuthor") == true)
+        }
+
+    @Test
+    fun `facets去重合并 - 无筛选首载四维同参只发1次且并发refresh共享单飞`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeMediaRepository()
+            val viewModel = viewModel(repo)
+            advanceUntilIdle()
+
+            // 初始化阶段仅发出 1 次 /assets/facets（原为 4 次）
+            assertEquals(1, repo.facetsCalls.size)
+
+            // 未返回前并发触发 refresh：同参复用在途单飞，仍保持 1 次而非 8 次
+            viewModel.refresh()
+            advanceUntilIdle()
+            assertEquals(1, repo.facetsCalls.size)
+
+            val expectedPartitions = listOf(FacetOption(key = "all", name = "全部", fileCount = 42, kind = FacetParamKind.SOURCE))
+            val expectedAuthors = listOf(FacetOption(key = "a1", name = "画师1", fileCount = 10, kind = FacetParamKind.AUTHOR))
+            val expectedCharacters = listOf(FacetOption(key = "c1", name = "角色1", fileCount = 8, kind = FacetParamKind.CHARACTER))
+            val expectedTypes = listOf(FacetOption(key = "image", name = "图片", fileCount = 42, kind = FacetParamKind.SOURCE))
+            repo.facetsCalls[0].gate.complete(
+                FacetsResult(
+                    partitions = expectedPartitions,
+                    authors = expectedAuthors,
+                    characters = expectedCharacters,
+                    types = expectedTypes,
+                ),
+            )
+            advanceUntilIdle()
+
+            assertEquals(expectedPartitions, viewModel.uiState.value.partitionOptions)
+            assertEquals(expectedAuthors, viewModel.uiState.value.authorOptions)
+            assertEquals(expectedCharacters, viewModel.uiState.value.characterOptions)
+            assertEquals(expectedTypes, viewModel.uiState.value.typeOptions)
+            assertEquals(42, viewModel.uiState.value.totalForAllPill)
+        }
+
+    @Test
+    fun `facets按查询去重 - 带作者筛选时仅不同参数各自请求一次`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeMediaRepository()
+            val viewModel = viewModel(repo)
+            advanceUntilIdle()
+            repo.facetsCalls[0].gate.complete(facets(total = 10))
+            advanceUntilIdle()
+            assertEquals(1, repo.facetsCalls.size)
+
+            val author = FacetOption(key = "auth-1", name = "画师A", fileCount = 5, kind = FacetParamKind.AUTHOR)
+            viewModel.selectAuthor(author)
+            advanceUntilIdle()
+
+            // partition/character/type 均带 authorId="auth-1" 合并为 1 次，author 维排除自身(authorId=null)占 1 次 -> 合计新增 2 次
+            assertEquals(3, repo.facetsCalls.size)
+            assertEquals("auth-1", repo.facetsCalls[1].query.authorId)
+            assertNull(repo.facetsCalls[2].query.authorId)
         }
 }
 

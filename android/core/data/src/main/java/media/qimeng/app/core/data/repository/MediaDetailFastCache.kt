@@ -127,6 +127,16 @@ class MediaDetailFastCache internal constructor(
         }
     }
 
+    /** 仅原地更新已缓存详情快照的播放进度，保留元数据与既定 TTL（避免每次进度上报触发二次 GET）。 */
+    fun updateLastPosition(assetId: String, positionSeconds: Double) {
+        synchronized(lock) {
+            val entry = detailSnapshots[assetId] ?: return
+            detailSnapshots[assetId] = entry.copy(
+                detail = entry.detail.copy(lastPositionSeconds = positionSeconds),
+            )
+        }
+    }
+
     private fun getFreshDetailLocked(
         serverBaseUrl: String,
         assetId: String,

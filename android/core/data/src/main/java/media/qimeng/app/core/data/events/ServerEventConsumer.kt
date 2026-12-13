@@ -1,6 +1,8 @@
 package media.qimeng.app.core.data.events
 
 import android.util.Log
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dagger.Lazy
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -141,7 +143,8 @@ class ServerEventConsumer @Inject constructor(
                     }
                 }
             } finally {
-                // 取消（登出）或循环体任何出口都释放底层连接；cancel 幂等
+                // 取消（登出）或循环体任何出口都释放底层连接并标记离线起点；onStreamClosed/cancel 均幂等
+                freshnessSignal.onStreamClosed()
                 activeSource.compareAndSet(source, null)
                 source.cancel()
             }
@@ -177,14 +180,13 @@ class ServerEventConsumer @Inject constructor(
         object : EventSourceListener() {
             override fun onOpen(eventSource: EventSource, response: Response) {
                 opened.complete(true)
-                // 对齐 Web 端 onOpen 语义（第四百一十六笔）：首次连接与每次重连成功都触发
-                // 全量重新校验——断线窗口错过的事件以「门整体失效一次」补偿
                 freshnessSignal.onStreamOpened()
             }
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 when (type) {
-                    ServerEventTopics.LIBRARY_CHANGED -> freshnessSignal.onLibraryChanged()
+                    ServerEventTopics.LIBRARY_CHANGED ->
+                        freshnessSignal.onLibraryChanged(metadataOnly = isMetadataOnlyLibraryEvent(data))
                     ServerEventTopics.FAVORITE_CHANGED -> freshnessSignal.onFavoriteChanged()
                     ServerEventTopics.LIKE_CHANGED -> freshnessSignal.onLikeChanged()
                     // hello 首帧与本门未接线的事件（scan/thumbnail/upload 族）：忽略零害
@@ -192,16 +194,34 @@ class ServerEventConsumer @Inject constructor(
             }
 
             override fun onClosed(eventSource: EventSource) {
+                freshnessSignal.onStreamClosed()
                 closed.complete(Unit)
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                freshnessSignal.onStreamClosed()
                 if (!opened.isCompleted) opened.complete(false)
                 closed.complete(Unit)
             }
         }
 
+    internal fun isMetadataOnlyLibraryEvent(rawData: String): Boolean {
+        val trimmed = rawData.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return false
+        return runCatching {
+            libraryChangedPayloadAdapter.fromJson(trimmed)?.metadataOnly == true
+        }.getOrDefault(false)
+    }
+
+    private data class LibraryChangedPayload(
+        val metadataOnly: Boolean? = null,
+    )
+
     private companion object {
+        private val libraryChangedPayloadAdapter = Moshi.Builder()
+            .add(KotlinJsonAdapterFactory())
+            .build()
+            .adapter(LibraryChangedPayload::class.java)
         /**
          * SSE 端点路径（openapi.yaml /api/v1/events；GUIDE_API「实时推送」行同源）。与协议
          * 联动的字符串：协议侧路径改动须同步此处，反之亦然（代码卫生约束 3）。

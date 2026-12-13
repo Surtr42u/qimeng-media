@@ -199,42 +199,7 @@ class SdkDetailMappersTest {
         )
     }
 
-    // ---------------- M4-3 3d：进度 / 打点 / 时间轴标签映射 ----------------
-
-    @Test
-    fun `时间轴标签映射与可空字段兜底`() {
-        val filled = SdkDetailMappers.toTimelineTag(
-            media.qimeng.sdk.models.TimelineTag(id = "tt1", timeMillis = 65000L, name = "高光"),
-        )
-        assertEquals("tt1", filled.id)
-        assertEquals(65000L, filled.timeMillis)
-        assertEquals("高光", filled.name)
-        // null 兜底：id/name 归空串、timeMillis 归 0（协议 required，null 仅防御）
-        val empty = SdkDetailMappers.toTimelineTag(
-            media.qimeng.sdk.models.TimelineTag(id = null, timeMillis = null, name = null),
-        )
-        assertEquals("", empty.id)
-        assertEquals(0L, empty.timeMillis)
-        assertEquals("", empty.name)
-        // N4 I7b：color 服务端色透传；空串归 null（=无服务端颜色，客户端前缀推断保底）
-        val colored = SdkDetailMappers.toTimelineTag(
-            media.qimeng.sdk.models.TimelineTag(id = "tt2", timeMillis = 1L, name = "自定义", color = "#d6336c"),
-        )
-        assertEquals("#d6336c", colored.color)
-        val blank = SdkDetailMappers.toTimelineTag(
-            media.qimeng.sdk.models.TimelineTag(id = "tt3", timeMillis = 1L, name = "空色", color = ""),
-        )
-        assertNull(blank.color)
-        assertEquals(
-            2,
-            SdkDetailMappers.toTimelineTags(
-                listOf(
-                    media.qimeng.sdk.models.TimelineTag(id = "tt1", timeMillis = 1L, name = "a"),
-                    media.qimeng.sdk.models.TimelineTag(id = "tt2", timeMillis = 2L, name = "b"),
-                ),
-            ).size,
-        )
-    }
+    // ---------------- M4-3 3d：进度 / 打点映射（时间轴标签接口已退役） ----------------
 
     @Test
     fun `进度上报请求体Double直传`() {

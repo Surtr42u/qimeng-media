@@ -626,6 +626,66 @@ class HomeViewModelTest {
             assertEquals(2, repo.recommendationsCalls.size)
         }
 
+    // ---------- P6.5-4a OBS-1 刷新门 5 场景矩阵 ----------
+
+    @Test
+    fun `OBS1刷新门 - SSE在线超5分钟纯看视频不刷 metadataOnly不刷 在线短断线重连不刷 增删与点赞仍刷 断线超TTL兜底刷`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeMediaRepository().apply { recommendationsResult = listOf(asset("r1")) }
+            var fakeNow = 1_000_000L
+            val signal = DataFreshnessSignal().apply { clockMs = { fakeNow } }
+            val tracker = LikeMutationTracker(signal).apply { clockMs = { fakeNow } }
+            val viewModel = viewModel(repo, tracker)
+            advanceUntilIdle()
+            assertEquals(1, repo.recommendationsCalls.size)
+
+            // 场景④a：SSE 首次建立不触发误刷，且基线采纳后纯浏览返回不刷
+            signal.onStreamOpened()
+            viewModel.onHomeResumed() // 基线
+            viewModel.onHomeResumed()
+            advanceUntilIdle()
+            assertEquals(1, repo.recommendationsCalls.size)
+
+            // 场景①：SSE 在线状态下观看长视频超过 5 分钟 TTL，返回首页不因 TTL 误刷
+            fakeNow += STALE_AFTER_MS + 60_000L
+            viewModel.onHomeResumed()
+            advanceUntilIdle()
+            assertEquals(1, repo.recommendationsCalls.size)
+
+            // 场景②：收到 metadataOnly=true 的 library.changed，返回首页仍不刷
+            signal.onLibraryChanged(metadataOnly = true)
+            viewModel.onHomeResumed()
+            advanceUntilIdle()
+            assertEquals(1, repo.recommendationsCalls.size)
+
+            // 场景④b：SSE 短时断线后重连（< 5 分钟），看视频返回不误刷
+            signal.onStreamClosed()
+            fakeNow += 20_000L
+            signal.onStreamOpened()
+            viewModel.onHomeResumed()
+            advanceUntilIdle()
+            assertEquals(1, repo.recommendationsCalls.size)
+
+            // 场景③a：真实资产增删改（metadataOnly=false）仍立即刷新
+            signal.onLibraryChanged(metadataOnly = false)
+            viewModel.onHomeResumed()
+            advanceUntilIdle()
+            assertEquals(2, repo.recommendationsCalls.size)
+
+            // 场景③b：本端点赞变更仍立即刷新
+            tracker.onLikeMutated()
+            viewModel.onHomeResumed()
+            advanceUntilIdle()
+            assertEquals(3, repo.recommendationsCalls.size)
+
+            // 场景⑤：SSE 真正断线/离线后超过 5 分钟 TTL，回到首页走兜底重拉
+            signal.onStreamClosed()
+            fakeNow += STALE_AFTER_MS + 1L
+            viewModel.onHomeResumed()
+            advanceUntilIdle()
+            assertEquals(4, repo.recommendationsCalls.size)
+        }
+
     // ---------- 任务J J3a：tab 切换后距底哨兵抑制窗口（台账 #35） ----------
 
     @Test
