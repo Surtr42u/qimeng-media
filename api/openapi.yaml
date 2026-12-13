@@ -3466,7 +3466,7 @@ components:
         phase:     { type: string, enum: [walking, reconciling] }
     LibraryChangedEvent:
       type: object
-      description: library.changed 事件 data 载荷。广播型触发帧（如扫描结束的 FinishScan 仅发刷新通知，见 server/internal/httpapi/libraries.go）不携带计数，此时 data 为 null；客户端须容忍 null。
+      description: library.changed 事件 data 载荷。广播型触发帧（如扫描结束的 FinishScan 仅发刷新通知，见 server/internal/httpapi/libraries.go）不携带计数，此时 data 为 null；纯元数据回填帧（如 thumbnailwarmup 图片尺寸补齐）携带 metadataOnly=true（必填计数为 0）；客户端须容忍 null。
       required: [libraryId, added, updated, moved, removed]
       properties:
         libraryId: { type: string }
@@ -3474,6 +3474,9 @@ components:
         updated:   { type: integer }
         moved:     { type: integer }
         removed:   { type: integer }
+        metadataOnly:
+          type: boolean
+          description: 仅图片尺寸等元数据回填（资产集合未增删改，客户端可跳过列表全量刷新）
     UploadDoneEvent:
       type: object
       description: upload.done 事件 data 载荷。字段与 server/internal/events/events_events.go 的 UploadDoneEvent 结构体一一对应，改动必须双同步（协议先行：先改本文件再改代码）。

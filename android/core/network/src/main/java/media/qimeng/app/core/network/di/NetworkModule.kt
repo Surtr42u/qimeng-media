@@ -55,6 +55,14 @@ annotation class BackupClient
 annotation class SseClient
 
 /**
+ * 视频/外挂字幕流式传输专用 OkHttpClient 标记（P6.5-4c / D-23 #4）：
+ * 与业务 API/Coil 隔离的持久连接池（不挂载 AuthInterceptor），专供签名直链媒体 Range 读取。
+ */
+@Qualifier
+@Retention(AnnotationRetention.RUNTIME)
+annotation class VideoStreamClient
+
+/**
  * 匿名/安全探针专用 OkHttpClient 标记（Phase 3 D-07）：
  * 不挂载 AuthInterceptor、禁用重定向、短超时，专供 `/api/v1/instance` 匿名实例校验与
  * 实例匹配后的独立 `/api/v1/auth/verify` 探活使用，彻底隔离全局凭据注入链。
@@ -201,6 +209,36 @@ object NetworkModule {
     fun provideEventSourceFactory(@SseClient okHttpClient: OkHttpClient): EventSource.Factory =
         EventSources.createFactory(okHttpClient)
 
+    /**
+     * 视频流与外挂字幕专用客户端（P6.5-4c / D-23 #4，根因 #5）：
+     * - 绝不挂载 AuthInterceptor：视频与外挂字幕均走服务端 HMAC 签名直链（ADR-0002），
+     *   避免无谓携带 Bearer 头，且防止签名过期返回 401/403 时误触发全局凭据清空登出；
+     * - 独立持久连接池（16 槽保活 5 分钟）与并发上限（64 / 单主机 16），替换 Media3 默认无复用
+     *   HttpURLConnection，并设 15s 连接 / 60s 读超时、callTimeout=0（不掐断长视频或大码率拖动）。
+     */
+    @Provides
+    @Singleton
+    @VideoStreamClient
+    fun provideVideoStreamOkHttpClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = VIDEO_STREAM_MAX_REQUESTS
+                    maxRequestsPerHost = VIDEO_STREAM_MAX_REQUESTS_PER_HOST
+                },
+            )
+            .connectionPool(
+                ConnectionPool(
+                    VIDEO_STREAM_CONNECTION_POOL_MAX_IDLE,
+                    VIDEO_STREAM_CONNECTION_POOL_KEEP_ALIVE_MINUTES,
+                    TimeUnit.MINUTES,
+                ),
+            )
+            .connectTimeout(VIDEO_STREAM_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(VIDEO_STREAM_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(CALL_TIMEOUT_DISABLED, TimeUnit.MILLISECONDS)
+            .build()
+
     /** DataStore 单例：IO 专用作用域（DataStore 内部磁盘读写全挂它，NIA 同款装配）。 */
     @Provides
     @Singleton
@@ -251,4 +289,12 @@ object NetworkModule {
     private const val PROBE_READ_TIMEOUT_SECONDS = 3L
     private const val PROBE_WRITE_TIMEOUT_SECONDS = 3L
     private const val PROBE_CALL_TIMEOUT_SECONDS = 4L
+
+    /** 视频流专用客户端并发、连接池与超时参数（P6.5-4c：长流不设 callTimeout 总时限）。 */
+    private const val VIDEO_STREAM_MAX_REQUESTS = 64
+    private const val VIDEO_STREAM_MAX_REQUESTS_PER_HOST = 16
+    private const val VIDEO_STREAM_CONNECTION_POOL_MAX_IDLE = 16
+    private const val VIDEO_STREAM_CONNECTION_POOL_KEEP_ALIVE_MINUTES = 5L
+    private const val VIDEO_STREAM_CONNECT_TIMEOUT_SECONDS = 15L
+    private const val VIDEO_STREAM_READ_TIMEOUT_SECONDS = 60L
 }

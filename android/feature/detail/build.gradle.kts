@@ -17,6 +17,9 @@ android {
 dependencies {
     implementation(project(":core:ui"))
     implementation(project(":core:data"))
+    // 视频流复用 @VideoStreamClient OkHttpClient 与调度器接入（P6.5-4c / ADR-0014 允许 feature -> core）
+    implementation(project(":core:network"))
+    implementation(libs.okhttp)
 
     implementation(libs.compose.material3)
     implementation(libs.compose.foundation)
@@ -34,5 +37,6 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp)
     testImplementation(project(":core:testing"))
 }

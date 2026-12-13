@@ -38,7 +38,8 @@ type Event struct {
 	Topic   string
 	Payload any
 	At      time.Time
-	// 内部回填范围；SSE 仅序列化 Payload，此字段不进入对外事件载荷。
+	// 内部回填范围；默认不直接进入对外事件载荷（仅 TopicLibraryChanged 且 Payload 为 nil
+	// 且 MetadataOnly 为 true 时，由 SSE Handler.writeEvent 转为 LibraryChangedMetadataPayload）。
 	LibraryChange *LibraryChangeScope `json:"-"`
 }
 
@@ -48,6 +49,19 @@ type LibraryChangeScope struct {
 	AssetID   string
 	// 仅派生尺寸变化：客户端仍刷新展示，服务端不重算推荐/表示或推进资产集合修订号。
 	MetadataOnly bool
+}
+
+// LibraryChangedMetadataPayload 是仅元数据变更（如 thumbnailwarmup 回填图片尺寸）时
+// library.changed 事件的 SSE data 载荷。
+// 字段与 api/openapi.yaml components/schemas/LibraryChangedEvent 一一对应（协议先行，
+// 必填计数均保持 0，metadataOnly 为 true；改动须双同步）。
+type LibraryChangedMetadataPayload struct {
+	LibraryID    string `json:"libraryId"`
+	Added        int    `json:"added"`
+	Updated      int    `json:"updated"`
+	Moved        int    `json:"moved"`
+	Removed      int    `json:"removed"`
+	MetadataOnly bool   `json:"metadataOnly"`
 }
 
 // Subscription 一次订阅的句柄。C 只读；用完必须 Close，
