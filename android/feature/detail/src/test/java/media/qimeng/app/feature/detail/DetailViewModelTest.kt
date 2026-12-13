@@ -1254,6 +1254,35 @@ class DetailViewModelTest {
         }
 
     @Test
+    fun `详情SWR加载 - 慢后台刷新返回前执行点赞不被迟到响应回滚覆盖`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val swrGate = CompletableDeferred<Unit>()
+            val repo = FakeDetailRepository().apply {
+                cachedSnapshotById["b"] = detail("b", cosWork = "快缓存")
+                detailById["b"] = detail("b", cosWork = "慢SWR") // 默认 likedToday=false, likeCount=0
+                detailGatesById["b"] = swrGate
+                likeResult = LikeToggleResult(likedToday = true, likeCount = 1)
+            }
+            val vm = viewModel(repo)
+            runCurrent()
+            assertEquals("快缓存", vm.uiState.value.asset?.title)
+            assertFalse(vm.uiState.value.asset!!.likedToday)
+
+            // 在慢 SWR 后台刷新返回前完成点赞操作
+            vm.toggleLike()
+            runCurrent()
+            assertTrue(vm.uiState.value.asset!!.likedToday)
+            assertEquals(1, vm.uiState.value.asset?.likeCount)
+
+            // 放行迟到 SWR：带旧 likedToday=false 的响应不得覆盖已完成点赞状态
+            swrGate.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.asset!!.likedToday)
+            assertEquals(1, vm.uiState.value.asset?.likeCount)
+            assertEquals("快缓存", vm.uiState.value.asset?.title)
+        }
+
+    @Test
     fun `播放进度相同位置重复force不重发PUT且离场立即冲刷行为队列`() =
         runTest(mainDispatcherRule.testDispatcher) {
             val repo = FakeDetailRepository().apply { detailResult = detail("b", mediaType = MediaKind.VIDEO) }

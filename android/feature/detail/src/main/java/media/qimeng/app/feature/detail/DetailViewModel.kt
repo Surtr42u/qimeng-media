@@ -9,6 +9,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -104,6 +105,10 @@ class DetailViewModel @Inject constructor(
     private var videoP0Handle: LaneHandle? = null
     private var videoPlaybackActive: Boolean = false
     private val flushPendingOnEnqueue = AtomicBoolean(false)
+
+    /** 单调代际号与在途 SWR 刷新任务：任一变更/重载递增代际并取消旧 SWR，防止慢响应覆盖新状态。 */
+    private var detailGeneration: Long = 0L
+    private var swrRefreshJob: Job? = null
 
     /**
      * 行为打点组装器（3d，DirectAnalyticsReporter 纯逻辑壳）：init 即 onDetailEntered()
@@ -226,9 +231,16 @@ class DetailViewModel @Inject constructor(
 
     // ---------- 详情加载（SWR：60s 快缓存瞬开舞台 + 后台静默校验回写） ----------
 
+    private fun invalidateSwrRefresh(): Long {
+        swrRefreshJob?.cancel()
+        swrRefreshJob = null
+        return ++detailGeneration
+    }
+
     private fun loadDetail(forceRefresh: Boolean = false) {
         val id = assetId
         if (id == null) {
+            invalidateSwrRefresh()
             // 无 assetId（导航缺参）：不崩溃，进错误态（测试 8 锁定）
             _uiState.value = DetailUiState(isLoading = false, errorMessage = ERROR_MISSING_ASSET)
             return
@@ -239,6 +251,7 @@ class DetailViewModel @Inject constructor(
             null
         }
         if (cachedSnapshot != null) {
+            val generation = invalidateSwrRefresh()
             // SWR 命中：瞬开舞台，不阻塞首帧、不触发 Lane P0 抢占等待
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
@@ -251,25 +264,36 @@ class DetailViewModel @Inject constructor(
             rememberDims(cachedSnapshot)
             updateInteractionForLoadedAsset(cachedSnapshot)
             schedulePreload()
-            viewModelScope.launch {
-                runCatching { detailRepository.assetDetail(id) }
-                    .onSuccess { fresh ->
-                        _uiState.value = _uiState.value.copy(
-                            isLoading = false,
-                            asset = fresh,
-                            batchIndex = batchIndex.indexOf(id),
-                            batchSize = batchIndex.size(),
-                            errorMessage = null,
-                        )
-                        applyWatchState(fresh)
-                        rememberDims(fresh)
-                        updateInteractionForLoadedAsset(fresh)
-                        schedulePreload()
+            swrRefreshJob = viewModelScope.launch {
+                val currentJob = coroutineContext[Job]
+                try {
+                    val fresh = detailRepository.assetDetail(id)
+                    if (generation != detailGeneration) return@launch
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        asset = fresh,
+                        batchIndex = batchIndex.indexOf(id),
+                        batchSize = batchIndex.size(),
+                        errorMessage = null,
+                    )
+                    applyWatchState(fresh)
+                    rememberDims(fresh)
+                    updateInteractionForLoadedAsset(fresh)
+                    schedulePreload()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // SWR 后台刷新失败不破坏已展示舞台
+                } finally {
+                    if (swrRefreshJob === currentJob) {
+                        swrRefreshJob = null
                     }
+                }
             }
             return
         }
 
+        val generation = invalidateSwrRefresh()
         prefetchThrottle.pauseForForegroundRefresh()
         _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
         val p0Handle = acquireDetailLoadP0()
@@ -277,6 +301,7 @@ class DetailViewModel @Inject constructor(
             val result = runCatching { detailRepository.assetDetail(id) }
             releaseDetailLoadP0(p0Handle)
             result.onSuccess { detail ->
+                if (generation != detailGeneration) return@onSuccess
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     asset = detail,
@@ -288,7 +313,9 @@ class DetailViewModel @Inject constructor(
                 rememberDims(detail)
                 updateInteractionForLoadedAsset(detail)
                 schedulePreload()
-            }.onFailure {
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                if (generation != detailGeneration) return@onFailure
                 _uiState.value = _uiState.value.copy(isLoading = false, errorMessage = ERROR_LOAD_DETAIL)
             }
         }
@@ -297,9 +324,11 @@ class DetailViewModel @Inject constructor(
     /** 标签保存成功后的详情重拉：只刷新 asset */
     private fun reloadAssetOnly() {
         val id = assetId ?: return
+        val generation = invalidateSwrRefresh()
         viewModelScope.launch {
             runCatching { detailRepository.assetDetail(id) }
                 .onSuccess { detail ->
+                    if (generation != detailGeneration) return@onSuccess
                     _uiState.value = _uiState.value.copy(
                         asset = detail,
                         batchIndex = batchIndex.indexOf(id),
@@ -310,7 +339,9 @@ class DetailViewModel @Inject constructor(
                     // 标签保存重拉后窗口可能因新learned尺寸收紧；prefetchedIds 去重防重复取数
                     schedulePreload()
                 }
-                .onFailure {
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (generation != detailGeneration) return@onFailure
                     _uiState.value = _uiState.value.copy(errorMessage = ERROR_LOAD_DETAIL)
                 }
         }
@@ -492,6 +523,7 @@ class DetailViewModel @Inject constructor(
     fun toggleLike() {
         val id = assetId ?: return
         if (_uiState.value.likePending) return
+        invalidateSwrRefresh()
         _uiState.value = _uiState.value.copy(likePending = true)
         viewModelScope.launch {
             runCatching { detailRepository.toggleLike(id) }
@@ -517,6 +549,7 @@ class DetailViewModel @Inject constructor(
         val id = assetId ?: return
         val current = _uiState.value.asset ?: return
         if (_uiState.value.favoritePending) return
+        invalidateSwrRefresh()
         val target = !current.isFavorite
         _uiState.value = _uiState.value.copy(favoritePending = true)
         viewModelScope.launch {
@@ -538,6 +571,7 @@ class DetailViewModel @Inject constructor(
     fun toggleFollow(authorId: String) {
         val author = _uiState.value.asset?.authors?.firstOrNull { it.id == authorId } ?: return
         if (_uiState.value.followPendingAuthorId != null) return
+        invalidateSwrRefresh()
         val target = !author.followed
         _uiState.value = _uiState.value.copy(followPendingAuthorId = authorId)
         viewModelScope.launch {
@@ -569,9 +603,20 @@ class DetailViewModel @Inject constructor(
     fun openTagSheet() = tagEditor.openTagSheet()
     fun dismissTagSheet() = tagEditor.dismissTagSheet()
     fun toggleTagSelection(tagId: String) = tagEditor.toggleTagSelection(tagId)
-    fun unbindTag(tagId: String) = tagEditor.unbindTag(tagId)
+    fun unbindTag(tagId: String) {
+        val current = _uiState.value
+        if (assetId != null && current.asset != null && tagId !in current.unbindingTagIds) {
+            invalidateSwrRefresh()
+        }
+        tagEditor.unbindTag(tagId)
+    }
     fun createAndSelectTag(rawName: String, onCreated: () -> Unit = {}) = tagEditor.createAndSelectTag(rawName, onCreated)
-    fun saveTags() = tagEditor.saveTags()
+    fun saveTags() {
+        if (assetId != null && !_uiState.value.savingTags) {
+            invalidateSwrRefresh()
+        }
+        tagEditor.saveTags()
+    }
 
     // ---------- 播放进度上报（3d） ----------
 
@@ -757,6 +802,7 @@ class DetailViewModel @Inject constructor(
         val current = _uiState.value
         if (current.fileOpsPending) return
         val asset = current.asset ?: return
+        invalidateSwrRefresh()
         _uiState.value = current.copy(fileOpsPending = true, moveError = null)
         viewModelScope.launch {
             runCatching { detailRepository.moveAsset(id, targetDir, newName) }
@@ -789,6 +835,7 @@ class DetailViewModel @Inject constructor(
         val id = assetId ?: return
         val current = _uiState.value
         if (current.fileOpsPending) return
+        invalidateSwrRefresh()
         _uiState.value = current.copy(fileOpsPending = true)
         viewModelScope.launch {
             runCatching { detailRepository.deleteAsset(id) }

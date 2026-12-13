@@ -53,6 +53,7 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.request.maxBitmapSize
 import coil3.size.Size
@@ -289,35 +290,48 @@ fun DetailScreen(
                             val targetLoader = originalAccess?.imageLoader ?: imageLoader
                             val allowHw = !target.isAnimated
                             val stableKey = SignedMediaCacheKeys.stableKey(target.url) ?: target.url
-                            val cachedLease = originalFileStore?.openCached(target.url)
-                            if (cachedLease != null) {
-                                cachedLease.use { cached ->
+                            val memoryHitRequest = ImageRequest.Builder(context)
+                                .data(target.url)
+                                .memoryCacheKey(stableKey)
+                                .size(Size.ORIGINAL)
+                                .maxBitmapSize(Size.ORIGINAL)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.DISABLED)
+                                .networkCachePolicy(CachePolicy.DISABLED)
+                                .allowHardware(allowHw)
+                                .build()
+                            if (targetLoader.execute(memoryHitRequest) !is SuccessResult) {
+                                if (originalFileStore != null) {
+                                    // 统一由 OriginalFileStore 承担 image_cache_original_nas 单写入口，消除双写竞态与空 .0 冲突。
+                                    originalFileStore.acquire(target.url).use { lease ->
+                                        val request = ImageRequest.Builder(context)
+                                            .data(lease.file)
+                                            .memoryCacheKey(stableKey)
+                                            .size(Size.ORIGINAL)
+                                            .maxBitmapSize(Size.ORIGINAL)
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.DISABLED)
+                                            .allowHardware(allowHw)
+                                            .build()
+                                        targetLoader.execute(request)
+                                    }
+                                } else {
+                                    val diskPolicy = if (originalAccess?.isDiskCacheEnabled == true) {
+                                        CachePolicy.ENABLED
+                                    } else {
+                                        CachePolicy.DISABLED
+                                    }
                                     val request = ImageRequest.Builder(context)
-                                        .data(cached.file)
+                                        .data(target.url)
                                         .memoryCacheKey(stableKey)
                                         .size(Size.ORIGINAL)
                                         .maxBitmapSize(Size.ORIGINAL)
                                         .memoryCachePolicy(CachePolicy.ENABLED)
-                                        .diskCachePolicy(CachePolicy.DISABLED)
+                                        .diskCachePolicy(diskPolicy)
                                         .allowHardware(allowHw)
                                         .build()
                                     targetLoader.execute(request)
                                 }
-                            } else {
-                                val diskPolicy = if (originalAccess?.isDiskCacheEnabled == true) {
-                                    CachePolicy.ENABLED
-                                } else {
-                                    CachePolicy.DISABLED
-                                }
-                                val request = ImageRequest.Builder(context)
-                                    .data(target.url)
-                                    .size(Size.ORIGINAL)
-                                    .maxBitmapSize(Size.ORIGINAL)
-                                    .memoryCachePolicy(CachePolicy.ENABLED)
-                                    .diskCachePolicy(diskPolicy)
-                                    .allowHardware(allowHw)
-                                    .build()
-                                targetLoader.execute(request)
                             }
                         }
                         if (laneCoordinator != null) {

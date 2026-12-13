@@ -166,6 +166,7 @@ class EventSyncScheduler internal constructor(
             drainInFlight = true
         }
         applicationScope.launch {
+            var finishedNormally = false
             try {
                 while (true) {
                     drainOnceAndFallbackOnFailure()
@@ -175,24 +176,27 @@ class EventSyncScheduler internal constructor(
                             true
                         } else {
                             drainInFlight = false
+                            finishedNormally = true
                             false
                         }
                     }
                     if (!runAgain) break
                 }
-            } catch (ce: CancellationException) {
-                synchronized(lock) {
-                    drainRequestedAgain = false
-                    drainInFlight = false
+            } finally {
+                // 仅在异常或取消中断循环时兜底复位，防止正常退出窗口期误清后续新任务的 drainInFlight。
+                if (!finishedNormally) {
+                    synchronized(lock) {
+                        drainInFlight = false
+                        drainRequestedAgain = false
+                    }
                 }
-                throw ce
             }
         }
     }
 
     private suspend fun drainOnceAndFallbackOnFailure() {
-        if (queue.pendingCount() == 0) return
         try {
+            if (queue.pendingCount() == 0) return
             val summary = queue.drain()
             if (summary.keptForRetry > 0) {
                 Log.i(

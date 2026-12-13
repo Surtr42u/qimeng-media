@@ -59,7 +59,12 @@ class EventSyncSchedulerTest {
 
         override suspend fun listAll(): List<PendingViewEventEntity> = rows.sortedBy { it.id }
 
-        override suspend fun countPending(): Int = rows.count { !it.terminal }
+        var pendingCountError: Throwable? = null
+
+        override suspend fun countPending(): Int {
+            pendingCountError?.let { throw it }
+            return rows.count { !it.terminal }
+        }
 
         override suspend fun count(): Int = rows.size
     }
@@ -201,6 +206,51 @@ class EventSyncSchedulerTest {
         advanceUntilIdle()
         assertEquals(1, dao.countPending())
         assertEquals(1, enqueuer.oneTimeEnqueues)
+    }
+
+    @Test
+    fun `pendingCount抛异常时降级WorkManager且不锁死后续requestSyncNow与flushNow`() = runTest {
+        val dao = FakeDao()
+        val enqueuer = FakeWorkEnqueuer()
+        val sentIds = mutableListOf<String>()
+        val sender = ViewEventSender { event ->
+            sentIds += event.assetId
+            ViewEventSendResult.Http(202)
+        }
+        val queue = ViewEventQueue(dao, sender, EventClock { 1_000L })
+        val scheduler = EventSyncScheduler(queue, enqueuer, this)
+
+        // 1. flushNow 期间 countPending() 抛非取消异常：降级入队 WorkManager 且复位 drainInFlight
+        dao.pendingCountError = IllegalStateException("sqlite busy")
+        scheduler.flushNow()
+        advanceUntilIdle()
+        assertEquals(1, enqueuer.oneTimeEnqueues)
+        assertEquals(0, sentIds.size)
+
+        // 2. 故障恢复后 requestSyncNow() 必须仍能正常调度防抖并直连出网
+        dao.pendingCountError = null
+        enqueueSample(queue, "a1", ViewEventKind.OPEN)
+        scheduler.requestSyncNow()
+        advanceTimeBy(EventSyncScheduler.FOREGROUND_SYNC_DEBOUNCE_MS)
+        advanceUntilIdle()
+        assertEquals(listOf("a1"), sentIds)
+        assertEquals(0, dao.countPending())
+        assertEquals(1, enqueuer.oneTimeEnqueues)
+
+        // 3. requestSyncNow 防抖路径再次遇到 countPending 异常后，后续 flushNow 仍不卡死
+        dao.pendingCountError = IllegalStateException("sqlite locked")
+        scheduler.requestSyncNow()
+        advanceTimeBy(EventSyncScheduler.FOREGROUND_SYNC_DEBOUNCE_MS)
+        advanceUntilIdle()
+        assertEquals(2, enqueuer.oneTimeEnqueues)
+
+        dao.pendingCountError = null
+        enqueueSample(queue, "a2", ViewEventKind.DWELL)
+        scheduler.flushNow()
+        advanceUntilIdle()
+        assertEquals(listOf("a1", "a2"), sentIds)
+        assertEquals(0, dao.countPending())
+        assertEquals(2, enqueuer.oneTimeEnqueues)
     }
 
     @Test

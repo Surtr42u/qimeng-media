@@ -17,6 +17,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import media.qimeng.app.core.data.coil.OriginalFileLease
@@ -151,7 +154,7 @@ internal class TiledOriginalImageController private constructor(
             }
             for (tile in toLaunch) {
                 val job = decodeScope.launch {
-                    decodeAndStoreTile(tile)
+                    decodeAndStoreTile(tile, coroutineContext.job)
                 }
                 inFlightJobs[tile.key] = job
             }
@@ -217,9 +220,15 @@ internal class TiledOriginalImageController private constructor(
         lease.close()
     }
 
-    private fun decodeAndStoreTile(tile: PlannedTile) {
+    private fun removeInFlightIfMatchesLocked(key: TileKey, job: Job) {
+        if (inFlightJobs[key] === job) {
+            inFlightJobs.remove(key)
+        }
+    }
+
+    private fun decodeAndStoreTile(tile: PlannedTile, currentJob: Job) {
         try {
-            if (released) return
+            if (released || !currentJob.isActive) return
             val rawRect = mapLogicalRectToRawRect(
                 logicalRect = tile.logicalRect,
                 rawWidth = rawWidth,
@@ -234,7 +243,7 @@ internal class TiledOriginalImageController private constructor(
             }
             val androidRect = Rect(rawRect.left, rawRect.top, rawRect.right, rawRect.bottom)
             val rawBitmap = synchronized(decoderLock) {
-                if (released || decoder.isRecycled) {
+                if (released || !currentJob.isActive || decoder.isRecycled) {
                     null
                 } else {
                     runCatching { decoder.decodeRegion(androidRect, options) }
@@ -243,11 +252,16 @@ internal class TiledOriginalImageController private constructor(
                 }
             } ?: return
 
+            if (released || !currentJob.isActive) {
+                runCatching { rawBitmap.recycle() }
+                return
+            }
             val orientedBitmap = applyExifTransform(rawBitmap, exifTransform)
             val byteCount = orientedBitmap.allocationByteCount.toLong().coerceAtLeast(tile.estimatedBytes)
             val stored = synchronized(cacheLock) {
-                inFlightJobs.remove(tile.key)
-                if (released || tileCache.maxBytes <= 0L) {
+                // 仅在映射仍指向当前 Job 时移除，避免取消后迟到的旧任务误删同 key 新入队的 Job。
+                removeInFlightIfMatchesLocked(tile.key, currentJob)
+                if (released || !currentJob.isActive || tileCache.maxBytes <= 0L) {
                     false
                 } else {
                     tileCache.put(
@@ -259,19 +273,19 @@ internal class TiledOriginalImageController private constructor(
             }
             if (stored) {
                 invalidateCallback?.invoke()
+            } else {
+                runCatching { orientedBitmap.recycle() }
             }
         } catch (cancelled: CancellationException) {
-            synchronized(cacheLock) { inFlightJobs.remove(tile.key) }
             throw cancelled
         } catch (oom: OutOfMemoryError) {
             Log.w(TAG, "瓦片解码 OOM，立即收缩瓦片缓存", oom)
             synchronized(cacheLock) {
-                inFlightJobs.remove(tile.key)
                 tileCache.clear()
             }
         } finally {
             synchronized(cacheLock) {
-                inFlightJobs.remove(tile.key)
+                removeInFlightIfMatchesLocked(tile.key, currentJob)
             }
         }
     }
@@ -317,6 +331,11 @@ internal class TiledOriginalImageController private constructor(
                 runCatching { rawBase.recycle() }
                 runCatching { decoder.recycle() }
                 return@withContext null
+            }
+            if (!coroutineContext.isActive) {
+                runCatching { orientedBase.recycle() }
+                runCatching { decoder.recycle() }
+                coroutineContext.ensureActive()
             }
             TiledOriginalImageController(
                 lease = lease,
