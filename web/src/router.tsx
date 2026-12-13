@@ -13,7 +13,7 @@ import { HOME_PATH, AUTHOR_PROFILE_PATTERN } from '@/lib/route-keys'
  * 页面懒加载（chunk 分包）；壳层结构：
  *   /app（AuthGate 门禁）→ RootLayout（SSE 事件桥）→ AppShell（侧栏+顶栏+内容区）
  *   → 业务页（五主导航页 + 搜索结果/完整榜单/作者管理/集合等子页）
- *   + 列表↔详情叠加组（pathless layout route：首页/相册常驻底衬，详情覆盖
+ *   + 列表↔详情叠加组（pathless layout route：首页/相册/我的/搜索常驻底衬，详情覆盖
  *   打开，布局元素见 components/layout/AssetOverlayGroupLayout.tsx）。
  * 页面类名与原型逐字一致（styles/prototype.css 消费 #page-* id 选择器）。
  */
@@ -24,7 +24,6 @@ const MaintenancePage = lazy(() => import('@/pages/MaintenancePage'))
 const StorageDetailsPage = lazy(() => import('@/pages/StorageDetailsPage'))
 const ClientErrorsPage = lazy(() => import('@/pages/ClientErrorsPage'))
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'))
-const SearchPage = lazy(() => import('@/pages/SearchPage'))
 const RanksPage = lazy(() => import('@/pages/RanksPage'))
 const AuthorsPage = lazy(() => import('@/pages/AuthorsPage'))
 const CreatorProfilePage = lazy(() => import('@/pages/CreatorProfilePage'))
@@ -73,6 +72,7 @@ export const router = createBrowserRouter([
                   { path: 'home', element: null },
                   { path: 'albums', element: null },
                   { path: 'mine', element: null },
+                  { path: 'search', element: null },
                   { path: 'asset/:assetId', element: <Suspense fallback={null}><AssetDetailPage /></Suspense> },
                 ],
               },
@@ -82,7 +82,6 @@ export const router = createBrowserRouter([
               { path: 'maintenance/storage', element: <Suspense fallback={null}><StorageDetailsPage /></Suspense> },
               { path: 'maintenance/client-errors', element: <Suspense fallback={null}><ClientErrorsPage /></Suspense> },
               { path: 'settings', element: <Suspense fallback={null}><SettingsPage /></Suspense> },
-              { path: 'search', element: <Suspense fallback={null}><SearchPage /></Suspense> },
               { path: 'ranks/:rank', element: <Suspense fallback={null}><RanksPage /></Suspense> },
               { path: 'authors', element: <Suspense fallback={null}><AuthorsPage /></Suspense> },
               // 资产编辑子页（详情页「编辑」进入）：与叠加组 asset/:assetId 不同形
