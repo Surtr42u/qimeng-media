@@ -1,22 +1,43 @@
 package media.qimeng.app.feature.detail
 
+import media.qimeng.app.core.data.prefetch.MemoryPressure
+
 /**
- * 详情页图片预载窗口策略（拍板③，纯函数零 IO——JVM 单测锁定行为，见 DetailPreloadPolicyTest）。
+ * 邻位预热执行模式（`P6.5-4b` / `D-23` #3/#6）：
+ * - [SKIP]：跳过（内存临界、预计传输过慢堵管、体积异常或 `OFF` 档降级）；
+ * - [DISK_ONLY]：仅落 `image_cache_original_nas` 磁盘缓存，不占解码 RAM（用于 `>4096px` 超大图、
+ *   中度内存压力、大文件或中等传输耗时项；`OFF` 档自动转为 [SKIP]）；
+ * - [MEMORY_AND_DISK]：常规 `≤ 4096px` 图且内存充裕、预计传输快，直接预热内存与盘缓存。
+ */
+enum class PreloadMode {
+    SKIP,
+    DISK_ONLY,
+    MEMORY_AND_DISK,
+}
+
+/**
+ * 详情页图片预载窗口策略（拍板③ + `P6.5-4b` 智能 `Lane P1` 预热分级，纯函数零 IO）：
  *
- * 口径来源 = 旧版 QimengMedia MediaDetailFragment.preloadAround（2026-09-07 冻结简化）：
- * - 窗口 = 前 1 后 2（不含当前）；批次外越界自然为空，不环绕；
- * - **越界加载策略**：只对已加载批次内 id 预取（批次来源=列表页内存传递，拍板④），
- *   不主动拉取批次外资产——列表没加载到的资产不产生隐式详情请求；
- * - 已知尺寸长边 > 4096 的「超大图」窗口内最多预载 1 张（距当前最近优先）——8192² 原图
- *   解码后 ≈150MB/张，多张同存易 OOM；
- * - heapUsedRatio ≥ 0.6 视为内存紧张：跳过全部超大图（普通图照预）；
- * - 此窗口只决定邻位详情候选；实际媒体预取在详情返回后由 eligibleTargets 按字节/像素/内存重新准入。
+ * - 窗口 = 前 1 后 2（不含当前），按距当前距离升序 `[+1, -1, +2]`；不环绕、不越界；
+ * - 详情到齐后由 [decidePreloadMode] / [eligibleTargets] 结合 `SchedulingSignals` 的
+ *   [MemoryPressure] 与 `estimatedTransferSeconds(sizeBytes)` 动态分级为
+ *   `MEMORY_AND_DISK` / `DISK_ONLY` / `SKIP`。
  */
 object DetailPreloadPolicy {
-    /** 仅限制机会性预取；不限制用户打开原件。避免大文件抢占当前图并撑大临时缓冲。 */
-    const val MAX_ORIGINAL_PREFETCH_BYTES = 8L * 1024 * 1024
-    /** 已知尺寸时按ARGB8888估计，预取不超过32MiB像素；当前原图仍保持原尺寸。 */
-    const val MAX_DECODED_PREFETCH_BYTES = 32L * 1024 * 1024
+    /** 内存预热单文件字节预算（8 MiB）；超出后降级为 `DISK_ONLY`（开启原图盘缓存时）。 */
+    const val MAX_ORIGINAL_PREFETCH_BYTES = 8L * 1024L * 1024L
+
+    /** 仅落盘预热单文件字节上限（80 MiB），防止极端巨文件长时间占用后台连接槽。 */
+    const val MAX_DISK_PRELOAD_BYTES = 80L * 1024L * 1024L
+
+    /** 已知尺寸时按 ARGB8888 估计，内存预热不超过 32 MiB 像素；当前原图仍保持原始像素。 */
+    const val MAX_DECODED_PREFETCH_BYTES = 32L * 1024L * 1024L
+
+    /** 允许内存+盘预热的预计传输时间阈值（秒）：超此耗时降级为仅落盘。 */
+    const val MAX_MEMORY_PRELOAD_TRANSFER_SECONDS = 1.5
+
+    /** 允许仅落盘预热的预计传输时间上限（秒）：超此耗时直接 `SKIP` 防堵管。 */
+    const val MAX_DISK_PRELOAD_TRANSFER_SECONDS = 4.0
 
     /** 窗口向前张数（旧版 preloadAround 基础档 backCount=1） */
     const val PRELOAD_BACK = 1
@@ -24,26 +45,20 @@ object DetailPreloadPolicy {
     /** 窗口向后张数（旧版 preloadAround 基础档 forwardCount=2） */
     const val PRELOAD_FORWARD = 2
 
-    /**
-     * 超大图判定阈值：长边 > 4096px（旧版 HUGE_IMAGE_THRESHOLD 同值；与 ZoomImageView 的
-     * HARDWARE_RENDER_SAFE_SIZE=4096 数值对齐但职责独立——那边管渲染层选择，这边管预载限量）。
-     */
+    /** 超大图判定阈值：长边 > 4096px（与瓦片渲染分流阈值对齐但职责独立）。 */
     const val HUGE_IMAGE_LONG_SIDE = 4096
 
-    /** 窗口内超大图最多预载张数（旧版 MAX_PRELOAD_HUGE=1） */
+    /** 窗口内超大图 / 未知尺寸图最多进入内存预热张数。 */
     const val MAX_HUGE_PRELOAD = 1
 
-    /** 堆占用比例达到此值视为内存紧张：跳过全部超大图预载（旧版 isMemoryComfortable 收紧口径） */
+    /** 窗口内 `DISK_ONLY` 预热上限，保持磁盘 I/O 与连接槽有界。 */
+    const val MAX_DISK_ONLY_PRELOAD = 2
+
+    /** 堆占用比例达到此值视为内存紧张：停止内存预热（仅在原图盘缓存启用且非临界时允许 `DISK_ONLY`）。 */
     const val HEAP_PRESSURE_RATIO = 0.6f
 
     /**
      * 计算邻位详情候选（按距当前距离升序：+1、-1、+2），不代表原件可直接开始预取。
-     *
-     * @param currentIndex 当前资产在 [ids] 中的序号（0 基；不在批次内返回空表）
-     * @param ids 已加载批次清单（拍板④内存传递）
-     * @param sizeOf 已知图片尺寸查询（宽高未知返回 null → 按普通图处理）
-     * @param heapUsedRatio 当前堆占用比例（0~1；≥[HEAP_PRESSURE_RATIO] 跳过全部超大图）
-     * @return 预载目标 id 列表（不含当前资产；不含批次外 id；不环绕）
      */
     fun computePreload(
         currentIndex: Int,
@@ -52,20 +67,19 @@ object DetailPreloadPolicy {
         heapUsedRatio: Float,
     ): List<String> {
         if (currentIndex < 0 || currentIndex >= ids.size) return emptyList()
-        // 距当前最近优先的遍历序：+1、-1、然后更远的向前档（窗口 1前2下 冻结为 [1,-1,2]）
         val orderedDeltas = listOf(1, -1) + (2..PRELOAD_FORWARD).map { it }
         val result = ArrayList<String>(orderedDeltas.size)
         var hugeEnqueued = 0
         for (delta in orderedDeltas) {
             val index = currentIndex + delta
-            if (index < 0 || index >= ids.size) continue // 越界窗口自然为空，不环绕
+            if (index < 0 || index >= ids.size) continue
             val id = ids[index]
-            if (id == ids[currentIndex]) continue // 防御：批次含重复 id 时跳过自身
+            if (id == ids[currentIndex]) continue
             val dims = sizeOf(id)
             val isHuge = dims != null && maxOf(dims.width, dims.height) > HUGE_IMAGE_LONG_SIDE
             if (isHuge) {
-                if (heapUsedRatio >= HEAP_PRESSURE_RATIO) continue // 内存紧张：超大图全跳过
-                if (hugeEnqueued >= MAX_HUGE_PRELOAD) continue     // 窗口内超大图限量 1 张
+                if (heapUsedRatio >= HEAP_PRESSURE_RATIO) continue
+                if (hugeEnqueued >= MAX_HUGE_PRELOAD) continue
                 hugeEnqueued++
             }
             result += id
@@ -73,22 +87,87 @@ object DetailPreloadPolicy {
         return result
     }
 
-    /** 详情到齐后再裁决实际媒体任务，不能用拉详情前的尺寸快照直接放行未知大图。 */
-    fun eligibleTargets(targets: List<DetailPreloadTarget>, heapUsedRatio: Float): List<DetailPreloadTarget> {
-        var uncertainOrHuge = 0
-        return targets.filter { target ->
-            if (target.isVideo) return@filter true // 这里只取小海报，不预取视频原件。
-            if (heapUsedRatio >= HEAP_PRESSURE_RATIO) return@filter false
-            val bytes = target.sizeBytes ?: return@filter false
-            if (bytes <= 0 || bytes > MAX_ORIGINAL_PREFETCH_BYTES) return@filter false
-            val dims = target.dims?.takeIf { it.width > 0 && it.height > 0 }
-            if (dims != null && dims.width.toLong() * dims.height > MAX_DECODED_PREFETCH_BYTES / 4) return@filter false
-            if (dims == null || maxOf(dims.width, dims.height) > HUGE_IMAGE_LONG_SIDE) {
-                if (uncertainOrHuge >= MAX_HUGE_PRELOAD) return@filter false
-                uncertainOrHuge++
-            }
-            true
+    /**
+     * 单目标智能预热模式裁决（`P6.5-4b` / `D-23` #3/#6）：
+     * - `CRITICAL` → [PreloadMode.SKIP]；
+     * - 慢速大体积（预计传输超 [MAX_DISK_PRELOAD_TRANSFER_SECONDS]）→ [PreloadMode.SKIP]；
+     * - `> 4096px` 超大图、`MODERATE` 水位、堆紧张或大文件 → [PreloadMode.DISK_ONLY]（`OFF` 档跳过）；
+     * - 常规 `≤ 4096px` 且内存充裕、预计传输快 → [PreloadMode.MEMORY_AND_DISK]。
+     */
+    fun decidePreloadMode(
+        target: DetailPreloadTarget,
+        memoryPressure: MemoryPressure,
+        heapUsedRatio: Float,
+        estimatedTransferSeconds: Double?,
+        diskCacheEnabled: Boolean,
+    ): PreloadMode {
+        if (target.isVideo) return PreloadMode.MEMORY_AND_DISK
+        if (memoryPressure == MemoryPressure.CRITICAL) return PreloadMode.SKIP
+        if (estimatedTransferSeconds != null && estimatedTransferSeconds > MAX_DISK_PRELOAD_TRANSFER_SECONDS) {
+            return PreloadMode.SKIP
         }
+        val bytes = target.sizeBytes ?: return PreloadMode.SKIP
+        if (bytes <= 0L || bytes > MAX_DISK_PRELOAD_BYTES) return PreloadMode.SKIP
+
+        val dims = target.dims?.takeIf { it.width > 0 && it.height > 0 }
+        val isHuge = dims != null && maxOf(dims.width, dims.height) > HUGE_IMAGE_LONG_SIDE
+        val exceedsDecodedBudget = dims != null && dims.width.toLong() * dims.height > MAX_DECODED_PREFETCH_BYTES / 4
+        val transferFastEnough =
+            estimatedTransferSeconds == null || estimatedTransferSeconds <= MAX_MEMORY_PRELOAD_TRANSFER_SECONDS
+
+        val canWarmMemory = memoryPressure == MemoryPressure.NORMAL &&
+            heapUsedRatio < HEAP_PRESSURE_RATIO &&
+            !isHuge &&
+            !exceedsDecodedBudget &&
+            bytes <= MAX_ORIGINAL_PREFETCH_BYTES &&
+            transferFastEnough
+
+        return when {
+            canWarmMemory -> PreloadMode.MEMORY_AND_DISK
+            diskCacheEnabled -> PreloadMode.DISK_ONLY
+            else -> PreloadMode.SKIP
+        }
+    }
+
+    /** 详情到齐后按内存水位、实测带宽预估耗时与原图盘开关统一裁决实际预热清单与模式。 */
+    fun eligibleTargets(
+        targets: List<DetailPreloadTarget>,
+        heapUsedRatio: Float,
+        memoryPressure: MemoryPressure = MemoryPressure.NORMAL,
+        estimatedTransferSeconds: (Long) -> Double? = { null },
+        diskCacheEnabled: Boolean = false,
+    ): List<DetailPreloadTarget> {
+        var uncertainMemoryCount = 0
+        var diskOnlyCount = 0
+        val result = ArrayList<DetailPreloadTarget>(targets.size)
+        for (target in targets) {
+            val estSec = target.sizeBytes?.let(estimatedTransferSeconds)
+            var mode = decidePreloadMode(
+                target = target,
+                memoryPressure = memoryPressure,
+                heapUsedRatio = heapUsedRatio,
+                estimatedTransferSeconds = estSec,
+                diskCacheEnabled = diskCacheEnabled,
+            )
+            if (mode == PreloadMode.SKIP) continue
+            if (!target.isVideo && mode == PreloadMode.MEMORY_AND_DISK) {
+                val dims = target.dims?.takeIf { it.width > 0 && it.height > 0 }
+                if (dims == null) {
+                    if (uncertainMemoryCount >= MAX_HUGE_PRELOAD) {
+                        mode = if (diskCacheEnabled) PreloadMode.DISK_ONLY else PreloadMode.SKIP
+                    } else {
+                        uncertainMemoryCount++
+                    }
+                }
+            }
+            if (mode == PreloadMode.SKIP) continue
+            if (mode == PreloadMode.DISK_ONLY) {
+                if (diskOnlyCount >= MAX_DISK_ONLY_PRELOAD) continue
+                diskOnlyCount++
+            }
+            result += target.copy(mode = mode)
+        }
+        return result
     }
 }
 

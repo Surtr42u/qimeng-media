@@ -4,7 +4,9 @@ import coil3.network.NetworkClient
 import coil3.network.NetworkRequest
 import coil3.network.NetworkResponse
 import coil3.network.okhttp.asNetworkClient
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +16,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import okhttp3.Call
+import okhttp3.Interceptor
+import okhttp3.MediaType
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.buffer
+
+private const val NANOS_PER_MS = 1_000_000L
 
 /** 复用Coil的HTTP映射；取消绑定覆盖整个响应体消费期，而非只等响应头。 */
 internal class CancellableCoilNetworkClient(private val callFactory: Call.Factory) : NetworkClient {
@@ -50,5 +62,87 @@ internal class CancellableCoilNetworkClient(private val callFactory: Call.Factor
             completed.set(true)
             cancellation.cancel()
         }
+    }
+}
+
+/**
+ * Coil 网络传输吞吐上报拦截器（`P6.5-4b` / `D-23` #1/#3）：
+ * 仅包装 Coil 的派生客户端（与 `@CoilHttpClient` 共享同一 `ConnectionPool` 与 `Dispatcher`），
+ * 在响应体消费完成或关闭时向 `SchedulingSignals.recordTransfer(bytes, durationMs)` 汇报真实字节与耗时。
+ */
+internal class TransferMetricsInterceptor(
+    private val onTransferRecorded: (bytes: Long, durationMs: Long) -> Unit,
+    private val nanoTimeProvider: () -> Long = System::nanoTime,
+) : Interceptor {
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val startedAtNs = nanoTimeProvider()
+        val response = chain.proceed(chain.request())
+        val responseBody = response.body ?: return response
+        val wrappedBody = CountingResponseBody(
+            delegate = responseBody,
+            startedAtNs = startedAtNs,
+            nanoTimeProvider = nanoTimeProvider,
+            onTransferRecorded = onTransferRecorded,
+        )
+        return response.newBuilder()
+            .body(wrappedBody)
+            .build()
+    }
+}
+
+private class CountingResponseBody(
+    private val delegate: ResponseBody,
+    private val startedAtNs: Long,
+    private val nanoTimeProvider: () -> Long,
+    private val onTransferRecorded: (bytes: Long, durationMs: Long) -> Unit,
+) : ResponseBody() {
+
+    private val bytesRead = AtomicLong(0L)
+    private val reported = AtomicBoolean(false)
+    private val bufferedSource: BufferedSource by lazy {
+        val forwarding = object : ForwardingSource(delegate.source()) {
+            @Throws(IOException::class)
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val read = super.read(sink, byteCount)
+                if (read > 0L) {
+                    bytesRead.addAndGet(read)
+                } else if (read == -1L) {
+                    reportOnce()
+                }
+                return read
+            }
+
+            override fun close() {
+                try {
+                    super.close()
+                } finally {
+                    reportOnce()
+                }
+            }
+        }
+        forwarding.buffer()
+    }
+
+    override fun contentType(): MediaType? = delegate.contentType()
+
+    override fun contentLength(): Long = delegate.contentLength()
+
+    override fun source(): BufferedSource = bufferedSource
+
+    override fun close() {
+        try {
+            super.close()
+        } finally {
+            reportOnce()
+        }
+    }
+
+    private fun reportOnce() {
+        if (!reported.compareAndSet(false, true)) return
+        val total = bytesRead.get()
+        if (total <= 0L) return
+        val elapsedMs = ((nanoTimeProvider() - startedAtNs) / NANOS_PER_MS).coerceAtLeast(1L)
+        onTransferRecorded(total, elapsedMs)
     }
 }

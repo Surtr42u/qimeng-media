@@ -8,8 +8,13 @@ internal class DetailPreloadQueue(
     initialMaxConcurrency: Int = DEFAULT_CONCURRENCY,
     private val start: (target: DetailPreloadTarget, onFinished: () -> Unit) -> (() -> Unit),
 ) {
-    private data class Key(val assetId: String, val url: String, val isVideo: Boolean)
-    private fun key(target: DetailPreloadTarget) = Key(target.assetId, target.url, target.isVideo)
+    private data class Key(
+        val assetId: String,
+        val url: String,
+        val isVideo: Boolean,
+        val mode: PreloadMode,
+    )
+    private fun key(target: DetailPreloadTarget) = Key(target.assetId, target.url, target.isVideo, target.mode)
     private class Running(val key: Key, var cancel: () -> Unit = {})
 
     private var targets = emptyList<DetailPreloadTarget>()

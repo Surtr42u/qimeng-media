@@ -115,6 +115,46 @@ class CancellableCoilNetworkClientTest {
         }
     }
 
+    @Test
+    fun transferMetricsInterceptorRecordsExactBytesOnce() = runBlocking {
+        val payload = ByteArray(16 * 1024) { 7 }
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            val server = thread(isDaemon = true) {
+                listener.accept().use { socket ->
+                    readHeaders(socket)
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(payload)
+                        flush()
+                    }
+                }
+            }
+            val recorded = mutableListOf<Pair<Long, Long>>()
+            val http = OkHttpClient.Builder()
+                .addInterceptor(TransferMetricsInterceptor(onTransferRecorded = { b, ms -> recorded += b to ms }))
+                .build()
+            val client = CancellableCoilNetworkClient(http)
+            try {
+                val readLen = withTimeout(5000) {
+                    client.executeRequest(NetworkRequest("http://127.0.0.1:${listener.localPort}/img")) { response ->
+                        val sink = Buffer()
+                        response.body!!.writeTo(sink)
+                        sink.size
+                    }
+                }
+                assertEquals(payload.size.toLong(), readLen)
+                assertEquals(1, recorded.size)
+                assertEquals(payload.size.toLong(), recorded.single().first)
+                assertTrue(recorded.single().second >= 1L)
+            } finally {
+                listener.close()
+                server.join(1000)
+                http.connectionPool.evictAll()
+                http.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
     private fun readHeaders(socket: Socket) {
         socket.soTimeout = 5000
         val reader = socket.getInputStream().bufferedReader()

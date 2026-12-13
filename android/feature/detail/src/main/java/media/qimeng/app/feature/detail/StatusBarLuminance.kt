@@ -7,7 +7,8 @@ package media.qimeng.app.feature.detail
  * 实际亮度自适应——顶部亮（白图）→ 深色图标、顶部暗（黑图）→ 浅色图标，手机相册语义。
  *
  * 两段均为纯函数（无 IO、无 Android 类型依赖，JVM 单测锁定 StatusBarLuminanceTest）：
- * - [sampleTopRegionLuminance]：从舞台已经解码的软件位图有界读取顶部像素，不再为取色下载原件。
+ * - [sampleTopRegionLuminance]：从已缓存缩略图小软解（48×48，零额外网络请求）或超大图轻量适配底图/
+ *   降采样小缩样有界读取顶部像素，不再迫使整张原图回退 `allowHardware(false)`（P6.5-4b / D-23 #1）。
  *   只算顶部 1/3；[topRegionAverageLuminance] 保留小像素数组的相同加权口径。
  * - [statusBarIconsDarkForLuminance]：亮度 → 图标明暗阈值判定。阈值口径见
  *   [STATUS_BAR_LUMINANCE_DARK_ICONS]：>0.35 → 深色图标（含 0.35~0.5 中灰灰区取深，

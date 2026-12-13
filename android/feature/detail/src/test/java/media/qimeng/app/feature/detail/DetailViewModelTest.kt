@@ -1,5 +1,6 @@
 package media.qimeng.app.feature.detail
 
+import android.content.ComponentCallbacks2
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
@@ -30,12 +31,14 @@ import media.qimeng.app.core.data.repository.FavoriteMutationTracker
 import media.qimeng.app.core.data.repository.LikeMutationTracker
 import media.qimeng.app.core.data.repository.MediaBatchIndex
 import media.qimeng.app.core.data.repository.MoveConflictException
+import media.qimeng.app.core.data.repository.OriginalDiskCachePrefsRepository
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.AuthorSummary
 import media.qimeng.app.core.model.DetailAuthor
 import media.qimeng.app.core.model.DetailTag
 import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.MediaKind
+import media.qimeng.app.core.model.OriginalDiskCacheQuota
 import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
 import media.qimeng.app.core.model.ViewEventKind
@@ -226,6 +229,16 @@ class DetailViewModelTest {
         override val transportChanges: Flow<NetworkTransportKind> = changes
     }
 
+    private class FakeOriginalDiskCachePrefsRepository(
+        initial: OriginalDiskCacheQuota = OriginalDiskCacheQuota.DEFAULT,
+    ) : OriginalDiskCachePrefsRepository {
+        val state = MutableStateFlow(initial)
+        override val quota: Flow<OriginalDiskCacheQuota> = state
+        override suspend fun setQuota(quota: OriginalDiskCacheQuota) {
+            state.value = quota
+        }
+    }
+
     // ---------- 造数 ----------
 
     private fun detail(
@@ -284,6 +297,7 @@ class DetailViewModelTest {
             signals = schedulingSignals,
             transportProbe = FakeTransportProbe(),
         ),
+        originalDiskCachePrefs: OriginalDiskCachePrefsRepository = FakeOriginalDiskCachePrefsRepository(),
         likeTracker: LikeMutationTracker = LikeMutationTracker(DataFreshnessSignal()),
         favoriteTracker: FavoriteMutationTracker = FavoriteMutationTracker(DataFreshnessSignal()),
     ): DetailViewModel = DetailViewModel(
@@ -295,6 +309,7 @@ class DetailViewModelTest {
         preloadConcurrencyAdvisor = preloadConcurrencyAdvisor,
         schedulingSignals = schedulingSignals,
         laneCoordinator = laneCoordinator,
+        originalDiskCachePrefs = originalDiskCachePrefs,
         likeMutationTracker = likeTracker,
         favoriteMutationTracker = favoriteTracker,
         savedStateHandle = savedHandle(assetId),
@@ -483,7 +498,7 @@ class DetailViewModelTest {
     // ---------- 预加载窗口（拍板③，3b） ----------
 
     @Test
-    fun `预载窗口 - 邻位返回后以真实体积和像素预算阻止大图`() = runTest(mainDispatcherRule.testDispatcher) {
+    fun `预载窗口 - 邻位返回后超大图与大文件降级DISK_ONLY 关闭档跳过且普通图走内存预热`() = runTest(mainDispatcherRule.testDispatcher) {
         val batch = MediaBatchIndex().apply { ids = listOf("a", "b", "c", "d") }
         val gate = CompletableDeferred<Unit>()
         val repo = FakeDetailRepository().apply {
@@ -493,13 +508,30 @@ class DetailViewModelTest {
             detailById["d"] = detail("d", origUrl = "d.orig", width = 512, height = 512)
             detailGatesById["c"] = gate
         }
-        val vm = viewModel(repo, batchIndex = batch)
+        val prefs = FakeOriginalDiskCachePrefsRepository(OriginalDiskCacheQuota.DEFAULT)
+        val vm = viewModel(repo, batchIndex = batch, originalDiskCachePrefs = prefs)
         vm.heapUsedRatioProvider = { 0.3f }
         runCurrent()
-        assertEquals(listOf("d"), vm.uiState.value.preloadTargets.map { it.assetId })
+        // c 仍在挂起，a（6000x6000）降级 DISK_ONLY，d（512x512）进入 MEMORY_AND_DISK
+        assertEquals(
+            listOf("a" to PreloadMode.DISK_ONLY, "d" to PreloadMode.MEMORY_AND_DISK),
+            vm.uiState.value.preloadTargets.map { it.assetId to it.mode },
+        )
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(listOf("d"), vm.uiState.value.preloadTargets.map { it.assetId })
+        // c（60MB）返回后同样仅降级 DISK_ONLY，不进内存预热
+        assertEquals(
+            listOf("c" to PreloadMode.DISK_ONLY, "a" to PreloadMode.DISK_ONLY, "d" to PreloadMode.MEMORY_AND_DISK),
+            vm.uiState.value.preloadTargets.map { it.assetId to it.mode },
+        )
+
+        // 切至 OFF 档后，DISK_ONLY 目标立即跳过，仅留普通图 d
+        prefs.setQuota(OriginalDiskCacheQuota.OFF)
+        advanceUntilIdle()
+        assertEquals(
+            listOf("d" to PreloadMode.MEMORY_AND_DISK),
+            vm.uiState.value.preloadTargets.map { it.assetId to it.mode },
+        )
     }
 
     @Test
@@ -541,7 +573,7 @@ class DetailViewModelTest {
     }
 
     @Test
-    fun `预载窗口 - 超过解码预算不预载且内存紧张停止原图预载`() = runTest(mainDispatcherRule.testDispatcher) {
+    fun `预载窗口 - 超过解码预算降级DISK_ONLY 临界内存与关闭档高堆停止原图预载`() = runTest(mainDispatcherRule.testDispatcher) {
         val batchIndex = MediaBatchIndex()
         batchIndex.ids = listOf("a", "b", "c", "d", "e")
         val dimCache = DetailImageDimCache().apply {
@@ -556,19 +588,49 @@ class DetailViewModelTest {
             detailById["d"] = detail("d", origUrl = "https://x/d.orig")
         }
 
-        // 大图像素超过32MiB预取预算，只保留普通d；不影响当前原件查看。
+        // 关闭原图盘缓存档：超大图不落盘也不占内存，只留普通图 d
         val repo = repoWithAll()
-        val vm = viewModel(repo, batchIndex = batchIndex, imageDimCache = dimCache)
+        val vm = viewModel(
+            repo,
+            batchIndex = batchIndex,
+            imageDimCache = dimCache,
+            originalDiskCachePrefs = FakeOriginalDiskCachePrefsRepository(OriginalDiskCacheQuota.OFF),
+        )
         vm.heapUsedRatioProvider = { 0.3f }
         advanceUntilIdle()
         assertEquals(listOf("d"), vm.uiState.value.preloadTargets.map { it.assetId })
 
-        // 内存紧张时暂停所有原图预取，为当前图保留空间。
+        // 临界内存水位（onTrimMemory CRITICAL）：即使开启盘缓存也立刻清空全部原图预载目标
+        val signals = SchedulingSignals()
         val repo2 = repoWithAll()
-        val vm2 = viewModel(repo2, batchIndex = batchIndex, imageDimCache = dimCache)
-        vm2.heapUsedRatioProvider = { 0.6f }
+        val vm2 = viewModel(
+            repo2,
+            batchIndex = batchIndex,
+            imageDimCache = dimCache,
+            schedulingSignals = signals,
+        )
+        vm2.heapUsedRatioProvider = { 0.3f }
+        advanceUntilIdle()
+        signals.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
         advanceUntilIdle()
         assertTrue(vm2.uiState.value.preloadTargets.isEmpty())
+
+        // 慢速带宽（1 MiB/s）下，20 MiB 邻位预计传输 20s > 4s 直接 SKIP 防堵管，小图仍可预热
+        val slowSignals = SchedulingSignals()
+        slowSignals.recordTransfer(bytes = 1024L * 1024L, durationMs = 1_000L)
+        val slowRepo = FakeDetailRepository().apply {
+            detailById["b"] = detail("b", origUrl = "https://x/b.orig")
+            detailById["c"] = detail("c", origUrl = "https://x/c.orig", sizeBytes = 20L * 1024 * 1024, width = 2000, height = 2000)
+            detailById["a"] = detail("a", origUrl = "https://x/a.orig", sizeBytes = 512L * 1024, width = 1000, height = 1000)
+            detailById["d"] = detail("d", origUrl = "https://x/d.orig", sizeBytes = 512L * 1024, width = 1000, height = 1000)
+        }
+        val vm3 = viewModel(slowRepo, batchIndex = batchIndex, schedulingSignals = slowSignals)
+        vm3.heapUsedRatioProvider = { 0.2f }
+        advanceUntilIdle()
+        assertEquals(
+            listOf("a" to PreloadMode.MEMORY_AND_DISK, "d" to PreloadMode.MEMORY_AND_DISK),
+            vm3.uiState.value.preloadTargets.map { it.assetId to it.mode },
+        )
     }
 
     @Test
