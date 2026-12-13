@@ -5,7 +5,7 @@
 - **PR #83 正式合入 `master`**：[PR #83](https://github.com/Surtr42u/qimeng-media/pull/83)（`c16f2edd` 通过 `ci.yml` [`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) 7/7、`docs.yml` [`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) 2/2、`ai-api-pilot.yml` [`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) 1/1）已解除 Draft 并保留历史合入 `master@b8a8f9fb`（schema `0029`；仍未装机 8420 PC / Android 真机 / Windows 桌面壳 / 未来 NAS）。
 - **上游依赖安全修复**（分支 `chore/security-deps-20261213`，基于 `master@b8a8f9fb`）：
   - `server/go.mod` / `server/go.sum`：`go` 从 `1.27.4` 升至 `1.27.5`，`golang.org/x/net` 从 `v0.59.0` 升至 `v0.64.0`（最小关联同步 `golang.org/x/crypto` `v0.57.0 -> v0.60.0`），覆盖 `GO-2026-7037`/`7038`/`7039`/`7049`/`7051`/`7052`；
-  - `desktop/src-tauri/Cargo.lock`：`serde_json` 从 `1.0.154` 精准升级至 `1.0.157`，覆盖 `RUSTSEC-2026-0649`/`0650`/`0659`（未触碰 `desktop/vendor/glib/`）。
+  - `desktop/src-tauri/Cargo.lock` 与 `desktop/vendor/glib/Cargo.lock`：`serde_json` 从 `1.0.154` 精准升级至 `1.0.157`，覆盖 `RUSTSEC-2026-0649`/`0650`/`0659`（未改动 `desktop/vendor/glib/` 补丁快照）。
 - **文档与本地门禁**：同步 `docs/SECURITY.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md` 与本记录；本地通过 `check_docs.py` 与 `check_privacy.py`，云端 4 条工作流待 PR 验证。
 
 ## feat(phase6): Phase 6 视觉相似图去重（dHash/pHash）全栈落地、审查收口与云端全绿（2026-12-13 第七百五十一笔）
