@@ -1,5 +1,6 @@
 package media.qimeng.app.core.data.events
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,10 +46,25 @@ class DataFreshnessSignal @Inject constructor() {
     private val libraryCount = AtomicLong(0L)
     private val favoriteCount = AtomicLong(0L)
     private val likeCount = AtomicLong(0L)
+    private val metadataOnlyLibraryCount = AtomicLong(0L)
+    private val streamConnected = AtomicBoolean(false)
+    private val hasOpenedBefore = AtomicBoolean(false)
+    private val lastDisconnectedAtMs = AtomicLong(0L)
 
-    /** library.changed 计入（资产集合面变更信号） */
-    fun onLibraryChanged() {
-        libraryCount.incrementAndGet()
+    /** 时钟源（重连离线窗口判定用；public 可变以便跨模块单测注入假钟）。 */
+    var clockMs: () -> Long = System::currentTimeMillis
+
+    /**
+     * `library.changed` 计入（OBS-1 修正）：
+     * - `metadataOnly == true`（仅元数据/缩略图预热刷新）只记观测计数，不使首页/收藏列表失效；
+     * - `metadataOnly == false`（新增/删除/归档等资产集合变化）按原有口径 bump [libraryCount]。
+     */
+    fun onLibraryChanged(metadataOnly: Boolean = false) {
+        if (metadataOnly) {
+            metadataOnlyLibraryCount.incrementAndGet()
+        } else {
+            libraryCount.incrementAndGet()
+        }
     }
 
     /** favorite.changed 计入（跨端收藏变更信号） */
@@ -62,16 +78,41 @@ class DataFreshnessSignal @Inject constructor() {
     }
 
     /**
-     * SSE 流建立成功（onOpen，含首次连接与每次重连成功）时三计数一起 bump：对齐 Web 端
-     * 「重连成功即失效根查询重新校验」语义（第四百一十六笔 onOpen 通道同款）——断线窗口
-     * 内错过的事件无法逐条补发，重连成功后让所有门失效一次，多拉一次幂等无害（失败方向
-     * 落在「多拉」，与全仓「多拉永远安全」口径一致）。
+     * SSE 流建立成功（onOpen）：
+     * 区分「首次建链 / 短时断线重连（< 5 分钟）」与「长时断线后重连（>= 5 分钟）」——
+     * 仅在曾经断线且断线窗口达到或超过 [RECONNECT_RESYNC_THRESHOLD_MS] 时才 bump 三计数补偿漏事件，
+     * 避免首开或看视频期间短暂 SSE 重连导致返回首页无条件刷新。
      */
     fun onStreamOpened() {
-        libraryCount.incrementAndGet()
-        favoriteCount.incrementAndGet()
-        likeCount.incrementAndGet()
+        val disconnectedAt = lastDisconnectedAtMs.getAndSet(0L)
+        val wasOpenedBefore = hasOpenedBefore.getAndSet(true)
+        streamConnected.set(true)
+        if (
+            wasOpenedBefore &&
+            disconnectedAt > 0L &&
+            clockMs() - disconnectedAt >= RECONNECT_RESYNC_THRESHOLD_MS
+        ) {
+            libraryCount.incrementAndGet()
+            favoriteCount.incrementAndGet()
+            likeCount.incrementAndGet()
+        }
     }
+
+    /**
+     * SSE 流断开或终止（onClosed / onFailure / 连接循环取消）：
+     * 仅在 `true -> false` 状态跃迁时记录断线起点时间，避免重连退避期间连续失败不断重置起点。
+     */
+    fun onStreamClosed() {
+        if (streamConnected.compareAndSet(true, false)) {
+            lastDisconnectedAtMs.set(clockMs())
+        }
+    }
+
+    /** 当前 SSE 长流是否已建立并处于在线态（用于刷新门判断是否跳过离线 5 分钟 TTL 兜底）。 */
+    fun isStreamConnected(): Boolean = streamConnected.get()
+
+    /** 仅元数据类 library.changed 事件观测计数（用于审计与单测验证）。 */
+    fun metadataOnlyLibraryCount(): Long = metadataOnlyLibraryCount.get()
 
     /** 当前快照（跳过门打点与判定各取一次对比） */
     fun snapshot(): FreshnessSnapshot = FreshnessSnapshot(
@@ -79,4 +120,9 @@ class DataFreshnessSignal @Inject constructor() {
         favorite = favoriteCount.get(),
         like = likeCount.get(),
     )
+
+    companion object {
+        /** 长时断线后重连触发三计数补偿失效的离线窗口阈值（对齐离线 TTL 5 分钟）。 */
+        const val RECONNECT_RESYNC_THRESHOLD_MS = 5L * 60 * 1000
+    }
 }

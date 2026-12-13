@@ -8,9 +8,7 @@ import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.SubtitleFormat
 import media.qimeng.app.core.model.TagChip
-import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
-import media.qimeng.sdk.models.ApiV1AssetsAssetIdTimelineTagsPostRequest
 import media.qimeng.sdk.models.AssetDetail as SdkAssetDetail
 import media.qimeng.sdk.models.AssetDetailAuthor
 import media.qimeng.sdk.models.AssetDetailTag
@@ -19,7 +17,6 @@ import media.qimeng.sdk.models.LikeState
 import media.qimeng.sdk.models.MediaType
 import media.qimeng.sdk.models.ProgressUpdate
 import media.qimeng.sdk.models.Tag
-import media.qimeng.sdk.models.TimelineTag as SdkTimelineTag
 import media.qimeng.sdk.models.ViewEventReport
 
 /** SDK DTO → 详情领域模型映射（:core:data 独占 internal；UI/ViewModel 不得接触 SDK 类型，ADR-0014 分层）。 */
@@ -108,27 +105,11 @@ internal object SdkDetailMappers {
         likeCount = state.likeCount ?: 0,
     )
 
-    // ---------------- M4-3 3d：进度 / 打点 / 时间轴标签 ----------------
-
-    /** 时间轴标签映射（SDK 可空字段兜底：timeMillis 协议 required，null 仅防御性归 0；
-     *  color 空串归 null=无服务端颜色，客户端走前缀推断保底） */
-    fun toTimelineTag(tag: SdkTimelineTag): TimelineTag = TimelineTag(
-        id = tag.id.orEmpty(),
-        timeMillis = tag.timeMillis ?: 0L,
-        name = tag.name.orEmpty(),
-        color = tag.color?.takeIf { it.isNotEmpty() },
-    )
-
-    /** 时间轴标签列表映射 */
-    fun toTimelineTags(tags: List<SdkTimelineTag>): List<TimelineTag> = tags.map(::toTimelineTag)
+    // ---------------- M4-3 3d：进度 / 打点（时间轴标签接口已退役清理） ----------------
 
     /** 进度上报请求体（Double 秒直传；协议批 2026-09-09 #26 根修后 positionSeconds 为原生 Double，moshi 序列化为 JSON 数字） */
     fun toProgressUpdate(positionSeconds: Double): ProgressUpdate =
         ProgressUpdate(positionSeconds = positionSeconds)
-
-    /** 新建时间轴标签请求体 */
-    fun toAddTimelineTagRequest(timeMillis: Long, name: String): ApiV1AssetsAssetIdTimelineTagsPostRequest =
-        ApiV1AssetsAssetIdTimelineTagsPostRequest(timeMillis = timeMillis, name = name)
 
     /**
      * 行为打点报告体（POST /events/view）。startedAt 统一转 UTC OffsetDateTime

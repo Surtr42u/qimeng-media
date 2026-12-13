@@ -1,5 +1,7 @@
 package media.qimeng.app.feature.detail.playback
 
+import kotlin.math.abs
+
 /**
  * 播放进度上报节流策略（M4-3 3d，纯逻辑：时间源经构造注入，测试不依赖真实时钟/delay）。
  *
@@ -18,6 +20,7 @@ class ProgressThrottlePolicy(
 ) {
 
     private var lastReportedAtMs: Long? = null
+    private var lastReportedPositionSeconds: Double? = null
     private var latestPositionSeconds: Double? = null
     private var forced = false
 
@@ -32,12 +35,19 @@ class ProgressThrottlePolicy(
      */
     fun consumeReportable(): Double? {
         val position = latestPositionSeconds ?: return null // 从未 observe 过：无值可报
+        // 根因 #7/#8：暂停期间或退出连续 force 补报时，位置未实质变化则去重拦截，不重发 PUT /progress
+        val lastPosition = lastReportedPositionSeconds
+        if (lastPosition != null && abs(position - lastPosition) < MIN_PROGRESS_CHANGE_SECONDS) {
+            forced = false
+            return null
+        }
         val now = nowMs()
         val last = lastReportedAtMs
         val allowed = forced || last == null || now - last >= PROGRESS_REPORT_INTERVAL_MS
         if (!allowed) return null
         forced = false
         lastReportedAtMs = now
+        lastReportedPositionSeconds = position
         return position
     }
 
@@ -49,6 +59,7 @@ class ProgressThrottlePolicy(
     /** 重置全部状态（换资产/换播放实例时调用，回到「首次必放行」初态） */
     fun reset() {
         lastReportedAtMs = null
+        lastReportedPositionSeconds = null
         latestPositionSeconds = null
         forced = false
     }
@@ -59,5 +70,8 @@ class ProgressThrottlePolicy(
          * NAS 局域网场景出网成本低，5s 换更强的断点精度（服务端只存最新值，无累积压力）。
          */
         const val PROGRESS_REPORT_INTERVAL_MS = 5000L
+
+        /** 判定进度实质变化的最小秒差阈值（低于此差值视为位置未变，不重复上报）。 */
+        const val MIN_PROGRESS_CHANGE_SECONDS = 0.05
     }
 }

@@ -1,6 +1,8 @@
 package media.qimeng.app.core.ui.component
 
 import android.content.Context
+import java.util.UUID
+import kotlin.math.abs
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +55,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.decode.BlackholeDecoder
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
@@ -64,7 +69,9 @@ import media.qimeng.app.core.ui.theme.QimengDimens
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Semaphore
@@ -74,8 +81,83 @@ import kotlinx.coroutines.sync.withPermit
  *  但网格组件不依赖具体业务模块，此处独立成 UI 常量） */
 private const val GRID_PRELOAD_DISTANCE = 6
 
+/** 网格邻位磁盘预热最大并发度（P2 通道受控 ≤ 2 路）。 */
+private const val GRID_PREFETCH_CONCURRENCY = 2
+
+/** 触发暂停新缩略图解码的高速 Fling 速度阈值（dp/s）。 */
+internal const val GRID_FLING_PAUSE_SPEED_DP_PER_SEC = 1_600f
+
+/** 减速恢复新缩略图解码的速度阈值（dp/s，滞回防临界抖动）。 */
+internal const val GRID_FLING_RESUME_SPEED_DP_PER_SEC = 700f
+
+/** 滚动停帧恢复时间（毫秒）：手指按停但未抬手时，超过该无位移窗口立即退出 Fling 暂停态。 */
+private const val GRID_FLING_STILL_RECOVERY_MS = 90L
+
 // Shared across retained pages so opportunity requests stay bounded app-wide.
-private val gridThumbnailPrefetchPermits = Semaphore(2)
+private val gridThumbnailPrefetchPermits = Semaphore(GRID_PREFETCH_CONCURRENCY)
+
+/**
+ * 纯函数短路过滤：仅保留未在本地磁盘缓存落盘的邻位缩略图 URL，
+ * 避免对已落盘条目触发 Coil execute 或无 target 空解码。
+ */
+internal fun filterUncachedPrefetchUrls(
+    urls: List<String>,
+    isDiskCached: (String) -> Boolean,
+): List<String> = urls.filter { url -> url.isNotBlank() && !isDiskCached(url) }
+
+/**
+ * 网格高速 Fling 检测器（纯 JVM 状态机，支持单测锁定）：
+ * 慢速拖拽/浏览时保持 `isFastFling = false` 正常出图；高速 Fling 超阈值时进入 `true` 暂缓新解码，
+ * 减速至恢复阈值以下或停止滚动立即回落 `false`。
+ */
+internal class GridFlingTracker(
+    private val pauseSpeedPxPerSec: Float,
+    private val resumeSpeedPxPerSec: Float,
+) {
+    private var lastSampleAtMs: Long = -1L
+    private var smoothedSpeedPxPerSec: Float = 0f
+
+    var isFastFling: Boolean = false
+        private set
+
+    fun onIdle(): Boolean {
+        lastSampleAtMs = -1L
+        smoothedSpeedPxPerSec = 0f
+        isFastFling = false
+        return false
+    }
+
+    fun onScrollDelta(deltaPx: Int, nowMs: Long, isScrollInProgress: Boolean): Boolean {
+        if (!isScrollInProgress) return onIdle()
+        val prevAt = lastSampleAtMs
+        lastSampleAtMs = nowMs
+        if (prevAt < 0L) return isFastFling
+        val dtMs = nowMs - prevAt
+        if (dtMs <= 0L) return isFastFling
+        val instantSpeed = (abs(deltaPx).toFloat() * 1000f) / dtMs.toFloat()
+        smoothedSpeedPxPerSec = if (smoothedSpeedPxPerSec <= 0f) {
+            instantSpeed
+        } else {
+            SPEED_EMA_ALPHA * instantSpeed + (1f - SPEED_EMA_ALPHA) * smoothedSpeedPxPerSec
+        }
+        isFastFling = if (isFastFling) {
+            smoothedSpeedPxPerSec >= resumeSpeedPxPerSec
+        } else {
+            smoothedSpeedPxPerSec >= pauseSpeedPxPerSec
+        }
+        return isFastFling
+    }
+
+    private companion object {
+        const val SPEED_EMA_ALPHA = 0.45f
+    }
+}
+
+private data class GridScrollDeltaEvent(
+    val deltaPx: Int,
+    val isScrollInProgress: Boolean,
+    val seq: Long,
+)
 
 internal fun nearbyThumbnailUrls(cells: List<GridCell>, first: Int, last: Int, columns: Int, forward: Boolean): List<String> {
     if (first < 0 || last < first) return emptyList()
@@ -212,6 +294,18 @@ private fun preloadDetailPoster(
 }
 
 /**
+ * 仅落盘预热请求：跳过内存缓存读写与解码（[BlackholeDecoder]），
+ * 确保邻位预热只在磁盘缓存填充条目，不产生无 target Bitmap 解码开销。
+ */
+@OptIn(ExperimentalCoilApi::class)
+private fun buildDiskOnlyPrefetchRequest(context: Context, url: String): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(url)
+        .memoryCachePolicy(CachePolicy.DISABLED)
+        .decoderFactory(BlackholeDecoder.Factory())
+        .build()
+
+/**
  * 共享媒体网格：分组段组头（跨全列）+ 资产卡片 + 距底预载回调 + 列数可调。
  * 相册/收藏/历史/搜索/首页 COS 流共用；首页推荐流的分批展示由调用方把已揭示条目
  * 组成单个无组头段（label 空串段不渲染组头）传入。
@@ -268,6 +362,8 @@ fun QimengMediaGrid(
      * 调用方负责文本内容与长度控制；组件只做单行省略，完整名由详情页/信息弹窗查看。
      */
     caption: ((MediaAsset) -> String?)? = null,
+    /** 网格预热与 Fling 调度端口（缺省自动由 Application 获取，单测可显式注入）。 */
+    prefetchPort: GridPrefetchPort? = null,
 ) {
     // 扁平化为 (header?, asset?) 序列：组头跨全列，卡片单列（含按 id 防御性去重，见函数 KDoc）
     val cells = remember(sections) { flattenGridCells(sections) }
@@ -287,12 +383,91 @@ fun QimengMediaGrid(
     }
 
     val context = LocalContext.current
+    val density = LocalDensity.current
     val imageLoader = remember(context) { SingletonImageLoader.get(context) }
     val focused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(cells, columns, leadingItemCount, listState, imageLoader, focused) {
+    val resolvedPrefetchPort = remember(context, prefetchPort) {
+        prefetchPort
+            ?: (context.applicationContext as? GridPrefetchPortProvider)?.gridPrefetchPort
+            ?: GridPrefetchPort.NoOp
+    }
+    val gridKey = remember { UUID.randomUUID().toString() }
+    var isFastFling by remember { mutableStateOf(false) }
+    val flingPausePxPerSec = remember(density) { with(density) { GRID_FLING_PAUSE_SPEED_DP_PER_SEC.dp.toPx() } }
+    val flingResumePxPerSec = remember(density) { with(density) { GRID_FLING_RESUME_SPEED_DP_PER_SEC.dp.toPx() } }
+    val flingTracker = remember(flingPausePxPerSec, flingResumePxPerSec) {
+        GridFlingTracker(
+            pauseSpeedPxPerSec = flingPausePxPerSec,
+            resumeSpeedPxPerSec = flingResumePxPerSec,
+        )
+    }
+
+    DisposableEffect(resolvedPrefetchPort, gridKey, focused) {
+        if (!focused) {
+            isFastFling = flingTracker.onIdle()
+            resolvedPrefetchPort.onFlingStateChanged(gridKey, false)
+        }
+        onDispose {
+            flingTracker.onIdle()
+            resolvedPrefetchPort.onFlingStateChanged(gridKey, false)
+        }
+    }
+
+    LaunchedEffect(listState, flingTracker, resolvedPrefetchPort, gridKey, focused) {
+        if (!focused) return@LaunchedEffect
+        var anchorIndex = -1
+        var anchorOffsetY = 0
+        var eventSeq = 0L
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo
+            val inProgress = listState.isScrollInProgress
+            if (!inProgress || visible.isEmpty()) {
+                anchorIndex = -1
+                anchorOffsetY = 0
+                GridScrollDeltaEvent(deltaPx = 0, isScrollInProgress = inProgress, seq = ++eventSeq)
+            } else {
+                var matchedOffsetY: Int? = null
+                if (anchorIndex >= 0) {
+                    for (i in visible.indices) {
+                        if (visible[i].index == anchorIndex) {
+                            matchedOffsetY = visible[i].offset.y
+                            break
+                        }
+                    }
+                }
+                val delta = when {
+                    anchorIndex < 0 -> 0
+                    matchedOffsetY != null -> abs(matchedOffsetY - anchorOffsetY)
+                    else -> info.viewportSize.height.coerceAtLeast(1)
+                }
+                val first = visible[0]
+                anchorIndex = first.index
+                anchorOffsetY = first.offset.y
+                GridScrollDeltaEvent(deltaPx = delta, isScrollInProgress = true, seq = ++eventSeq)
+            }
+        }.collectLatest { event ->
+            val nowMs = System.nanoTime() / 1_000_000L
+            val flinging = flingTracker.onScrollDelta(event.deltaPx, nowMs, event.isScrollInProgress)
+            if (isFastFling != flinging) {
+                isFastFling = flinging
+                resolvedPrefetchPort.onFlingStateChanged(gridKey, flinging)
+            }
+            if (flinging) {
+                delay(GRID_FLING_STILL_RECOVERY_MS)
+                flingTracker.onIdle()
+                if (isFastFling) {
+                    isFastFling = false
+                    resolvedPrefetchPort.onFlingStateChanged(gridKey, false)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(cells, columns, leadingItemCount, listState, imageLoader, focused, resolvedPrefetchPort) {
         if (!focused) return@LaunchedEffect
         var previousFirst = -1
-        snapshotFlow {
+        val nearbyUrlsFlow = snapshotFlow {
             val visible = listState.layoutInfo.visibleItemsInfo
             (visible.firstOrNull()?.index ?: -1) to (visible.lastOrNull()?.index ?: -1)
         }.distinctUntilChanged().map { (first, last) ->
@@ -301,22 +476,30 @@ fun QimengMediaGrid(
             val forward = previousFirst < 0 || cellFirst >= previousFirst
             previousFirst = cellFirst
             nearbyThumbnailUrls(cells, cellFirst, cellLast, columns, forward)
-        }.distinctUntilChanged().collectLatest { urls ->
-            urls.chunked(2).forEach { batch ->
-                coroutineScope {
-                    batch.map { url ->
-                        async {
-                            gridThumbnailPrefetchPermits.withPermit {
-                                // 仅做磁盘预热（对齐 ThumbnailPrefetcher）：不传 Size.ORIGINAL 避免 1024px 位图撑爆内存缓存
-                                imageLoader.execute(
-                                    ImageRequest.Builder(context)
-                                        .data(url)
-                                        .memoryCachePolicy(CachePolicy.DISABLED)
-                                        .build(),
-                                )
+        }.distinctUntilChanged()
+
+        combine(
+            nearbyUrlsFlow,
+            resolvedPrefetchPort.observeGridPrefetchPaused().distinctUntilChanged(),
+            snapshotFlow { isFastFling }.distinctUntilChanged(),
+        ) { urls, lanePaused, flinging ->
+            if (lanePaused || flinging) emptyList() else urls
+        }.distinctUntilChanged().collectLatest { candidateUrls ->
+            // 根因 #1 短路：先经 PrefetchDiskProbe 剔除已落盘条目，绝不触发空解码
+            val uncachedUrls = filterUncachedPrefetchUrls(candidateUrls, resolvedPrefetchPort::isThumbnailDiskCached)
+            if (uncachedUrls.isEmpty()) return@collectLatest
+            resolvedPrefetchPort.beginGridPrefetch().use {
+                uncachedUrls.chunked(GRID_PREFETCH_CONCURRENCY).forEach { batch ->
+                    coroutineScope {
+                        batch.map { url ->
+                            async {
+                                gridThumbnailPrefetchPermits.withPermit {
+                                    // 仅落盘预热：BlackholeDecoder 跳过位图解码，不占 RAM 不产生 HWUI 垃圾
+                                    imageLoader.execute(buildDiskOnlyPrefetchRequest(context, url))
+                                }
                             }
-                        }
-                    }.awaitAll()
+                        }.awaitAll()
+                    }
                 }
             }
         }
@@ -390,7 +573,7 @@ fun QimengMediaGrid(
                         AssetCard(
                             asset = asset,
                             animatedUrlResolver = animatedUrlResolver,
-                            paused = false,
+                            paused = isFastFling,
                             isSelected = asset.id in selectedAssetIds,
                             isSelectionMode = isSelectionMode,
                             onAssetClick = onAssetClick,
@@ -403,7 +586,7 @@ fun QimengMediaGrid(
                             AssetCard(
                                 asset = asset,
                                 animatedUrlResolver = animatedUrlResolver,
-                                paused = false,
+                                paused = isFastFling,
                                 isSelected = asset.id in selectedAssetIds,
                                 isSelectionMode = isSelectionMode,
                                 onAssetClick = onAssetClick,

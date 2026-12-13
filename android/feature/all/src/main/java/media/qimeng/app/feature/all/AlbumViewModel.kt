@@ -5,9 +5,10 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -34,6 +35,7 @@ import media.qimeng.app.core.model.APPEND_RETRY_DELAYS_MS
 import media.qimeng.app.core.model.AuthorSuggestion
 import media.qimeng.app.core.model.FacetOption
 import media.qimeng.app.core.model.FacetParamKind
+import media.qimeng.app.core.model.FacetsQuery
 import media.qimeng.app.core.model.FacetsResult
 import media.qimeng.app.core.model.FilterPanelUiState
 import media.qimeng.app.core.model.LIST_LOAD_FAILED_MESSAGE
@@ -625,19 +627,54 @@ class AlbumViewModel @Inject constructor(
         }
     }
 
-    /** 四维候选：四请求各缺自身参数（排自身计数）；partition 恒显式传。并行取，互不阻塞 */
+    /** 按相同 [FacetsQuery] 共享单飞 Deferred，消除并发/无筛选同参的 4x/8x 冗余 `/assets/facets`。 */
+    private val inFlightFacets = mutableMapOf<FacetsQuery, Deferred<FacetsResult>>()
+
+    private fun fetchFacetSingleFlight(query: FacetsQuery): Deferred<FacetsResult> {
+        val created = synchronized(inFlightFacets) {
+            val existing = inFlightFacets[query]
+            if (existing != null && !existing.isCancelled && !existing.isCompleted) {
+                return existing
+            }
+            val deferred = viewModelScope.async(start = CoroutineStart.LAZY) {
+                mediaRepository.facets(query)
+            }
+            inFlightFacets[query] = deferred
+            deferred.invokeOnCompletion {
+                synchronized(inFlightFacets) {
+                    if (inFlightFacets[query] === deferred) {
+                        inFlightFacets.remove(query)
+                    }
+                }
+            }
+            deferred
+        }
+        created.start()
+        return created
+    }
+
+    /** 四维候选：同参去重 + 跨批单飞合并（无筛选时 4 维同参复用同一次 `/assets/facets`）。 */
     private fun loadFacets() {
         val filter = _uiState.value.filter
         val gen = filterGeneration
         viewModelScope.launch {
             runCatching {
-                coroutineScope {
-                    val partition = async { mediaRepository.facets(AlbumFilter.partitionFacetsQuery(filter)) }
-                    val author = async { mediaRepository.facets(AlbumFilter.authorFacetsQuery(filter)) }
-                    val character = async { mediaRepository.facets(AlbumFilter.characterFacetsQuery(filter)) }
-                    val type = async { mediaRepository.facets(AlbumFilter.typeFacetsQuery(filter)) }
-                    FacetsCombiner.collect(partition.await(), author.await(), character.await(), type.await())
+                val partitionQuery = AlbumFilter.partitionFacetsQuery(filter)
+                val authorQuery = AlbumFilter.authorFacetsQuery(filter)
+                val characterQuery = AlbumFilter.characterFacetsQuery(filter)
+                val typeQuery = AlbumFilter.typeFacetsQuery(filter)
+                val distinctQueries = linkedMapOf<FacetsQuery, Deferred<FacetsResult>>()
+                for (query in listOf(partitionQuery, authorQuery, characterQuery, typeQuery)) {
+                    if (query !in distinctQueries) {
+                        distinctQueries[query] = fetchFacetSingleFlight(query)
+                    }
                 }
+                FacetsCombiner.collect(
+                    distinctQueries.getValue(partitionQuery).await(),
+                    distinctQueries.getValue(authorQuery).await(),
+                    distinctQueries.getValue(characterQuery).await(),
+                    distinctQueries.getValue(typeQuery).await(),
+                )
             }.onSuccess { facets ->
                 if (gen != filterGeneration) return@onSuccess // 旧代迟到响应，丢弃
                 _uiState.value = _uiState.value.copy(

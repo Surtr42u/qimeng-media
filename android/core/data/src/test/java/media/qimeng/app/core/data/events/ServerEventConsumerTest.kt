@@ -24,6 +24,7 @@ import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -117,7 +118,7 @@ class ServerEventConsumerTest {
     // ---------- ① 帧解析（真实 ServerSentEventReader 直驱） ----------
 
     @Test
-    fun `SSE帧解析 - 三类接线事件计数 hello与未接线事件忽略 onOpen三计数bump`() = runTest {
+    fun `SSE帧解析 - 三类接线事件计数 hello与未接线事件忽略 metadataOnly过滤且首次onOpen不误bump`() = runTest {
         val signal = DataFreshnessSignal()
         val consumer = consumer(FakeAuthRepositoryForSse(), FakeEventSourceFactory(), signal, testScheduler)
         val opened = CompletableDeferred<Boolean>()
@@ -125,10 +126,11 @@ class ServerEventConsumerTest {
 
         val frames = sseFrames(
             listOf("event: hello", "data: {\"version\":\"dev\"}", "id: 0"),
-            listOf("event: library.changed", "data: {}", "id: 1"),
-            listOf("event: favorite.changed", "data: {\"assetId\":\"a1\"}", "id: 2"),
-            listOf("event: scan.progress", "data: {}", "id: 3"),
-            listOf("event: like.changed", "data: {\"assetId\":\"a2\"}", "id: 4"),
+            listOf("event: library.changed", "data: {\"metadataOnly\":true}", "id: 1"),
+            listOf("event: library.changed", "data: {}", "id: 2"),
+            listOf("event: favorite.changed", "data: {\"assetId\":\"a1\"}", "id: 3"),
+            listOf("event: scan.progress", "data: {}", "id: 4"),
+            listOf("event: like.changed", "data: {\"assetId\":\"a2\"}", "id: 5"),
         )
         val response = Response.Builder()
             .request(Request.Builder().url("$SERVER_URL/api/v1/events").build())
@@ -141,10 +143,33 @@ class ServerEventConsumerTest {
         // 官方 processResponse 入口：同步读尽 body（EOF onClosed），驱动完整监听器链路
         EventSources.processResponse(response, consumer.streamListener(opened, closed))
 
-        // onOpen 一次（三计数 bump）+ library/favorite/like 各一条；hello 与 scan.progress 忽略
-        assertEquals(FreshnessSnapshot(library = 2, favorite = 2, like = 2), signal.snapshot())
+        // 首次 onOpen 不 bump；metadataOnly=true 只计观测数；非 metadataOnly library/favorite/like 各一条
+        assertEquals(FreshnessSnapshot(library = 1, favorite = 1, like = 1), signal.snapshot())
+        assertEquals(1L, signal.metadataOnlyLibraryCount())
         assertTrue(opened.await()) // 连接建立半边 = true
         assertTrue(closed.isCompleted) // EOF 走 onClosed（非失败半边）
+    }
+
+    @Test
+    fun `SSE library_changed payload解析 - metadataOnly各种形态容错回退`() = runTest {
+        val signal = DataFreshnessSignal()
+        val consumer = consumer(FakeAuthRepositoryForSse(), FakeEventSourceFactory(), signal, testScheduler)
+        val listener = consumer.streamListener(CompletableDeferred(), CompletableDeferred())
+        val req = Request.Builder().url("$SERVER_URL/api/v1/events").build()
+        val source = FakeEventSource(req)
+
+        listener.onEvent(source, "1", "library.changed", "{\"assetId\":\"a1\",\"metadataOnly\":true}")
+        assertEquals(0L, signal.snapshot().library)
+        assertEquals(1L, signal.metadataOnlyLibraryCount())
+
+        // 缺省 / null / false / 畸形 JSON 全部保守按 false 处理（触发资产刷新）
+        listener.onEvent(source, "2", "library.changed", "{\"assetId\":\"a2\",\"metadataOnly\":false}")
+        listener.onEvent(source, "3", "library.changed", "{\"assetId\":\"a3\",\"metadataOnly\":null}")
+        listener.onEvent(source, "4", "library.changed", "null")
+        listener.onEvent(source, "5", "library.changed", "")
+        listener.onEvent(source, "6", "library.changed", "{malformed")
+        assertEquals(5L, signal.snapshot().library)
+        assertEquals(1L, signal.metadataOnlyLibraryCount())
     }
 
     // ---------- ② 连接生命周期（fake 工厂 + 虚拟时间） ----------
@@ -165,21 +190,29 @@ class ServerEventConsumerTest {
         assertEquals(1, factory.attempts.size)
         assertEquals("$SERVER_URL/api/v1/events", factory.attempts[0].request.url.toString())
 
-        // 连接建立：onOpen 三计数 bump（含首次连接）
+        // 连接建立：首次 onOpen 标记在线态，不无条件 bump 避免首屏回退误刷
         val a0 = factory.attempts[0]
         a0.listener.onOpen(a0.source, acceptedResponse(a0.request))
-        assertEquals(FreshnessSnapshot(library = 1, favorite = 1, like = 1), signal.snapshot())
+        assertTrue(signal.isStreamConnected())
+        assertEquals(FreshnessSnapshot.ZERO, signal.snapshot())
 
         // 事件到达：like.changed bump like 计数
         a0.listener.onEvent(a0.source, id = "1", type = "like.changed", data = "{\"assetId\":\"x\"}")
-        assertEquals(FreshnessSnapshot(library = 1, favorite = 1, like = 2), signal.snapshot())
+        assertEquals(FreshnessSnapshot(library = 0, favorite = 0, like = 1), signal.snapshot())
 
-        // 流终结（服务端关闭）：初值 3s 退避后重连
+        // 流终结（服务端关闭）：标记流断开并按初值 3s 退避后重连
         a0.listener.onClosed(a0.source)
+        assertFalse(signal.isStreamConnected())
         advanceTimeBy(BACKOFF_INITIAL_MS - 1)
         assertEquals(1, factory.attempts.size) // 退避窗口内不重连（防风暴）
         advanceUntilIdle()
         assertEquals(2, factory.attempts.size) // 越过 3s 重连
+
+        // 短时断线重连（< 5 分钟）建立成功：恢复在线态但不 bump 避免看视频重连误刷
+        val a1 = factory.attempts[1]
+        a1.listener.onOpen(a1.source, acceptedResponse(a1.request))
+        assertTrue(signal.isStreamConnected())
+        assertEquals(FreshnessSnapshot(library = 0, favorite = 0, like = 1), signal.snapshot())
 
         // 登出：连接取消 + 循环停止，之后不再有任何重连
         auth.loggedInState.value = false

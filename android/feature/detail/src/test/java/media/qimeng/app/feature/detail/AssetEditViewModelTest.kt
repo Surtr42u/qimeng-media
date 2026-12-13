@@ -16,7 +16,6 @@ import media.qimeng.app.core.model.DetailAuthor
 import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.TagChip
-import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
 import media.qimeng.app.core.testing.FakeStagingRepository
 import media.qimeng.app.core.testing.FakeUploadRepository
@@ -730,11 +729,6 @@ private class FakeEditDetailRepository : DetailRepository {
         dwellSeconds: Long?,
     ) = Unit
 
-    override suspend fun timelineTags(assetId: String): List<TimelineTag> = emptyList()
-    override suspend fun addTimelineTag(assetId: String, timeMillis: Long, name: String): TimelineTag =
-        TimelineTag(id = "t", timeMillis = timeMillis, name = name, color = null)
-
-    override suspend fun deleteTimelineTag(assetId: String, tagId: String) = Unit
     val moveCalls = mutableListOf<Triple<String, String, String?>>()
     var moveError: Exception? = null
 

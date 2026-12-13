@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -15,11 +17,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import media.qimeng.app.core.data.events.DataFreshnessSignal
+import media.qimeng.app.core.data.prefetch.InteractionState
 import media.qimeng.app.core.data.prefetch.PreloadConcurrencyAdvisor
+import media.qimeng.app.core.data.prefetch.SchedulingLane
+import media.qimeng.app.core.data.prefetch.SchedulingLaneCoordinator
+import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.data.prefetch.ThumbnailPrefetchThrottle
 import media.qimeng.app.core.data.repository.AuthorRepository
 import media.qimeng.app.core.data.repository.DetailRepository
-import media.qimeng.app.core.data.events.DataFreshnessSignal
 import media.qimeng.app.core.data.repository.FavoriteMutationTracker
 import media.qimeng.app.core.data.repository.LikeMutationTracker
 import media.qimeng.app.core.data.repository.MediaBatchIndex
@@ -32,8 +38,9 @@ import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
-import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
+import media.qimeng.app.core.network.NetworkTransportKind
+import media.qimeng.app.core.network.NetworkTransportProbe
 import media.qimeng.app.core.testing.MainDispatcherRule
 import media.qimeng.app.feature.detail.playback.ProgressThrottlePolicy
 
@@ -102,14 +109,7 @@ class DetailViewModelTest {
         )
 
         val viewEventCalls = mutableListOf<ViewEventCall>()
-
-        /** 时间轴标签存储（add/delete 真实变异，重拉可断言刷新）；失败注入三通道（3d P3） */
-        val timelineTagStore = mutableListOf<TimelineTag>()
-        var timelineTagsError: Exception? = null
-        var addTimelineTagError: Exception? = null
-        var deleteTimelineTagError: Exception? = null
-        val addTimelineTagCalls = mutableListOf<Pair<Long, String>>()
-        val deleteTimelineTagCalls = mutableListOf<String>()
+        var flushViewEventsCalls = 0
 
         override suspend fun reportProgress(assetId: String, positionSeconds: Double) {
             progressCalls += positionSeconds
@@ -127,23 +127,8 @@ class DetailViewModelTest {
             viewEventCalls += ViewEventCall(assetId, kind, sessionId, dwellSeconds, fileName, relPath)
         }
 
-        override suspend fun timelineTags(assetId: String): List<TimelineTag> {
-            timelineTagsError?.let { throw it }
-            return timelineTagStore.toList()
-        }
-
-        override suspend fun addTimelineTag(assetId: String, timeMillis: Long, name: String): TimelineTag {
-            addTimelineTagError?.let { throw it }
-            addTimelineTagCalls += timeMillis to name
-            val tag = TimelineTag(id = "tag-${addTimelineTagCalls.size}", timeMillis = timeMillis, name = name)
-            timelineTagStore += tag
-            return tag
-        }
-
-        override suspend fun deleteTimelineTag(assetId: String, tagId: String) {
-            deleteTimelineTagError?.let { throw it }
-            deleteTimelineTagCalls += tagId
-            timelineTagStore.removeAll { it.id == tagId }
+        override fun flushViewEvents() {
+            flushViewEventsCalls += 1
         }
 
         override suspend fun assetDetail(assetId: String): AssetDetail {
@@ -233,6 +218,14 @@ class DetailViewModelTest {
         override fun currentConcurrency(): Int = state.value
     }
 
+    private class FakeTransportProbe(
+        var current: NetworkTransportKind = NetworkTransportKind.WIFI_OR_LAN,
+    ) : NetworkTransportProbe {
+        private val changes = MutableSharedFlow<NetworkTransportKind>(extraBufferCapacity = 4)
+        override fun currentTransport(): NetworkTransportKind = current
+        override val transportChanges: Flow<NetworkTransportKind> = changes
+    }
+
     // ---------- 造数 ----------
 
     private fun detail(
@@ -286,6 +279,11 @@ class DetailViewModelTest {
         imageDimCache: DetailImageDimCache = DetailImageDimCache(),
         prefetchThrottle: FakePrefetchThrottle = FakePrefetchThrottle(),
         preloadConcurrencyAdvisor: FakePreloadConcurrencyAdvisor = FakePreloadConcurrencyAdvisor(),
+        schedulingSignals: SchedulingSignals = SchedulingSignals(),
+        laneCoordinator: SchedulingLaneCoordinator = SchedulingLaneCoordinator(
+            signals = schedulingSignals,
+            transportProbe = FakeTransportProbe(),
+        ),
         likeTracker: LikeMutationTracker = LikeMutationTracker(DataFreshnessSignal()),
         favoriteTracker: FavoriteMutationTracker = FavoriteMutationTracker(DataFreshnessSignal()),
     ): DetailViewModel = DetailViewModel(
@@ -295,6 +293,8 @@ class DetailViewModelTest {
         imageDimCache = imageDimCache,
         prefetchThrottle = prefetchThrottle,
         preloadConcurrencyAdvisor = preloadConcurrencyAdvisor,
+        schedulingSignals = schedulingSignals,
+        laneCoordinator = laneCoordinator,
         likeMutationTracker = likeTracker,
         favoriteMutationTracker = favoriteTracker,
         savedStateHandle = savedHandle(assetId),
@@ -915,97 +915,23 @@ class DetailViewModelTest {
         assertEquals(listOf(5.0, 7.0, 8.0), repo.progressCalls)
     }
 
-    // ---------- 时间轴标签接线（3d）：加载 / 增 / 删 / 刷新 ----------
+    // ---------- 时间轴标签退役清理（P6.5-4a 根因 #7）：安全空态且零网络调用 ----------
 
     @Test
-    fun `时间轴标签 - 视频加载增删刷新且图片不加载`() = runTest(mainDispatcherRule.testDispatcher) {
+    fun `时间轴标签接口退役 - 视频与图片均安全保持空态且无报错`() = runTest(mainDispatcherRule.testDispatcher) {
         val repo = FakeDetailRepository().apply {
             detailResult = detail("b", mediaType = MediaKind.VIDEO)
-            timelineTagStore += TimelineTag(id = "t1", timeMillis = 1_000L, name = "\u2764\uFE0F")
         }
-        val vm = viewModel(repo)
-        advanceUntilIdle()
-        // 视频资产：详情落地即拉标签
-        assertEquals(listOf("t1"), vm.uiState.value.timelineTags.map { it.id })
-
-        // 增：trim 非空才发；成功重拉刷新（fake 存储真实变异）
-        vm.addTimelineTag(timeMillis = 2_500L, name = "  ⭐ 名场面  ")
-        advanceUntilIdle()
-        assertEquals(2_500L to "⭐ 名场面", repo.addTimelineTagCalls.single())
-        assertEquals(listOf("t1", "tag-1"), vm.uiState.value.timelineTags.map { it.id })
-
-        // 空白名不发请求
-        vm.addTimelineTag(timeMillis = 3_000L, name = "   ")
-        advanceUntilIdle()
-        assertEquals(1, repo.addTimelineTagCalls.size)
-
-        // 删：成功重拉刷新
-        vm.deleteTimelineTag("t1")
-        advanceUntilIdle()
-        assertEquals(listOf("t1"), repo.deleteTimelineTagCalls)
-        assertEquals(listOf("tag-1"), vm.uiState.value.timelineTags.map { it.id })
-    }
-
-    @Test
-    fun `时间轴标签 - 图片资产不拉取`() = runTest(mainDispatcherRule.testDispatcher) {
-        val repo = FakeDetailRepository().apply { detailResult = detail("b") }
         val vm = viewModel(repo)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.timelineTags.isEmpty())
-        // 图片无 timelineTags 取数（打点 open 仍发生，不在此断言范围）
-    }
-
-    @Test
-    fun `时间轴标签 - 添加失败进errorMessage且列表不假刷新`() = runTest(mainDispatcherRule.testDispatcher) {
-        val repo = FakeDetailRepository().apply {
-            detailResult = detail("b", mediaType = MediaKind.VIDEO)
-            addTimelineTagError = RuntimeException("add boom")
-        }
-        val vm = viewModel(repo)
-        advanceUntilIdle()
-
-        vm.addTimelineTag(timeMillis = 1_000L, name = "名场面")
-        advanceUntilIdle()
-        // 失败进 errorMessage 横幅（与互动行同一反馈通道）
-        assertNotNull(vm.uiState.value.errorMessage)
-        assertTrue(vm.uiState.value.errorMessage!!.startsWith("时间轴标签添加失败"))
-        // 失败不重拉：本地列表不假成功
-        assertTrue(vm.uiState.value.timelineTags.isEmpty())
-    }
-
-    @Test
-    fun `时间轴标签 - 删除失败进errorMessage且列表不假删`() = runTest(mainDispatcherRule.testDispatcher) {
-        val repo = FakeDetailRepository().apply {
-            detailResult = detail("b", mediaType = MediaKind.VIDEO)
-            timelineTagStore += TimelineTag(id = "t1", timeMillis = 1_000L, name = "\u2764\uFE0F")
-        }
-        val vm = viewModel(repo)
-        advanceUntilIdle()
-        assertEquals(listOf("t1"), vm.uiState.value.timelineTags.map { it.id })
-
-        repo.deleteTimelineTagError = RuntimeException("delete boom")
-        vm.deleteTimelineTag("t1")
-        advanceUntilIdle()
-        assertNotNull(vm.uiState.value.errorMessage)
-        assertTrue(vm.uiState.value.errorMessage!!.startsWith("时间轴标签删除失败"))
-        // 失败不重拉：芯片不假消失
-        assertEquals(listOf("t1"), vm.uiState.value.timelineTags.map { it.id })
-    }
-
-    @Test
-    fun `时间轴标签 - 加载失败静默不开弹窗不崩`() = runTest(mainDispatcherRule.testDispatcher) {
-        // 标签是增强体验：GET 失败静默（不进 errorMessage、不开标签弹窗、不崩、主内容照常落地）
-        val repo = FakeDetailRepository().apply {
-            detailResult = detail("b", mediaType = MediaKind.VIDEO)
-            timelineTagsError = RuntimeException("load boom")
-        }
-        val vm = viewModel(repo)
-        advanceUntilIdle()
         assertNull(vm.uiState.value.errorMessage)
+
+        vm.addTimelineTag(timeMillis = 2_500L, name = "名场面")
+        vm.deleteTimelineTag("t1")
+        advanceUntilIdle()
         assertTrue(vm.uiState.value.timelineTags.isEmpty())
-        assertFalse(vm.uiState.value.tagSheetOpen)
-        assertFalse(vm.uiState.value.isLoading)
-        assertEquals("b", vm.uiState.value.asset?.id) // 主内容不受影响
+        assertNull(vm.uiState.value.errorMessage)
     }
 
     // ---------- 文件操作（任务G G1b：POST /move + DELETE=回收站） ----------
@@ -1217,4 +1143,101 @@ class DetailViewModelTest {
         runCurrent()
         assertEquals(1, vm.uiState.value.preloadConcurrency)
     }
+
+    @Test
+    fun `详情SWR加载 - 命中快缓存瞬开舞台且后台静默刷新 失败不弹错 retry强制重拉`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val gate = CompletableDeferred<Unit>()
+            val repo = FakeDetailRepository().apply {
+                cachedSnapshotById["b"] = detail("b", cosWork = "缓存标题", lastPositionSeconds = 12.0)
+                detailById["b"] = detail("b", cosWork = "最新标题", lastPositionSeconds = 24.0)
+                detailGatesById["b"] = gate
+            }
+            val vm = viewModel(repo)
+            runCurrent()
+
+            // 网络未返回前已瞬开舞台且无 loading 遮罩
+            assertFalse(vm.uiState.value.isLoading)
+            assertEquals("缓存标题", vm.uiState.value.asset?.title)
+            assertEquals(12_000L, vm.uiState.value.videoStartPositionMs)
+            assertNull(vm.uiState.value.errorMessage)
+
+            // 后台静默刷新落地：无感更新最新详情
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("最新标题", vm.uiState.value.asset?.title)
+            assertEquals(24_000L, vm.uiState.value.videoStartPositionMs)
+
+            // retry（如作者编辑返回）强制绕过缓存快照重新拉取服务端最新态
+            repo.detailById["b"] = detail("b", cosWork = "编辑后标题")
+            vm.retry()
+            advanceUntilIdle()
+            assertEquals("编辑后标题", vm.uiState.value.asset?.title)
+            assertEquals(2, repo.detailCallsById["b"])
+        }
+
+    @Test
+    fun `详情SWR加载 - 命中快缓存后后台刷新失败不破坏已展示舞台`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeDetailRepository().apply {
+                cachedSnapshotById["b"] = detail("b", cosWork = "缓存兜底")
+                detailError = RuntimeException("offline")
+            }
+            val vm = viewModel(repo)
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.isLoading)
+            assertEquals("缓存兜底", vm.uiState.value.asset?.title)
+            assertNull(vm.uiState.value.errorMessage)
+        }
+
+    @Test
+    fun `播放进度相同位置重复force不重发PUT且离场立即冲刷行为队列`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeDetailRepository().apply { detailResult = detail("b", mediaType = MediaKind.VIDEO) }
+            val vm = viewModel(repo)
+            advanceUntilIdle()
+
+            vm.onPositionChanged(10.0)
+            advanceUntilIdle()
+            // 连续暂停 + 离场 force 补报同一位置：去重不再发重复 PUT /progress
+            vm.onScreenPaused()
+            vm.onScreenDisposed()
+            advanceUntilIdle()
+
+            assertEquals(listOf(10.0), repo.progressCalls)
+            assertTrue(repo.flushViewEventsCalls >= 2)
+        }
+
+    @Test
+    fun `原图与视频播放驱动LaneP0与交互态并在暂停或离场释放`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val signals = SchedulingSignals()
+            val coordinator = SchedulingLaneCoordinator(signals, FakeTransportProbe())
+            val repo = FakeDetailRepository().apply { detailResult = detail("b", mediaType = MediaKind.VIDEO) }
+            val vm = viewModel(repo, schedulingSignals = signals, laneCoordinator = coordinator)
+            advanceUntilIdle()
+
+            vm.onPlaybackStarted()
+            val playingStatus = coordinator.currentStatus()
+            assertEquals(InteractionState.VIDEO_PLAYING, playingStatus.snapshot.interactionState)
+            assertEquals(1, playingStatus.activeP0)
+            assertFalse(playingStatus.decisionFor(SchedulingLane.P2).allowed)
+            assertFalse(playingStatus.decisionFor(SchedulingLane.P3).allowed)
+
+            vm.onScreenPaused()
+            val pausedStatus = coordinator.currentStatus()
+            assertEquals(0, pausedStatus.activeP0)
+            assertEquals(InteractionState.IDLE, pausedStatus.snapshot.interactionState)
+
+            vm.onOriginalImageLoading()
+            assertEquals(1, coordinator.currentStatus().activeP0)
+            assertEquals(InteractionState.DETAIL_IMAGE, coordinator.currentStatus().snapshot.interactionState)
+
+            vm.onOriginalImageLoaded(1000, 1200)
+            assertEquals(0, coordinator.currentStatus().activeP0)
+
+            vm.onScreenDisposed()
+            assertEquals(InteractionState.IDLE, coordinator.currentStatus().snapshot.interactionState)
+        }
 }

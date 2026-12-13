@@ -87,4 +87,29 @@ class ProgressThrottlePolicyTest {
         p.observe(9.0)
         assertEquals(9.0, p.consumeReportable()!!, 0.0) // 首次必放行，不受此前窗口影响
     }
+
+    @Test
+    fun `未变化进度即使跨窗口或force也不重复放行 - reset后恢复放行`() {
+        val p = policy()
+        p.observe(18.0)
+        assertEquals(18.0, p.consumeReportable()!!, 0.0)
+
+        // 暂停/离场连续 force 时位置相同：拦截避免重复 PUT /progress
+        p.force()
+        assertNull(p.consumeReportable())
+
+        // 超过心跳窗口但微抖 (< 0.05s)：仍拦截
+        now += ProgressThrottlePolicy.PROGRESS_REPORT_INTERVAL_MS * 2
+        p.observe(18.02)
+        assertNull(p.consumeReportable())
+
+        // 真实前进 >= 0.05s：恢复放行
+        p.observe(18.5)
+        assertEquals(18.5, p.consumeReportable()!!, 0.0)
+
+        // reset 清除历史已报进度后相同数值可重新上报
+        p.reset()
+        p.observe(18.5)
+        assertEquals(18.5, p.consumeReportable()!!, 0.0)
+    }
 }
