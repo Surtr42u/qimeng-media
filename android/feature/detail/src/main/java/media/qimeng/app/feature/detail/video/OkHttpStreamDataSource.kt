@@ -68,7 +68,7 @@ internal fun parseContentRange(headerValue: String?): ParsedContentRange? {
     return ParsedContentRange(start = start, end = end, totalLength = total)
 }
 
-/** 从 `Content-Range`（含 416 的 `bytes */total`）提取资源总字节数；未知返回 [STREAM_LENGTH_UNSET]。 */
+/** 从 `Content-Range`（含 416 的未满足星号总长格式）提取资源总字节数；未知返回 [STREAM_LENGTH_UNSET]。 */
 internal fun parseDocumentSizeFromContentRange(headerValue: String?): Long {
     val raw = headerValue?.trim() ?: return STREAM_LENGTH_UNSET
     CONTENT_RANGE_UNSATISFIABLE_REGEX.matchEntire(raw)?.let { match ->
