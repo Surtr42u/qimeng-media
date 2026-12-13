@@ -20,7 +20,8 @@ describe('asset-preload 方向感知邻图与大小过滤策略', () => {
     expect(orderedNeighborIds(['a', 'b', 'c'], 0, 1)).toEqual(['b'])
     expect(orderedNeighborIds(['a', 'b', 'c'], 2, 1)).toEqual(['b'])
     expect(orderedNeighborIds(['a'], 0, 1)).toEqual([])
-    expect(orderedNeighborIds(['a', 'a', 'b'], 0, 1)).toEqual(['b'])
+    expect(orderedNeighborIds(['a', 'a', 'b'], 0, 1)).toEqual([])
+    expect(orderedNeighborIds(['b', 'a', 'b'], 1, 1)).toEqual(['b'])
     expect(orderedNeighborIds(['a', 'b'], 5, 1)).toEqual([])
   })
 

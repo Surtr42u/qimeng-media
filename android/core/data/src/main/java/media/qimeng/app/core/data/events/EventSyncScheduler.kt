@@ -73,11 +73,11 @@ private class WorkManagerEventSyncEnqueuer(
 }
 
 @Singleton
-class EventSyncScheduler private constructor(
+class EventSyncScheduler internal constructor(
     private val queue: ViewEventQueue,
     private val workEnqueuer: EventSyncWorkEnqueuer,
     private val applicationScope: CoroutineScope,
-    private val debounceMs: Long,
+    private val debounceMs: Long = FOREGROUND_SYNC_DEBOUNCE_MS,
 ) {
 
     @Inject
@@ -90,18 +90,6 @@ class EventSyncScheduler private constructor(
         workEnqueuer = WorkManagerEventSyncEnqueuer(context),
         applicationScope = applicationScope,
         debounceMs = FOREGROUND_SYNC_DEBOUNCE_MS,
-    )
-
-    internal constructor(
-        queue: ViewEventQueue,
-        workEnqueuer: EventSyncWorkEnqueuer,
-        applicationScope: CoroutineScope,
-        debounceMs: Long = FOREGROUND_SYNC_DEBOUNCE_MS,
-    ) : this(
-        queue = queue,
-        workEnqueuer = workEnqueuer,
-        applicationScope = applicationScope,
-        debounceMs = debounceMs,
     )
 
     private val lock = Any()
