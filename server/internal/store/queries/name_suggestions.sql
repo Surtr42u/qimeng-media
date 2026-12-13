@@ -20,5 +20,5 @@ WHERE a.library_id = sqlc.arg(library_id)
            WHEN sqlc.narg(directory) = '' THEN a.file_name
            ELSE sqlc.narg(directory) || '/' || a.file_name
        END)
-ORDER BY a.file_name ASC, a.asset_id ASC
+ORDER BY qimeng_natural_sort_key(a.file_name) ASC, a.asset_id ASC
 LIMIT sqlc.arg(row_limit);

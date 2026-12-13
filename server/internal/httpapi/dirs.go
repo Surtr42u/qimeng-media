@@ -11,9 +11,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/store/natsort"
 )
 
 // GetApiV1Dirs 目录树。libraryId 协议必填（目录树必须锚定单一库根，
@@ -86,6 +88,9 @@ func buildDirTreeInRoot(root *os.Root, rel string) gen.DirTree {
 		}
 		fileCount++
 	}
+	slices.SortFunc(dirs, func(a, b gen.DirTree) int {
+		return natsort.Compare(*a.Path, *b.Path)
+	})
 	p, fc := rel, fileCount
 	return gen.DirTree{Path: &p, Dirs: &dirs, FileCount: &fc}
 }

@@ -266,7 +266,7 @@ WHERE author_id = sqlc.arg(source_author_id);
 DELETE FROM asset_authors WHERE author_id = ?;
 
 -- ExportListAssets: full asset dump used by authorattach.MasterTXT to project
--- author-work lines in deterministic (file_name, rel_path, asset_id) order.
+-- author-work lines in deterministic natural (file_name, rel_path, asset_id) order.
 -- name: ExportListAssets :many
 SELECT a.asset_id         AS asset_id,
        l.name             AS library_name,
@@ -283,7 +283,7 @@ SELECT a.asset_id         AS asset_id,
        l.kind             AS library_kind
 FROM assets AS a
 JOIN libraries AS l ON l.id = a.library_id
-ORDER BY a.file_name, a.rel_path, a.asset_id;
+ORDER BY qimeng_natural_sort_key(a.file_name), qimeng_natural_sort_key(a.rel_path), a.asset_id;
 
 -- ExportAssetAuthors: full author-asset link projection used by
 -- authorattach.MasterTXT to materialize regular author work lines.
