@@ -61,6 +61,59 @@ func TestDirsTreeStructure(t *testing.T) {
 	}
 }
 
+// TestDirsTreeNaturalSort 确认目录树按文件名自然序排列（2 < 10、ASCII 大小写折叠、
+// 嵌套子目录递归生效）。
+func TestDirsTreeNaturalSort(t *testing.T) {
+	env := newTestEnv(t)
+	// 用不同编号/字母避免 Windows 大小写不敏感文件系统下同名目录碰撞，
+	// 同时验证数字自然序（2 < 10）与 ASCII 大小写折叠（a2 < A10 < B1）。
+	for _, dir := range []string{
+		"朱诺 10",
+		"朱诺 2",
+		"朱诺 1",
+		"B1",
+		"A10",
+		"a2",
+		"朱诺 2/第 10 话",
+		"朱诺 2/第 2 话",
+	} {
+		resp := env.do(t, http.MethodPost, "/api/v1/dirs",
+			`{"path":"`+dir+`","libraryId":"`+env.libID+`"}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("新建目录 %q 期望 201，得到 %d", dir, resp.StatusCode)
+		}
+	}
+	tree := dirsTree(t, env, "?libraryId="+env.libID)
+	if tree.Dirs == nil {
+		t.Fatalf("期望返回子目录列表")
+	}
+	gotTop := make([]string, 0, len(*tree.Dirs))
+	var juno2 *gen.DirTree
+	for i := range *tree.Dirs {
+		node := &(*tree.Dirs)[i]
+		gotTop = append(gotTop, *node.Path)
+		if *node.Path == "朱诺 2" {
+			juno2 = node
+		}
+	}
+	wantTop := []string{"a2", "A10", "B1", "朱诺 1", "朱诺 2", "朱诺 10"}
+	if len(gotTop) != len(wantTop) {
+		t.Fatalf("顶层目录数=%d (%v), 期望 %v", len(gotTop), gotTop, wantTop)
+	}
+	for i := range wantTop {
+		if gotTop[i] != wantTop[i] {
+			t.Fatalf("顶层目录顺序=%v, 期望 %v", gotTop, wantTop)
+		}
+	}
+	if juno2 == nil || juno2.Dirs == nil || len(*juno2.Dirs) != 2 {
+		t.Fatalf("朱诺 2 应含 2 个子目录: %+v", juno2)
+	}
+	if got := []string{*(*juno2.Dirs)[0].Path, *(*juno2.Dirs)[1].Path}; got[0] != "朱诺 2/第 2 话" || got[1] != "朱诺 2/第 10 话" {
+		t.Fatalf("子目录顺序=%v, 期望 [朱诺 2/第 2 话 朱诺 2/第 10 话]", got)
+	}
+}
+
 // TestDirsPostIdempotent：重复新建同一目录仍 201（MkdirAll 幂等）。
 func TestDirsPostIdempotent(t *testing.T) {
 	env := newTestEnv(t)

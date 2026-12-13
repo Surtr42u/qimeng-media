@@ -143,6 +143,13 @@ async function readTxtFolder(folder: FileSystemDirectoryHandle): Promise<File[]>
   return Promise.all(names.map(async name => (await folder.getFileHandle(name as string)).getFile()))
 }
 
+/** 文件名自然序比较（数字自然序 + 大小写不敏感 + 原串确定 tie-break，对齐服务端 natsort）。 */
+function compareNaturalFileName(left: string, right: string): number {
+  const primary = left.localeCompare(right, undefined, { numeric: true, sensitivity: 'base' })
+  if (primary !== 0) return primary
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 async function readUnindexedTxt(folder: FileSystemDirectoryHandle): Promise<File[]> {
   const files: File[] = []
   // Iteration is exposed by Chromium but omitted from some TypeScript DOM versions.
@@ -152,7 +159,7 @@ async function readUnindexedTxt(folder: FileSystemDirectoryHandle): Promise<File
       files.push(await (entry as FileSystemFileHandle).getFile())
     }
   }
-  return files.sort((left, right) => left.name.localeCompare(right.name))
+  return files.sort((left, right) => compareNaturalFileName(left.name, right.name))
 }
 
 const MAINTENANCE_README = `# 影库本地维护目录

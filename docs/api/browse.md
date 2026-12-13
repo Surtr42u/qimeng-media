@@ -90,7 +90,7 @@ HMAC 签名直链；
 
 ## 排序
 
-`sort` 八键（default/fileDate/addedDate/viewCount/playCount/sizeBytes/name/favoriteAt——favoriteAt=收藏时间，仅 favorite 筛选时语义成立）+ `order`，语义见 DOMAIN_RULES §3
+`sort` 八键（default/fileDate/addedDate/viewCount/playCount/sizeBytes/name/favoriteAt——favoriteAt=收藏时间，仅 favorite 筛选时语义成立）+ `order`，语义见 DOMAIN_RULES §3。其中 `sort=name` 通过确定性 SQLite 标量函数 `qimeng_natural_sort_key(file_name)`（`internal/store/natsort`，零 Schema Migration，兼容 `(sort_key, asset_id)` Keyset 游标分页）执行文件名自然排序（数字自然序 + ASCII 大小写不敏感 + 原始名确定性 tie-break）；目录树 `GET /api/v1/dirs` 与已导入 TXT 列表 `GET /api/v1/authors/import-txt` 同步沿用同一 `natsort.Compare` 自然序，Web 与 Android 筛选面板均提供「文件名」排序档位（详规见 [筛选专题](../domain/filtering.md#文件名自然排序口径sortname-及目录作者链路phase-65-d-21-2)）。
 
 ## COS 隔离（三态开关，2026-09-03 起）
 

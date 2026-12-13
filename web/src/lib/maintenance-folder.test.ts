@@ -91,6 +91,29 @@ describe('维护目录', () => {
     expect(indexed.map(file => file.name)).toEqual(['作者总表.txt'])
   })
 
+  it('未建索引扫描 TXT 目录时按文件名自然序排列并做确定性 tie-break', async () => {
+    const root = new MemoryDirectory()
+    const current = await root.getDirectoryHandle('当前', { create: true })
+    const authors = await current.getDirectoryHandle('作者资料', { create: true })
+    for (const name of ['part10.txt', 'part2.txt', 'part1.txt', '1.txt', '01.txt', 'a10.txt', 'A2.txt', 'a2.txt', '朱诺 10.txt', '朱诺 2.txt']) {
+      authors.files.set(name, '1  Synthetic\n')
+    }
+
+    const files = await readMaintenanceTxt(root.handle())
+    expect(files.map(file => file.name)).toEqual([
+      '01.txt',
+      '1.txt',
+      'A2.txt',
+      'a2.txt',
+      'a10.txt',
+      'part1.txt',
+      'part2.txt',
+      'part10.txt',
+      '朱诺 2.txt',
+      '朱诺 10.txt',
+    ])
+  })
+
   it('当前作者资料为空时回退只读读取旧平铺作者资料目录', async () => {
     const root = new MemoryDirectory()
     const legacyAuthors = await root.getDirectoryHandle('作者资料', { create: true })

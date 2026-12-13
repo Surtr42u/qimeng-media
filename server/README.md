@@ -10,7 +10,7 @@
 | 协议 / 请求适配 | `internal/httpapi/`（标准库 ServeMux，先查 OpenAPI 与 API 专题；`middleware.go` 管安全/鉴权） |
 | 鉴权 / AI 凭据 | `internal/auth/`（管理员会话/签名直链）、`internal/aiauth/`（AI token/scope/限流/审计与退役 scope 兼容） |
 | 领域纯函数（零 IO） | `recommend`、`stats`、`sourcematcher`、`authoring`（AST 纯函数门禁在 `internal/architecture/`） |
-| 持久化与迁移 | `internal/store/`（sqlc 生成代码 + 查询装载）、`migrations/`（ADR-0011 只增不改） |
+| 持久化与迁移 | `internal/store/`（sqlc 生成代码、查询装载、`searchtoken` 全文谓词与 `natsort` 自然序 SQL 函数）、`migrations/`（ADR-0011 只增不改） |
 | 扫描与目录监听 | `internal/scanner/`（全量/增量扫描、`reconcile.go` 移动/哈希保身份、动态监听、ADR-0004/0039） |
 | 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/无损替换/重复合并/批量整理） |
 | 上传会话与字幕 | `internal/uploadsess/`（分片暂存与预算）、`internal/subtitle/`（「`5  字幕`」sidecar 解析与转 VTT） |
