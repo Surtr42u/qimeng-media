@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { MediaCard } from '@/components/media/MediaCard'
 import { InfiniteTail } from '@/components/media/InfiniteTail'
 import { ChevronDownIcon } from '@/components/shell/icons'
@@ -13,16 +13,30 @@ import {
   useAssetsInfinite,
   useAssetsTotal,
   type AssetListParams,
-  type MediaType,
 } from '@/hooks/use-assets'
 import { DEFAULT_PAGE_SIZE } from '@/lib/constants'
 import { isPanelActive } from '@/lib/panel-filters'
-import { assetDetail } from '@/lib/route-keys'
+import {
+  SEARCH_PATH,
+  assetDetail,
+  assetDetailNavState,
+  buildAssetNavContext,
+} from '@/lib/route-keys'
 import { partitionKey } from '@/lib/search-mapping'
-import { PARTITION_OPTIONS, newSearchPageState, type SearchPageState } from './search-state'
+import {
+  PARTITION_OPTIONS,
+  SEARCH_TYPE_OPTIONS,
+  TYPE_TO_MEDIA,
+  parseSearchPageParams,
+  writeSearchPageParams,
+  type SearchPageState,
+  type SearchTypeOption,
+} from './search-state'
 
 /**
- * 搜索结果页（原型 #page-search 移植）：顶栏搜索框回车进入，q 变化整体重置筛选。
+ * 搜索结果页（原型 #page-search 移植，D-21 #1 纳入叠加组保态）：顶栏搜索框回车进入，
+ * q 变化整体重置筛选；进入详情叠加期间冻结 activeSearch 防 q 变空误重置并保留
+ * 分区/类型、更多筛选、已加载分页与滚动位置。
  * 数据源 = GET /assets 全参数（q/类型/排序/顺位/区间/年份/标签全部真实传参，阶段 B 接真）；
  * 类型 tab 四档：综合（不传 mediaType）/视频/动图/图片——协议无 audio 类型且数据库无音频
  * 记录（旧 App 的音频档在数据模型里本就无实体，原型残留，见 DOMAIN_RULES 类型口径）。
@@ -31,20 +45,20 @@ import { PARTITION_OPTIONS, newSearchPageState, type SearchPageState } from './s
  * 原 .s-toolbar 工具行一并消亡，「更多筛选」钮并入分区胶囊行行尾（与相册页维度行同构）。
  */
 
-/** 类型 tab 文案 → 协议 MediaType（「综合」不传；MediaType 枚举 image/animated_image/video，无 audio） */
-const TYPE_TO_MEDIA: Record<string, MediaType | undefined> = {
-  综合: undefined,
-  视频: 'video',
-  动图: 'animated_image',
-  图片: 'image',
-}
-
 export default function SearchPage() {
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
-  const q = (searchParams.get('q') ?? '').trim()
-  // 页面特有维（分区/类型 tab）本地持有；面板共用维走 usePanelFilters（两页同构）
-  const [page, setPage] = useState<SearchPageState>(newSearchPageState)
+  const { pathname, search } = useLocation()
+  const [, setSearchParams] = useSearchParams()
+  // D-21 #1：详情叠加打开期间底衬仍在挂载，冻结离开 /app/search 前的查询串，
+  // 防止进入 /app/asset/:id 时 q 变空误触发换词重置，且不向详情路径泄漏搜索 query。
+  const [activeSearch, setActiveSearch] = useState(() => (pathname === SEARCH_PATH ? search : ''))
+  if (pathname === SEARCH_PATH && activeSearch !== search) {
+    setActiveSearch(search)
+  }
+  const params = useMemo(() => new URLSearchParams(activeSearch), [activeSearch])
+  const q = (params.get('q') ?? '').trim()
+  // 页面特有维（分区/类型 tab）双向同步至 URL query；面板共用维走 usePanelFilters（两页同构）
+  const page = useMemo(() => parseSearchPageParams(params), [params])
   const panel = usePanelFilters()
   const [panelOpen, setPanelOpen] = useState(false)
 
@@ -58,24 +72,23 @@ export default function SearchPage() {
   // 作者切换重置的先例）——重置发生在 q 变化的同一帧渲染内。此前 useEffect
   // 版本首帧会先以「旧筛选 + 新 q」发一针过渡请求再换键重取（2026-09-20
   // 全库审查清偿：每次换词多一次无效请求 + 过渡期列表按旧筛选收窄闪烁）。
+  // 分区/类型已随 TopBar 新导航 URL 重置；本地更多筛选在此同步清空。
   const [prevQ, setPrevQ] = useState(q)
   if (prevQ !== q) {
     setPrevQ(q)
-    setPage(newSearchPageState())
     setPanelOpen(false)
     panel.reset()
   }
 
-  // 稳定打开回调：MediaCard 已 memo 化，onOpen 引用稳定才能让浅等比较生效
-  const openCard = useCallback(
-    (id?: string) => {
-      if (id) navigate(assetDetail(id))
+  const setPageField = useCallback(
+    <K extends keyof SearchPageState>(key: K, value: SearchPageState[K]) => {
+      setSearchParams(
+        (prev) => writeSearchPageParams(prev, { ...parseSearchPageParams(prev), [key]: value }),
+        { replace: true },
+      )
     },
-    [navigate],
+    [setSearchParams],
   )
-
-  const setPageField = <K extends keyof SearchPageState>(key: K, value: SearchPageState[K]) =>
-    setPage((s) => ({ ...s, [key]: value }))
 
   /** 筛选状态 → GET /assets 参数（唯一组装点；q 为空时页码区不发起查询） */
   const listParams = useMemo<AssetListParams>(() => {
@@ -91,6 +104,18 @@ export default function SearchPage() {
 
   const { data: pages, isLoading, isFetchingNextPage, isPlaceholderData, fetchNextPage, hasNextPage } = useAssetsInfinite(listParams, q !== '')
   const items = useMemo(() => pages?.pages.flatMap((pg) => pg.items ?? []) ?? [], [pages])
+
+  // D-21 #1：按当前可视结果构建批次导航快照，携带 backdrop=SEARCH_PATH 进入详情叠加。
+  // 仅在 items 变化时重建，保持 MediaCard memo 浅等在面板开关等交互时生效。
+  const searchNav = useMemo(() => buildAssetNavContext(items), [items])
+  const openCard = useCallback(
+    (id?: string) => {
+      if (!id) return
+      const state = assetDetailNavState(searchNav, id, SEARCH_PATH)
+      navigate(assetDetail(id), state ? { state } : undefined)
+    },
+    [navigate, searchNav],
+  )
 
   // 换词待定态：useAssetsInfinite 的 keepPreviousData 在换键时保留旧词结果
   // （筛选切换刻意保留旧列表不闪，E1 口径），但换搜索词时把旧词结果当新词结果
@@ -108,15 +133,15 @@ export default function SearchPage() {
   })
 
   // 类型 tab 结构（综合无徽标照原型；徽标 = 该类型资产总数，与当前筛选无关）
-  const typeTabs = useMemo(
-    () => [
-      { label: '综合', total: undefined },
-      { label: '视频', total: totalVideo },
-      { label: '动图', total: totalAnimated },
-      { label: '图片', total: totalImage },
-    ],
-    [totalVideo, totalAnimated, totalImage],
-  )
+  const typeTabs = useMemo(() => {
+    const totals: Record<SearchTypeOption, number | undefined> = {
+      综合: undefined,
+      视频: totalVideo,
+      动图: totalAnimated,
+      图片: totalImage,
+    }
+    return SEARCH_TYPE_OPTIONS.map((label) => ({ label, total: totals[label] }))
+  }, [totalVideo, totalAnimated, totalImage])
 
   return (
     <div className="page" id="page-search">

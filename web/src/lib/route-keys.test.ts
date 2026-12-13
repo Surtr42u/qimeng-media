@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   ALBUMS_PATH,
   MINE_PATH,
+  SEARCH_PATH,
   assetDetail,
+  assetDetailNavState,
   assetDetailWithSearch,
   buildAssetNavContext,
   collectionPath,
@@ -37,11 +39,12 @@ describe('listKeyFromPath', () => {
     expect(listKeyFromPath('/app/home')).toBe('/app/home')
     expect(listKeyFromPath(ALBUMS_PATH)).toBe('/app/albums')
     expect(listKeyFromPath(MINE_PATH)).toBe('/app/mine')
+    expect(listKeyFromPath(SEARCH_PATH)).toBe('/app/search')
   })
 
   it('详情 / 组外页面 / 根路径 → null（都不是底衬列表）', () => {
     expect(listKeyFromPath('/app/asset/x')).toBeNull()
-    expect(listKeyFromPath('/app/search')).toBeNull()
+    expect(listKeyFromPath('/app/settings')).toBeNull()
     expect(listKeyFromPath('/app/data')).toBeNull()
     expect(listKeyFromPath('/app/collection/author/x')).toBeNull()
     expect(listKeyFromPath('/')).toBeNull()
@@ -56,6 +59,7 @@ describe('readBackdropKey', () => {
   it('合法 backdrop（已登记组内列表键）原样返回；与同级 nav 快照字段共存', () => {
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/albums' })).toBe('/app/albums')
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/mine' })).toBe('/app/mine')
+    expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: SEARCH_PATH })).toBe('/app/search')
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/home' })).toBe('/app/home')
   })
 
@@ -73,7 +77,7 @@ describe('readBackdropKey', () => {
 
   it('不合法（非字符串 / 非组内列表键）→ null，不猜', () => {
     expect(readBackdropKey({ backdrop: 'albums' })).toBeNull()
-    expect(readBackdropKey({ backdrop: '/app/search' })).toBeNull()
+    expect(readBackdropKey({ backdrop: '/app/data' })).toBeNull()
     expect(readBackdropKey({ backdrop: '/app/asset/x' })).toBeNull()
     expect(readBackdropKey({ backdrop: 42 })).toBeNull()
     expect(readBackdropKey({ backdrop: null })).toBeNull()
@@ -185,5 +189,19 @@ describe('buildAssetNavContext', () => {
     expect(ctx.indexAt.get('a')).toBe(0)
     expect(ctx.indexAt.get('b')).toBe(1)
     expect(ctx.indexAt.get('c')).toBe(2)
+  })
+})
+
+describe('assetDetailNavState', () => {
+  it('命中时组装批次上下文，仅传 backdrop 时携带 backdrop；未命中或空流返回 undefined', () => {
+    const ctx = buildAssetNavContext([{ id: 'a' }, { id: 'b' }])
+    expect(assetDetailNavState(ctx, 'b', SEARCH_PATH)).toStrictEqual({
+      ids: ['a', 'b'],
+      index: 1,
+      backdrop: '/app/search',
+    })
+    expect(assetDetailNavState(ctx, 'a')).toStrictEqual({ ids: ['a', 'b'], index: 0 })
+    expect(assetDetailNavState(ctx, 'missing', SEARCH_PATH)).toBeUndefined()
+    expect(assetDetailNavState(buildAssetNavContext([]), 'a')).toBeUndefined()
   })
 })

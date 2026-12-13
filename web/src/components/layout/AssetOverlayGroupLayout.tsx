@@ -1,6 +1,6 @@
 /**
- * F5 / D-20 列表↔详情叠加组的布局路由元素（router.tsx 消费；由 E1 的
- * HomeBackdropLayout 泛化为多列表单槽，D-20 纳入 MinePage）。
+ * F5 / D-20 / D-21 列表↔详情叠加组的布局路由元素（router.tsx 消费；由 E1 的
+ * HomeBackdropLayout 泛化为多列表单槽，D-20 纳入 MinePage，D-21 纳入 SearchPage）。
  *
  * 全部「列表页 ↔ 资产详情」叠加对共用同一个 pathless 组：列表子路由
  * element:null，可见内容就是本布局按 activeKey 渲染的单个底衬槽；详情子路由
@@ -28,6 +28,7 @@ import {
   ALBUMS_PATH,
   HOME_PATH,
   MINE_PATH,
+  SEARCH_PATH,
   isAssetDetailPath,
   listKeyFromPath,
   readBackdropKey,
@@ -36,6 +37,7 @@ import {
 const HomePage = lazy(() => import('@/pages/HomePage'))
 const AlbumsPage = lazy(() => import('@/pages/AlbumsPage'))
 const MinePage = lazy(() => import('@/pages/MinePage'))
+const SearchPage = lazy(() => import('@/pages/SearchPage'))
 
 export function AssetOverlayGroupLayout() {
   const { pathname, state } = useLocation()
@@ -54,6 +56,8 @@ export function AssetOverlayGroupLayout() {
           <Suspense fallback={null}><AlbumsPage /></Suspense>
         ) : activeKey === MINE_PATH ? (
           <Suspense fallback={null}><MinePage /></Suspense>
+        ) : activeKey === SEARCH_PATH ? (
+          <Suspense fallback={null}><SearchPage /></Suspense>
         ) : null}
       </div>
       <Outlet />
