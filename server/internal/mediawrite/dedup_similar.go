@@ -18,6 +18,10 @@ const (
 	maxSimilarGroupLimit     = 100
 )
 
+// similarMaxCandidates 限制视觉相似单次 SQL 采样与聚类扫描的候选上限；
+// 生产固定等于 perceptualhash.DefaultMaxCandidates，包内测试可临时覆写以验证截断契约。
+var similarMaxCandidates = perceptualhash.DefaultMaxCandidates
+
 // SimilarDuplicateFilter 控制视觉相似候选聚类与分页的查询条件。
 type SimilarDuplicateFilter struct {
 	LibraryID        string
@@ -93,13 +97,22 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 		return SimilarDuplicateGroupList{}, err
 	}
 
+	maxCandidates := similarMaxCandidates
+	if maxCandidates <= 0 {
+		maxCandidates = perceptualhash.DefaultMaxCandidates
+	}
 	rawRows, err := store.ListSimilarHashCandidates(ctx, s.conn, store.SimilarHashCandidateFilter{
 		AlgoVersion: perceptualhash.AlgoVersion,
 		MediaType:   filter.MediaType,
-		Limit:       perceptualhash.DefaultMaxCandidates + 1,
+		Limit:       maxCandidates + 1,
 	})
 	if err != nil {
 		return SimilarDuplicateGroupList{}, fail(InternalFailure, "查询视觉相似候选", err)
+	}
+	// 在剔除陈旧 thumb_rel_path 之前先识别并执行 SQL 上限截断，避免过滤后候选数回落至上限内而漏报 Truncated。
+	sqlTruncated := len(rawRows) > maxCandidates
+	if sqlTruncated {
+		rawRows = rawRows[:maxCandidates]
 	}
 
 	candidates, metaByID := s.filterFreshSimilarCandidates(rawRows)
@@ -107,7 +120,7 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 		MaxDhashDistance: filter.MaxDhashDistance,
 		MaxPhashDistance: filter.MaxPhashDistance,
 		ExcludeExact:     !filter.IncludeExact,
-		MaxCandidates:    perceptualhash.DefaultMaxCandidates,
+		MaxCandidates:    maxCandidates,
 		MaxGroupSize:     perceptualhash.DefaultMaxGroupSize,
 	})
 
@@ -115,7 +128,7 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 	totalGroups := len(matchedGroups)
 	out := SimilarDuplicateGroupList{
 		TotalGroups:   totalGroups,
-		Truncated:     clustered.Truncated,
+		Truncated:     sqlTruncated || clustered.Truncated,
 		ScannedAssets: clustered.ScannedAssets,
 		Groups:        []SimilarDuplicateGroup{},
 	}
@@ -133,7 +146,7 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 
 	out.Groups = make([]SimilarDuplicateGroup, 0, len(pageGroups))
 	for _, grp := range pageGroups {
-		if assembled, ok := assembleSimilarGroup(grp, metaByID, hydrated); ok {
+		if assembled, ok := assembleSimilarGroup(grp, metaByID, hydrated, filter.MaxDhashDistance, filter.MaxPhashDistance); ok {
 			out.Groups = append(out.Groups, assembled)
 		}
 	}
@@ -252,45 +265,21 @@ func assembleSimilarGroup(
 	grp perceptualhash.SimilarGroup,
 	metaByID map[string]similarCandidateMeta,
 	hydrated map[string]store.DuplicateItemRow,
+	maxDhashDist, maxPhashDist int,
 ) (SimilarDuplicateGroup, bool) {
-	liveRows := make([]store.DuplicateItemRow, 0, len(grp.Members))
-	fullCands := make([]perceptualhash.Candidate, 0, len(grp.Members))
-	for _, m := range grp.Members {
-		row, ok := hydrated[m.AssetID]
-		if !ok {
-			continue
-		}
-		meta := metaByID[m.AssetID]
-		liveRows = append(liveRows, row)
-		var width, height int64
-		if row.Width.Valid && row.Width.Int64 > 0 {
-			width = row.Width.Int64
-		}
-		if row.Height.Valid && row.Height.Int64 > 0 {
-			height = row.Height.Int64
-		}
-		fullCands = append(fullCands, perceptualhash.Candidate{
-			AssetID:       row.AssetID,
-			DHash64:       meta.dhash64,
-			PHash64:       meta.phash64,
-			ContentSHA256: row.ContentSHA256,
-			Width:         width,
-			Height:        height,
-			SizeBytes:     row.SizeBytes,
-			Favorited:     row.Favorited,
-			LikeCount:     row.LikeCount,
-			TagCount:      row.TagCount,
-			ViewCount:     row.ViewCount,
-			PlayCount:     row.PlayCount,
-			BrowseSeconds: row.BrowseSeconds,
-		})
-	}
+	liveRows, fullCands := collectLiveSimilarMembers(grp.Members, metaByID, hydrated)
 	if len(liveRows) < 2 {
 		return SimilarDuplicateGroup{}, false
 	}
 
-	// 回填完整收藏/点赞/标签/浏览权重后最终确定推荐保留锚点（分辨率→大小→互动→assetId）。
-	keepID := perceptualhash.PickRecommendedKeep(fullCands)
+	// 回填完整收藏/点赞/标签/浏览权重后最终确定推荐保留锚点（分辨率→大小→互动→assetId），
+	// 并守住所有成员相对最终锚点的星型汉明距离阈值上限。
+	keepID, liveRows, ok := resolveSimilarGroupKeep(
+		grp.RecommendedKeepAssetID, fullCands, liveRows, metaByID, hydrated, maxDhashDist, maxPhashDist,
+	)
+	if !ok {
+		return SimilarDuplicateGroup{}, false
+	}
 	keepMeta := metaByID[keepID]
 
 	kindSet := make(map[string]struct{}, 2)
@@ -341,6 +330,102 @@ func assembleSimilarGroup(
 		RecommendedKeepAssetID: keepID,
 		Items:                  items,
 	}, true
+}
+
+func collectLiveSimilarMembers(
+	members []perceptualhash.GroupMember,
+	metaByID map[string]similarCandidateMeta,
+	hydrated map[string]store.DuplicateItemRow,
+) ([]store.DuplicateItemRow, []perceptualhash.Candidate) {
+	liveRows := make([]store.DuplicateItemRow, 0, len(members))
+	fullCands := make([]perceptualhash.Candidate, 0, len(members))
+	for _, m := range members {
+		row, ok := hydrated[m.AssetID]
+		if !ok {
+			continue
+		}
+		meta := metaByID[m.AssetID]
+		liveRows = append(liveRows, row)
+		var width, height int64
+		if row.Width.Valid && row.Width.Int64 > 0 {
+			width = row.Width.Int64
+		}
+		if row.Height.Valid && row.Height.Int64 > 0 {
+			height = row.Height.Int64
+		}
+		fullCands = append(fullCands, perceptualhash.Candidate{
+			AssetID:       row.AssetID,
+			DHash64:       meta.dhash64,
+			PHash64:       meta.phash64,
+			ContentSHA256: row.ContentSHA256,
+			Width:         width,
+			Height:        height,
+			SizeBytes:     row.SizeBytes,
+			Favorited:     row.Favorited,
+			LikeCount:     row.LikeCount,
+			TagCount:      row.TagCount,
+			ViewCount:     row.ViewCount,
+			PlayCount:     row.PlayCount,
+			BrowseSeconds: row.BrowseSeconds,
+		})
+	}
+	return liveRows, fullCands
+}
+
+func resolveSimilarGroupKeep(
+	origAnchorID string,
+	fullCands []perceptualhash.Candidate,
+	liveRows []store.DuplicateItemRow,
+	metaByID map[string]similarCandidateMeta,
+	hydrated map[string]store.DuplicateItemRow,
+	maxD, maxP int,
+) (string, []store.DuplicateItemRow, bool) {
+	keepID := perceptualhash.PickRecommendedKeep(fullCands)
+	if keepID == origAnchorID || allWithinStarBounds(liveRows, metaByID, keepID, maxD, maxP) {
+		return keepID, liveRows, true
+	}
+	if _, origAlive := hydrated[origAnchorID]; origAlive {
+		return origAnchorID, liveRows, true
+	}
+	keepMeta := metaByID[keepID]
+	filtered := make([]store.DuplicateItemRow, 0, len(liveRows))
+	for i := range liveRows {
+		id := liveRows[i].AssetID
+		if id == keepID {
+			filtered = append(filtered, liveRows[i])
+			continue
+		}
+		meta := metaByID[id]
+		if perceptualhash.HammingDistance(keepMeta.dhash64, meta.dhash64) <= maxD &&
+			perceptualhash.HammingDistance(keepMeta.phash64, meta.phash64) <= maxP {
+			filtered = append(filtered, liveRows[i])
+		}
+	}
+	if len(filtered) < 2 {
+		return "", nil, false
+	}
+	return keepID, filtered, true
+}
+
+func allWithinStarBounds(
+	rows []store.DuplicateItemRow,
+	metaByID map[string]similarCandidateMeta,
+	anchorID string,
+	maxD, maxP int,
+) bool {
+	anchorMeta := metaByID[anchorID]
+	for i := range rows {
+		id := rows[i].AssetID
+		if id == anchorID {
+			continue
+		}
+		meta := metaByID[id]
+		if perceptualhash.HammingDistance(anchorMeta.dhash64, meta.dhash64) > maxD ||
+			perceptualhash.HammingDistance(anchorMeta.phash64, meta.phash64) > maxP {
+			return false
+		}
+	}
+	return true
 }
 
 func buildSimilarGroupItem(row *store.DuplicateItemRow, meta similarCandidateMeta, keepID string, keepMeta similarCandidateMeta) SimilarDuplicateGroupItem {

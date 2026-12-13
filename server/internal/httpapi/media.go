@@ -187,6 +187,9 @@ func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, as
 		writeErr(w, http.StatusConflict, codeInvalidParam, "原件已变化，等待扫描后刷新")
 		return
 	}
+	path := s.thumbs.VersionedPath(row.AssetID, size, version)
+	_, statErr := os.Stat(path)
+	wasCached := statErr == nil
 	if err := s.thumbs.EnsureDetached(r.Context(), row.AssetID, abs, thumbnail.Kind(row.MediaType), []thumbnail.Size{size}); err != nil {
 		// 客户端取消（滚动/离开视口）是高频预期路径：后台续生已在跑，静默返回
 		// 不刷 WARN 日志、不写响应（连接已断写了也无收件人）。
@@ -199,12 +202,14 @@ func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, as
 		writeErr(w, http.StatusNotFound, codeThumbnailFailed, "缩略图不可用")
 		return
 	}
-	// 懒生成缩略图就绪后温和唤醒感知哈希后台补算器（5s 防抖合并，非阻塞）。
-	s.phashBackfill.Notify()
+	if !wasCached {
+		// 仅在本次请求实际触发懒生成后温和唤醒感知哈希后台补算器（5s 防抖合并，非阻塞），
+		// 避免已命中磁盘缓存的常规缩略图请求击穿 15s 进度缓存并无效唤醒补算。
+		s.phashBackfill.Notify()
+	}
 	key := thumbnail.CacheKey(row.AssetID, size, version)
 	// 扩展名与生成侧同源（StillFormat 单点）：磁盘扩展名 = 输出封装 = Content-Type。
 	ext := s.thumbs.StillFormat().Ext()
-	path := s.thumbs.VersionedPath(row.AssetID, size, version)
 	f, err := os.Open(path)
 	if err != nil {
 		s.logger.Error("打开缩略图缓存失败", "err", err)

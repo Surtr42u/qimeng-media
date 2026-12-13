@@ -58,7 +58,7 @@ export function PerceptualHashProgressCard({
         <div className="manage-notice manage-notice--warning dup-cross-notice" role="status">
           <span className="dup-cross-text">
             <AlertTriangle aria-hidden="true" />
-            候选资产超过单次聚类上限（{SIMILAR_DUPLICATES_SCAN_CAP.toLocaleString(LOCALE_ZH)} 项）已截断，建议按库类型或媒体类型收窄筛选后再审阅
+            候选资产超过单次聚类上限（{SIMILAR_DUPLICATES_SCAN_CAP.toLocaleString(LOCALE_ZH)} 项）已截断，建议按媒体类型收窄筛选后再审阅
           </span>
         </div>
       )}

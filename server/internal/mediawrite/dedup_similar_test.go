@@ -184,3 +184,193 @@ func TestListSimilarDuplicateGroupsFiltersCrossKindAndSubtitles(t *testing.T) {
 		t.Fatalf("过期 thumb_rel_path 未被过滤: %+v", resStale)
 	}
 }
+
+func TestListSimilarDuplicateGroupsSQLTruncatedAfterStaleFilter(t *testing.T) {
+	svc, normalLib, _, _ := uploadFixture(t)
+	svc.thumbs = thumbnail.NewGenerator(svc.cfg.DataDir, nil, thumbnail.Options{})
+	t.Cleanup(svc.thumbs.Close)
+	ctx := context.Background()
+
+	prevCap := similarMaxCandidates
+	similarMaxCandidates = 4
+	t.Cleanup(func() { similarMaxCandidates = prevCap })
+
+	now := store.FormatTimestamp(time.Now())
+	seeds := []struct {
+		id    string
+		name  string
+		size  int64
+		dhash uint64
+		phash uint64
+		stale bool
+	}{
+		{"00000000-0000-0000-0000-000000000001", "c1.jpg", 5000, 0x1111000000000000, 0x2222000000000000, false},
+		{"00000000-0000-0000-0000-000000000002", "c2.jpg", 4000, 0x1111000000000001, 0x2222000000000001, false},
+		{"00000000-0000-0000-0000-000000000003", "c3.jpg", 3000, 0x3333000000000000, 0x4444000000000000, true},
+		{"00000000-0000-0000-0000-000000000004", "c4.jpg", 2000, 0x5555000000000000, 0x6666000000000000, false},
+		// 第 5 条超出上限 4，应在陈旧过滤前被截断，不得与 c4 成组且须上报 Truncated=true。
+		{"00000000-0000-0000-0000-000000000005", "c5.jpg", 1000, 0x5555000000000001, 0x6666000000000001, false},
+	}
+	for _, s := range seeds {
+		if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+			AssetID: s.id, LibraryID: normalLib, RelPath: s.name, FileName: s.name,
+			MediaType: "image", SizeBytes: s.size, Mtime: now, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedPerceptualHashForAsset(t, svc, s.id, s.dhash, s.phash)
+		if s.stale {
+			if _, err := svc.conn.ExecContext(ctx,
+				`UPDATE asset_perceptual_hashes SET thumb_rel_path = 'stale/old-thumb.webp' WHERE asset_id = ?`, s.id,
+			); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	res, err := svc.ListSimilarDuplicateGroups(ctx, SimilarDuplicateFilter{
+		Limit: 30, MaxDhashDistance: 8, MaxPhashDistance: 10,
+	})
+	if err != nil {
+		t.Fatalf("ListSimilarDuplicateGroups 失败: %v", err)
+	}
+	if !res.Truncated {
+		t.Fatalf("SQL 超上限后经陈旧过滤即使候选 ≤ maxCandidates 仍须返回 Truncated=true: %+v", res)
+	}
+	if res.ScannedAssets != 3 || res.TotalGroups != 1 || len(res.Groups) != 1 || res.Groups[0].RecommendedKeepAssetID != seeds[0].id {
+		t.Fatalf("截断与过滤结果不符预期: %+v", res)
+	}
+}
+
+func TestListSimilarDuplicateGroupsKeepSwitchRespectsStarBounds(t *testing.T) {
+	const (
+		anchorID = "00000000-0000-0000-0000-000000000001"
+		favID    = "00000000-0000-0000-0000-000000000002"
+		peerID   = "00000000-0000-0000-0000-000000000003"
+	)
+
+	seedThreeEqualSpec := func(t *testing.T, favDHash, peerDHash uint64) (*Service, context.Context) {
+		t.Helper()
+		svc, normalLib, _, _ := uploadFixture(t)
+		svc.thumbs = thumbnail.NewGenerator(svc.cfg.DataDir, nil, thumbnail.Options{})
+		t.Cleanup(svc.thumbs.Close)
+		ctx := context.Background()
+		now := store.FormatTimestamp(time.Now())
+		items := []struct {
+			id    string
+			name  string
+			dhash uint64
+		}{
+			{anchorID, "a1.jpg", 0x0000000000000000},
+			{favID, "a2.jpg", favDHash},
+			{peerID, "a3.jpg", peerDHash},
+		}
+		for _, it := range items {
+			if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+				AssetID: it.id, LibraryID: normalLib, RelPath: it.name, FileName: it.name,
+				MediaType: "image", SizeBytes: 5000, Mtime: now, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.conn.ExecContext(ctx, `UPDATE assets SET width = 1000, height = 1000 WHERE asset_id = ?`, it.id); err != nil {
+				t.Fatal(err)
+			}
+			seedPerceptualHashForAsset(t, svc, it.id, it.dhash, 0x0000000000000000)
+		}
+		if _, err := svc.conn.ExecContext(ctx, `INSERT INTO favorites (asset_id, created_at) VALUES (?, ?)`, favID, now); err != nil {
+			t.Fatal(err)
+		}
+		return svc, ctx
+	}
+
+	t.Run("超阈值时回退一阶段原锚点守住星型距离上限", func(t *testing.T) {
+		// anchor(0x00) 到 fav(0x0f) 与 peer(0xf0) 均 d=4，但 d(fav, peer)=8 > 4。
+		svc, ctx := seedThreeEqualSpec(t, 0x000000000000000f, 0x00000000000000f0)
+		res, err := svc.ListSimilarDuplicateGroups(ctx, SimilarDuplicateFilter{
+			Limit: 30, MaxDhashDistance: 4, MaxPhashDistance: 4,
+		})
+		if err != nil {
+			t.Fatalf("ListSimilarDuplicateGroups 失败: %v", err)
+		}
+		if res.TotalGroups != 1 || len(res.Groups) != 1 {
+			t.Fatalf("期望 1 组，实际 %+v", res)
+		}
+		g := res.Groups[0]
+		if g.RecommendedKeepAssetID != anchorID || len(g.Items) != 3 || g.MaxDhashDistance != 4 {
+			t.Fatalf("切换至收藏项将超出阈值，应回退原锚点 %s 且最大距离 ≤ 4: %+v", anchorID, g)
+		}
+		for i := range g.Items {
+			if g.Items[i].DHashDistance > 4 || g.Items[i].PHashDistance > 4 {
+				t.Fatalf("成员距离越界: %+v", g.Items[i])
+			}
+		}
+	})
+
+	t.Run("未超阈值时允许切换至二阶段收藏项", func(t *testing.T) {
+		// anchor(0x00) 到 fav(0x03) 与 peer(0x0c) 均 d=2，且 d(fav, peer)=4 ≤ 4。
+		svc, ctx := seedThreeEqualSpec(t, 0x0000000000000003, 0x000000000000000c)
+		res, err := svc.ListSimilarDuplicateGroups(ctx, SimilarDuplicateFilter{
+			Limit: 30, MaxDhashDistance: 4, MaxPhashDistance: 4,
+		})
+		if err != nil {
+			t.Fatalf("ListSimilarDuplicateGroups 失败: %v", err)
+		}
+		if res.TotalGroups != 1 || len(res.Groups) != 1 {
+			t.Fatalf("期望 1 组，实际 %+v", res)
+		}
+		g := res.Groups[0]
+		if g.RecommendedKeepAssetID != favID || len(g.Items) != 3 || g.Items[0].AssetID != favID {
+			t.Fatalf("未超阈值时应切换推荐锚点至收藏项 %s: %+v", favID, g)
+		}
+		if g.MinDhashDistance != 2 || g.MaxDhashDistance != 4 {
+			t.Fatalf("切换后组内距离统计异常: %+v", g)
+		}
+	})
+}
+
+func TestAssembleSimilarGroupVanishedAnchorFiltering(t *testing.T) {
+	const (
+		anchorID = "00000000-0000-0000-0000-000000000001"
+		favID    = "00000000-0000-0000-0000-000000000002"
+		peerID   = "00000000-0000-0000-0000-000000000003"
+		closeID  = "00000000-0000-0000-0000-000000000004"
+	)
+	metaByID := map[string]similarCandidateMeta{
+		anchorID: {libraryID: "lib1", libraryKind: "normal", dhash64: 0x00},
+		favID:    {libraryID: "lib1", libraryKind: "normal", dhash64: 0x0f},
+		peerID:   {libraryID: "lib1", libraryKind: "normal", dhash64: 0xf0},
+		closeID:  {libraryID: "lib1", libraryKind: "normal", dhash64: 0x0e},
+	}
+	makeRow := func(id string, fav bool) store.DuplicateItemRow {
+		return store.DuplicateItemRow{
+			AssetID: id, LibraryID: "lib1", LibraryName: "normal", LibraryKind: "normal",
+			RelPath: id + ".jpg", FileName: id + ".jpg", MediaType: "image", SizeBytes: 5000, Favorited: fav,
+		}
+	}
+
+	// 剩余两项 d(fav, peer)=8 > 4，裁剪后不足 2 项须丢弃该组。
+	grpDrop := perceptualhash.SimilarGroup{
+		RecommendedKeepAssetID: anchorID,
+		Members:                []perceptualhash.GroupMember{{AssetID: anchorID}, {AssetID: favID}, {AssetID: peerID}},
+	}
+	if _, ok := assembleSimilarGroup(grpDrop, metaByID, map[string]store.DuplicateItemRow{
+		favID:  makeRow(favID, true),
+		peerID: makeRow(peerID, false),
+	}, 4, 4); ok {
+		t.Fatalf("原锚点消失且剩余成员超阈值后不足 2 项，应返回 ok=false")
+	}
+
+	// 剩余三项中 close(d=1) 保留、peer(d=8) 被裁剪。
+	grpTrim := perceptualhash.SimilarGroup{
+		RecommendedKeepAssetID: anchorID,
+		Members:                []perceptualhash.GroupMember{{AssetID: anchorID}, {AssetID: favID}, {AssetID: peerID}, {AssetID: closeID}},
+	}
+	got, ok := assembleSimilarGroup(grpTrim, metaByID, map[string]store.DuplicateItemRow{
+		favID:   makeRow(favID, true),
+		peerID:  makeRow(peerID, false),
+		closeID: makeRow(closeID, false),
+	}, 4, 4)
+	if !ok || got.RecommendedKeepAssetID != favID || len(got.Items) != 2 || got.MaxDhashDistance != 1 {
+		t.Fatalf("原锚点消失后应保留合规子集 {fav, close}: ok=%v got=%+v", ok, got)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -212,16 +213,24 @@ func TestDecodeThumbnailWebPJPEGPNGAndLimits(t *testing.T) {
 	}
 }
 
-// makeOversizedPNGHeader 构造仅含 PNG 签名与 IHDR 块的最小字节头，用于验证 DecodeConfig 先行拦 OOM。
+// makeOversizedPNGHeader 构造仅含 PNG 签名与合法 CRC32 的 IHDR 块最小字节头，用于验证 DecodeConfig 先行拦 OOM。
 func makeOversizedPNGHeader(width, height uint32) []byte {
+	var ihdr [17]byte
+	copy(ihdr[0:4], "IHDR")
+	binary.BigEndian.PutUint32(ihdr[4:8], width)
+	binary.BigEndian.PutUint32(ihdr[8:12], height)
+	copy(ihdr[12:17], []byte{8, 2, 0, 0, 0}) // 8-bit RGB
+
+	var lenBuf, crcBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], 13) // IHDR data length
+	// Go image/png.DecodeConfig 会校验 IHDR 块（类型+载荷 17 字节）的 IEEE CRC32，须写入真实校验和。
+	binary.BigEndian.PutUint32(crcBuf[:], crc32.ChecksumIEEE(ihdr[:]))
+
 	var buf bytes.Buffer
 	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
-	_ = binary.Write(&buf, binary.BigEndian, uint32(13)) // IHDR length
-	buf.WriteString("IHDR")
-	_ = binary.Write(&buf, binary.BigEndian, width)
-	_ = binary.Write(&buf, binary.BigEndian, height)
-	buf.Write([]byte{8, 2, 0, 0, 0})          // 8-bit RGB
-	buf.Write([]byte{0x00, 0x00, 0x00, 0x00}) // DecodeConfig 仅读宽高与色彩类型，不校验 CRC
+	buf.Write(lenBuf[:])
+	buf.Write(ihdr[:])
+	buf.Write(crcBuf[:])
 	return buf.Bytes()
 }
 

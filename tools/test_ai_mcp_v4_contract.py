@@ -1058,7 +1058,15 @@ class DuplicateSimilarReviewTests(unittest.TestCase):
             "totalGroups": 1,
             "truncated": False,
             "scannedAssets": 12,
-            "progress": {"pending": 0, "ready": 12, "failed": 0, "running": False},
+            "progress": {
+                "totalAssets": 12,
+                "hashedAssets": 12,
+                "pendingAssets": 0,
+                "missingThumbAssets": 0,
+                "progressPercent": 100.0,
+                "running": False,
+                "algoVersion": "v1",
+            },
             "groups": [
                 {
                     "groupId": "0123456789abcdef",
@@ -1204,7 +1212,15 @@ class DuplicateSimilarReviewTests(unittest.TestCase):
                             "totalGroups": 0,
                             "truncated": False,
                             "scannedAssets": 5,
-                            "progress": {"pending": 0, "ready": 5, "failed": 0, "running": False},
+                            "progress": {
+                                "totalAssets": 5,
+                                "hashedAssets": 5,
+                                "pendingAssets": 0,
+                                "missingThumbAssets": 0,
+                                "progressPercent": 100.0,
+                                "running": False,
+                                "algoVersion": "v1",
+                            },
                             "groups": [],
                         },
                     )

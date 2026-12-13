@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"qimeng-media/server/internal/aiauth"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/perceptualhash"
+	"qimeng-media/server/internal/phashbackfill"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 	"qimeng-media/server/internal/subtitle"
@@ -228,5 +230,111 @@ func TestHTTPSystemStatusIncludesPhashBackfillAndAIReadScope(t *testing.T) {
 	if code, body := aiEnv.request(t, http.MethodPost, "/api/v1/duplicates/merge", readToken,
 		strings.NewReader(`{"keepAssetId":"a","mergeAssetIds":["b"]}`), "application/json", nil); code != http.StatusForbidden {
 		t.Fatalf("AI read 调 POST /duplicates/merge 期望 403，得到 %d: %s", code, body)
+	}
+}
+
+func fetchPhashProgress(t *testing.T, env *testEnv) gen.PerceptualHashProgress {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, env.ts.URL+"/api/v1/system/phash-backfill", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+env.token)
+	resp := env.doRaw(t, req)
+	defer closeBody(resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /system/phash-backfill 状态码 = %d, want 200", resp.StatusCode)
+	}
+	var prog gen.PerceptualHashProgress
+	if err := json.NewDecoder(resp.Body).Decode(&prog); err != nil {
+		t.Fatalf("解码 PerceptualHashProgress 失败: %v", err)
+	}
+	return prog
+}
+
+func TestMediaThumbNotifyOnlyOnLazyGeneration(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// 确认测试图首次请求前磁盘尚无缓存缩略图（newTestEnv 不会启动后台预热）。
+	targetID := testFiles[0].id
+	row, err := env.q.GetAsset(ctx, targetID)
+	if err != nil {
+		t.Fatalf("GetAsset(%s) 失败: %v", targetID, err)
+	}
+	version := env.s.thumbs.RepresentationVersion(row.SizeBytes, row.Mtime)
+	thumbPath := env.s.thumbs.VersionedPath(row.AssetID, env.s.thumbSize(gen.Md), version)
+	if _, statErr := os.Stat(thumbPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("首次请求前缩略图不应已落盘: path=%s err=%v", thumbPath, statErr)
+	}
+
+	env.s.phashBackfill = phashbackfill.New(phashbackfill.Options{
+		Conn:             env.conn,
+		DataDir:          env.dataDir,
+		Thumbs:           env.s.thumbs,
+		ProgressCacheTTL: time.Minute,
+		Now:              env.clock.Now,
+	})
+
+	// 1) 预热 1 分钟进度缓存（初始 3 条资产，均无缓存缩略图）。
+	if p0 := fetchPhashProgress(t, env); p0.TotalAssets != 3 || p0.MissingThumbAssets != 3 {
+		t.Fatalf("基线进度异常: %+v", p0)
+	}
+
+	// 2) 直接插入第 4 条资产：TTL 内应命中旧进度缓存（仍返回 3）。
+	now := store.FormatTimestamp(env.clock.Now())
+	if _, err := env.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: uuid.NewString(), LibraryID: env.libID, RelPath: "extra_before_miss.jpg", FileName: "extra_before_miss.jpg",
+		MediaType: "image", SizeBytes: 1024, Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if pCached := fetchPhashProgress(t, env); pCached.TotalAssets != 3 {
+		t.Fatalf("TTL 内进度缓存应保持 3，实际 %d", pCached.TotalAssets)
+	}
+
+	// 3) 首次请求缩略图（未命中磁盘缓存 → 懒生成）：须调用 Notify() 失效进度缓存并立刻观测到 4 条资产。
+	detail := env.detail(t, targetID)
+	if detail.ThumbUrl == nil || *detail.ThumbUrl == "" {
+		t.Fatalf("资产详情缺少 thumbUrl: %+v", detail)
+	}
+	resp1, err := http.Get(env.ts.URL + *detail.ThumbUrl)
+	if err != nil {
+		t.Fatalf("首次请求缩略图失败: %v", err)
+	}
+	_ = readAll(t, resp1)
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("首次请求缩略图期望 200，得到 %d", resp1.StatusCode)
+	}
+	if _, statErr := os.Stat(thumbPath); statErr != nil {
+		t.Fatalf("懒生成后缩略图应已落盘: %v", statErr)
+	}
+	if pAfterMiss := fetchPhashProgress(t, env); pAfterMiss.TotalAssets != 4 || pAfterMiss.MissingThumbAssets != 3 {
+		t.Fatalf("首次懒生成后应触发 Notify 失效进度缓存并观测到 total=4, missingThumb=3，实际 %+v", pAfterMiss)
+	}
+
+	// 4) 再插入第 5 条资产并二次请求同一已缓存缩略图：不应调用 Notify()，进度缓存保持 4 不被击穿。
+	if _, err := env.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: uuid.NewString(), LibraryID: env.libID, RelPath: "extra_before_hit.jpg", FileName: "extra_before_hit.jpg",
+		MediaType: "image", SizeBytes: 2048, Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := http.Get(env.ts.URL + *detail.ThumbUrl)
+	if err != nil {
+		t.Fatalf("二次请求已缓存缩略图失败: %v", err)
+	}
+	_ = readAll(t, resp2)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("二次请求已缓存缩略图期望 200，得到 %d", resp2.StatusCode)
+	}
+	if pAfterHit := fetchPhashProgress(t, env); pAfterHit.TotalAssets != 4 {
+		t.Fatalf("已缓存缩略图命中不应触发 Notify 击穿进度缓存，期望 4，实际 %d", pAfterHit.TotalAssets)
+	}
+
+	// 5) 拨动时钟越过 ProgressCacheTTL 后重新查库，验证第 5 条资产确实已落库。
+	env.clock.advance(2 * time.Minute)
+	if pExpired := fetchPhashProgress(t, env); pExpired.TotalAssets != 5 {
+		t.Fatalf("进度缓存过期后应观测到 5 条资产，实际 %d", pExpired.TotalAssets)
 	}
 }
