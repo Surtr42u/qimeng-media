@@ -99,11 +99,21 @@ class EventSyncSchedulerTest {
         )
     }
 
+    private fun fakeSender(block: suspend (PendingViewEventEntity) -> ViewEventSendResult): ViewEventSender =
+        object : ViewEventSender {
+            override suspend fun send(event: PendingViewEventEntity): ViewEventSendResult = block(event)
+        }
+
+    private fun fixedClock(nowMs: Long = 1_000L): EventClock =
+        object : EventClock {
+            override fun now(): Long = nowMs
+        }
+
     @Test
     fun `启动清理历史孤儿任务 空队列不唤醒WorkManager 有积压才补发`() = runTest {
         val dao = FakeDao()
         val enqueuer = FakeWorkEnqueuer()
-        val queue = ViewEventQueue(dao, ViewEventSender { ViewEventSendResult.Http(202) }, EventClock { 1_000L })
+        val queue = ViewEventQueue(dao, fakeSender { ViewEventSendResult.Http(202) }, fixedClock())
         val scheduler = EventSyncScheduler(queue, enqueuer, this)
 
         scheduler.cancelRetiredWorks()
@@ -128,11 +138,11 @@ class EventSyncSchedulerTest {
         val dao = FakeDao()
         val enqueuer = FakeWorkEnqueuer()
         val sentIds = mutableListOf<String>()
-        val sender = ViewEventSender { event ->
+        val sender = fakeSender { event ->
             sentIds += event.assetId
             ViewEventSendResult.Http(202)
         }
-        val queue = ViewEventQueue(dao, sender, EventClock { 1_000L })
+        val queue = ViewEventQueue(dao, sender, fixedClock())
         val scheduler = EventSyncScheduler(queue, enqueuer, this)
 
         // t=0..3s 连发 3 条事件：均停留在防抖窗内尚未出网
@@ -176,13 +186,13 @@ class EventSyncSchedulerTest {
         val inFlightGate = CompletableDeferred<Unit>()
         var failNetwork = false
         var sendAttempts = 0
-        val sender = ViewEventSender {
+        val sender = fakeSender {
             sendAttempts += 1
             if (sendAttempts == 1) inFlightGate.await()
-            if (failNetwork) ViewEventSendResult.IoFailure(java.io.IOException("offline"))
+            if (failNetwork) ViewEventSendResult.IoError
             else ViewEventSendResult.Http(202)
         }
-        val queue = ViewEventQueue(dao, sender, EventClock { 1_000L })
+        val queue = ViewEventQueue(dao, sender, fixedClock())
         val scheduler = EventSyncScheduler(queue, enqueuer, this)
 
         // 首条开始发送但在途挂起；此时再收到新写入不得取消在途发送
@@ -213,11 +223,11 @@ class EventSyncSchedulerTest {
         val dao = FakeDao()
         val enqueuer = FakeWorkEnqueuer()
         val sentIds = mutableListOf<String>()
-        val sender = ViewEventSender { event ->
+        val sender = fakeSender { event ->
             sentIds += event.assetId
             ViewEventSendResult.Http(202)
         }
-        val queue = ViewEventQueue(dao, sender, EventClock { 1_000L })
+        val queue = ViewEventQueue(dao, sender, fixedClock())
         val scheduler = EventSyncScheduler(queue, enqueuer, this)
 
         // 1. flushNow 期间 countPending() 抛非取消异常：降级入队 WorkManager 且复位 drainInFlight
