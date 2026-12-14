@@ -263,6 +263,11 @@ func (s *Service) CommitStagedReplace(ctx context.Context, staged *StagedReplace
 			return ReplaceAssetResult{}, fail(InternalFailure, "校验替换文件容器完整性", cerr)
 		}
 	}
+	if detectedCat == filing.MediaCategoryVideo && s.videoProbe != nil {
+		if err := s.probeVideoComplete(ctx, staged.stagingAbs()); err != nil {
+			return ReplaceAssetResult{}, err
+		}
+	}
 	targetRel := path.Join(staged.dir, targetName)
 	if !filing.PathWithinRoot(staged.rootPath, filepath.Join(staged.rootPath, filepath.FromSlash(targetRel))) {
 		return ReplaceAssetResult{}, ErrTargetEscape

@@ -180,6 +180,12 @@ func (s *Service) CompleteUploadSessionWithResult(ctx context.Context, id string
 			return UploadResult{}, fail(InternalFailure, "校验分片成品容器完整性", err)
 		}
 	}
+	if detectedCat == filing.MediaCategoryVideo && s.videoProbe != nil {
+		if err := s.probeVideoComplete(ctx, seal.Path); err != nil {
+			sysmon.Default.IncUpload(sysmon.UploadFail)
+			return UploadResult{}, err
+		}
+	}
 	var duplicates []DuplicateAsset
 	if seal.PlacedRel == "" {
 		contentSHA := seal.ContentSHA256

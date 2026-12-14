@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -196,4 +197,26 @@ func (s *Service) cleanupMoveResidueBetweenRoots(srcRoot *os.Root, srcRel string
 	if err := filing.RemovePartialCopyBetweenRoots(srcRoot, srcRel, dstRoot, dstRel); err != nil {
 		s.logger.Warn("双根移动失败后清理目标端半截文件失败（可能残留）", "src", srcRel, "dst", dstRel, "err", err)
 	}
+}
+
+// probeVideoComplete 在配置了可选视频探针（生产为 ffprobe，单测默认 nil）时对已落盘视频执行深度容器校验；
+// 除调用方 ctx 主动取消外，所有探测失败统一映射为 filing.ErrIncompleteMedia。
+func (s *Service) probeVideoComplete(ctx context.Context, filePath string) error {
+	if s.videoProbe == nil {
+		return nil
+	}
+	absPath, err := filepath.Abs(filePath)
+	if err != nil {
+		return &filing.IncompleteMediaError{Format: "video", Reason: "视频探测路径无效"}
+	}
+	if err := s.videoProbe(ctx, absPath); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, filing.ErrIncompleteMedia) {
+			return err
+		}
+		return &filing.IncompleteMediaError{Format: "video", Reason: err.Error()}
+	}
+	return nil
 }

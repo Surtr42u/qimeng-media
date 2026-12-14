@@ -205,6 +205,26 @@ func TestValidateMediaCompletenessImages(t *testing.T) {
 	if err := ValidateMediaCompleteness(bytes.NewReader(truncJPG), int64(len(truncJPG)), ImageJPEG); !errors.Is(err, ErrIncompleteMedia) {
 		t.Fatalf("缺少 EOI 的 JPEG 应返回 ErrIncompleteMedia, got %v", err)
 	}
+	// Android/Pixel Motion Photo：合法 JPEG 末尾拼接数 KB MP4（含 ftyp/mdat/moov），尾 256B 不含 FF D9。
+	mp4Tail := append(makeBox("ftyp", []byte("mp42\x00\x00\x00\x00mp42isom")), makeBox("mdat", bytes.Repeat([]byte{0x41}, 4096))...)
+	mp4Tail = append(mp4Tail, makeBox("moov", []byte("mvhd-motion-photo"))...)
+	motionPhoto := append(append([]byte{}, validJPG...), mp4Tail...)
+	if err := ValidateMediaCompleteness(bytes.NewReader(motionPhoto), int64(len(motionPhoto)), ImageJPEG); err != nil {
+		t.Fatalf("合法 Android Motion Photo 应通过校验: %v", err)
+	}
+	// 截断 JPEG 即使 APP1 内嵌缩略图含 FF D9，主图缺少 EOI 仍必须被拦截。
+	app1Payload := append([]byte("Exif\x00\x00"), 0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9)
+	app1Seg := make([]byte, 4+len(app1Payload))
+	app1Seg[0], app1Seg[1] = 0xFF, 0xE1
+	binary.BigEndian.PutUint16(app1Seg[2:4], uint16(2+len(app1Payload)))
+	copy(app1Seg[4:], app1Payload)
+	truncWithThumbEOI := make([]byte, 0, len(validJPG)+len(app1Seg))
+	truncWithThumbEOI = append(truncWithThumbEOI, validJPG[:2]...)
+	truncWithThumbEOI = append(truncWithThumbEOI, app1Seg...)
+	truncWithThumbEOI = append(truncWithThumbEOI, validJPG[2:len(validJPG)-2]...)
+	if err := ValidateMediaCompleteness(bytes.NewReader(truncWithThumbEOI), int64(len(truncWithThumbEOI)), ImageJPEG); !errors.Is(err, ErrIncompleteMedia) {
+		t.Fatalf("仅 APP1 缩略图含 FF D9 但主图截断的 JPEG 应返回 ErrIncompleteMedia, got %v", err)
+	}
 
 	// WebP
 	validWebP := makeValidWebP(16)
@@ -225,9 +245,18 @@ func TestValidateMediaCompletenessImages(t *testing.T) {
 	if err := ValidateMediaCompleteness(bytes.NewReader(validGIF), int64(len(validGIF)), ImageGIF); err != nil {
 		t.Fatalf("完整 GIF 应通过校验: %v", err)
 	}
+	paddedGIF := append(append([]byte{}, validGIF...), 0x00, 0x00, 0x00)
+	if err := ValidateMediaCompleteness(bytes.NewReader(paddedGIF), int64(len(paddedGIF)), ImageGIF); err != nil {
+		t.Fatalf("尾部带 0x00 填充的完整 GIF 应通过校验: %v", err)
+	}
 	truncGIF := validGIF[:len(validGIF)-1]
 	if err := ValidateMediaCompleteness(bytes.NewReader(truncGIF), int64(len(truncGIF)), ImageGIF); !errors.Is(err, ErrIncompleteMedia) {
 		t.Fatalf("缺少结束符 0x3B 的 GIF 应返回 ErrIncompleteMedia, got %v", err)
+	}
+	// 回归：截断 GIF 中间 LZW 数据恰好含 0x3B，但最后非零字节不是 0x3B，必须拦截。
+	truncGIFWithMid3B := append(append([]byte{}, validGIF[:len(validGIF)-1]...), 0x3B, 0x11, 0x22, 0x33, 0x00, 0x00)
+	if err := ValidateMediaCompleteness(bytes.NewReader(truncGIFWithMid3B), int64(len(truncGIFWithMid3B)), ImageGIF); !errors.Is(err, ErrIncompleteMedia) {
+		t.Fatalf("截断 GIF 含中间 0x3B 字节应返回 ErrIncompleteMedia, got %v", err)
 	}
 
 	// AVIF
@@ -296,9 +325,19 @@ func TestValidateFFprobeCompleteJSON(t *testing.T) {
 }
 
 func TestProbeVideoContainerCompleteMissingBinaryDegrades(t *testing.T) {
-	err := ProbeVideoContainerCompleteWithBin(context.Background(), "/no-such-bin/qimeng-missing-ffprobe", "any.mp4")
+	absTarget := filepath.Join(t.TempDir(), "any.mp4")
+	err := ProbeVideoContainerCompleteWithBin(context.Background(), "/no-such-bin/qimeng-missing-ffprobe", absTarget)
 	if err != nil {
 		t.Fatalf("ffprobe 不存在时应平滑降级返回 nil, got %v", err)
+	}
+}
+
+func TestProbeVideoContainerCompleteRejectsUnsafePaths(t *testing.T) {
+	for _, bad := range []string{"", "   ", "relative.mp4", "-v", "-i/tmp/video.mp4"} {
+		err := ProbeVideoContainerCompleteWithBin(context.Background(), "/no-such-bin/qimeng-missing-ffprobe", bad)
+		if !errors.Is(err, ErrIncompleteMedia) {
+			t.Errorf("非法探测路径 %q 应返回 ErrIncompleteMedia, got %v", bad, err)
+		}
 	}
 }
 
