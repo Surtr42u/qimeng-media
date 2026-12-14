@@ -18,7 +18,12 @@ import { CreatorProfileCard } from '@/components/author/CreatorProfileCard'
 import { useTags } from '@/hooks/use-tags'
 import { DEFAULT_PAGE_SIZE, LOCALE_ZH } from '@/lib/constants'
 import { formatFacetOptions } from '@/lib/four-dim-filters'
-import { assetDetail } from '@/lib/route-keys'
+import { assetDetail, assetDetailNavState, buildAssetNavContext } from '@/lib/route-keys'
+import {
+  parseCollectionFilterParams,
+  writeCollectionFilterParams,
+  type CollectionFilterState,
+} from './collection-state'
 
 /**
  * 集合子页（/app/collection/tag/:name 与 /app/collection/author/:name）：
@@ -57,14 +62,6 @@ export default function CollectionPage() {
   const isAuthor = kind === 'author'
   const kindLabel = isAuthor ? '作者' : '标签'
 
-  // 稳定打开回调（MediaCard memo 生效前提，2026-09-20 全库审查）
-  const openCard = useCallback(
-    (id?: string) => {
-      if (id) navigate(assetDetail(id))
-    },
-    [navigate],
-  )
-
   const { data: tags, isLoading: tagsLoading } = useTags()
   const { data: authors, isLoading: authorsLoading } = useAuthors()
 
@@ -83,28 +80,44 @@ export default function CollectionPage() {
   // ---------- 作者页筛选胶囊状态 ----------
   // 协议 work/character/mediaType 为单值参数（openapi），每维单选；
   // 常规作者只涉 character、COS 作者只涉 work，另一维状态闲置。
+  // 筛选值双向同步至 URL query（保留 authorId/section，replace 不污染返回栈），
+  // 从详情页返回集合页时按 URL 自动还原，切换作者/标签路径天然不继承旧参数。
   const isCosAuthor = author?.type === 'cos'
   const attrLabel = isCosAuthor ? '作品' : '角色'
-  const [attrSel, setAttrSel] = useState<{ value: string; sourceName?: string } | null>(null)
-  const [mediaType, setMediaType] = useState<MediaType | null>(null)
+  const { attrSel, mediaType } = useMemo(
+    () => parseCollectionFilterParams(searchParams, isCosAuthor),
+    [searchParams, isCosAuthor],
+  )
   const [dim, setDim] = useState<'attr' | 'type'>('attr')
   // 默认收起（2026-09-17 用户拍板，对齐相册/搜索页「默认收起+按钮点亮」口径）；
   // 点维度胶囊/切维度仍按旧版交互展开
   const [expanded, setExpanded] = useState(false)
 
-  // 路由复用组件实例（/app/collection/:kind/:name 只换参数）：作者切换时重置
-  // 筛选，防止上一作者页的选中胶囊泄漏到新作者页。用 React 官方「渲染期调整
-  // 状态」模式而非 useEffect——重置发生在同一帧渲染内，不会拿上一作者的
-  // 筛选先发一针过渡请求（react-compiler set-state-in-effect 告警即此因）。
+  // 路由复用组件实例（/app/collection/:kind/:name 只换参数）：作者/标签切换时重置
+  // 本地抽屉UI状态（不依赖 async authorId 加载跳变，防止详情返回还原期误清空）。
   const authorId = author?.id
-  const [prevAuthorId, setPrevAuthorId] = useState(authorId)
-  if (prevAuthorId !== authorId) {
-    setPrevAuthorId(authorId)
-    setAttrSel(null)
-    setMediaType(null)
+  const targetKey = `${kind}\0${name}\0${requestedAuthorId ?? ''}`
+  const [prevTargetKey, setPrevTargetKey] = useState(targetKey)
+  if (prevTargetKey !== targetKey) {
+    setPrevTargetKey(targetKey)
     setDim('attr')
     setExpanded(false) // 重置=回默认态，默认收起（同上）
   }
+
+  const updateFilters = useCallback(
+    (updater: (current: CollectionFilterState) => CollectionFilterState) => {
+      setSearchParams(
+        (prev) =>
+          writeCollectionFilterParams(
+            prev,
+            updater(parseCollectionFilterParams(prev, isCosAuthor)),
+            isCosAuthor,
+          ),
+        { replace: true },
+      )
+    },
+    [setSearchParams, isCosAuthor],
+  )
 
   const attrQueryParams = useMemo(
     () =>
@@ -170,6 +183,16 @@ export default function CollectionPage() {
     data: pages, isFetchingNextPage, isPlaceholderData, fetchNextPage, hasNextPage,
   } = useAssetsInfinite(listParams, !!found)
   const items = useMemo(() => pages?.pages.flatMap((pg) => pg.items ?? []) ?? [], [pages])
+  // 稳定打开回调 + 批次导航上下文（不含 backdrop：集合页带路径参数，靠 URL 驱动返回保态）
+  const collectionNav = useMemo(() => buildAssetNavContext(items), [items])
+  const openCard = useCallback(
+    (id?: string) => {
+      if (!id) return
+      const state = assetDetailNavState(collectionNav, id)
+      navigate(assetDetail(id), state ? { state } : undefined)
+    },
+    [navigate, collectionNav],
+  )
 
   // E3 无感加载哨兵：enabled 与原 pill 的 when 同口径（实体未定位不挂不拉）。
   // onHit 双守卫：isFetchingNextPage 防重复拉页；isPlaceholderData 前瞻防混拼
@@ -246,11 +269,18 @@ export default function CollectionPage() {
                           key={`${o.value}:${o.sourceName ?? ''}`}
                           active={isActive}
                           onClick={() =>
-                            setAttrSel((v) =>
-                              v !== null && v.value === o.value && v.sourceName === pickSource
-                                ? null
-                                : { value: o.value, ...(pickSource ? { sourceName: pickSource } : {}) },
-                            )
+                            updateFilters((current) => ({
+                              ...current,
+                              attrSel:
+                                current.attrSel !== null &&
+                                current.attrSel.value === o.value &&
+                                current.attrSel.sourceName === pickSource
+                                  ? null
+                                  : {
+                                      value: o.value,
+                                      ...(pickSource ? { sourceName: pickSource } : {}),
+                                    },
+                            }))
                           }
                         >
                           {o.label}
@@ -262,14 +292,22 @@ export default function CollectionPage() {
                     })
                   : (
                     <>
-                      <Pill active={mediaType === null} onClick={() => setMediaType(null)}>
+                      <Pill
+                        active={mediaType === null}
+                        onClick={() => updateFilters((current) => ({ ...current, mediaType: null }))}
+                      >
                         全部
                       </Pill>
                       {typeOptions.map((o) => (
                         <Pill
                           key={o.key}
                           active={mediaType === o.key}
-                          onClick={() => setMediaType((v) => (v === o.key ? null : (o.key as MediaType)))}
+                          onClick={() =>
+                            updateFilters((current) => ({
+                              ...current,
+                              mediaType: current.mediaType === o.key ? null : (o.key as MediaType),
+                            }))
+                          }
                         >
                           {o.name}
                           <span className="pill-count">{o.fileCount.toLocaleString(LOCALE_ZH)}</span>

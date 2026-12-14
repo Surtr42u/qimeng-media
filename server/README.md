@@ -10,8 +10,8 @@
 | 协议 / 请求适配 | `internal/httpapi/`（标准库 ServeMux，先查 OpenAPI 与 API 专题；`middleware.go` 管安全/鉴权） |
 | 鉴权 / AI 凭据 | `internal/auth/`（管理员会话/签名直链）、`internal/aiauth/`（AI token/scope/限流/审计与退役 scope 兼容） |
 | 领域纯函数（零 IO） | `recommend`、`stats`、`sourcematcher`、`authoring`（AST 纯函数门禁在 `internal/architecture/`） |
-| 持久化与迁移 | `internal/store/`（sqlc 生成代码 + 查询装载）、`migrations/`（ADR-0011 只增不改） |
-| 扫描与目录监听 | `internal/scanner/`（全量/增量扫描、`reconcile.go` 移动/哈希保身份、动态监听、ADR-0004/0039） |
+| 持久化与迁移 | `internal/store/`（sqlc 生成代码、查询装载、`searchtoken` 全文谓词与 `natsort` 自然序 SQL 函数）、`migrations/`（ADR-0011 只增不改） |
+| 扫描与目录监听 | `internal/scanner/`（全量/增量扫描、`reconcile.go` 移动/哈希保身份、可选 `bgbudget` 前台让路、动态监听、ADR-0004/0039） |
 | 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/无损替换/重复合并/批量整理） |
 | 上传会话与字幕 | `internal/uploadsess/`（分片暂存与预算）、`internal/subtitle/`（「`5  字幕`」sidecar 解析与转 VTT） |
 | 缩略图与预热 | `internal/thumbnail/`（`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测）、`internal/thumbnailwarmup/`（回填/尺寸补算/孤儿对账） |
@@ -30,7 +30,7 @@
 - **作者与查询要点**：AI 作者检索走 `GET /api/v1/authors/query`（keyset 分页，默认 20 / 上限 100）；`creatorprofile` 复用 `kv_settings` + 独立版本墓碑（`0021`/`0022`），HTML 解析用官方 `golang.org/x/net/html` tokenizer，离线头像仅在 `GET /profile/avatar` 返回（见 [作者 API](../docs/api/authors.md#作者公开档案与维护)、[SECURITY](../docs/SECURITY.md#作者公开资料出站访问)、[迁移专题](../docs/domain/migration.md#作者公开档案)）；列表/推荐/热榜查询策略见 [筛选专题](../docs/domain/filtering.md#查询执行策略与性能边界)、[推荐专题](../docs/domain/recommendation.md#16-输入装载策略与性能边界) 与 [统计专题](../docs/domain/statistics.md#热榜查询策略与性能边界)。
 - **推荐共享计算与流控**：推荐共享冷算最多接纳 `min(2, GOMAXPROCS)` 个不同键，完成后移出登记再发完成信号（失败/超预算不缓存，见 [推荐后处理](../docs/domain/recommendation.md#14-排序后处理既有机制必须保留)），关服前 `CloseRecommendCache` 收齐。
 - **库文件指标刷新与流量计数**：`mediawrite` 单 worker 在变更后 1 秒合并刷新库指标（3 秒超时、无变更不轮询，关服收齐）；HTTP 入口单 `Server` 原子累计正文 `appRxBytes/appTxBytes`（见 [监控](../docs/OBSERVABILITY.md#影库服务流量范围)）。
-- **缩略图与后台让路**：`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测、256 预算、缺失尺寸补算与 `os.Root` 孤儿对账详规见 [缩略图专题](../docs/domain/thumbnails.md#回填与并发) 与 [图片尺寸后台准备](../docs/domain/thumbnails.md#图片尺寸后台准备)；`bgbudget` 协调 P0 前台、P1 缩略图预热（5s 活跃窗降并发 1）与 P2 SHA-256 / 感知哈希单并发限速补算（遇扫描/缩略图忙/10s 前台活跃让路；`phashbackfill` 仅经 `os.Root(dataDir/thumbs)` 纯 Go 解码缩略图，不读原件不启 `ffmpeg`）。
+- **缩略图与后台让路**：`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测、256 预算、缺失尺寸补算与 `os.Root` 孤儿对账详规见 [缩略图专题](../docs/domain/thumbnails.md#回填与并发) 与 [图片尺寸后台准备](../docs/domain/thumbnails.md#图片尺寸后台准备)；`httpapi/media.go` 对 ≤ `8 MiB` 常规缩略图单次读盘算强 ETag（保留 `ADR-0040` 原件 `os.Stat` 二次版本复核），`origURL` 在 `contentVersion > 0` 时附 `&v=`（仍守 `ADR-0027` 短 TTL）；`bgbudget` 协调 P0 前台、P1 缩略图预热（5s 活跃窗降并发 1）与 P2 SHA-256 / 感知哈希单并发限速补算，并支持 `scanner` 在 5s 前台活跃窗内温和步进让路。
 
 ### 关键配置速查
 

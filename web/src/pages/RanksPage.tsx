@@ -10,13 +10,17 @@ import { MAX_PAGE_SIZE } from '@/lib/constants'
 import { authorRankRows, tagRankRows } from '@/lib/rank-rows'
 import {
   assetDetail,
+  assetDetailNavState,
+  buildAssetNavContext,
   DATA_PATH,
   COLLECTION_AUTHOR,
   COLLECTION_TAG,
   RANK_AUTHORS,
   RANK_CONTENT,
   RANK_PAGE_TITLES,
-  RANK_TAGS, collectionPath } from '@/lib/route-keys'
+  RANK_TAGS,
+  collectionPath,
+} from '@/lib/route-keys'
 
 type RankKey = typeof RANK_CONTENT | typeof RANK_TAGS | typeof RANK_AUTHORS
 
@@ -45,6 +49,8 @@ export default function RanksPage() {
   const active = key === RANK_CONTENT ? contentRank : key === RANK_TAGS ? tagsQuery : authorsQuery
 
   // 标签/作者行加工口径单源在 lib/rank-rows.ts（DOMAIN_RULES 口径）；完整榜单页按协议上限展示
+  const contentItems = useMemo(() => contentRank.data ?? [], [contentRank.data])
+  const contentNav = useMemo(() => buildAssetNavContext(contentItems), [contentItems])
   const tagRows = useMemo(() => tagRankRows(tags), [tags])
   const authorRows = useMemo(() => authorRankRows(authors), [authors])
 
@@ -55,8 +61,12 @@ export default function RanksPage() {
         <div className="rank-card">
           <p className="rank-note">按热度</p>
           <ContentRankGrid
-            items={contentRank.data ?? []}
-            onOpen={(a) => a.id && navigate(assetDetail(a.id))}
+            items={contentItems}
+            onOpen={(a) => {
+              if (!a.id) return
+              const state = assetDetailNavState(contentNav, a.id)
+              navigate(assetDetail(a.id), state ? { state } : undefined)
+            }}
           />
         </div>
       ) : (

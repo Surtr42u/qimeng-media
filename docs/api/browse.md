@@ -22,7 +22,7 @@ Web「注册并扫描」依次调用注册与扫描两条端点；注册成功�
 SSE：scan.progress / library.changed / thumbnail.progress / upload.done / **favorite.changed / like.changed**（2026-10-01 ADR-0029：收藏/点赞变更通知，载荷同构 `{"assetId": string}`——写路径成功后发布、失败路径零发布、重复收藏幂等 no-op 照发；
 **不 bump 修订号**，ADR-0026 语义边界不变；
 事件是变更信号不是状态面，消费方收到后重拉权威状态；
-成功备份导入也广播 library.changed；Web 在库变更与重连时失效统计/排行榜/历史等缓存，持续挂载的页面即时重取。
+成功备份导入也广播 library.changed；仅图片尺寸等元数据回填触发的 `library.changed` 携带可选布尔字段 `metadataOnly: true`（必填计数为 `0`，客户端可据此跳过全量列表刷新，普通无计数广播仍容忍 `data: null`）；Web 在库变更与重连时失效统计/排行榜/历史等缓存，持续挂载的页面即时重取。
 运行时事件面不入 openapi，客户端按事件名解析——未知事件名按 SSE 规范忽略，零害）
 
 ## 资产浏览
@@ -90,7 +90,7 @@ HMAC 签名直链；
 
 ## 排序
 
-`sort` 八键（default/fileDate/addedDate/viewCount/playCount/sizeBytes/name/favoriteAt——favoriteAt=收藏时间，仅 favorite 筛选时语义成立）+ `order`，语义见 DOMAIN_RULES §3
+`sort` 八键（default/fileDate/addedDate/viewCount/playCount/sizeBytes/name/favoriteAt——favoriteAt=收藏时间，仅 favorite 筛选时语义成立）+ `order`，语义见 DOMAIN_RULES §3。其中 `sort=name` 通过确定性 SQLite 标量函数 `qimeng_natural_sort_key(file_name)`（`internal/store/natsort`，零 Schema Migration，兼容 `(sort_key, asset_id)` Keyset 游标分页）执行文件名自然排序（数字自然序 + ASCII 大小写不敏感 + 原始名确定性 tie-break）；目录树 `GET /api/v1/dirs` 与已导入 TXT 列表 `GET /api/v1/authors/import-txt` 同步沿用同一 `natsort.Compare` 自然序，Web 与 Android 筛选面板均提供「文件名」排序档位（详规见 [筛选专题](../domain/filtering.md#文件名自然排序口径sortname-及目录作者链路phase-65-d-21-2)）。
 
 ## COS 隔离（三态开关，2026-09-03 起）
 

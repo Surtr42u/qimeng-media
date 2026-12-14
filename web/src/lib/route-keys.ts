@@ -17,6 +17,9 @@ export const ALBUMS_PATH = '/app/albums'
  *  路由串全走本文件常量，实际 mine/data/maintenance/settings 四处仍是字面量，收口） */
 export const MINE_PATH = '/app/mine'
 
+/** 搜索结果页路由（D-21 #1：纳入叠加组保态，TopBar 与叠加布局共用此常量） */
+export const SEARCH_PATH = '/app/search'
+
 /** 数据页路由（Sidebar 主导航第四项） */
 export const DATA_PATH = '/app/data'
 export const BROWSING_REVIEW_PATH = '/app/data/review'
@@ -129,12 +132,12 @@ export function isAssetDetailPath(pathname: string): boolean {
 }
 
 /**
- * F5 / D-20 叠加组底衬列表身份键集合（pathname 即键）。列表页入叠加组时在此登记，
+ * F5 / D-20 / D-21 叠加组底衬列表身份键集合（pathname 即键）。列表页入叠加组时在此登记，
  * 并同步 AssetOverlayGroupLayout 的槽位条件渲染（两处缺一即白屏/回落错误列表）。
- * 带路径参数的列表（collection/:kind/:name、ranks/:rank）后续批入组时在本
- * 函数内扩展匹配，勿直接塞常量数组（参数段不是固定字符串）。
+ * 带路径参数的列表（collection/:kind/:name、ranks/:rank）不在此静态集合内，
+ * 本身依赖 URL 驱动态，各自通过 location.state 传 { ids, index }（不含 backdrop）支持批次翻图。
  */
-const OVERLAY_LIST_PATHS: readonly string[] = [HOME_PATH, ALBUMS_PATH, MINE_PATH]
+const OVERLAY_LIST_PATHS: readonly string[] = [HOME_PATH, ALBUMS_PATH, MINE_PATH, SEARCH_PATH]
 
 /**
  * pathname → 叠加组列表身份键（键=pathname 本身，与详情侧 readBackdropKey
@@ -146,9 +149,9 @@ export function listKeyFromPath(pathname: string): string | null {
 }
 
 /**
- * E5 / D-20 列表上下文快照（history state）：叠加组入口（HomePage、AlbumsPage、
- * MinePage 收藏/历史及 UpNextList 行）进详情时携带「当前已加载流」的
- * id 快照 + 所点下标，详情页据此渲染上一件/下一件批次导航与查看器切换；
+ * E5 / D-20 / D-21 列表上下文快照（history state）：列表入口（HomePage、AlbumsPage、
+ * MinePage、SearchPage、CollectionPage、RanksPage 及 UpNextList 行）进详情时携带
+ * 「当前已加载流」的 id 快照 + 所点下标，详情页据此渲染上一件/下一件批次导航与查看器切换；
  * 其余入口不传 state——直达/刷新 readAssetNavState 返回 null，导航 UI 不
  * 渲染（无上下文兜底）。
  * origUrls：与 ids 对齐的可选原件直链快照，仅供查看器相邻预载。现有列表类型
@@ -177,6 +180,17 @@ export function buildAssetNavContext(items: ReadonlyArray<{ id?: string }>): Ass
     ids.push(item.id)
   }
   return { ids, indexAt }
+}
+
+/** 根据批次导航上下文与当前点击 id 组装详情路由 state；未命中或空流返回 undefined */
+export function assetDetailNavState(
+  navContext: AssetNavContext,
+  id: string,
+  backdrop?: string,
+): OverlayDetailState | undefined {
+  const index = navContext.indexAt.get(id)
+  if (index === undefined || navContext.ids.length === 0) return undefined
+  return backdrop ? { ids: navContext.ids, index, backdrop } : { ids: navContext.ids, index }
 }
 
 /**

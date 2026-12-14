@@ -68,6 +68,17 @@ func (s *Server) thumbURL(assetID, size string, content ...string) string {
 	return url
 }
 
+// origURL 生成原件签名直链；contentVersion > 0 时追加 &v=<contentVersion>，
+// 使无损替换后同一签名窗口内 URL 随版本号轮换、避免浏览器陈旧缓存。
+// 签名只锚定路径（ADR-0027），&v= 仅用于版本驱逐，不改变响应头短 TTL 边界。
+func (s *Server) origURL(assetID string, contentVersion int64) string {
+	url := s.signedMediaURL(mediaPathOrig + assetID)
+	if contentVersion > 0 {
+		url += "&v=" + strconv.FormatInt(contentVersion, 10)
+	}
+	return url
+}
+
 // thumbSize 把 openapi size 枚举（sm/md/lg 或缺省）全部归一到唯一规范尺寸
 // （Generator.CanonicalSize()，默认 1024px，D-05 Phase 2a）：确保同一资产无论请求
 // 哪个历史档位都命中同一份磁盘缓存、同一单飞组与同一格表示预算。

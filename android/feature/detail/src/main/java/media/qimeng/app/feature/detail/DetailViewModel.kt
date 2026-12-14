@@ -6,8 +6,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -15,14 +17,21 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import media.qimeng.app.core.data.prefetch.InteractionState
+import media.qimeng.app.core.data.prefetch.LaneHandle
 import media.qimeng.app.core.data.prefetch.PreloadConcurrencyAdvisor
+import media.qimeng.app.core.data.prefetch.SchedulingLane
+import media.qimeng.app.core.data.prefetch.SchedulingLaneCoordinator
+import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.data.prefetch.ThumbnailPrefetchThrottle
 import media.qimeng.app.core.data.repository.AuthorRepository
 import media.qimeng.app.core.data.repository.DetailRepository
@@ -30,8 +39,11 @@ import media.qimeng.app.core.data.repository.FavoriteMutationTracker
 import media.qimeng.app.core.data.repository.LikeMutationTracker
 import media.qimeng.app.core.data.repository.MediaBatchIndex
 import media.qimeng.app.core.data.repository.MoveConflictException
+import media.qimeng.app.core.data.repository.OriginalDiskCachePrefsRepository
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.MediaKind
+import media.qimeng.app.core.model.OriginalDiskCacheQuota
+import media.qimeng.app.core.model.ViewEventKind
 import media.qimeng.app.feature.detail.playback.DirectAnalyticsReporter
 import media.qimeng.app.feature.detail.playback.ProgressThrottlePolicy
 import media.qimeng.app.feature.detail.playback.WatchState
@@ -57,6 +69,9 @@ class DetailViewModel @Inject constructor(
     private val imageDimCache: DetailImageDimCache,
     private val prefetchThrottle: ThumbnailPrefetchThrottle,
     private val preloadConcurrencyAdvisor: PreloadConcurrencyAdvisor,
+    private val schedulingSignals: SchedulingSignals,
+    private val laneCoordinator: SchedulingLaneCoordinator,
+    private val originalDiskCachePrefs: OriginalDiskCachePrefsRepository,
     // 本地点赞变更指纹（任务I I7 接线，I1 批交付的消费端基座）：点赞成功处上报，
     // 首页 ON_RESUME 对比指纹变化重拉推荐/排行榜（GUIDE_UI §下拉刷新 L89「点赞后返回
     // 自动重排」；SSE 无 like 事件，本地感知是协议内唯一路径——tracker KDoc 口径）
@@ -83,6 +98,17 @@ class DetailViewModel @Inject constructor(
      * dwell 分段逐条上报由 DwellSessionTracker 保证（真实口径见其类注释）。
      */
     private val sessionId: String = UUID.randomUUID().toString()
+    private val interactionScopeKey: String = "detail:${assetId ?: "missing"}:$sessionId"
+    private val scheduleLock = Any()
+    private var detailLoadP0Handle: LaneHandle? = null
+    private var originalImageP0Handle: LaneHandle? = null
+    private var videoP0Handle: LaneHandle? = null
+    private var videoPlaybackActive: Boolean = false
+    private val flushPendingOnEnqueue = AtomicBoolean(false)
+
+    /** 单调代际号与在途 SWR 刷新任务：任一变更/重载递增代际并取消旧 SWR，防止慢响应覆盖新状态。 */
+    private var detailGeneration: Long = 0L
+    private var swrRefreshJob: Job? = null
 
     /**
      * 行为打点组装器（3d，DirectAnalyticsReporter 纯逻辑壳）：init 即 onDetailEntered()
@@ -143,6 +169,9 @@ class DetailViewModel @Inject constructor(
                 sessionId = emission.sessionId,
                 dwellSeconds = emission.dwellSeconds,
             )
+            if (emission.kind == ViewEventKind.DWELL || flushPendingOnEnqueue.get()) {
+                detailRepository.flushViewEvents()
+            }
         }.onFailure { /* 写队列失败才静默（打点尽力而为）；出网补传由队列负责 */ }
     }
 
@@ -164,63 +193,142 @@ class DetailViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(preloadConcurrency = concurrency)
             }
         }
+        viewModelScope.launch {
+            originalDiskCachePrefs.quota.collect { quota ->
+                val enabled = quota != OriginalDiskCacheQuota.OFF
+                if (originalDiskCacheEnabled != enabled) {
+                    originalDiskCacheEnabled = enabled
+                    publishPreloadTargets()
+                }
+            }
+        }
+        viewModelScope.launch {
+            schedulingSignals.snapshot
+                .map { it.memoryPressure to it.bandwidthTier }
+                .distinctUntilChanged()
+                .collect {
+                    publishPreloadTargets()
+                }
+        }
         loadDetail()
     }
 
-    /** 舞台原图开始加载（含生命周期恢复加载）：让路后台全库缩略图预热，避免抢占磁盘与连接槽。 */
+    /** 舞台原图开始加载（含生命周期恢复加载）：占位 `Lane P0` 并让路后台缩略图预热，避免抢占磁盘与连接槽。 */
     fun onOriginalImageLoading() {
         prefetchThrottle.pauseForForegroundRefresh()
+        acquireOriginalImageP0()
     }
 
-    /** 错误横幅「重试」/错误态「重试」按钮：重新走详情加载 */
+    /** 错误横幅「重试」/错误态「重试」/作者编辑返回：强制绕过 SWR 快缓存重拉最新详情。 */
     fun retry() {
         if (_uiState.value.isLoading) return
-        loadDetail()
+        loadDetail(forceRefresh = true)
     }
 
     fun clearError() {
         _uiState.value = _uiState.value.copy(errorMessage = null)
     }
 
-    // ---------- 详情加载 ----------
+    // ---------- 详情加载（SWR：60s 快缓存瞬开舞台 + 后台静默校验回写） ----------
 
-    private fun loadDetail() {
+    private fun invalidateSwrRefresh(): Long {
+        swrRefreshJob?.cancel()
+        swrRefreshJob = null
+        return ++detailGeneration
+    }
+
+    private fun loadDetail(forceRefresh: Boolean = false) {
         val id = assetId
         if (id == null) {
+            invalidateSwrRefresh()
             // 无 assetId（导航缺参）：不崩溃，进错误态（测试 8 锁定）
             _uiState.value = DetailUiState(isLoading = false, errorMessage = ERROR_MISSING_ASSET)
             return
         }
-        prefetchThrottle.pauseForForegroundRefresh()
-        _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
-        viewModelScope.launch {
-            runCatching { detailRepository.assetDetail(id) }
-                .onSuccess { detail ->
+        val cachedSnapshot = if (!forceRefresh && _uiState.value.asset == null) {
+            detailRepository.cachedDetailSnapshot(id)
+        } else {
+            null
+        }
+        if (cachedSnapshot != null) {
+            val generation = invalidateSwrRefresh()
+            // SWR 命中：瞬开舞台，不阻塞首帧、不触发 Lane P0 抢占等待
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                asset = cachedSnapshot,
+                errorMessage = null,
+                batchIndex = batchIndex.indexOf(id),
+                batchSize = batchIndex.size(),
+            )
+            applyWatchState(cachedSnapshot)
+            rememberDims(cachedSnapshot)
+            updateInteractionForLoadedAsset(cachedSnapshot)
+            schedulePreload()
+            swrRefreshJob = viewModelScope.launch {
+                val currentJob = coroutineContext[Job]
+                try {
+                    val fresh = detailRepository.assetDetail(id)
+                    if (generation != detailGeneration) return@launch
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        asset = detail,
-                        // 批次序号在详情落地时取快照（列表页 enterDetail 已先写入）
+                        asset = fresh,
                         batchIndex = batchIndex.indexOf(id),
                         batchSize = batchIndex.size(),
+                        errorMessage = null,
                     )
-                    applyWatchState(detail)
-                    rememberDims(detail)
+                    applyWatchState(fresh)
+                    rememberDims(fresh)
+                    updateInteractionForLoadedAsset(fresh)
                     schedulePreload()
-                    // 时间轴标签只对视频资产加载（3d；失败静默，不影响主内容）
-                    if (detail.mediaType == MediaKind.VIDEO) loadTimelineTags()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // SWR 后台刷新失败不破坏已展示舞台
+                } finally {
+                    if (swrRefreshJob === currentJob) {
+                        swrRefreshJob = null
+                    }
                 }
-                .onFailure {
-                    _uiState.value = _uiState.value.copy(isLoading = false, errorMessage = ERROR_LOAD_DETAIL)
-                }
+            }
+            return
+        }
+
+        val generation = invalidateSwrRefresh()
+        prefetchThrottle.pauseForForegroundRefresh()
+        _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
+        val p0Handle = acquireDetailLoadP0()
+        viewModelScope.launch {
+            val result = runCatching { detailRepository.assetDetail(id) }
+            releaseDetailLoadP0(p0Handle)
+            result.onSuccess { detail ->
+                if (generation != detailGeneration) return@onSuccess
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    asset = detail,
+                    // 批次序号在详情落地时取快照（列表页 enterDetail 已先写入）
+                    batchIndex = batchIndex.indexOf(id),
+                    batchSize = batchIndex.size(),
+                )
+                applyWatchState(detail)
+                rememberDims(detail)
+                updateInteractionForLoadedAsset(detail)
+                schedulePreload()
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                if (generation != detailGeneration) return@onFailure
+                _uiState.value = _uiState.value.copy(isLoading = false, errorMessage = ERROR_LOAD_DETAIL)
+            }
         }
     }
 
     /** 标签保存成功后的详情重拉：只刷新 asset */
     private fun reloadAssetOnly() {
         val id = assetId ?: return
+        val generation = invalidateSwrRefresh()
         viewModelScope.launch {
             runCatching { detailRepository.assetDetail(id) }
                 .onSuccess { detail ->
+                    if (generation != detailGeneration) return@onSuccess
                     _uiState.value = _uiState.value.copy(
                         asset = detail,
                         batchIndex = batchIndex.indexOf(id),
@@ -231,7 +339,9 @@ class DetailViewModel @Inject constructor(
                     // 标签保存重拉后窗口可能因新learned尺寸收紧；prefetchedIds 去重防重复取数
                     schedulePreload()
                 }
-                .onFailure {
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (generation != detailGeneration) return@onFailure
                     _uiState.value = _uiState.value.copy(errorMessage = ERROR_LOAD_DETAIL)
                 }
         }
@@ -293,6 +403,9 @@ class DetailViewModel @Inject constructor(
     /** 窗口内邻位详情取到的目标（id → target；就绪一个发布一个） */
     private val preloadTargetsById = mutableMapOf<String, DetailPreloadTarget>()
 
+    /** 原图临时盘缓存是否开启（供 `DISK_ONLY` 预热准入；关闭档自动降级为 `SKIP`） */
+    private var originalDiskCacheEnabled: Boolean = true
+
     /** 本 VM 生命周期内已发起过详情取数的预载 id（去重：标签保存重拉不重复预载） */
     private val prefetchedIds = mutableSetOf<String>()
 
@@ -328,20 +441,27 @@ class DetailViewModel @Inject constructor(
             }
             if (uncached.isNotEmpty()) {
                 viewModelScope.launch {
-                    val semaphore = Semaphore(NEIGHBOR_DETAIL_FETCH_CONCURRENCY)
-                    coroutineScope {
-                        uncached.map { targetId ->
-                            async {
-                                semaphore.withPermit {
-                                    runCatching { detailRepository.assetDetail(targetId) }
-                                        .onSuccess { neighbor ->
-                                            recordPreloadTarget(neighbor)
-                                            publishPreloadTargets()
-                                        }
-                                        .onFailure { /* 预载尽力而为：静默（错误不进 errorMessage） */ }
+                    laneCoordinator.awaitAllowed(SchedulingLane.P1)
+                    val concurrency = laneCoordinator.decisionFor(SchedulingLane.P1)
+                        .maxConcurrency
+                        .coerceAtLeast(1)
+                    val semaphore = Semaphore(concurrency)
+                    laneCoordinator.withLane(SchedulingLane.P1) {
+                        coroutineScope {
+                            uncached.map { targetId ->
+                                async {
+                                    semaphore.withPermit {
+                                        laneCoordinator.awaitAllowed(SchedulingLane.P1)
+                                        runCatching { detailRepository.assetDetail(targetId) }
+                                            .onSuccess { neighbor ->
+                                                recordPreloadTarget(neighbor)
+                                                publishPreloadTargets()
+                                            }
+                                            .onFailure { /* 预载尽力而为：静默（错误不进 errorMessage） */ }
+                                    }
                                 }
-                            }
-                        }.awaitAll()
+                            }.awaitAll()
+                        }
                     }
                 }
             }
@@ -354,22 +474,34 @@ class DetailViewModel @Inject constructor(
         val isVideo = neighbor.mediaType == MediaKind.VIDEO
         val url = if (isVideo) neighbor.thumbUrl else neighbor.origUrl
         if (url != null) {
-            preloadTargetsById[neighbor.id] =
-                DetailPreloadTarget(neighbor.id, url, isVideo, neighbor.sizeBytes, imageDimCache.dimsOf(neighbor.id))
+            preloadTargetsById[neighbor.id] = DetailPreloadTarget(
+                assetId = neighbor.id,
+                url = url,
+                isVideo = isVideo,
+                sizeBytes = neighbor.sizeBytes,
+                dims = imageDimCache.dimsOf(neighbor.id),
+                isAnimated = neighbor.mediaType == MediaKind.ANIMATED_IMAGE,
+            )
         }
     }
 
-    /** 按窗口序发布目标清单（只含 url 已就绪的邻位） */
+    /** 按窗口序与当前自适应调度信号（内存水位 + EWMA 预估耗时 + 盘缓存开关）发布预热清单 */
     private fun publishPreloadTargets() {
+        val snapshot = schedulingSignals.currentSnapshot()
         _uiState.value = _uiState.value.copy(
             preloadTargets = DetailPreloadPolicy.eligibleTargets(
-                preloadWindowOrder.mapNotNull(preloadTargetsById::get), heapUsedRatioProvider(),
+                targets = preloadWindowOrder.mapNotNull(preloadTargetsById::get),
+                heapUsedRatio = heapUsedRatioProvider(),
+                memoryPressure = snapshot.memoryPressure,
+                estimatedTransferSeconds = schedulingSignals::estimatedTransferSeconds,
+                diskCacheEnabled = originalDiskCacheEnabled,
             ),
         )
     }
 
-    /** 服务端静图尺寸缺省时，由真正完成的原图解码补充会话内尺寸，不回写服务端。 */
+    /** 服务端静图尺寸缺省时，由真正完成的原图解码补充会话内尺寸并释放原图 `Lane P0` 租约。 */
     fun onOriginalImageLoaded(width: Int, height: Int) {
+        releaseOriginalImageP0()
         val id = assetId ?: return
         imageDimCache.put(id, ImageDims(width, height))
         publishPreloadTargets()
@@ -391,6 +523,7 @@ class DetailViewModel @Inject constructor(
     fun toggleLike() {
         val id = assetId ?: return
         if (_uiState.value.likePending) return
+        invalidateSwrRefresh()
         _uiState.value = _uiState.value.copy(likePending = true)
         viewModelScope.launch {
             runCatching { detailRepository.toggleLike(id) }
@@ -416,6 +549,7 @@ class DetailViewModel @Inject constructor(
         val id = assetId ?: return
         val current = _uiState.value.asset ?: return
         if (_uiState.value.favoritePending) return
+        invalidateSwrRefresh()
         val target = !current.isFavorite
         _uiState.value = _uiState.value.copy(favoritePending = true)
         viewModelScope.launch {
@@ -437,6 +571,7 @@ class DetailViewModel @Inject constructor(
     fun toggleFollow(authorId: String) {
         val author = _uiState.value.asset?.authors?.firstOrNull { it.id == authorId } ?: return
         if (_uiState.value.followPendingAuthorId != null) return
+        invalidateSwrRefresh()
         val target = !author.followed
         _uiState.value = _uiState.value.copy(followPendingAuthorId = authorId)
         viewModelScope.launch {
@@ -468,15 +603,27 @@ class DetailViewModel @Inject constructor(
     fun openTagSheet() = tagEditor.openTagSheet()
     fun dismissTagSheet() = tagEditor.dismissTagSheet()
     fun toggleTagSelection(tagId: String) = tagEditor.toggleTagSelection(tagId)
-    fun unbindTag(tagId: String) = tagEditor.unbindTag(tagId)
+    fun unbindTag(tagId: String) {
+        val current = _uiState.value
+        if (assetId != null && current.asset != null && tagId !in current.unbindingTagIds) {
+            invalidateSwrRefresh()
+        }
+        tagEditor.unbindTag(tagId)
+    }
     fun createAndSelectTag(rawName: String, onCreated: () -> Unit = {}) = tagEditor.createAndSelectTag(rawName, onCreated)
-    fun saveTags() = tagEditor.saveTags()
+    fun saveTags() {
+        if (assetId != null && !_uiState.value.savingTags) {
+            invalidateSwrRefresh()
+        }
+        tagEditor.saveTags()
+    }
 
     // ---------- 播放进度上报（3d） ----------
 
-    /** 起播回调（VideoStage onIsPlayingChanged(true) 驱动）：play 打点一次（reporter 幂等去重） */
+    /** 起播回调（VideoStage onIsPlayingChanged(true) 驱动）：play 打点一次 + 进入 `VIDEO_PLAYING` / `Lane P0` 抢占保护。 */
     fun onPlaybackStarted() {
         analyticsReporter?.onPlayStarted()
+        acquireVideoP0()
     }
 
     /**
@@ -509,76 +656,114 @@ class DetailViewModel @Inject constructor(
 
     // ---------- Screen 生命周期接线（3d；由 DetailScreen DisposableEffect 驱动） ----------
 
-    /** 进后台/切走（ON_PAUSE）：dwell flush 当前段并结束会话（resume 由 onScreenResumed 开新段，dwell 分段累加口径）+ 进度 force 立即补报 */
+    /** 进后台/切走（ON_PAUSE）：dwell flush + 进度 force 补报 + 立即冲刷待传事件 + 释放当前详情页 P0/交互租约。 */
     fun onScreenPaused() {
+        flushPendingOnEnqueue.set(true)
         analyticsReporter?.onPaused()
         flushProgressNow()
+        detailRepository.flushViewEvents()
+        releaseAllSchedulingResources()
     }
 
-    /** 回前台（ON_RESUME）：dwell 开新段（分段累加口径，见 DwellSessionTracker；未 pause 过则无害） */
+    /** 回前台（ON_RESUME）：dwell 开新段并恢复当前页交互态。 */
     fun onScreenResumed() {
+        flushPendingOnEnqueue.set(false)
         analyticsReporter?.onResumed()
+        _uiState.value.asset?.let(::updateInteractionForLoadedAsset)
     }
 
     /**
      * 舞台组合离场（onDispose；Navigation Compose 中先于 VM onCleared，此时 viewModelScope
-     * 仍存活，补报可送达）：dwell leave flush 当前段（幂等，会话关闭）+ 进度 force 补报。
-     * 弱网极端时序下 onCleared 取消协程可能掐断补报，尽力而为口径。
+     * 仍存活，补报可送达）：dwell leave flush + 进度 force 补报 + 立即冲刷待传行为事件 + 释放交互与 P0 租约。
      */
     fun onScreenDisposed() {
+        flushPendingOnEnqueue.set(true)
         analyticsReporter?.onDetailLeft()
         flushProgressNow()
+        detailRepository.flushViewEvents()
+        releaseAllSchedulingResources()
     }
 
     override fun onCleared() {
-        // R13（审计 2026-09-20）清死代码：原此处还调 flushProgressNow()，但
-        // onCleared 时 viewModelScope 已取消、其内部 launch 永不执行——网络
-        // 补报在此不可能送达，可靠路径是 onScreenDisposed（先于 onCleared
-        // 且 scope 存活）。只保留同步的 destroy()（释放分析器会话句柄）。
         analyticsReporter?.destroy()
+        releaseAllSchedulingResources()
         super.onCleared()
     }
 
-    // ---------- 时间轴标签（3d，视频资产核心体验） ----------
-
-    /** 拉时间轴标签（GET 按 timeMillis 升序）。失败静默：标签是增强体验，不阻塞播放主链路 */
-    private fun loadTimelineTags() {
-        val id = assetId ?: return
-        viewModelScope.launch {
-            runCatching { detailRepository.timelineTags(id) }
-                .onSuccess { tags -> _uiState.value = _uiState.value.copy(timelineTags = tags) }
-                .onFailure { /* 尽力而为：静默 */ }
+    private fun acquireDetailLoadP0(): LaneHandle {
+        val handle = laneCoordinator.beginLane(SchedulingLane.P0)
+        synchronized(scheduleLock) {
+            detailLoadP0Handle?.close()
+            detailLoadP0Handle = handle
         }
+        return handle
     }
 
-    /**
-     * 新建时间轴标签（timeMillis=VideoStage 采集的当前播放位置毫秒；name trim 非空才发）。
-     * 成功后重拉列表刷新芯片；失败进 errorMessage 横幅（与互动行同一反馈通道）。
-     */
-    fun addTimelineTag(timeMillis: Long, name: String) {
-        val id = assetId ?: return
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
-        viewModelScope.launch {
-            runCatching { detailRepository.addTimelineTag(id, timeMillis, trimmed) }
-                .onSuccess { loadTimelineTags() }
-                .onFailure {
-                    _uiState.value = _uiState.value.copy(errorMessage = ERROR_ADD_TIMELINE_TAG)
-                }
+    private fun releaseDetailLoadP0(handle: LaneHandle) {
+        synchronized(scheduleLock) {
+            if (detailLoadP0Handle === handle) {
+                detailLoadP0Handle = null
+            }
         }
+        handle.close()
     }
 
-    /** 删除时间轴标签（长按菜单入口；成功后重拉列表刷新芯片，失败进 errorMessage） */
-    fun deleteTimelineTag(tagId: String) {
-        val id = assetId ?: return
-        viewModelScope.launch {
-            runCatching { detailRepository.deleteTimelineTag(id, tagId) }
-                .onSuccess { loadTimelineTags() }
-                .onFailure {
-                    _uiState.value = _uiState.value.copy(errorMessage = ERROR_DELETE_TIMELINE_TAG)
-                }
+    private fun acquireOriginalImageP0() {
+        val handle = laneCoordinator.beginLane(SchedulingLane.P0)
+        synchronized(scheduleLock) {
+            originalImageP0Handle?.close()
+            originalImageP0Handle = handle
         }
+        schedulingSignals.beginInteraction(interactionScopeKey, InteractionState.DETAIL_IMAGE)
     }
+
+    private fun releaseOriginalImageP0() {
+        val toClose = synchronized(scheduleLock) {
+            originalImageP0Handle.also { originalImageP0Handle = null }
+        }
+        toClose?.close()
+    }
+
+    private fun acquireVideoP0() {
+        val alreadyActive = synchronized(scheduleLock) { videoPlaybackActive && videoP0Handle != null }
+        if (alreadyActive) return
+        val handle = laneCoordinator.beginLane(SchedulingLane.P0)
+        synchronized(scheduleLock) {
+            videoPlaybackActive = true
+            videoP0Handle?.close()
+            videoP0Handle = handle
+        }
+        schedulingSignals.beginInteraction(interactionScopeKey, InteractionState.VIDEO_PLAYING)
+    }
+
+    private fun updateInteractionForLoadedAsset(detail: AssetDetail) {
+        val playing = synchronized(scheduleLock) { videoPlaybackActive }
+        val state = when {
+            playing -> InteractionState.VIDEO_PLAYING
+            detail.mediaType == MediaKind.VIDEO -> InteractionState.BROWSING
+            else -> InteractionState.DETAIL_IMAGE
+        }
+        schedulingSignals.beginInteraction(interactionScopeKey, state)
+    }
+
+    private fun releaseAllSchedulingResources() {
+        val handles = synchronized(scheduleLock) {
+            videoPlaybackActive = false
+            listOfNotNull(
+                detailLoadP0Handle.also { detailLoadP0Handle = null },
+                originalImageP0Handle.also { originalImageP0Handle = null },
+                videoP0Handle.also { videoP0Handle = null },
+            )
+        }
+        handles.forEach(LaneHandle::close)
+        schedulingSignals.endInteraction(interactionScopeKey)
+    }
+
+    // ---------- 时间轴标签（服务端已退役；保留空态兼容接口避免触碰冻结播放器壳层） ----------
+
+    fun addTimelineTag(timeMillis: Long, name: String) = Unit
+
+    fun deleteTimelineTag(tagId: String) = Unit
 
     // ---------- 文件操作（任务G G1b：POST /move + DELETE=回收站） ----------
 
@@ -617,6 +802,7 @@ class DetailViewModel @Inject constructor(
         val current = _uiState.value
         if (current.fileOpsPending) return
         val asset = current.asset ?: return
+        invalidateSwrRefresh()
         _uiState.value = current.copy(fileOpsPending = true, moveError = null)
         viewModelScope.launch {
             runCatching { detailRepository.moveAsset(id, targetDir, newName) }
@@ -649,6 +835,7 @@ class DetailViewModel @Inject constructor(
         val id = assetId ?: return
         val current = _uiState.value
         if (current.fileOpsPending) return
+        invalidateSwrRefresh()
         _uiState.value = current.copy(fileOpsPending = true)
         viewModelScope.launch {
             runCatching { detailRepository.deleteAsset(id) }
@@ -674,8 +861,6 @@ class DetailViewModel @Inject constructor(
         private const val ERROR_LIKE = "点赞操作失败，请重试"
         private const val ERROR_FAVORITE = "收藏操作失败，请重试"
         private const val ERROR_FOLLOW = "关注操作失败，请重试"
-        private const val ERROR_ADD_TIMELINE_TAG = "时间轴标签添加失败"
-        private const val ERROR_DELETE_TIMELINE_TAG = "时间轴标签删除失败"
 
         // 文件操作文案（任务G G1b；中文含操作名。服务端 409 同名是可预期输入，
         // 给专门文案而非笼统失败——TagNameConflictException 分流同范式）
@@ -690,8 +875,5 @@ class DetailViewModel @Inject constructor(
          * 绝不因等身份而阻塞或拖死打点（10s = 详情加载的宽裕上界；超时即放弃身份）。
          */
         internal const val EVENT_IDENTITY_WAIT_MS = 10_000L
-
-        /** 邻位详情元数据并发拉取上限（覆盖前 1 后 2 窗口，避免串行等待 RTT）。 */
-        private const val NEIGHBOR_DETAIL_FETCH_CONCURRENCY = 3
     }
 }

@@ -141,4 +141,27 @@ class LikeMutationTrackerTest {
         signal.onLikeChanged()
         assertFalse(tracker.isListFetchFresh())
     }
+
+    @Test
+    fun `OBS-1 - SSE在线超5分钟且无非metadata变更保持新鲜 metadataOnly不使首页失效`() {
+        var fakeNow = 1_000_000L
+        val signal = DataFreshnessSignal().apply { clockMs = { fakeNow } }
+        val tracker = LikeMutationTracker(signal).apply { clockMs = { fakeNow } }
+
+        signal.onStreamOpened()
+        tracker.noteListFetchCompleted()
+        assertTrue(tracker.isListFetchFresh())
+
+        // metadataOnly = true（如后台缩略图预热/仅元数据同步）：首页仍保持新鲜
+        signal.onLibraryChanged(metadataOnly = true)
+        assertTrue(tracker.isListFetchFresh())
+
+        // 看视频超过 5 分钟 TTL，但 SSE 持续在线：不触发 TTL 误刷
+        fakeNow += STALE_AFTER_MS * 2
+        assertTrue(tracker.isListFetchFresh())
+
+        // 仅当 SSE 断线后超时才启动 TTL 兜底
+        signal.onStreamClosed()
+        assertFalse(tracker.isListFetchFresh())
+    }
 }

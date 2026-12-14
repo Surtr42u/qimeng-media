@@ -5,14 +5,21 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.util.Log
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,73 +37,57 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import coil3.BitmapImage
 import coil3.SingletonImageLoader
-import coil3.asDrawable
-import coil3.request.CachePolicy
-import coil3.request.ErrorResult
-import coil3.request.ImageRequest
-import coil3.request.SuccessResult
-import coil3.request.allowHardware
-import coil3.size.Size
 import dagger.hilt.android.EntryPointAccessors
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.ensureActive
-import media.qimeng.app.core.data.coil.OriginalImageLoaderAccess
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import media.qimeng.app.core.data.coil.OriginalDownloadProgress
+import media.qimeng.app.core.data.coil.OriginalFileLease
 import media.qimeng.app.core.data.coil.OriginalImageLoaderEntryPoint
+import media.qimeng.app.core.data.prefetch.MemoryPressure
 import media.qimeng.app.core.model.AssetDetail
+import media.qimeng.app.feature.detail.image.OriginalImageLoadOutcome
+import media.qimeng.app.feature.detail.image.OriginalLoadPhase
+import media.qimeng.app.feature.detail.image.OriginalProgressGate
+import media.qimeng.app.feature.detail.image.OriginalProgressUiState
+import media.qimeng.app.feature.detail.image.TiledOriginalImageController
 import media.qimeng.app.feature.detail.image.ZoomImageView
+import media.qimeng.app.feature.detail.image.loadOriginalImagePipeline
+import media.qimeng.app.feature.detail.image.sampleTopLuminanceAsync
 
 /** 解码失败覆盖层文案区横向内边距（窄文案可读性；舞台中央提示不顶满宽） */
 private val DECODE_ERROR_HORIZONTAL_PADDING = 24.dp
 
-/**
- * ZoomImageView 桥接 + Coil 原图加载的公共内容件（D1 自 ImageStage 抽出）：图片舞台
- * 唯一内容件（旧第二消费者 ImageFullScreenOverlay.kt 随任务I I7 沉浸复刻退役——单击切
- * chrome 成为主形态，裁决记档见 ImageStage KDoc；本件手势/加载链零变化）。
- *
- * 口径与原 ImageStage 实现逐字一致（抽取零行为变化）：
- * - **原图不降采样（口径②）**：请求用 [AssetDetail.origUrl]（签名直链，「查看永远发原件」）
- *   且显式 `.size(Size.ORIGINAL)`——Coil 默认会按目标 View 尺寸自动降采样，必须显式关掉；
- *   GPU 上限防护在渲染侧由 ZoomImageView 分层兜底（长边>4096 走 SOFTWARE，搬运件已含）。
- *   堆水位对齐：口径成立的前提是 largeHeap（旧版 manifest 同款声明，2026-09-20 迁移
- *   缺失致 OOM 复发已补回）；
- * - **手势语义（冻结）**：单击 → [onSingleTap]；单指横滑 → [onSwipe](±1)；双指缩放/双击
- *   toggle 全在 ZoomImageView 内部（搬运件行为，不因宿主场景分叉）。
- *
- * 解码失败兜底（RES #27，D7 发现的清偿）：损坏原件（截断 JPEG 等）此前解码失败后
- * 舞台黑屏无任何提示。现 Target.onError 触发舞台中央中文提示 + 重试/返回——不崩、
- * 不黑屏哑失败。Coil 的 Target 不区分网络失败与解码失败（onError 只回调 null Image），
- * 归因走请求级 listener(onError) 的 ErrorResult.throwable（[classifyImageFailure]
- * cause 链三档判别）：传输类 → 「网络不畅」（重试即恢复的多数派，2026-09-18 真机
- * BUG-A 复发把超时误报成「文件已损坏」后分档）、OOM → 「内存不足」（第三百六十四笔
- * 扩档：客户端异常表实证解码链 OOM 被误报成损坏）、其余 → 「无法解码」兜底。
- * 重试 = 重发请求（错误结果不入缓存，必然真重拉）。视频态不涉（Media3 播放器错误面
- * 自成体系，且 Web 端编码兼容提示条已按 2026-09-05 用户拍板移除，无可对照口径——
- * 记档见交付报告）。
- *
- * 图片舞台（[ImageStage]）：单击=切换沉浸 chrome、横滑=兄弟切换（I7 起）。缩放沉浸
- * （2026-09-13 用户反馈驱动，非旧版对齐）：放大跨过阈值经 [onZoomImmersiveChanged] 上报，
- * 宿主据此隐藏上下 chrome 渐变层与系统栏——bridge 转发链同手势回调（factory 只 set 一次）。
- *
- * @param onSingleTap 单击回调（语义由宿主场景定：舞台态切沉浸 chrome）
- * @param onSwipe 左右滑切换相邻资产（方向同 ZoomImageView.onSwipe：+1=左滑下一张）
- * @param onZoomImmersiveChanged 缩放沉浸上报（ZoomImageView 只读回调直转：true=跨过放大
- *   阈值、false=收束点回落；非对称滞回在搬运件 emitZoomImmersive 内，本层原样透传）
- * @param onExitDetail 解码失败覆盖层「返回」按钮（离开详情页，壳层 popBackStack 语义）
- */
-/** 获取独立原图 ImageLoader 接入点（Preview 或非 Hilt 测试环境回退 null 并降级全局加载器）。 */
+/** `> 150 ms` 原图加载进度环容器样式常量 */
+private val PROGRESS_INDICATOR_SIZE = 32.dp
+private val PROGRESS_STROKE_WIDTH = 3.dp
+private val PROGRESS_PILL_CORNER = 16.dp
+private val PROGRESS_PILL_HORIZONTAL_PADDING = 20.dp
+private val PROGRESS_PILL_VERTICAL_PADDING = 16.dp
+private val PROGRESS_ITEM_SPACING = 10.dp
+private const val PROGRESS_PILL_ALPHA = 0.72f
+
+/** 获取详情原图管线 Hilt 入口点（Preview 或非 Hilt 测试环境安全回退 null）。 */
 @Composable
-internal fun rememberOriginalImageLoaderAccess(context: Context): OriginalImageLoaderAccess? =
+internal fun rememberOriginalImageEntryPoint(context: Context): OriginalImageLoaderEntryPoint? =
     remember(context) {
         runCatching {
             EntryPointAccessors.fromApplication(
                 context.applicationContext,
                 OriginalImageLoaderEntryPoint::class.java,
-            ).originalImageLoaderAccess()
+            )
         }.getOrNull()
     }
 
+/**
+ * 详情图片/动图原图 1:1 零让步渲染内容件（`P6.5-4b` / `D-23` #1/#2）：
+ * - 彻底去除 `1024px` 缩略图占位，改为 `< 150 ms` 零提示直出原图、仅 `≥ 150 ms` 显示轻量真实百分比进度环；
+ * - 实际加载与 1:1 瓦片/硬件直出分流下沉至 [loadOriginalImagePipeline]（零 4096 静默缩图）；
+ * - `StatusBarLuminance` 顶部取色解耦至已缓存缩略图/小缩样或瓦片底图，绝不迫使原图整张软解。
+ */
 @Composable
 internal fun ZoomableOriginalImage(
     asset: AssetDetail,
@@ -107,6 +98,7 @@ internal fun ZoomableOriginalImage(
     onExitDetail: () -> Unit = {},
     onImageLoading: () -> Unit = {},
     onImageLoaded: (Int, Int, Double?) -> Unit = { _, _, _ -> },
+    onLuminanceSampled: (Double) -> Unit = {},
 ) {
     // 手势回调在 factory 里只 set 一次，经此桥转发到最新动作（组合局部值变化不重建 View）
     val bridge = remember { ZoomGestureBridge() }
@@ -116,28 +108,64 @@ internal fun ZoomableOriginalImage(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val originalAccess = rememberOriginalImageLoaderAccess(context)
+    val entryPoint = rememberOriginalImageEntryPoint(context)
+    val originalAccess = remember(entryPoint) { entryPoint?.originalImageLoaderAccess() }
+    val originalFileStore = remember(entryPoint) { entryPoint?.originalFileStore() }
+    val schedulingSignals = remember(entryPoint) { entryPoint?.schedulingSignals() }
     val currentOnLoading by rememberUpdatedState(onImageLoading)
     val currentOnLoaded by rememberUpdatedState(onImageLoaded)
-    // 请求属于页面，而非AndroidView实例；布局重建View不能重启同一原件传输。
-    // 缩略图垫底与原图就绪态分离维护：防止缩略图吞掉重试/原图错误或阻断恢复加载。
-    var thumbDrawable by remember(asset.id, asset.origUrl) { mutableStateOf<Drawable?>(null) }
+    val currentOnLuminance by rememberUpdatedState(onLuminanceSampled)
+
     var originalDrawable by remember(asset.id, asset.origUrl) { mutableStateOf<Drawable?>(null) }
-    val displayedDrawable = originalDrawable ?: thumbDrawable
+    var tiledController by remember(asset.id, asset.origUrl) { mutableStateOf<TiledOriginalImageController?>(null) }
+    val activeTiledRef = remember(asset.id, asset.origUrl) { AtomicReference<TiledOriginalImageController?>(null) }
+    val activeLeaseRef = remember(asset.id, asset.origUrl) { AtomicReference<OriginalFileLease?>(null) }
 
-    // 解码失败态（RES #27）：只反映「最近一次原图完成的结果」——请求发起时清零，
-    // onError 置位、onSuccess 清零；重试经 [retryAttempt] 递增触发请求重建
-    var decodeFailed by remember { mutableStateOf(false) }
-    // 失败归因保留传输/解码/内存三档，直接使用执行结果的ErrorResult.throwable。
-    var failureKind by remember { mutableStateOf(ImageFailureKind.DECODE) }
-    var retryAttempt by remember { mutableIntStateOf(0) }
+    var loadPhase by remember(asset.id, asset.origUrl) { mutableStateOf(OriginalLoadPhase.IDLE) }
+    var downloadProgress by remember(asset.id, asset.origUrl) {
+        mutableStateOf(OriginalDownloadProgress(bytesRead = 0L, totalBytes = asset.sizeBytes))
+    }
+    var progressDelayElapsed by remember(asset.id, asset.origUrl) { mutableStateOf(false) }
 
-    // 加载期底色记档（修复B，2026-09-14）：exp#4 的整屏 secondaryContainer 灰色占位翼
-    // 撤除——用户反馈深色模式下「上下条先显示、中间固定一块灰加载区」突兀，且旧版无此
-    // 形态（旧 MediaDetailFragment.kt:441-442/:486-490 加载期透明底 + 保留上一张画面、
-    // 切换不闪白，GUIDE_UI L177 同口径）。撤除后加载期舞台透出调用方打底的 backdrop
-    // （K1 单源口径不动），与旧版观感一致；imageReady 状态随之退役，decodeFailed
-    // 覆盖层与 Coil 加载链其余部分不变。VideoStage 的海报占位属视频预览链，另行裁量不动。
+    var decodeFailed by remember(asset.id, asset.origUrl) { mutableStateOf(false) }
+    var failureKind by remember(asset.id, asset.origUrl) { mutableStateOf(ImageFailureKind.DECODE) }
+    var retryAttempt by remember(asset.id, asset.origUrl) { mutableIntStateOf(0) }
+
+    // 换图或离页时确定性释放瓦片控制器与持有的原图文件租约（含 OFF 档临时文件删除）。
+    DisposableEffect(asset.id, asset.origUrl) {
+        onDispose {
+            activeTiledRef.getAndSet(null)?.release()
+            activeLeaseRef.getAndSet(null)?.close()
+        }
+    }
+
+    // 实时转发全局内存水位至活跃瓦片控制器（MODERATE 缩容 / CRITICAL 立即清空瓦片）。
+    LaunchedEffect(schedulingSignals, tiledController) {
+        val signals = schedulingSignals ?: return@LaunchedEffect
+        val controller = tiledController ?: return@LaunchedEffect
+        signals.snapshot.collect { snap ->
+            controller.onMemoryPressure(snap.memoryPressure)
+        }
+    }
+
+    // >150ms 延迟门控：低于 150ms 完成加载时本协程取消，进度环绝不闪现。
+    val isLoadingActive = loadPhase == OriginalLoadPhase.DOWNLOADING || loadPhase == OriginalLoadPhase.DECODING
+    LaunchedEffect(asset.id, asset.origUrl, retryAttempt, isLoadingActive) {
+        if (!isLoadingActive) {
+            progressDelayElapsed = false
+            return@LaunchedEffect
+        }
+        progressDelayElapsed = false
+        delay(OriginalProgressGate.PROGRESS_INDICATOR_DELAY_MS)
+        progressDelayElapsed = true
+    }
+
+    val progressUi = OriginalProgressGate.evaluate(
+        phase = loadPhase,
+        elapsedMs = if (progressDelayElapsed) OriginalProgressGate.PROGRESS_INDICATOR_DELAY_MS else 0L,
+        bytesRead = downloadProgress.bytesRead,
+        totalBytes = downloadProgress.totalBytes,
+    )
 
     Box(modifier = modifier) {
         AndroidView(
@@ -145,33 +173,41 @@ internal fun ZoomableOriginalImage(
             factory = { ctx ->
                 ZoomImageView(ctx).also { view ->
                     view.onSingleTap = { bridge.onSingleTap() }
-                    // 旧版方向语义：dx<0（左滑）→ +1 = 下一张；delta 与 onSwipe 方向同义直传
                     view.onSwipe = { direction -> bridge.onSwipe(direction) }
-                    // 缩放沉浸只读回调同桥转发（直持 lambda 会捕获过期引用，纪律同上）
                     view.onZoomImmersiveChanged = { zoomed -> bridge.onZoomImmersiveChanged(zoomed) }
                     view.contentDescription = ctx.getString(R.string.detail_image_zoom_desc)
                 }
             },
             onReset = null,
             onRelease = { view ->
+                view.setTiledOriginalImage(null)
                 view.setImageDrawable(null)
             },
             update = { view ->
-                if (view.drawable !== displayedDrawable) {
-                    if (originalDrawable != null && displayedDrawable === originalDrawable && view.drawable != null) {
-                        view.setUpgradedImageDrawable(displayedDrawable)
-                    } else {
-                        view.setImageDrawable(displayedDrawable)
-                    }
-                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                        originalDrawable != null &&
-                        view.drawable === originalDrawable
-                    ) {
-                        (view.drawable as? Animatable)?.start()
+                val currentTiled = tiledController
+                if (currentTiled != null) {
+                    view.setTiledOriginalImage(currentTiled)
+                } else {
+                    view.setTiledOriginalImage(null)
+                    if (view.drawable !== originalDrawable) {
+                        view.setImageDrawable(originalDrawable)
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                            originalDrawable != null &&
+                            view.drawable === originalDrawable
+                        ) {
+                            (view.drawable as? Animatable)?.start()
+                        }
                     }
                 }
             },
         )
+
+        if (!decodeFailed && progressUi.visible) {
+            OriginalLoadingOverlay(
+                progressUi = progressUi,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
 
         if (decodeFailed) {
             DecodeErrorOverlay(
@@ -186,139 +222,105 @@ internal fun ZoomableOriginalImage(
         }
     }
 
-    // 单个页面持有一次加载。repeatOnLifecycle串行取消/恢复，View更新只消费结果。
+    // 单个页面持有一次原图加载。repeatOnLifecycle 串行取消/恢复，View 更新只消费结果。
     LaunchedEffect(asset.id, asset.origUrl, retryAttempt, lifecycleOwner) {
         val url = asset.origUrl ?: return@LaunchedEffect
         val thumbLoader = SingletonImageLoader.get(context)
         val originalLoader = originalAccess?.imageLoader ?: thumbLoader
+        val thumbUrl = (asset.thumbUrl ?: asset.thumbUrlMd)?.takeIf { it.isNotBlank() && it != url }
+
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
-                if (originalDrawable == null) {
+                if (originalDrawable == null && tiledController == null) {
                     currentOnLoading()
                     decodeFailed = false
                     failureKind = ImageFailureKind.DECODE
+                    downloadProgress = OriginalDownloadProgress(bytesRead = 0L, totalBytes = asset.sizeBytes)
+                    loadPhase = OriginalLoadPhase.DOWNLOADING
                     val totalStartNs = System.nanoTime()
-                    var thumbHit = false
-                    var thumbSrc = "none"
-                    var thumbMs = 0L
 
-                    // 1. 先检查内存缓存是否已命中原图（如邻位预载已完成），命中则跳过缩略图二次解码
-                    // 保持 allowHardware(false)：ZoomImageView 超 4096 回退软件层且 StatusBarLuminance 调 getPixel。
-                    val memOrigRequest = ImageRequest.Builder(context)
-                        .data(url)
-                        .size(Size.ORIGINAL)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.DISABLED)
-                        .networkCachePolicy(CachePolicy.DISABLED)
-                        .allowHardware(false)
-                        .build()
-                    val memOrigResult = originalLoader.execute(memOrigRequest)
-                    ensureActive()
-                    if (memOrigResult is SuccessResult) {
-                        val image = memOrigResult.image
-                        originalDrawable = image.asDrawable(context.resources)
-                        thumbDrawable = null
-                        val bitmap = (image as? BitmapImage)?.bitmap
-                        val luminance = bitmap?.let { sampleTopRegionLuminance(it.width, it.height, it::getPixel) }
-                        val elapsedMs = nanosToElapsedMs(totalStartNs)
+                    try {
+                        val outcome = loadOriginalImagePipeline(
+                            context = context,
+                            asset = asset,
+                            url = url,
+                            originalLoader = originalLoader,
+                            thumbLoader = thumbLoader,
+                            originalFileStore = originalFileStore,
+                            diskCacheEnabled = originalAccess?.isDiskCacheEnabled == true,
+                            memoryPressureProvider = {
+                                schedulingSignals?.currentSnapshot()?.memoryPressure ?: MemoryPressure.NORMAL
+                            },
+                            onProgress = { progress ->
+                                downloadProgress = OriginalDownloadProgress(
+                                    bytesRead = progress.bytesRead,
+                                    totalBytes = progress.totalBytes ?: asset.sizeBytes,
+                                )
+                            },
+                            onPhaseChanged = { nextPhase -> loadPhase = nextPhase },
+                        )
+                        when (outcome) {
+                            is OriginalImageLoadOutcome.TiledReady -> {
+                                activeTiledRef.getAndSet(outcome.controller)?.release()
+                                tiledController = outcome.controller
+                                loadPhase = OriginalLoadPhase.READY
+                                currentOnLoaded(outcome.width, outcome.height, outcome.precomputedLuminance)
+                            }
+
+                            is OriginalImageLoadOutcome.DrawableReady -> {
+                                outcome.retainedLease?.let { retained ->
+                                    activeLeaseRef.getAndSet(retained)?.close()
+                                }
+                                originalDrawable = outcome.drawable
+                                loadPhase = OriginalLoadPhase.READY
+                                currentOnLoaded(outcome.width, outcome.height, outcome.precomputedLuminance)
+                                if (outcome.precomputedLuminance == null) {
+                                    val tempLease = outcome.luminanceLease
+                                    val localFile = tempLease?.file ?: outcome.retainedLease?.file
+                                    val job = launch {
+                                        sampleTopLuminanceAsync(context, thumbLoader, thumbUrl, localFile)
+                                            ?.let { currentOnLuminance(it) }
+                                    }
+                                    // 挂在 Job 完成回调上：即便父作用域在调度执行前即被取消，也确保幂等释放租约。
+                                    job.invokeOnCompletion { tempLease?.close() }
+                                } else {
+                                    outcome.luminanceLease?.close()
+                                }
+                            }
+                        }
                         Log.d(
                             DETAIL_PERF_LOG_TAG,
                             formatOriginalLoadedLog(
                                 mediaType = asset.mediaType,
-                                thumbCacheHit = false,
-                                thumbSource = thumbSrc,
-                                thumbMs = 0L,
-                                origSource = dataSourceLabel(memOrigResult.dataSource),
-                                fetchDecodeMs = elapsedMs,
-                                totalMs = elapsedMs,
+                                renderMode = outcome.renderMode,
+                                origSource = outcome.sourceLabel,
+                                fetchDecodeMs = outcome.decodeElapsedMs,
+                                totalMs = nanosToElapsedMs(totalStartNs),
                                 sizeBytes = asset.sizeBytes,
-                                width = image.width,
-                                height = image.height,
+                                width = outcome.width,
+                                height = outcome.height,
                             ),
                         )
-                        currentOnLoaded(image.width, image.height, luminance)
-                    } else {
-                        // 2. 尝试仅从本地缓存读取 1024px 缩略图瞬时垫底（零额外网络流量）
-                        val thumbUrl = (asset.thumbUrl ?: asset.thumbUrlMd)?.takeIf { it.isNotBlank() && it != url }
-                        if (thumbDrawable == null && thumbUrl != null) {
-                            val thumbStartNs = System.nanoTime()
-                            val thumbRequest = ImageRequest.Builder(context)
-                                .data(thumbUrl)
-                                .size(Size.ORIGINAL)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .networkCachePolicy(CachePolicy.DISABLED)
-                                .allowHardware(false)
-                                .build()
-                            val thumbResult = thumbLoader.execute(thumbRequest)
-                            ensureActive()
-                            if (thumbResult is SuccessResult) {
-                                thumbDrawable = thumbResult.image.asDrawable(context.resources)
-                                thumbHit = true
-                                thumbSrc = dataSourceLabel(thumbResult.dataSource)
-                                thumbMs = nanosToElapsedMs(thumbStartNs)
-                            }
-                        }
-
-                        // 3. 继续加载 100% 原图；写入独立原图临时盘池（关闭档时禁用盘写，绝不污染 image_cache_nas）
-                        val origStartNs = System.nanoTime()
-                        val origDiskPolicy = if (originalAccess?.isDiskCacheEnabled == true) {
-                            CachePolicy.ENABLED
-                        } else {
-                            CachePolicy.DISABLED
-                        }
-                        val request = ImageRequest.Builder(context)
-                            .data(url)
-                            .size(Size.ORIGINAL)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(origDiskPolicy)
-                            .allowHardware(false)
-                            .build()
-                        val result = originalLoader.execute(request)
-                        // 网络/解码返回时页面可能已经暂停或换件，取消结果不能写回界面。
-                        ensureActive()
-                        if (result is SuccessResult) {
-                            val image = result.image
-                            originalDrawable = image.asDrawable(context.resources)
-                            thumbDrawable = null
-                            val bitmap = (image as? BitmapImage)?.bitmap
-                            val luminance = bitmap?.let { sampleTopRegionLuminance(it.width, it.height, it::getPixel) }
-                            Log.d(
-                                DETAIL_PERF_LOG_TAG,
-                                formatOriginalLoadedLog(
-                                    mediaType = asset.mediaType,
-                                    thumbCacheHit = thumbHit,
-                                    thumbSource = thumbSrc,
-                                    thumbMs = thumbMs,
-                                    origSource = dataSourceLabel(result.dataSource),
-                                    fetchDecodeMs = nanosToElapsedMs(origStartNs),
-                                    totalMs = nanosToElapsedMs(totalStartNs),
-                                    sizeBytes = asset.sizeBytes,
-                                    width = image.width,
-                                    height = image.height,
-                                ),
-                            )
-                            currentOnLoaded(image.width, image.height, luminance)
-                        } else {
-                            failureKind = classifyImageFailure((result as ErrorResult).throwable)
-                            decodeFailed = true
-                            Log.d(
-                                DETAIL_PERF_LOG_TAG,
-                                formatOriginalFailedLog(
-                                    mediaType = asset.mediaType,
-                                    thumbCacheHit = thumbHit,
-                                    failureKind = failureKind,
-                                    totalMs = nanosToElapsedMs(totalStartNs),
-                                    sizeBytes = asset.sizeBytes,
-                                ),
-                            )
-                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        failureKind = classifyImageFailure(error)
+                        loadPhase = OriginalLoadPhase.FAILED
+                        decodeFailed = true
+                        Log.d(
+                            DETAIL_PERF_LOG_TAG,
+                            formatOriginalFailedLog(
+                                mediaType = asset.mediaType,
+                                failureKind = failureKind,
+                                totalMs = nanosToElapsedMs(totalStartNs),
+                                sizeBytes = asset.sizeBytes,
+                            ),
+                        )
                     }
                 }
                 if (originalDrawable != null) {
                     (originalDrawable as? Animatable)?.start()
                 }
-                // 成功后的结果继续由本页持有；暂停只停动图，恢复不再次下载。
                 awaitCancellation()
             } finally {
                 (originalDrawable as? Animatable)?.stop()
@@ -327,12 +329,58 @@ internal fun ZoomableOriginalImage(
     }
 }
 
-/**
- * 解码失败覆盖层（RES #27）：舞台中央中文提示 + 重试/返回两按钮。覆盖层自带纯黑底
- *（任务K K1 起舞台底色随主题/沉浸切换，黑底白面高对比改由覆盖层自身保证、不再依赖
- * 「舞台恒黑」假设；视觉与 K1 前完全一致，RES #27 口径不变），文字/按钮取纯白
- *（VideoStage 播放钮同款黑底白面前例）。
- */
+/** `> 150 ms` 原图加载轻量进度环覆盖层（取代 1024px 缩略图占位，深/浅主题与沉浸黑底均清晰可读）。 */
+@Composable
+private fun OriginalLoadingOverlay(
+    progressUi: OriginalProgressUiState,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(PROGRESS_PILL_CORNER),
+        color = Color.Black.copy(alpha = PROGRESS_PILL_ALPHA),
+        contentColor = Color.White,
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = PROGRESS_PILL_HORIZONTAL_PADDING,
+                vertical = PROGRESS_PILL_VERTICAL_PADDING,
+            ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(PROGRESS_ITEM_SPACING),
+        ) {
+            val percent = progressUi.percent
+            if (!progressUi.isDecoding && percent != null) {
+                CircularProgressIndicator(
+                    progress = { (percent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.size(PROGRESS_INDICATOR_SIZE),
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.25f),
+                    strokeWidth = PROGRESS_STROKE_WIDTH,
+                )
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(PROGRESS_INDICATOR_SIZE),
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.25f),
+                    strokeWidth = PROGRESS_STROKE_WIDTH,
+                )
+            }
+            val label = when {
+                progressUi.isDecoding -> stringResource(R.string.detail_original_decoding)
+                percent != null -> stringResource(R.string.detail_original_loading_percent, percent)
+                else -> stringResource(R.string.detail_original_loading)
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White,
+            )
+        }
+    }
+}
+
+/** 解码失败覆盖层（RES #27）：舞台中央中文提示 + 重试/返回两按钮。 */
 @Composable
 private fun DecodeErrorOverlay(
     failureKind: ImageFailureKind,
@@ -343,8 +391,6 @@ private fun DecodeErrorOverlay(
     Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                // 文案分档（2026-09-18 两档；第三百六十四笔扩 +内存档）：传输类提示网络
-                // 问题、OOM 提示内存不足（均与「文件损坏」严格区分），其余保留「无法解码」兜底
                 text = stringResource(
                     when (failureKind) {
                         ImageFailureKind.NETWORK -> R.string.detail_image_network_failed

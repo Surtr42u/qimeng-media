@@ -130,4 +130,16 @@ class DetailPreloadQueueTest {
         r.callbacks[1]()
         assertEquals(listOf(a, b, c), r.started)
     }
+
+    @Test
+    fun preloadModeDowngradeCancelsPreviousTaskAndStartsNewMode() {
+        val r = Requests()
+        val diskOnlyA = a.copy(mode = PreloadMode.DISK_ONLY)
+        r.queue.update(listOf(a), true)
+        assertEquals(listOf(a), r.started)
+
+        r.queue.update(listOf(diskOnlyA), true)
+        assertEquals(listOf(a), r.cancelled)
+        assertEquals(listOf(a, diskOnlyA), r.started)
+    }
 }

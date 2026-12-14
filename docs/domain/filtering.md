@@ -1,7 +1,7 @@
 # 筛选体系（枚举全表）
 
 > 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
-> **代码落点**：`server/internal/store/searchtoken/`、`server/internal/store/queries/{browse,facets,search}.sql`、`server/internal/search/`、`server/internal/httpapi/{assets,assets_filters,assets_list,facets}.go`。
+> **代码落点**：`server/internal/store/{searchtoken,natsort}/`、`server/internal/store/queries/{browse,facets,search,authors,name_suggestions}.sql`、`server/internal/search/`、`server/internal/httpapi/{assets,assets_filters,assets_list,facets,dirs,authors}.go`。
 
 ## 3. 筛选体系（枚举全表）
 
@@ -10,7 +10,7 @@
 | 区域 | 选项与现行语义 |
 |---|---|
 | 搜索词 `q` | 空白分词、多词 AND；非数字词子串+尾数分词兼容，纯数字按独立数字段，括号词按组图页码（见下节） |
-| 排序 `sort` | 默认（**= 文件日期 `mtime`**）、文件日期、添加日期、观看次数、播放次数、文件大小、名字、收藏时间（仅收藏筛选语义成立） |
+| 排序 `sort` | 默认（**= 文件日期 `mtime`**）、文件日期、添加日期、观看次数、播放次数、文件大小、名字（**全链路自然序**，见下节）、收藏时间（仅收藏筛选语义成立） |
 | 顺位 | 降序、升序 |
 | 观看 / 播放次数 | 全部、未观看(播)、`1-5`、`5-20`、`>20` |
 | 文件大小 | 全部、`<1MB`、`1-10MB`、`10-50MB`、`>50MB` |
@@ -30,6 +30,15 @@
   2. **纯数字编号词**：独立数字段匹配（前后非 ASCII 数字），`11` 不命中 `110`/`2011`/`1080`；`1080p`/`.mp4` 内数字仍算独立段。
   3. **组图页码词**（`(2)`/`（2）`/`[2]`/`【2】`）：括号全半角互认；裸数字不命中紧跟开括号之后的页码。
 - **索引实现**：FTS5 trigram 表（`migrations/0002_search_fts`）由迁移触发器维护，查询侧走 `qimeng_search_token`（trigram `MATCH` 不支持两字中文词）；叠加 keyset 游标分页与 `totalMatched` 同口径。
+
+### 文件名自然排序口径（`sort=name` 及目录/作者链路，Phase 6.5 D-21 #2）
+
+- **唯一实现与 SQLite 函数**：由纯 Go 包 `internal/store/natsort` 提供 `Key(s)` 与 `Compare(a, b)`（严格同序：`Compare(a, b) == strings.Compare(Key(a), Key(b))`），启动时向 SQLite 注册确定性标量函数 **`qimeng_natural_sort_key(text)`**（零 Schema Migration，兼容 `(sort_key, asset_id)` Keyset 游标往返，不含 NUL 字节）。
+- **排序规则**：
+  1. **数字自然序**：连续 ASCII 数字段按去前导零后的任意精度非负整数比较（不溢出 `uint64`，满足 `朱诺 2.jpg < 朱诺 10.jpg`、`(2) < (10)`、`（2）<（10）`）；数字段编码落入非数字段绝不出现的 `'0'..'9'` 区间且前缀无关，不跨段串扰。
+  2. **ASCII 大小写不敏感**：非数字段仅折叠 ASCII `A-Z → a-z`，中文与 Unicode 保留原样 UTF-8 字节序（零拼音重依赖）。
+  3. **确定性 tie-break**：主比较段后接 `\x01` 分隔符与原始字符串（仅逃逸控制字节），确保前导零（`01.jpg` 与 `1.jpg`）与大小写差异（`A.jpg` 与 `a.jpg`）具备稳定全序，防止相同 `sort_key` 破坏分页确定性。
+- **全链路覆盖**：`GET /api/v1/assets?sort=name`（`browse.sql`）、作者作品导出（`authors.sql` `ExportListAssets`）、编号序列分析扫描（`name_suggestions.sql` `ListAssetsForSequenceGaps`）、目录树 `GET /api/v1/dirs`（`dirs.go`）、已导入 TXT 列表 `GET /api/v1/authors/import-txt`（`authors.go`）及 Web 未索引本地维护 TXT 目录扫描（`maintenance-folder.ts`）统一采用自然序；Web 与 Android 筛选面板均开放「文件名」排序档位。
 
 ### 关联聚合与补全端点
 

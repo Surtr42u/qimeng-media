@@ -6,6 +6,7 @@
  */
 
 import type { AssetSummary } from '@/api/generated'
+import { usePrefetchAssetDetail } from '@/hooks/use-assets'
 import { EmptyNote } from './EmptyNote'
 
 export function ContentRankGrid({
@@ -15,11 +16,20 @@ export function ContentRankGrid({
   items: AssetSummary[]
   onOpen: (a: AssetSummary) => void
 }) {
+  const prefetch = usePrefetchAssetDetail()
   if (!items.length) return <EmptyNote />
   return (
     <div className="rank-cards">
       {items.map((a) => (
-        <div className="rank-item" key={a.id} onClick={() => onOpen(a)} role="button" tabIndex={0} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(a) } }}>
+        <div
+          className="rank-item"
+          key={a.id}
+          onPointerDown={(event) => prefetch(a.id, event.pointerType, event.button)}
+          onClick={() => onOpen(a)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(a) } }}
+        >
           <div className="rank-cover">
             <img src={a.thumbUrl ?? ''} alt="" loading="lazy" />
           </div>

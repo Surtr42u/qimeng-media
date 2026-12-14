@@ -35,9 +35,14 @@
 -- ============ Sorting design ============
 -- 7 sort keys (openapi sort enum) collapse into ONE TEXT "sort_key"
 -- expression per query:
---   - TEXT keys (fileDate=mtime / addedDate=created_at / name) pass
---     through: the store-wide RFC3339-ms format keeps lexicographic
---     order == chronological order by design.
+--   - TEXT keys (fileDate=mtime / addedDate=created_at) pass through:
+--     the store-wide RFC3339-ms format keeps lexicographic order ==
+--     chronological order by design.
+--   - Natural-order filename key (name) goes through the deterministic
+--     SQLite scalar function qimeng_natural_sort_key(a.file_name)
+--     (internal/store/natsort): digit-run natural order + ASCII case-
+--     folding + raw-name tie-break, compatible with (sort_key, asset_id)
+--     keyset pagination without schema migration.
 --   - INTEGER keys (sizeBytes / viewCount / playCount) go through
 --     printf('%020d', n): counts and sizes are >= 0 and fit in 20
 --     digits, so numeric order == lexicographic order.
@@ -73,7 +78,7 @@ WITH page AS (
 SELECT a.asset_id,
     CASE
         WHEN sqlc.arg(sort) = 'fileDate'  THEN a.mtime
-        WHEN sqlc.arg(sort) = 'name'      THEN a.file_name
+        WHEN sqlc.arg(sort) = 'name'      THEN qimeng_natural_sort_key(a.file_name)
         WHEN sqlc.arg(sort) = 'sizeBytes' THEN printf('%020d', a.size_bytes)
         WHEN sqlc.arg(sort) = 'viewCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v2 WHERE v2.asset_id = a.asset_id AND v2.kind = 'open'))
         WHEN sqlc.arg(sort) = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v3 WHERE v3.asset_id = a.asset_id AND v3.kind = 'play'))
@@ -260,7 +265,7 @@ WHERE
     AND (sqlc.narg(cursor_key) IS NULL
         OR (CASE
                 WHEN sqlc.arg(sort) = 'fileDate'  THEN a.mtime
-                WHEN sqlc.arg(sort) = 'name'      THEN a.file_name
+                WHEN sqlc.arg(sort) = 'name'      THEN qimeng_natural_sort_key(a.file_name)
                 WHEN sqlc.arg(sort) = 'sizeBytes' THEN printf('%020d', a.size_bytes)
                 WHEN sqlc.arg(sort) = 'viewCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v6 WHERE v6.asset_id = a.asset_id AND v6.kind = 'open'))
                 WHEN sqlc.arg(sort) = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
@@ -269,7 +274,7 @@ WHERE
             END) < sqlc.narg(cursor_key)
         OR ((CASE
                 WHEN sqlc.arg(sort) = 'fileDate'  THEN a.mtime
-                WHEN sqlc.arg(sort) = 'name'      THEN a.file_name
+                WHEN sqlc.arg(sort) = 'name'      THEN qimeng_natural_sort_key(a.file_name)
                 WHEN sqlc.arg(sort) = 'sizeBytes' THEN printf('%020d', a.size_bytes)
                 WHEN sqlc.arg(sort) = 'viewCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v6 WHERE v6.asset_id = a.asset_id AND v6.kind = 'open'))
                 WHEN sqlc.arg(sort) = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
@@ -294,7 +299,7 @@ WITH page AS (
 SELECT a.asset_id,
     CASE
         WHEN sqlc.arg(sort) = 'fileDate'  THEN a.mtime
-        WHEN sqlc.arg(sort) = 'name'      THEN a.file_name
+        WHEN sqlc.arg(sort) = 'name'      THEN qimeng_natural_sort_key(a.file_name)
         WHEN sqlc.arg(sort) = 'sizeBytes' THEN printf('%020d', a.size_bytes)
         WHEN sqlc.arg(sort) = 'viewCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v2 WHERE v2.asset_id = a.asset_id AND v2.kind = 'open'))
         WHEN sqlc.arg(sort) = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v3 WHERE v3.asset_id = a.asset_id AND v3.kind = 'play'))
@@ -433,7 +438,7 @@ WHERE
     AND (sqlc.narg(cursor_key) IS NULL
         OR (CASE
                 WHEN sqlc.arg(sort) = 'fileDate'  THEN a.mtime
-                WHEN sqlc.arg(sort) = 'name'      THEN a.file_name
+                WHEN sqlc.arg(sort) = 'name'      THEN qimeng_natural_sort_key(a.file_name)
                 WHEN sqlc.arg(sort) = 'sizeBytes' THEN printf('%020d', a.size_bytes)
                 WHEN sqlc.arg(sort) = 'viewCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v6 WHERE v6.asset_id = a.asset_id AND v6.kind = 'open'))
                 WHEN sqlc.arg(sort) = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
@@ -442,7 +447,7 @@ WHERE
             END) > sqlc.narg(cursor_key)
         OR ((CASE
                 WHEN sqlc.arg(sort) = 'fileDate'  THEN a.mtime
-                WHEN sqlc.arg(sort) = 'name'      THEN a.file_name
+                WHEN sqlc.arg(sort) = 'name'      THEN qimeng_natural_sort_key(a.file_name)
                 WHEN sqlc.arg(sort) = 'sizeBytes' THEN printf('%020d', a.size_bytes)
                 WHEN sqlc.arg(sort) = 'viewCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v6 WHERE v6.asset_id = a.asset_id AND v6.kind = 'open'))
                 WHEN sqlc.arg(sort) = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))

@@ -4,6 +4,8 @@ import media.qimeng.app.core.model.GridSection
 import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.MediaKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -100,5 +102,55 @@ class QimengMediaGridCellsTest {
         assertEquals("全重复段", cells[1].header)
         assertEquals("a", cells[2].asset?.id)
         assertEquals("尾段", cells[3].header)
+    }
+
+    @Test
+    fun `filterUncachedPrefetchUrls 短路已落盘与空串条目`() {
+        val cached = setOf("https://nas/thumb/1?sig=a", "https://nas/thumb/3?sig=c")
+        val probed = mutableListOf<String>()
+        val result = filterUncachedPrefetchUrls(
+            urls = listOf(
+                "https://nas/thumb/1?sig=a",
+                "",
+                "   ",
+                "https://nas/thumb/2?sig=b",
+                "https://nas/thumb/3?sig=c",
+                "https://nas/thumb/4?sig=d",
+            ),
+            isDiskCached = { url ->
+                probed += url
+                url in cached
+            },
+        )
+        assertEquals(listOf("https://nas/thumb/2?sig=b", "https://nas/thumb/4?sig=d"), result)
+        assertEquals(4, probed.size)
+    }
+
+    @Test
+    fun `GridFlingTracker 滞回检测高速Fling并在减速或停帧恢复出图`() {
+        val tracker = GridFlingTracker(pauseSpeedPxPerSec = 1_600f, resumeSpeedPxPerSec = 700f)
+
+        // 慢速拖动（500 px/s）：始终不暂停
+        assertFalse(tracker.onScrollDelta(deltaPx = 50, nowMs = 0L, isScrollInProgress = true))
+        assertFalse(tracker.onScrollDelta(deltaPx = 50, nowMs = 100L, isScrollInProgress = true))
+        assertFalse(tracker.isFastFling)
+
+        // 高速 Fling（4000 px/s，连续多帧跨越暂停阈值 1600 px/s）：进入暂停
+        tracker.onScrollDelta(deltaPx = 400, nowMs = 200L, isScrollInProgress = true)
+        assertTrue(tracker.onScrollDelta(deltaPx = 400, nowMs = 300L, isScrollInProgress = true))
+
+        // 中速滞回带（保持 ~1100 px/s，介于 700~1600 之间）：维持暂停防临界抖动
+        assertTrue(tracker.onScrollDelta(deltaPx = 100, nowMs = 400L, isScrollInProgress = true))
+
+        // 减速跌破恢复阈值（~100 px/s，连续帧平滑降至 < 700）：恢复出图
+        tracker.onScrollDelta(deltaPx = 5, nowMs = 500L, isScrollInProgress = true)
+        assertFalse(tracker.onScrollDelta(deltaPx = 5, nowMs = 600L, isScrollInProgress = true))
+
+        // 停帧 / 停止滚动立即兜底恢复
+        tracker.onScrollDelta(deltaPx = 500, nowMs = 700L, isScrollInProgress = true)
+        tracker.onScrollDelta(deltaPx = 500, nowMs = 800L, isScrollInProgress = true)
+        assertTrue(tracker.isFastFling)
+        assertFalse(tracker.onIdle())
+        assertFalse(tracker.isFastFling)
     }
 }

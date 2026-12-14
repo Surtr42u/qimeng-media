@@ -23,7 +23,7 @@ WHERE a.library_id = ?1
            WHEN ?5 = '' THEN a.file_name
            ELSE ?5 || '/' || a.file_name
        END)
-ORDER BY a.file_name ASC, a.asset_id ASC
+ORDER BY qimeng_natural_sort_key(a.file_name) ASC, a.asset_id ASC
 LIMIT ?6
 `
 

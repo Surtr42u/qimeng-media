@@ -4,7 +4,6 @@ import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
-import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
 
 /**
@@ -88,14 +87,8 @@ interface DetailRepository {
         dwellSeconds: Long? = null,
     )
 
-    /** 时间轴标签列表（GET /assets/{id}/timeline-tags；按 timeMillis 升序由服务端返回） */
-    suspend fun timelineTags(assetId: String): List<TimelineTag>
-
-    /** 新建时间轴标签（POST /assets/{id}/timeline-tags → TimelineTag，id 服务端生成） */
-    suspend fun addTimelineTag(assetId: String, timeMillis: Long, name: String): TimelineTag
-
-    /** 删除时间轴标签（DELETE /assets/{id}/timeline-tags/{tagId}，204） */
-    suspend fun deleteTimelineTag(assetId: String, tagId: String)
+    /** 立即冲刷前台防抖队列中的待传行为事件（详情离场等关键时机调用）。 */
+    fun flushViewEvents() {}
 
     // ------------------------------------------------------------------
     // 文件操作（任务G G1b：详情页整理/删除，基准 = Web FileOpsButton/FileOpsDialogs）

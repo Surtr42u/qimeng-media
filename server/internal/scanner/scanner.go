@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"qimeng-media/server/internal/bgbudget"
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/sourcematcher"
@@ -47,6 +48,10 @@ const (
 	// defaultProgressMinEvery 扫描进度事件的最小发射间隔（节流默认值；
 	// 调度参数禁止内联，见 AI_README_FIRST 代码卫生约束 5）。
 	defaultProgressMinEvery = time.Second
+
+	// scanWalkYieldBatch 遍历未变更文件时检查 bgbudget 前台活跃让路的步长，
+	// 避免大库纯 WalkDir 期间持续占用磁盘并在前台闲置时引入额外开销。
+	scanWalkYieldBatch = 128
 )
 
 // ScanResult 一次全量扫描的计数汇总（同时是 library.changed 事件 payload）。
@@ -123,7 +128,8 @@ type Scanner struct {
 
 	gates       sync.Map // libraryID -> *libraryGate
 	admission   scanAdmission
-	activeScans atomic.Int64 // 当前在途全量扫描数，供 bgbudget P2 让路探针无锁读取
+	activeScans atomic.Int64     // 当前在途全量扫描数，供 bgbudget P2 让路探针无锁读取
+	bgBudget    *bgbudget.Budget // 可选后台 I/O 让路调度器（P0 前台活跃时温和退避）
 }
 
 // New 构造扫描器。q/bus 必填（nil 会 panic 于首次使用，构造期不校验以保持
@@ -181,6 +187,23 @@ func (s *Scanner) SetThumbsInvalidator(deleteThumbs func(assetID string)) {
 // （旧行为，见 conn 字段注释），生产装配必须调用。
 func (s *Scanner) SetConn(conn *sql.DB) {
 	s.conn = conn
+}
+
+// SetBudget 接线后台 I/O 让路调度器（nil 安全；前后台同时活跃时按 P1 步进温和让路 P0）。
+func (s *Scanner) SetBudget(budget *bgbudget.Budget) {
+	s.bgBudget = budget
+}
+
+// yieldForForeground 在检测到 P0 前台活跃窗口时按 bgbudget 温和退避让路；
+// nil 或前台空闲时零退避，仅做 ctx 取消检查。
+func (s *Scanner) yieldForForeground(ctx context.Context, streak *int) error {
+	if s == nil || s.bgBudget == nil || !s.bgBudget.WarmupThrottled() {
+		*streak = 0
+		return ctx.Err()
+	}
+	err := s.bgBudget.WaitWarmupPace(ctx, *streak)
+	*streak++
+	return err
 }
 
 // IsScanning 无锁报告当前是否有任意媒体库正在执行全量扫描，供 bgbudget P2 补算让路。
@@ -269,6 +292,8 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 	added := make([]db.Asset, 0, 16) // 本周期新插入（移动合并候选池）
 	lastProgress := time.Time{}      // 零值：首个文件必发一次
 	var partialErr error             // 视野不完整时禁止差集删除，保留已有身份与关联。
+	walkCount := 0
+	yieldStreak := 0
 
 	err = filepath.WalkDir(lib.RootPath, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -336,9 +361,18 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 			existing[index].SizeBytes == info.Size() &&
 			existing[index].Mtime == store.FormatTimestamp(info.ModTime()) {
 			seen[rel] = struct{}{}
+			walkCount++
+			if walkCount%scanWalkYieldBatch == 0 {
+				if err := s.yieldForForeground(ctx, &yieldStreak); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 
+		if err := s.yieldForForeground(ctx, &yieldStreak); err != nil {
+			return err
+		}
 		asset, inserted, err := s.ingestFile(ctx, lib, p, rel, mediaType, info)
 		if err != nil {
 			if ctx.Err() != nil {

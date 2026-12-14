@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,5 +88,28 @@ func TestSignedMediaURLSameWindowByteIdentical(t *testing.T) {
 	origC := s.signedMediaURL(origPath)
 	if origA == origC {
 		t.Fatalf("跨窗 origUrl 应轮换: 恒为 %s", origA)
+	}
+}
+
+// TestOrigURLContentVersion 同窗内随 content_version 递增追加/变化 &v= 参数，
+// 使无损替换后浏览器失效旧响应缓存（D-22）；version<=0 省略 &v= 保持向后兼容。
+func TestOrigURLContentVersion(t *testing.T) {
+	s := &Server{
+		secret: []byte("orig-version-test-secret"),
+		ttl:    6 * time.Hour,
+		now:    func() time.Time { return at(10, 23, 0) },
+	}
+	assetID := "00000000-0000-0000-0000-000000000002"
+	v0 := s.origURL(assetID, 0)
+	if strings.Contains(v0, "&v=") {
+		t.Fatalf("version=0 不应附加 &v=: %s", v0)
+	}
+	v1 := s.origURL(assetID, 1)
+	v2 := s.origURL(assetID, 2)
+	if !strings.HasSuffix(v1, "&v=1") || !strings.HasSuffix(v2, "&v=2") {
+		t.Fatalf("origURL 版本参数形态不符: v1=%s v2=%s", v1, v2)
+	}
+	if v1 == v2 {
+		t.Fatalf("替换后同窗 origURL 必须随版本变化: %s", v1)
 	}
 }

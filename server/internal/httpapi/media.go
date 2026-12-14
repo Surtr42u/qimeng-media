@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -142,6 +143,48 @@ func (s *Server) GetMediaOrigAssetId(w http.ResponseWriter, r *http.Request, ass
 	sysmon.Default.AddMediaBytes(mediaKindFor(row.MediaType), float64(cw.n))
 }
 
+// maxBufferedThumbBytes 缩略图热路径单次读入内存计算 ETag 并复用的体积上限（8 MiB）：
+// 常规 1024px WebP/JPEG 缩略图远小于此值，单次读盘即可完成校验与写出，消除
+// io.Copy + Seek + ServeContent 双重全量读盘；超过上限的异常文件回落流式 Seek。
+const maxBufferedThumbBytes = 8 << 20
+
+// openThumbContent 读取缩略图文件并计算实际字节的 SHA-256 强校验值。
+// 小于等于 maxBuffered 的常规缩略图单次读入内存（bytes.NewReader）并即刻关闭句柄，
+// 消除双重读盘；超大异常文件安全回落流式 Seek 路径避免内存膨胀。
+func openThumbContent(path string, maxBuffered int64) (io.ReadSeeker, [sha256.Size]byte, func() error, error) {
+	var sum [sha256.Size]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, sum, nil, err
+	}
+	if maxBuffered > 0 {
+		if tfi, statErr := f.Stat(); statErr == nil && tfi.Size() >= 0 && tfi.Size() <= maxBuffered {
+			data, readErr := io.ReadAll(io.LimitReader(f, maxBuffered+1))
+			if readErr != nil {
+				return nil, sum, nil, errors.Join(readErr, f.Close())
+			}
+			if int64(len(data)) <= maxBuffered {
+				if closeErr := f.Close(); closeErr != nil {
+					return nil, sum, nil, closeErr
+				}
+				return bytes.NewReader(data), sha256.Sum256(data), nil, nil
+			}
+			if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+				return nil, sum, nil, errors.Join(seekErr, f.Close())
+			}
+		}
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return nil, sum, nil, errors.Join(err, f.Close())
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, sum, nil, errors.Join(err, f.Close())
+	}
+	copy(sum[:], hash.Sum(nil))
+	return f, sum, f.Close, nil
+}
+
 // GetMediaThumbAssetId 缩略图直链（懒生成）。
 //
 // 2026-09-15 批改 EnsureDetached（detached.go：单飞+后台续生）：未命中时同键
@@ -210,27 +253,20 @@ func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, as
 	key := thumbnail.CacheKey(row.AssetID, size, version)
 	// 扩展名与生成侧同源（StillFormat 单点）：磁盘扩展名 = 输出封装 = Content-Type。
 	ext := s.thumbs.StillFormat().Ext()
-	f, err := os.Open(path)
+	content, sum, closeThumb, err := openThumbContent(path, maxBufferedThumbBytes)
 	if err != nil {
-		s.logger.Error("打开缩略图缓存失败", "err", err)
+		s.logger.Error("读取缩略图缓存失败", "err", err)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
 		return
 	}
-	defer func() {
-		if cerr := f.Close(); cerr != nil {
-			s.logger.Warn("关闭缩略图文件失败", "err", cerr)
-		}
-	}()
-	// 以实际表示字节计算强验证器，重生字节变化绝不误判 304。
-	hash := sha256.New()
-	if _, err := io.Copy(hash, f); err != nil {
-		s.internalErr(w, "校验缩略图", err)
-		return
+	if closeThumb != nil {
+		defer func() {
+			if cerr := closeThumb(); cerr != nil {
+				s.logger.Warn("关闭缩略图文件失败", "err", cerr)
+			}
+		}()
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		s.internalErr(w, "读取缩略图", err)
-		return
-	}
+	// 完整保留 ADR-0040 生成期间原件 os.Stat(abs) 二次版本复核，避免原件变更后误发旧图。
 	fi, err = os.Stat(abs)
 	if err != nil || s.thumbs.RepresentationVersion(fi.Size(), store.FormatTimestamp(fi.ModTime())) != version {
 		w.Header().Set("Cache-Control", noStoreCacheControl)
@@ -242,13 +278,13 @@ func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, as
 	} else {
 		w.Header().Set("Cache-Control", "private, no-cache")
 	}
-	etag := `"` + key + ":" + hex.EncodeToString(hash.Sum(nil)) + `"`
+	etag := `"` + key + ":" + hex.EncodeToString(sum[:]) + `"`
 	w.Header().Set("ETag", etag)
 	// ServeContent 同时处理弱验证器、通配符及条件请求列表。
 	// 文件名带生效格式扩展名让 ServeContent 推断 Content-Type（webp/jpg 与
 	// 磁盘扩展名、实际字节格式三者同源，见 thumbnail.StillFormat）。
 	// 304 空体计 0，实际传出的缩略图字节恒计 thumb。
 	cw := &countingResponseWriter{ResponseWriter: w}
-	http.ServeContent(cw, r, "t"+ext, time.Time{}, f)
+	http.ServeContent(cw, r, "t"+ext, time.Time{}, content)
 	sysmon.Default.AddMediaBytes(sysmon.MediaThumb, float64(cw.n))
 }

@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -52,8 +53,14 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.request.maxBitmapSize
 import coil3.size.Size
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import media.qimeng.app.core.data.coil.SignedMediaCacheKeys
+import media.qimeng.app.core.data.prefetch.SchedulingLane
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.ui.theme.QimengDimens
 
@@ -249,33 +256,99 @@ fun DetailScreen(
         }
     }
 
-    // 当前原图就绪后才按动态并发度预取（非计费 Wi-Fi 2 路、计费/蜂窝 1 路）；清单更新保留在途有效请求。
+    // 当前原图就绪后才按 `Lane P1` 动态并发与分级模式（MEMORY_AND_DISK / DISK_ONLY）预热邻位。
     val imageLoader = SingletonImageLoader.get(context)
-    val originalAccess = rememberOriginalImageLoaderAccess(context)
-    val preloadQueue = remember(imageLoader, originalAccess, context) {
+    val entryPoint = rememberOriginalImageEntryPoint(context)
+    val originalAccess = remember(entryPoint) { entryPoint?.originalImageLoaderAccess() }
+    val originalFileStore = remember(entryPoint) { entryPoint?.originalFileStore() }
+    val laneCoordinator = remember(entryPoint) { entryPoint?.schedulingLaneCoordinator() }
+    val preloadScope = rememberCoroutineScope()
+    val preloadQueue = remember(imageLoader, originalAccess, originalFileStore, laneCoordinator, context, preloadScope) {
         DetailPreloadQueue { target, finished ->
-            val targetLoader = if (target.isVideo) imageLoader else (originalAccess?.imageLoader ?: imageLoader)
-            val request = ImageRequest.Builder(context)
-                .data(target.url)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .apply {
-                    if (!target.isVideo) {
-                        size(Size.ORIGINAL)
-                        // 详情消费端使用 ZoomImageView（超 4096 软件层）+ getPixel，预载禁用硬件位图保一致。
-                        allowHardware(false)
-                        diskCachePolicy(
-                            if (originalAccess?.isDiskCacheEnabled == true) {
-                                CachePolicy.ENABLED
+            val job = preloadScope.launch {
+                try {
+                    if (target.isVideo) {
+                        val posterRequest = ImageRequest.Builder(context)
+                            .data(target.url)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                        imageLoader.execute(posterRequest)
+                    } else if (target.mode == PreloadMode.DISK_ONLY) {
+                        if (originalFileStore != null && originalAccess?.isDiskCacheEnabled == true) {
+                            laneCoordinator?.awaitAllowed(SchedulingLane.P1)
+                            if (laneCoordinator != null) {
+                                laneCoordinator.withLane(SchedulingLane.P1) {
+                                    originalFileStore.prefetchToDisk(target.url)
+                                }
                             } else {
-                                CachePolicy.DISABLED
-                            },
-                        )
+                                originalFileStore.prefetchToDisk(target.url)
+                            }
+                        }
+                    } else if (target.mode == PreloadMode.MEMORY_AND_DISK) {
+                        laneCoordinator?.awaitAllowed(SchedulingLane.P1)
+                        val executeMemoryPreload: suspend () -> Unit = {
+                            val targetLoader = originalAccess?.imageLoader ?: imageLoader
+                            val allowHw = !target.isAnimated
+                            val stableKey = SignedMediaCacheKeys.stableKey(target.url) ?: target.url
+                            val memoryHitRequest = ImageRequest.Builder(context)
+                                .data(target.url)
+                                .memoryCacheKey(stableKey)
+                                .size(Size.ORIGINAL)
+                                .maxBitmapSize(Size.ORIGINAL)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.DISABLED)
+                                .networkCachePolicy(CachePolicy.DISABLED)
+                                .allowHardware(allowHw)
+                                .build()
+                            if (targetLoader.execute(memoryHitRequest) !is SuccessResult) {
+                                if (originalFileStore != null) {
+                                    // 统一由 OriginalFileStore 承担 image_cache_original_nas 单写入口，消除双写竞态与空 .0 冲突。
+                                    originalFileStore.acquire(target.url).use { lease ->
+                                        val request = ImageRequest.Builder(context)
+                                            .data(lease.file)
+                                            .memoryCacheKey(stableKey)
+                                            .size(Size.ORIGINAL)
+                                            .maxBitmapSize(Size.ORIGINAL)
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.DISABLED)
+                                            .allowHardware(allowHw)
+                                            .build()
+                                        targetLoader.execute(request)
+                                    }
+                                } else {
+                                    val diskPolicy = if (originalAccess?.isDiskCacheEnabled == true) {
+                                        CachePolicy.ENABLED
+                                    } else {
+                                        CachePolicy.DISABLED
+                                    }
+                                    val request = ImageRequest.Builder(context)
+                                        .data(target.url)
+                                        .memoryCacheKey(stableKey)
+                                        .size(Size.ORIGINAL)
+                                        .maxBitmapSize(Size.ORIGINAL)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(diskPolicy)
+                                        .allowHardware(allowHw)
+                                        .build()
+                                    targetLoader.execute(request)
+                                }
+                            }
+                        }
+                        if (laneCoordinator != null) {
+                            laneCoordinator.withLane(SchedulingLane.P1, executeMemoryPreload)
+                        } else {
+                            executeMemoryPreload()
+                        }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // 邻位预热尽力而为，单条网络/解码异常静默不中断预热作用域
+                } finally {
+                    finished()
                 }
-                .listener(onSuccess = { _, _ -> finished() }, onError = { _, _ -> finished() })
-                .build()
-            val disposable = targetLoader.enqueue(request)
-            val cancel: () -> Unit = { disposable.dispose() }
+            }
+            val cancel: () -> Unit = { job.cancel() }
             cancel
         }
     }
@@ -313,19 +386,18 @@ fun DetailScreen(
 
     if (state.isLoading) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 若列表/邻位已命中缓存缩略图，详情 JSON 在途期间即刻以零网络流量垫底，消除白屏/空白闪烁。
+            // 仅对视频资产保留本地缓存海报提示；图片/动图加载期绝不渲染 1024px 缩略图占位（D-23 #2）。
             val previewHint = state.previewHint
             val previewThumb = previewHint?.thumbUrl
-            if (!previewThumb.isNullOrBlank()) {
-                val allowHardwarePreview = previewHint.mediaType != MediaKind.ANIMATED_IMAGE
-                val previewRequest = remember(previewThumb, allowHardwarePreview, context) {
+            if (previewHint?.mediaType == MediaKind.VIDEO && !previewThumb.isNullOrBlank()) {
+                val previewRequest = remember(previewThumb, context) {
                     ImageRequest.Builder(context)
                         .data(previewThumb)
                         .size(Size.ORIGINAL)
                         .networkCachePolicy(CachePolicy.DISABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .memoryCachePolicy(CachePolicy.ENABLED)
-                        .allowHardware(allowHardwarePreview)
+                        .allowHardware(true)
                         .build()
                 }
                 AsyncImage(
@@ -525,9 +597,12 @@ fun DetailScreen(
                             imageTopLuminance = null
                         },
                         onImageLoaded = { width, height, luminance ->
-                            imageTopLuminance = luminance
+                            if (luminance != null) imageTopLuminance = luminance
                             viewModel.onOriginalImageLoaded(width, height)
                             imageReady = true
+                        },
+                        onLuminanceSampled = { luminance ->
+                            imageTopLuminance = luminance
                         },
                         // 放大态单击=无操作（2026-09-13 拍板口径）：放大期 chromeEffective 已被
                         // zoomImmersive 压 false，单击若照常翻转 chromeVisible 会在缩回后以

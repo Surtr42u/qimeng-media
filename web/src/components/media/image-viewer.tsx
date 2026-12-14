@@ -431,11 +431,23 @@ export default function ImageViewer({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose, onPrev, onNext])
 
-  // 相邻预载：new Image() 仅暖浏览器缓存；失败静默（不挂 onerror、不重试）
+  // 相邻预载：new Image() + decode() 预热；切走/卸载清理未完成下载并释放引用
   useEffect(() => {
+    const active = new Set<HTMLImageElement>()
     for (const url of preloadUrls ?? []) {
       const img = new Image()
+      img.decoding = 'async'
+      active.add(img)
       img.src = url
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => {}).finally(() => active.delete(img))
+      }
+    }
+    return () => {
+      for (const img of active) {
+        if (!img.complete) img.src = ''
+      }
+      active.clear()
     }
   }, [preloadUrls])
 

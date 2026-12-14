@@ -99,7 +99,8 @@ class LikeMutationTracker @Inject constructor(
     fun isListFetchFresh(): Boolean {
         val at = lastListFetchAtMs.get()
         if (at <= 0L) return false
-        if (clockMs() - at >= STALE_AFTER_MS) return false
+        // OBS-1：5 分钟 TTL 仅作为 SSE 断线/离线时的兜底；SSE 正常在线时不因久看视频超时误刷。
+        if (!freshnessSignal.isStreamConnected() && clockMs() - at >= STALE_AFTER_MS) return false
         val sampled = signalAtLastFetch
         val now = freshnessSignal.snapshot()
         return sampled.like == now.like && sampled.library == now.library

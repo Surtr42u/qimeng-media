@@ -243,8 +243,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // writeEvent 序列化并输出一条业务事件帧。单个 payload 序列化失败只丢该条并记日志，
 // 不中断整条流（一条坏数据不该断掉客户端的实时通道）。
+// 当 library.changed 仅携带内部 MetadataOnly 标记（Payload == nil）时，补齐对外
+// LibraryChangedMetadataPayload（OBS-1：避免写成 data: null 让客户端误判为全量列表刷新）。
 func (h *Handler) writeEvent(w io.Writer, id uint64, e Event) error {
-	data, err := json.Marshal(e.Payload)
+	payload := e.Payload
+	if payload == nil && e.Topic == TopicLibraryChanged && e.LibraryChange != nil && e.LibraryChange.MetadataOnly {
+		payload = LibraryChangedMetadataPayload{
+			LibraryID:    e.LibraryChange.LibraryID,
+			MetadataOnly: true,
+		}
+	}
+	data, err := json.Marshal(payload)
 	if err != nil {
 		h.logger.Warn("events: SSE payload 序列化失败，丢弃该事件", "topic", e.Topic, "err", err)
 		return nil

@@ -17,7 +17,7 @@ import type { SearchSuggestion, SearchSuggestionType } from '@/api/generated'
 import { SUGGEST_DEBOUNCE_MS, useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useRecommendSearchWords, useSearchSuggestions } from '@/hooks/use-suggestions'
 import { HOME_TABS, RANK_PERIODS, parseRankPeriod } from '@/lib/home-tabs'
-import { HOME_PATH } from '@/lib/route-keys'
+import { HOME_PATH, SEARCH_PATH } from '@/lib/route-keys'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { ChevronDownIcon, ClearIcon, SearchIcon, WinCloseIcon, WinMaxIcon, WinMinIcon } from './icons'
 
@@ -113,7 +113,7 @@ export function TopBar() {
     const next = [q, ...history.filter((h) => h !== q)].slice(0, HISTORY_MAX_ENTRIES)
     saveHistory(next)
     setHistory(next)
-    navigate(`/app/search?q=${encodeURIComponent(q)}`)
+    navigate(`${SEARCH_PATH}?q=${encodeURIComponent(q)}`)
   }
 
   const clearHistory = (): void => {

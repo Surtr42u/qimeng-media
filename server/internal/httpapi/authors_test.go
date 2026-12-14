@@ -301,6 +301,25 @@ func TestAuthorsTxtManageList(t *testing.T) {
 	}
 }
 
+// TestAuthorsTxtManageListNaturalSort 确认 GET /authors/import-txt 按文件名自然序升序，
+// 且匿名空名恒排最前。
+func TestAuthorsTxtManageListNaturalSort(t *testing.T) {
+	env := newTestEnv(t)
+	for _, fn := range []string{"f10.txt", "f2.txt", "f1.txt", "B1.txt", "A10.txt", "a2.txt", "朱诺 10.txt", "朱诺 2.txt", ""} {
+		importTXT(t, env, fn, "1  kamihikoki_mmd\n作品\na.jpg\n")
+	}
+	got := listTxt(t, env)
+	want := []string{"", "a2.txt", "A10.txt", "B1.txt", "f1.txt", "f2.txt", "f10.txt", "朱诺 2.txt", "朱诺 10.txt"}
+	if len(got) != len(want) {
+		t.Fatalf("TXT 列表=%v, 期望 %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("TXT 列表顺序=%v, 期望 %v", got, want)
+		}
+	}
+}
+
 // rebuildTxt POST /authors/import-txt/rebuild，返回 (imported, matched, 状态码)。
 func rebuildTxt(t *testing.T, e *testEnv) (int, int, int) {
 	t.Helper()

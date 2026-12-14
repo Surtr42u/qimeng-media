@@ -10,7 +10,6 @@ import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
-import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.model.ViewEventKind
 import media.qimeng.sdk.apis.DefaultApi
 import media.qimeng.sdk.infrastructure.ClientException
@@ -133,13 +132,14 @@ class SdkDetailRepository @Inject constructor(
                 progressUpdate = SdkDetailMappers.toProgressUpdate(positionSeconds),
             )
         }
-        fastCache.invalidateDetail(assetId)
+        // 原地回写快缓存播放进度，不再整条失效触发二次 GET /assets/{id}
+        fastCache.updateLastPosition(assetId, positionSeconds)
     }
 
     /**
      * 行为打点入队（M4-4 起不再是直连出网）：事件写进 Room 离线队列（pending_view_events，
-     * 入队+FIFO 上限淘汰同一事务），**写成功即返回**——出网补传由队列三通道异步完成
-     * （①写入即触发（本方法末尾）/②回前台 ON_START/③周期兜底，见 events/ 包）。
+     * 入队+FIFO 上限淘汰同一事务），**写成功即返回**——出网补传由前台 4 秒防抖批量 drain +
+     * 离场/退后台 flushNow + 失败/冷启积压/周期兜底 WorkManager 完成（见 events/ 包）。
      * dwell 毫秒 = 停留秒×1000（队列口径存 ms，出网时 movePointLeft(3) 无损换算回秒）；
      * open/play 恒 0 不带 seconds。写失败原样抛异常：调用方（DetailViewModel）据此收窄
      * 静默口径为「写队列失败才静默」。
@@ -159,41 +159,12 @@ class SdkDetailRepository @Inject constructor(
         val durationMs = (dwellSeconds?.coerceAtLeast(MIN_DWELL_SECONDS) ?: MIN_DWELL_SECONDS) * MS_PER_SECOND
         viewEventQueue.enqueue(assetId, fileName, relPath, kind, startedAtMs, durationMs, sessionId)
         logRequest("enqueue /events/view", "kind=$kind seconds=$dwellSeconds session=$sessionId")
-        // 通道①：写入即入队补传（KEEP 合并瞬时多次触发；断网时任务照样跑、发送失败留在队列）
+        // 写入后调度前台 4 秒防抖批量补传（高频连发自动合并，不再每条立即唤醒 WorkManager）
         syncScheduler.requestSyncNow()
     }
 
-    override suspend fun timelineTags(assetId: String): List<TimelineTag> {
-        val api = apiFactory.create()
-        logRequest("GET /assets/$assetId/timeline-tags", "list")
-        val tags = withContext(Dispatchers.IO) {
-            api.apiV1AssetsAssetIdTimelineTagsGet(UUID.fromString(assetId))
-        }
-        return SdkDetailMappers.toTimelineTags(tags)
-    }
-
-    override suspend fun addTimelineTag(assetId: String, timeMillis: Long, name: String): TimelineTag {
-        val api = apiFactory.create()
-        logRequest("POST /assets/$assetId/timeline-tags", "timeMillis=$timeMillis")
-        val tag = withContext(Dispatchers.IO) {
-            api.apiV1AssetsAssetIdTimelineTagsPost(
-                assetId = UUID.fromString(assetId),
-                apiV1AssetsAssetIdTimelineTagsPostRequest =
-                    SdkDetailMappers.toAddTimelineTagRequest(timeMillis, name),
-            )
-        }
-        return SdkDetailMappers.toTimelineTag(tag)
-    }
-
-    override suspend fun deleteTimelineTag(assetId: String, tagId: String) {
-        val api = apiFactory.create()
-        logRequest("DELETE /assets/$assetId/timeline-tags/$tagId", "delete")
-        withContext(Dispatchers.IO) {
-            api.apiV1AssetsAssetIdTimelineTagsTagIdDelete(
-                assetId = UUID.fromString(assetId),
-                tagId = tagId,
-            )
-        }
+    override fun flushViewEvents() {
+        syncScheduler.flushNow()
     }
 
     // ---------- 文件操作（任务G G1b：POST /move + DELETE=回收站） ----------

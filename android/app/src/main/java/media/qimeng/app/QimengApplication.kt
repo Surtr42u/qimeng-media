@@ -8,11 +8,16 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
 import media.qimeng.app.core.data.diagnostics.DiagnosticsBootstrapper
 import media.qimeng.app.core.data.events.EventSyncBootstrapper
 import media.qimeng.app.core.data.events.ServerEventConsumer
+import media.qimeng.app.core.data.prefetch.GridPrefetchCoordinator
+import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.data.prefetch.ThumbnailPrefetcher
 import media.qimeng.app.core.network.ServerFailoverCoordinator
+import media.qimeng.app.core.ui.component.GridPrefetchPort
+import media.qimeng.app.core.ui.component.GridPrefetchPortProvider
 
 /**
  * Hilt 应用入口：全 App 依赖注入的根（ADR-0014：新依赖一律走 Hilt，禁手写单例容器）。
@@ -40,7 +45,11 @@ import media.qimeng.app.core.network.ServerFailoverCoordinator
  * 变更事件汇入 DataFreshnessSignal 供收藏/点赞跳过门收敛（逻辑全在 :core:data events 包）。
  */
 @HiltAndroidApp
-class QimengApplication : Application(), Configuration.Provider, SingletonImageLoader.Factory {
+class QimengApplication :
+    Application(),
+    Configuration.Provider,
+    SingletonImageLoader.Factory,
+    GridPrefetchPortProvider {
 
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
@@ -67,6 +76,30 @@ class QimengApplication : Application(), Configuration.Provider, SingletonImageL
     @Inject
     lateinit var serverFailoverCoordinator: ServerFailoverCoordinator
 
+    /** 自适应调度信号中心与网格预热协调器（Phase 6.5 P6.5-4a） */
+    @Inject
+    lateinit var schedulingSignals: SchedulingSignals
+
+    @Inject
+    lateinit var gridPrefetchCoordinator: GridPrefetchCoordinator
+
+    override val gridPrefetchPort: GridPrefetchPort by lazy {
+        object : GridPrefetchPort {
+            override fun isThumbnailDiskCached(url: String): Boolean =
+                gridPrefetchCoordinator.isThumbnailDiskCached(url)
+
+            override fun observeGridPrefetchPaused(): Flow<Boolean> =
+                gridPrefetchCoordinator.observeGridPrefetchPaused()
+
+            override fun onFlingStateChanged(sourceKey: String, flinging: Boolean) {
+                gridPrefetchCoordinator.onFlingStateChanged(sourceKey, flinging)
+            }
+
+            override fun beginGridPrefetch(): AutoCloseable =
+                gridPrefetchCoordinator.beginGridPrefetch()
+        }
+    }
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -79,6 +112,13 @@ class QimengApplication : Application(), Configuration.Provider, SingletonImageL
         diagnosticsBootstrapper.onAppCreate()
         thumbnailPrefetcher.onAppCreate()
         serverEventConsumer.onAppCreate()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::schedulingSignals.isInitialized) {
+            schedulingSignals.onTrimMemory(level)
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = imageLoader

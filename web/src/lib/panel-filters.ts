@@ -1,14 +1,22 @@
 /**
- * 「更多筛选」面板共用档位与状态（2026-09-17 用户拍板：搜索页与相册页的
- * 面板内容对齐同构——首行=排序三档（默认/观看次数/文件大小，搜索页原
- * 「综合排序/最多点击」排序行随对齐撤除），其后 顺位/播放次数/文件大小/
+ * 「更多筛选」面板共用档位与状态（2026-09-17 用户拍板搜索页与相册页的
+ * 面板内容对齐同构；Phase 6.5 D-21 #2 补齐「文件名」自然序档位——首行=排序
+ * 四档：默认/观看次数/文件大小/文件名），其后 顺位/播放次数/文件大小/
  * 时间范围/标签模式/标签 六行；分区/类型等页面特有维留在各页不进本文件）。
  * 纯 TS 无组件、不碰 IO（ADR-0008：档位口径单源，业务规则不内嵌页面组件）。
  */
 
-/** 排序三档（文案与手机端任务1/相册页逐字一致；「默认」=default 即时间排序） */
-export const SORT_OPTIONS = ['默认', '观看次数', '文件大小'] as const
+/** 排序四档（文案与 Android 端万能筛选面板逐字一致；「默认」=fileDate 即文件日期，「文件名」=name 自然序） */
+export const SORT_OPTIONS = ['默认', '观看次数', '文件大小', '文件名'] as const
 export type SortOption = (typeof SORT_OPTIONS)[number]
+
+/** 排序四档文案 → 协议 AssetSort 键名（纯表单源，供 usePanelFilters 与单测共用） */
+export const SORT_TO_ASSET_KEY = {
+  默认: 'fileDate',
+  观看次数: 'viewCount',
+  文件大小: 'sizeBytes',
+  文件名: 'name',
+} as const satisfies Record<SortOption, 'fileDate' | 'viewCount' | 'sizeBytes' | 'name'>
 
 export const ORDER_OPTIONS = ['降序', '升序'] as const
 export const PLAYS_OPTIONS = ['全部', '未播放', '1-5', '5-20', '>20'] as const

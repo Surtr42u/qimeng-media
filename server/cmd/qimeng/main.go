@@ -264,6 +264,9 @@ func main() {
 	// 事务宿主接线：富化写入（资产+角色行）单资产单事务的 BeginTx 宿主，
 	// 漏接线会退回逐语句 autocommit（中间态窗口回归，见 scanner.SetConn）。
 	scan.SetConn(conn)
+	// 扫描让路接线：前台活跃窗口内对新增/变更探测与搬家哈希温和退避让路 P0，
+	// 保留扫描器五参构造函数签名稳定（与 SetConn 同款模式）。
+	scan.SetBudget(ioBudget)
 	ioBudget.SetScanProbe(scan.IsScanning)
 
 	revisionService := libraryrevision.NewService(queries, logger, time.Now)

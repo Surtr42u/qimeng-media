@@ -32,6 +32,7 @@ internal fun ImageStage(
     onExitDetail: () -> Unit = {},
     onImageLoading: () -> Unit = {},
     onImageLoaded: (Int, Int, Double?) -> Unit = { _, _, _ -> },
+    onLuminanceSampled: (Double) -> Unit = {},
 ) {
     ZoomableOriginalImage(
         asset = asset,
@@ -42,5 +43,6 @@ internal fun ImageStage(
         onExitDetail = onExitDetail,
         onImageLoading = onImageLoading,
         onImageLoaded = onImageLoaded,
+        onLuminanceSampled = onLuminanceSampled,
     )
 }

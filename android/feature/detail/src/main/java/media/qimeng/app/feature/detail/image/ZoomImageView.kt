@@ -2,7 +2,10 @@ package media.qimeng.app.feature.detail.image
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -69,9 +72,15 @@ class ZoomImageView @JvmOverloads constructor(
     var onZoomImmersiveChanged: ((zoomed: Boolean) -> Unit)? = null
 
     private val drawMatrix = Matrix()
+    private val inverseMatrix = Matrix()
+    private val matrixValues = FloatArray(9)
     private val mappedRect = RectF()
+    private val visibleImageRect = RectF()
     private val pendingScreenRect = RectF()
+    private val tileDrawDestRect = Rect()
+    private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val windowLocation = IntArray(2)
+    private var tiledController: TiledOriginalImageController? = null
     private var normalizedScale = 1f
     private var lastWindowX = Int.MIN_VALUE
     private var lastWindowY = Int.MIN_VALUE
@@ -185,7 +194,7 @@ class ZoomImageView @JvmOverloads constructor(
                 }
                 drawMatrix.postTranslate(-distanceX, -distanceY)
                 clampTranslation()
-                imageMatrix = drawMatrix
+                applyDrawMatrix()
                 if (!hasDisallowedIntercept) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     hasDisallowedIntercept = true
@@ -229,6 +238,7 @@ class ZoomImageView @JvmOverloads constructor(
     private var overrideDrawableSize = false
 
     override fun setImageDrawable(drawable: Drawable?) {
+        detachTiledController()
         if (drawable == null) {
             overrideDrawableSize = false
             lastDrawableWidth = 0
@@ -263,53 +273,79 @@ class ZoomImageView @JvmOverloads constructor(
     }
 
     /**
-     * 同资产从 1024px 垫底缩略图无缝升级为 100% 原图时使用（P5-6）：
-     * 未放大态沿用 [setImageDrawable] 居中拟合；若用户已捏合/双击放大或平移，
-     * 则保留当前相对缩放倍率与屏幕视口中心，避免原图到达瞬间缩放突变回 1x。
+     * 挂载 `> 4096px` 静态超大图 1:1 分块瓦片渲染器（`P6.5-4b` / `D-23` #1）：
+     * 每块瓦片 `≤ 1024px`，全程维持 `LAYER_TYPE_HARDWARE` 120 Hz GPU 缩放拖拽，绝不回退软件层。
      */
-    fun setUpgradedImageDrawable(drawable: Drawable?) {
-        val oldW = lastDrawableWidth
-        val oldH = lastDrawableHeight
-        val viewW = (width - paddingLeft - paddingRight).toFloat()
-        val viewH = (height - paddingTop - paddingBottom).toFloat()
-        if (drawable == null || drawable.intrinsicWidth <= 0 ||
-            oldW <= 0 || oldH <= 0 || viewW <= 0f || viewH <= 0f || normalizedScale == 1f
-        ) {
-            setImageDrawable(drawable)
+    internal fun setTiledOriginalImage(controller: TiledOriginalImageController?) {
+        if (tiledController === controller) return
+        detachTiledController()
+        super.setImageDrawable(null)
+        if (controller == null) {
+            overrideDrawableSize = false
+            lastDrawableWidth = 0
+            lastDrawableHeight = 0
+            invalidate()
             return
         }
-        if (!isGestureActive || !shouldUseHardwareForDrawable(drawable)) {
-            applyOptimalLayerType(drawable)
+        tiledController = controller
+        overrideDrawableSize = false
+        lastDrawableWidth = controller.logicalWidth
+        lastDrawableHeight = controller.logicalHeight
+        // 瓦片每块 ≤ 1024px，全程保持 GPU 硬件加速层（严禁回退 LAYER_TYPE_SOFTWARE）。
+        setLayerType(LAYER_TYPE_HARDWARE, null)
+        controller.setInvalidateCallback { postInvalidateOnAnimation() }
+        if (width > 0 && height > 0) {
+            resetZoom()
+        } else {
+            viewTreeObserver.removeOnPreDrawListener(preDrawResetListener)
+            viewTreeObserver.addOnPreDrawListener(preDrawResetListener)
         }
-        mappedRect.set(0f, 0f, oldW.toFloat(), oldH.toFloat())
-        drawMatrix.mapRect(mappedRect)
-        val oldMappedW = mappedRect.width()
-        val oldMappedH = mappedRect.height()
-        if (oldMappedW <= 0f || oldMappedH <= 0f) {
-            setImageDrawable(drawable)
+        invalidate()
+    }
+
+    private fun detachTiledController() {
+        val current = tiledController ?: return
+        current.setInvalidateCallback(null)
+        tiledController = null
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val controller = tiledController
+        if (controller == null) {
+            super.onDraw(canvas)
             return
         }
-        val oldScale = normalizedScale
-        val oldMappedLeft = mappedRect.left
-        val oldMappedTop = mappedRect.top
-        super.setImageDrawable(drawable)
-        lastDrawableWidth = drawable.intrinsicWidth
-        lastDrawableHeight = drawable.intrinsicHeight
-        val viewCenterX = paddingLeft + viewW / 2f
-        val viewCenterY = paddingTop + viewH / 2f
-        val relX = (viewCenterX - oldMappedLeft) / oldMappedW
-        val relY = (viewCenterY - oldMappedTop) / oldMappedH
-        val newBaseScale = min(viewW / lastDrawableWidth, viewH / lastDrawableHeight)
-        val newTotalScale = newBaseScale * oldScale
-        drawMatrix.reset()
-        drawMatrix.setScale(newTotalScale, newTotalScale)
-        drawMatrix.postTranslate(
-            viewCenterX - relX * lastDrawableWidth * newTotalScale,
-            viewCenterY - relY * lastDrawableHeight * newTotalScale,
-        )
-        normalizedScale = oldScale
-        clampTranslation()
-        imageMatrix = drawMatrix
+        val base = controller.baseBitmap
+        if (base.isRecycled) return
+        val saveCount = canvas.save()
+        canvas.concat(drawMatrix)
+        tileDrawDestRect.set(0, 0, controller.logicalWidth, controller.logicalHeight)
+        canvas.drawBitmap(base, null, tileDrawDestRect, tilePaint)
+        val tiles = controller.tilesForDraw()
+        for (tile in tiles) {
+            val bmp = tile.bitmap
+            if (bmp.isRecycled) continue
+            val rect = tile.logicalRect
+            tileDrawDestRect.set(rect.left, rect.top, rect.right, rect.bottom)
+            canvas.drawBitmap(bmp, null, tileDrawDestRect, tilePaint)
+        }
+        canvas.restoreToCount(saveCount)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        tiledController?.let { controller ->
+            if (width > 0 && height > 0) {
+                requestVisibleTiles(controller)
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(resetLayerRunnable)
+        viewTreeObserver.removeOnPreDrawListener(preDrawResetListener)
+        tiledController?.trimForDetach()
+        super.onDetachedFromWindow()
     }
 
     /** view 未就绪时延迟 resetZoom 的监听器（单例，避免累积） */
@@ -335,6 +371,10 @@ class ZoomImageView @JvmOverloads constructor(
      * - 普通图长边 > GPU 上限 → LAYER_TYPE_SOFTWARE 回退（避免超 OpenGL 纹理限制渲染异常）
      */
     private fun applyOptimalLayerType(drawable: Drawable?) {
+        if (tiledController != null) {
+            setLayerType(LAYER_TYPE_HARDWARE, null)
+            return
+        }
         // 日志里 GPU 上限用非阻塞版 maxTextureSizeOrDefault（2026-09-20 全库审查）：
         // 字符串模板实参在调用点 eager 求值，log 内的 isLoggable 拦不住求值本身——
         // 阻塞版 maxTextureSize 首调会在主线程等 EGL 探测 latch（典型几十 ms、
@@ -378,7 +418,7 @@ class ZoomImageView @JvmOverloads constructor(
      * 当前图是否适合硬件渲染（供手势期间判断：超大图手势时也不切 HARDWARE）。
      */
     private fun shouldUseHardwareForCurrent(): Boolean =
-        shouldUseHardwareForDrawable(drawable)
+        if (tiledController != null) true else shouldUseHardwareForDrawable(drawable)
 
     private fun shouldUseHardwareForDrawable(target: Drawable?): Boolean {
         val targetDrawable = target ?: return false
@@ -420,6 +460,8 @@ class ZoomImageView @JvmOverloads constructor(
         if (oldw > 0 && oldh > 0 && shouldRecenterOnResize(isGestureActive, normalizedScale)) {
             resetZoom()
             recenteredSinceLastLayout = true
+        } else if (w > 0 && h > 0) {
+            tiledController?.let(::requestVisibleTiles)
         }
     }
 
@@ -482,7 +524,7 @@ class ZoomImageView @JvmOverloads constructor(
 
     fun resetZoom() {
         configureBaseMatrix()
-        imageMatrix = drawMatrix
+        applyDrawMatrix()
         // 收束点（换图/容器自愈/双击回位共用）：scale 已归 1，放大态在此解除——chrome 恢复
         emitZoomImmersive(settled = true)
         log("resetZoom: scaleType=$scaleType drawable=${lastDrawableWidth}x${lastDrawableHeight} view=${width}x${height}")
@@ -507,12 +549,12 @@ class ZoomImageView @JvmOverloads constructor(
 
     private fun preserveScreenPosition(previousX: Int, previousY: Int) {
         getLocationOnScreen(windowLocation)
-        if (drawable != null && previousX != Int.MIN_VALUE && previousY != Int.MIN_VALUE) {
+        if ((drawable != null || tiledController != null) && previousX != Int.MIN_VALUE && previousY != Int.MIN_VALUE) {
             val dx = previousX - windowLocation[0]
             val dy = previousY - windowLocation[1]
             if (dx != 0 || dy != 0) {
                 drawMatrix.postTranslate(dx.toFloat(), dy.toFloat())
-                imageMatrix = drawMatrix
+                applyDrawMatrix()
             }
         }
         lastWindowX = windowLocation[0]
@@ -531,21 +573,30 @@ class ZoomImageView @JvmOverloads constructor(
         val dy = pendingScreenRect.top - (mappedRect.top + windowLocation[1])
         if (dx != 0f || dy != 0f) {
             drawMatrix.postTranslate(dx, dy)
-            imageMatrix = drawMatrix
+            applyDrawMatrix()
         }
         hasPendingScreenRect = false
         lastWindowX = windowLocation[0]
         lastWindowY = windowLocation[1]
     }
 
+    private fun currentMaxScale(): Float = computeMaxZoomScale(
+        imageWidth = lastDrawableWidth,
+        imageHeight = lastDrawableHeight,
+        viewWidth = width - paddingLeft - paddingRight,
+        viewHeight = height - paddingTop - paddingBottom,
+        tiled = tiledController != null,
+    )
+
     private fun clampScaleEnd() {
+        val maxScale = currentMaxScale()
         if (normalizedScale < MIN_SCALE) {
             scaleTo(MIN_SCALE, width / 2f, height / 2f)
-        } else if (normalizedScale > END_MAX_SCALE) {
-            scaleTo(END_MAX_SCALE, width / 2f, height / 2f)
+        } else if (normalizedScale > maxScale) {
+            scaleTo(maxScale, width / 2f, height / 2f)
         } else {
             clampTranslation()
-            imageMatrix = drawMatrix
+            applyDrawMatrix()
         }
         // 收束点（UP/CANCEL 松手）：回落发射只在此评估（捏合中 1.05x 附近振荡被防闪门压住）
         emitZoomImmersive(settled = true)
@@ -581,14 +632,48 @@ class ZoomImageView @JvmOverloads constructor(
 
     private fun scaleBy(factor: Float, px: Float, py: Float) {
         if (abs(factor - 1f) < 0.001f) return
+        val maxScale = currentMaxScale()
         val newScale = normalizedScale * factor
-        if (newScale < MIN_SCALE || newScale > MAX_SCALE) return
+        if (newScale < MIN_SCALE || newScale > maxScale) return
         normalizedScale = newScale
         drawMatrix.postScale(factor, factor, px, py)
         clampTranslation()
-        imageMatrix = drawMatrix
+        applyDrawMatrix()
         // 捏合中（非收束点）：只放行向上沿（跨过阈值即时发射 true），回落被防闪门压住
         emitZoomImmersive(settled = false)
+    }
+
+    private fun applyDrawMatrix() {
+        val controller = tiledController
+        if (controller != null) {
+            invalidate()
+            requestVisibleTiles(controller)
+        } else {
+            imageMatrix = drawMatrix
+        }
+    }
+
+    private fun requestVisibleTiles(controller: TiledOriginalImageController) {
+        val viewW = (width - paddingLeft - paddingRight).toFloat()
+        val viewH = (height - paddingTop - paddingBottom).toFloat()
+        if (viewW <= 0f || viewH <= 0f) return
+        if (!drawMatrix.invert(inverseMatrix)) return
+        visibleImageRect.set(
+            paddingLeft.toFloat(),
+            paddingTop.toFloat(),
+            (width - paddingRight).toFloat(),
+            (height - paddingBottom).toFloat(),
+        )
+        inverseMatrix.mapRect(visibleImageRect)
+        drawMatrix.getValues(matrixValues)
+        val displayScale = matrixValues[Matrix.MSCALE_X]
+        controller.updateViewport(
+            visibleLeft = visibleImageRect.left,
+            visibleTop = visibleImageRect.top,
+            visibleRight = visibleImageRect.right,
+            visibleBottom = visibleImageRect.bottom,
+            displayScale = displayScale,
+        )
     }
 
     /** 检查Drawable是否包含AnimatedImageDrawable（Coil 3 ScaleDrawable的child字段） */
@@ -619,8 +704,6 @@ class ZoomImageView @JvmOverloads constructor(
     companion object {
         private const val TAG = "QimengZoom"
         private const val MIN_SCALE = 0.5f
-        private const val MAX_SCALE = 5f
-        private const val END_MAX_SCALE = 5f
         private const val DOUBLE_TAP_SCALE = 1.8f
 
         // 缩放沉浸阈值（2026-09-13 例外增补）：normalizedScale 严格大于此值即放大态

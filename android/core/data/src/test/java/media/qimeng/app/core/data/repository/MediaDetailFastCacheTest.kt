@@ -79,4 +79,27 @@ class MediaDetailFastCacheTest {
         cache.invalidateDetail("a")
         assertNull(cache.getFreshDetail("http://nas-a", "a", freshness))
     }
+
+    @Test
+    fun `原地更新lastPositionSeconds保留缓存有效性与剩余TTL`() {
+        var now = 1_000L
+        val cache = MediaDetailFastCache { now }
+        val freshness = FreshnessSnapshot.ZERO
+
+        cache.putDetail("http://nas-a", detail("v1").copy(mediaType = MediaKind.VIDEO, lastPositionSeconds = 12.0), freshness)
+        now += 10_000L
+        cache.updateLastPosition("v1", 45.5)
+
+        val updated = cache.getFreshDetail("http://nas-a", "v1", freshness)
+        assertNotNull(updated)
+        assertEquals(45.5, updated!!.lastPositionSeconds!!, 0.0)
+        // 既有其它字段完好且原写入时间戳未刷新（满 TTL 仍按原起点过期）
+        assertEquals("v1.jpg", updated.fileName)
+        now += MediaDetailFastCache.DETAIL_SNAPSHOT_TTL_MS - 9_999L
+        assertNull(cache.getFreshDetail("http://nas-a", "v1", freshness))
+
+        // 未命中条目原地更新静默忽略，不产生脏条目
+        cache.updateLastPosition("missing", 10.0)
+        assertNull(cache.getFreshDetail("http://nas-a", "missing", freshness))
+    }
 }

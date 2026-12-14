@@ -142,4 +142,24 @@ class FavoriteMutationTrackerTest {
         signal.onFavoriteChanged()
         assertFalse(tracker.isListFetchFresh())
     }
+
+    @Test
+    fun `OBS-1 - SSE在线超5分钟且仅metadataOnly变更保持新鲜 断线后超时兜底`() {
+        var fakeNow = 1_000_000L
+        val signal = DataFreshnessSignal().apply { clockMs = { fakeNow } }
+        val tracker = FavoriteMutationTracker(signal).apply { clockMs = { fakeNow } }
+
+        signal.onStreamOpened()
+        tracker.noteListFetchCompleted()
+        assertTrue(tracker.isListFetchFresh())
+
+        signal.onLibraryChanged(metadataOnly = true)
+        assertTrue(tracker.isListFetchFresh())
+
+        fakeNow += STALE_AFTER_MS * 2
+        assertTrue(tracker.isListFetchFresh())
+
+        signal.onStreamClosed()
+        assertFalse(tracker.isListFetchFresh())
+    }
 }

@@ -17,6 +17,7 @@ import (
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
+	"qimeng-media/server/internal/store/natsort"
 )
 
 const maxAuthorQueryRunes = 200
@@ -243,7 +244,7 @@ func txtResultToGen(result authorimport.Result) gen.TxtImportResult {
 }
 
 // GetApiV1AuthorsImportTxt 已导入的 TXT 片段列表（旧版数据管理「TXT导入
-// 作者」卡片；按文件名升序，匿名导入的空名排最前；importedAt = 最近导入
+// 作者」卡片；按文件名自然序升序，匿名导入的空名排最前；importedAt = 最近导入
 // 时刻，旧数据无该字段则缺省）。
 func (s *Server) GetApiV1AuthorsImportTxt(w http.ResponseWriter, r *http.Request) {
 	sources, err := authorattach.LoadSources(r.Context(), s.q)
@@ -259,7 +260,7 @@ func (s *Server) GetApiV1AuthorsImportTxt(w http.ResponseWriter, r *http.Request
 		}
 		out = append(out, item)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Filename < out[j].Filename })
+	sort.Slice(out, func(i, j int) bool { return natsort.Compare(out[i].Filename, out[j].Filename) < 0 })
 	writeJSON(w, http.StatusOK, out)
 }
 

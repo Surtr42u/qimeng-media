@@ -25,6 +25,12 @@ object EventSyncWorkSpec {
     /** 两条链共用的诊断 tag */
     const val TAG_EVENT_SYNC = "qm-event-sync"
 
+    /** 历史已退役 DeviceApplyWorker 的遗留任务名/标签（冷启一次性清理孤儿任务）。 */
+    const val RETIRED_DEVICE_APPLY_NAME = "qm-device-apply"
+    const val RETIRED_DEVICE_APPLY_PERIODIC_NAME = "qm-device-apply-periodic"
+    const val RETIRED_DEVICE_APPLY_NOW_NAME = "qm-device-apply-now"
+    const val RETIRED_DEVICE_APPLY_TAG = "qm-device-apply"
+
     /**
      * 周期兜底间隔 = WorkManager 系统下限 15 分钟（PeriodicWorkRequest.MIN_PERIODIC_INTERVAL_MILLIS，
      * 取官方常量而非手抄数值）：系统对更小间隔一律钳制到 15min，写小值只会自欺。

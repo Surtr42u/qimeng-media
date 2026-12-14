@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState, type PointerEvent } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { BarChart3, Database, Heart, History, Settings, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -12,7 +12,7 @@ import { LoadingHint } from '@/components/ui/loading-hint'
 import { PageHeading } from '@/components/ui/page-heading'
 import { QueryNotice } from '@/components/ui/query-notice'
 import { SkeletonGrid } from '@/components/ui/skeleton-grid'
-import { assetToCard } from '@/hooks/use-assets'
+import { assetToCard, usePrefetchAssetDetail } from '@/hooks/use-assets'
 import { useFourDimFacets, useFourDimPanelUi } from '@/hooks/use-four-dim-filters'
 import { useMineWorkspace, type MineTab } from '@/hooks/use-mine-workspace'
 import { LOCALE_ZH } from '@/lib/constants'
@@ -49,9 +49,13 @@ type HistRenderItem = HistoryItem
  *  只认浅等 props，调用方逐条新建 onClick 闭包会让 memo 形同虚设——id 绑定
  *  移进卡片内部，页面级 onOpen 用 useCallback 稳定后全列表共用。 */
 function HistCardItemImpl({ item, onOpen }: { item: HistRenderItem; onOpen?: (id?: string) => void }) {
+  const prefetch = usePrefetchAssetDetail()
   const handleClick = onOpen ? () => onOpen(item.id) : undefined
+  const handlePointerDown = handleClick && item.id
+    ? (event: PointerEvent<HTMLElement>) => prefetch(item.id, event.pointerType, event.button)
+    : undefined
   return (
-    <article className="hist-card card" onClick={handleClick} role={handleClick ? 'button' : undefined} tabIndex={handleClick ? 0 : undefined} aria-label={item.fileName} onKeyDown={event => { if (handleClick && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); handleClick() } }}>
+    <article className="hist-card card" onPointerDown={handlePointerDown} onClick={handleClick} role={handleClick ? 'button' : undefined} tabIndex={handleClick ? 0 : undefined} aria-label={item.fileName} onKeyDown={event => { if (handleClick && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); handleClick() } }}>
       <div className="hc-cover card--cover">
         {/* 与 MediaCard 同款优化口径：lazy + 异步解码避免滚动掉帧 */}
         <img src={item.thumbUrl ?? ''} alt="" loading="lazy" decoding="async" />

@@ -116,6 +116,7 @@ func (s *Scanner) ensureBucketHashes(ctx context.Context, rootPath string, rootP
 		*rootPtr = root
 	}
 	root := *rootPtr
+	yieldStreak := 0
 	for _, cand := range bucket {
 		if ctx.Err() != nil {
 			return
@@ -135,6 +136,9 @@ func (s *Scanner) ensureBucketHashes(ctx context.Context, rootPath string, rootP
 		if fi.Size() != cand.SizeBytes || store.FormatTimestamp(fi.ModTime()) != cand.Mtime {
 			cache[cand.AssetID] = ""
 			continue
+		}
+		if err := s.yieldForForeground(ctx, &yieldStreak); err != nil {
+			return
 		}
 		digest, err := filing.FileSHA256InRoot(root, relOS)
 		if err != nil || digest.Size != cand.SizeBytes {
