@@ -47,7 +47,7 @@ npm run build     # 出包（产物在 src-tauri/target/release/bundle/）
 
 ### 云端候选出包（build-desktop.yml）
 
-手动按需触发 [build-desktop.yml](../.github/workflows/build-desktop.yml)（仅 `workflow_dispatch`，不影响日常 PR CI 耗时），在 `windows-latest` 先于 `desktop/src-tauri` 运行 `cargo test --locked` 作为**阻断门禁**，通过后于 `desktop/` 执行 `npm ci` + `npm run build`，上传 `desktop/src-tauri/target/release/bundle/` 为 `desktop-windows-x64`（7 天保留）。
+手动按需触发 [build-desktop.yml](../.github/workflows/build-desktop.yml)（仅 `workflow_dispatch`，不影响日常 PR CI 耗时），在 `windows-latest` 先于 `desktop/src-tauri` 运行 `cargo test --locked` 作为**阻断门禁**，通过后于 `desktop/` 执行 `npm ci` + `npx tauri build --bundles nsis`（显式仅构建 Unicode 友好的 NSIS 安装包，规避中文 `productName` 在默认 `en-US` WiX MSI 下的 `LGHT0311` 代码页报错），上传 `desktop/src-tauri/target/release/bundle/nsis/` 为 `desktop-windows-x64`（7 天保留）。
 
 > **候选产物边界**：artifact **仅为候选产物**，**不包含自动更新器**；正式使用前必须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁，并在 Windows 实机完成安装、探活与主/子窗实跑验收。
 

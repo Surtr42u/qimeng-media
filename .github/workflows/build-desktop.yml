@@ -32,12 +32,12 @@ jobs:
       - name: 安装桌面壳 CLI 锁定依赖
         working-directory: desktop
         run: npm ci
-      - name: 构建 Windows 桌面壳候选安装包
+      - name: 构建 Windows 桌面壳候选安装包（显式仅构建 Unicode NSIS，规避中文 productName 在默认 en-US WiX MSI 下的 LGHT0311 代码页报错）
         working-directory: desktop
-        run: npm run build
+        run: npx tauri build --bundles nsis
       - name: 上传 Windows 桌面壳候选包（不含自动更新器，须核对同 SHA 完整门禁并在 Windows 实机验收）
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows-x64
-          path: desktop/src-tauri/target/release/bundle/
+          path: desktop/src-tauri/target/release/bundle/nsis/
           retention-days: 7
