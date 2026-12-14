@@ -18,6 +18,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dagger.hilt.android.EntryPointAccessors
+import media.qimeng.app.core.data.diagnostics.PlayerBreadcrumbTracker
 import media.qimeng.app.core.data.prefetch.InteractionState
 import media.qimeng.app.core.data.prefetch.LaneHandle
 import media.qimeng.app.core.data.prefetch.SchedulingLane
@@ -37,6 +38,7 @@ internal class VideoPlayerState(
     private val pool: VideoPlayerPool?,
     private val schedulingSignals: SchedulingSignals?,
     private val laneCoordinator: SchedulingLaneCoordinator?,
+    internal val breadcrumbs: PlayerBreadcrumbTracker? = null,
     private val onPreempted: () -> Unit,
 ) {
     /** 当前借用中的 ExoPlayer；海报未起播、已归还或被其他页面抢占时为 null。 */
@@ -222,6 +224,7 @@ internal fun rememberVideoPlayerState(
             pool = entryPoint?.videoPlayerPool(),
             schedulingSignals = entryPoint?.schedulingSignals(),
             laneCoordinator = entryPoint?.schedulingLaneCoordinator(),
+            breadcrumbs = entryPoint?.playerBreadcrumbTracker(),
             onPreempted = { latestOnPreempted() },
         )
     }
