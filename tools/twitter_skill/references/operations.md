@@ -83,21 +83,19 @@ python scripts/archiver.py --out "D:\图库\作者" --incremental --stage-dir "D
 
 ~~~powershell
 python scripts/push_staged.py --names "D:\待审\confirmed_names.json"
-python scripts/push_staged.py --stage-dir "D:\待审" --no-phone
-python scripts/push_staged.py --stage-dir "D:\待审" --serial "设备序列号"
+python scripts/push_staged.py --stage-dir "D:\待审"
 ~~~
 
 若暂存文件与旧图库内容完全一致，直接关联旧文件，无需再复制一份。既有图片说明第一次重建时保存为历史图片说明.txt，新说明由结构化账本生成。
 
-电脑先入库，手机后推送；这是有持久状态的分阶段提交，并非跨文件、跨设备的整体原子事务。手机失败时电脑入库结果有效，源文件和目标名留在待审状态中；修复连接后重跑同一命令。不要手动清空待审目录来“解锁”。
+入库是有持久状态的提交：中途失败时源文件和目标名留在待审状态中，修复后重跑同一命令即可。不要手动清空待审目录来“解锁”。
 
---no-phone 是明确的仅电脑提交，此时成功后可清理已处理的待审原件。整批媒体都被删除时仍记录拒收，避免下次重新下载。下载失败的条目仍保留待重试，不会伪装成用户拒收。
+整批媒体都被删除时仍记录拒收，避免下次重新下载。下载失败的条目仍保留待重试，不会伪装成用户拒收。
 
 直接归档仅用于用户明确跳过预审时：
 
 ~~~powershell
 python scripts/batch_archiver.py --direct --target "博主名"
-python scripts/batch_archiver.py --direct --sync-phone --target "博主名"
 python scripts/archiver.py --out "D:\图库\作者" --incremental --direct
 ~~~
 
@@ -114,28 +112,9 @@ python scripts/merger.py --local "D:\旧图" --twitter "D:\新图" --out "D:\整
 
 dHash 为 256 位，阈值单位为二进制位距离。它是人工复核候选检索，不证明作者已删图，也不能单凭文件大小认定哪张画质更好。
 
-## 手机复制与反向同步
+## 手机同步（已移除）
 
-手机需已授权 ADB，并提供 find -print0、tar、sha256sum。脚本会检查命令返回码并按 SHA-256 核验传输内容。多设备时指定 --serial。
-
-~~~powershell
-python scripts/sync_phone.py --dir "D:\图库\作者" --phone-base "/sdcard/Albums" --phone-rel-path "作者"
-~~~
-
-此命令复制媒体和根目录说明文件，不删除手机孤儿文件。已存在的同名不同内容媒体会报冲突；由本工具生成的来源、账本、图片说明可更新。通过系统广播请求媒体扫描，相册是否立即显示由系统和相册应用决定。
-
-以手机为准反向整理时，先预览：
-
-~~~powershell
-python scripts/sync_from_phone.py --target "博主名"
-python scripts/sync_from_phone.py --target "博主名" --apply
-~~~
-
-读取手机失败或输出不完整时不修改电脑。执行时先拉取并验证所有新增文件，再复查手机清单未变，随后把电脑多余媒体移进 .sync_quarantine/<任务ID>/。该目录含 sync_plan.json 和移除原件。来源、账本等配置不参与媒体移除，撤回珍藏始终保留。同名不同内容需人工解决。
-
-只有用户明确要以一个空手机相册清空对应电脑普通媒体时才加 --allow-empty --apply；仍然是隔离，不是永久删除。手机回收站默认保留；明确要求永久清理该相册回收站时才使用 --clean-trash --apply。
-
-恢复隔离文件：根据 sync_plan.json，核对原位置没有新文件后移回；同时在账本中撤销对应拒收状态/内容哈希。不要用盲目覆盖方式恢复。
+手机推送与反向同步已从本技能移除：`sync_phone.py`、`sync_from_phone.py` 已删除，`push_staged.py` 与 `batch_archiver.py` 不再提供 `--sync-phone`、`--no-phone`、`--serial`。入库只写电脑库。
 
 ## 本地验证与分发
 

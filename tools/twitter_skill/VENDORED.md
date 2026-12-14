@@ -10,7 +10,7 @@
 
 ## 目录内容
 
-- `scripts/` 归档脚本（`batch_archiver.py` 暂存、`push_staged.py` 入库推送、`sync_phone.py` ADB）
+- `scripts/` 归档脚本（`batch_archiver.py` 暂存、`push_staged.py` 入库）
 - `references/` 操作与状态说明
 - `config_rules.json` 角色/主题正则
 - `targets_registry.json` 关注对象注册表（**本副本即 MCP 的权威注册表**）
@@ -28,7 +28,7 @@
 | 公开资料（昵称/简介/粉丝/头像 URL） | `twitter.profile` | gallery-dl guest token，**不用登录 cookie** |
 | 头像下载与校验 | `twitter.avatar` | 同上，**不用登录 cookie** |
 | 时间轴媒体（增量下载） | `twitter.stage` | 登录 cookie，串行 + 间隔 + 遇限流即停 |
-| 入库与手机推送 | `twitter.push` | 登录 cookie（手机段需要 ADB） |
+| 入库（仅电脑库） | `twitter.push` | 登录 cookie |
 
 ## 环境变量（均可选）
 
@@ -36,7 +36,6 @@
 - `QIMENG_TWITTER_REGISTRY` 注册表路径
 - `QIMENG_TWITTER_STAGE_DIR` 待审根（默认 `~/Desktop/推特待审推送`）
 - `QIMENG_TWITTER_COOKIES` cookie 文件
-- `ADB_PATH` adb 可执行文件
 
 ## 同步策略
 

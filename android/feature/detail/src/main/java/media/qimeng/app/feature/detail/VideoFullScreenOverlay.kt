@@ -13,6 +13,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import media.qimeng.app.core.data.diagnostics.PlayerBreadcrumbTracker
 import media.qimeng.app.feature.detail.video.BiliPlayerView
 import media.qimeng.app.feature.detail.video.TimelineTagEntity
 
@@ -54,6 +55,7 @@ internal fun VideoFullScreenOverlay(
     onBookmarkTap: (BiliPlayerView) -> Unit,
     onTagChipLongPress: (TimelineTagEntity) -> Unit,
     onReleasePlayerSurface: () -> Unit,
+    breadcrumbs: PlayerBreadcrumbTracker? = null,
 ) {
     val activePlayer = player ?: return
     // 桥接视图引用（退场清理 + 标签同步用；factory 一次性闭包经 State 捕获）
@@ -83,6 +85,7 @@ internal fun VideoFullScreenOverlay(
             factory = { ctx ->
                 BiliPlayerView(ctx).apply {
                     setPlayer(activePlayer, adoptCurrentState = true)
+                    breadcrumbs?.onSurfaceChanged(attached = true, host = "fullscreen")
                     // S9 控制器显隐上报接线（须先于 setFullscreen 挂线——其内部
                     // showController(false) 即上报初值，与镜像初值一致）
                     onControllerVisibilityChanged = { controllerVisible = it }
@@ -101,6 +104,7 @@ internal fun VideoFullScreenOverlay(
                 }.also { bridgeView = it }
             },
             onRelease = { view ->
+                breadcrumbs?.onSurfaceChanged(attached = false, host = "fullscreen")
                 view.detachPlayer()
                 if (bridgeView === view) bridgeView = null
             },

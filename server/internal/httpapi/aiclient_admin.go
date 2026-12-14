@@ -7,7 +7,10 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -121,6 +124,82 @@ func (s *Server) PostApiV1AiClientsClientIdRotate(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, gen.AiClientSecret{
 		Client: aiClientToGen(client),
 		Token:  token,
+	})
+}
+
+// PostApiV1AiClientsCleanRetiredScopes 幂等清理存量 AI 客户端的已退役 scope（仅限管理员会话，OBS-5）。
+// 可选 JSON body：{ dryRun?: bool (默认 true), revokeRetiredOnly?: bool (默认 false) }。
+func (s *Server) PostApiV1AiClientsCleanRetiredScopes(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminSession(w, r) {
+		return
+	}
+	dryRun := true
+	revokeRetiredOnly := false
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErr(w, http.StatusRequestEntityTooLarge, codeTooLarge, "请求体超过上限")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, codeInvalidBody, "读取请求体失败")
+		return
+	}
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if !requireJSONContentType(w, r) {
+			return
+		}
+		var body gen.CleanRetiredScopesRequest
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeErr(w, http.StatusBadRequest, codeInvalidBody, "请求体不是合法 JSON")
+			return
+		}
+		if body.DryRun != nil {
+			dryRun = *body.DryRun
+		}
+		if body.RevokeRetiredOnly != nil {
+			revokeRetiredOnly = *body.RevokeRetiredOnly
+		}
+	} else if ct != "" && !requireJSONContentType(w, r) {
+		return
+	}
+
+	res, err := s.aiAuth.CleanRetiredScopes(r.Context(), aiauth.CleanRetiredScopesInput{
+		DryRun:            dryRun,
+		RevokeRetiredOnly: revokeRetiredOnly,
+	})
+	if err != nil {
+		s.writeAIAdminError(w, "清理已退役 AI scope", err)
+		return
+	}
+	cleaned := make([]gen.CleanedAiClient, 0, len(res.Cleaned))
+	for _, c := range res.Cleaned {
+		remaining := make([]string, 0, len(c.RemainingScopes))
+		for _, sc := range c.RemainingScopes {
+			remaining = append(remaining, string(sc))
+		}
+		cleaned = append(cleaned, gen.CleanedAiClient{
+			Id:              c.ID,
+			Label:           c.Label,
+			RemovedScopes:   c.RemovedScopes,
+			RemainingScopes: remaining,
+		})
+	}
+	retiredOnly := make([]gen.RetiredOnlyAiClient, 0, len(res.RetiredOnly))
+	for _, item := range res.RetiredOnly {
+		retiredOnly = append(retiredOnly, gen.RetiredOnlyAiClient{
+			Id:            item.ID,
+			Label:         item.Label,
+			RemovedScopes: item.RemovedScopes,
+			Revoked:       item.Revoked,
+		})
+	}
+	writeJSON(w, http.StatusOK, gen.CleanRetiredScopesResult{
+		DryRun:       res.DryRun,
+		ScannedCount: res.ScannedCount,
+		Cleaned:      cleaned,
+		RetiredOnly:  retiredOnly,
 	})
 }
 

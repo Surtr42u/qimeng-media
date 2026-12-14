@@ -66,7 +66,7 @@ jobs:
           done < <(find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' -o -name 'apt-mirrors*.txt' \) -print0)
           apt_options=(-o Acquire::ForceIPv4=true -o "Acquire::Retries=$QIMENG_CI_APT_RETRIES" -o "Acquire::http::Timeout=$QIMENG_CI_APT_TIMEOUT_SECONDS" -o "Acquire::https::Timeout=$QIMENG_CI_APT_TIMEOUT_SECONDS")
           sudo apt-get "${apt_options[@]}" update
-          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends qemu-user-static binfmt-support
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends qemu-user-binfmt
           sudo update-binfmts --enable qemu-aarch64 || true
           sudo systemctl restart systemd-binfmt.service || true
       - name: 静态交叉编译并装配 linux/amd64 候选包

@@ -330,6 +330,7 @@ func TestReplaceAssetContentAllowedMediaTypes(t *testing.T) {
 	mp4Bytes := []byte{
 		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
 		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'i', 's', 'o', '2',
+		0x00, 0x00, 0x00, 0x08, 'm', 'o', 'o', 'v',
 	}
 	_, err = svc.ReplaceAssetContent(ctx, ReplaceAssetRequest{
 		AssetID:                asset.AssetID,

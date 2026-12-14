@@ -231,6 +231,7 @@ func TestHTTPReplaceAssetAllowedMediaTypesDisallowed(t *testing.T) {
 	mp4Bytes := []byte{
 		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
 		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'i', 's', 'o', '2',
+		0x00, 0x00, 0x00, 0x08, 'm', 'o', 'o', 'v',
 	}
 	ct, body := buildReplaceMultipart(t, true, "clip.mp4", 1, mp4Bytes)
 	req, err := http.NewRequest(http.MethodPost, env.ts.URL+"/api/v1/assets/"+uploaded.Id.String()+"/replace", body)

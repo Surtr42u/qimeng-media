@@ -568,3 +568,32 @@ func TestLoadResearchInvalidEnv(t *testing.T) {
 		t.Error("QIMENG_RESEARCH_LENS_PER_HOUR=0 应报错")
 	}
 }
+
+// TestLogDirSetting 验证 log_dir / QIMENG_LOG_DIR 默认值、YAML/env 覆盖与 off 禁用语义。
+func TestLogDirSetting(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load(\"\") 报错: %v", err)
+	}
+	if want := filepath.Join(cfg.DataDir, "logs"); cfg.EffectiveLogDir() != want {
+		t.Errorf("默认 EffectiveLogDir = %q，期望 %q", cfg.EffectiveLogDir(), want)
+	}
+
+	path := writeYAML(t, "log_dir: \"/var/log/qimeng\"\n")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load(yaml) 报错: %v", err)
+	}
+	if cfg.EffectiveLogDir() != "/var/log/qimeng" {
+		t.Errorf("YAML EffectiveLogDir = %q，期望 /var/log/qimeng", cfg.EffectiveLogDir())
+	}
+
+	t.Setenv("QIMENG_LOG_DIR", "OFF")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load(env off) 报错: %v", err)
+	}
+	if cfg.EffectiveLogDir() != "" {
+		t.Errorf("QIMENG_LOG_DIR=OFF 应禁用落盘返回空串，得到 %q", cfg.EffectiveLogDir())
+	}
+}

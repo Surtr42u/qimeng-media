@@ -22,6 +22,7 @@ import media.qimeng.app.core.model.PanelSizeRange
 import media.qimeng.app.core.model.PanelTagMode
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.TxtImportSummary
+import media.qimeng.app.core.model.orderTagsByName
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.sdk.apis.DefaultApi
 import media.qimeng.sdk.infrastructure.ClientError
@@ -70,6 +71,9 @@ class BusinessApiFactory private constructor(
 
     /** 当前登录会话绑定的服务端实例 UUID（上传队列同实例 LAN ↔ Tailscale 无感切网续传判定用）。 */
     fun currentBoundInstanceId(): String? = serverConfig.currentBoundInstanceId()
+
+    /** 当前是否持有非空会话 token（旁路诊断上报避开未登录态出网触发 401 广播）。 */
+    fun hasAuthToken(): Boolean = !serverConfig.currentToken().isNullOrBlank()
 }
 
 /**
@@ -230,7 +234,7 @@ class SdkMediaRepository @Inject constructor(
         val api = apiFactory.create()
         logRequest("GET /tags", "")
         val tags = withContext(Dispatchers.IO) { api.apiV1TagsGet() }
-        return tags.map(SdkMappers::toTagSummary)
+        return orderTagsByName(tags.map(SdkMappers::toTagSummary), TagSummary::name, TagSummary::id)
     }
 
     override suspend fun createTag(name: String): TagSummary {

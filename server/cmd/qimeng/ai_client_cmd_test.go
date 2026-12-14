@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"qimeng-media/server/internal/aiauth"
 	"qimeng-media/server/internal/auth"
@@ -176,5 +177,53 @@ func TestAIClientCommandErrors(t *testing.T) {
 		if err := runAIClientCommand(args, io.Discard, logger); err == nil {
 			t.Fatalf("用例 %d 期望返回错误: %v", i, args)
 		}
+	}
+}
+
+func TestAIClientCommandCleanRetiredScopes(t *testing.T) {
+	configPath, dbPath := writeAIClientTestConfig(t)
+	logger := testAIClientLogger()
+	ctx := context.Background()
+
+	// 先触发一次 list 完成库迁移，再写入含退役 scope 的存量行。
+	if err := runAIClientCommand([]string{"list", "-config", configPath}, io.Discard, logger); err != nil {
+		t.Fatalf("初始化 list 失败: %v", err)
+	}
+	_, q := openAIClientTestDB(t, dbPath)
+	nowStr := store.FormatTimestamp(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	if err := q.CreateAiClient(ctx, db.CreateAiClientParams{
+		ID: "cli-legacy-1", Label: "legacy-mixed", TokenHash: auth.TokenHash("tok-cli-1"),
+		ScopesJson: `["read","device.apply","maintenance.write"]`, DeviceIdsJson: `[]`, CreatedAt: nowStr,
+	}); err != nil {
+		t.Fatalf("插入测试行失败: %v", err)
+	}
+	if err := q.CreateAiClient(ctx, db.CreateAiClientParams{
+		ID: "cli-legacy-2", Label: "legacy-only", TokenHash: auth.TokenHash("tok-cli-2"),
+		ScopesJson: `["backup.restore"]`, DeviceIdsJson: `[]`, CreatedAt: nowStr,
+	}); err != nil {
+		t.Fatalf("插入纯退役行失败: %v", err)
+	}
+
+	var out bytes.Buffer
+	// 默认 dry-run=true 仅预览。
+	if err := runAIClientCommand([]string{"clean-retired-scopes", "-config", configPath}, &out, logger); err != nil {
+		t.Fatalf("clean-retired-scopes 预览失败: %v", err)
+	}
+	if !strings.Contains(out.String(), "dry-run") || !strings.Contains(out.String(), "cli-legacy-1") {
+		t.Fatalf("预览输出异常: %s", out.String())
+	}
+
+	// 显式执行清理并撤销纯退役客户端。
+	out.Reset()
+	if err := runAIClientCommand([]string{"clean-retired-scopes", "-config", configPath, "-dry-run=false", "-revoke-retired-only=true"}, &out, logger); err != nil {
+		t.Fatalf("clean-retired-scopes 执行失败: %v", err)
+	}
+	row1, err := q.GetAiClient(ctx, "cli-legacy-1")
+	if err != nil || strings.Contains(row1.ScopesJson, "device.apply") || !strings.Contains(row1.ScopesJson, "read") {
+		t.Fatalf("混合客户端清理后 scopes_json 异常: %s err=%v", row1.ScopesJson, err)
+	}
+	row2, err := q.GetAiClient(ctx, "cli-legacy-2")
+	if err != nil || !row2.RevokedAt.Valid {
+		t.Fatalf("纯退役客户端应被撤销而非删除: %+v err=%v", row2, err)
 	}
 }

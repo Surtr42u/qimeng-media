@@ -255,6 +255,34 @@ func (b *Budget) CanRunBackfill() (bool, string) {
 	return true, ""
 }
 
+// Snapshot 是后台 I/O 让路调度器的只读状态快照（供运行内核诊断暴露，OBS-4）。
+type Snapshot struct {
+	ForegroundActive bool
+	P1Running        int
+	Scanning         bool
+	ThumbBusy        bool
+}
+
+// Snapshot 返回调度器当前只读运行态快照；nil 接收器安全返回零值。
+func (b *Budget) Snapshot() Snapshot {
+	if b == nil {
+		return Snapshot{}
+	}
+	b.p1Mu.Lock()
+	p1Running := b.p1Running
+	b.p1Mu.Unlock()
+	b.probeMu.RLock()
+	scanFn := b.isScanning
+	thumbFn := b.isThumbBusy
+	b.probeMu.RUnlock()
+	return Snapshot{
+		ForegroundActive: b.ForegroundActive(b.warmupWindow),
+		P1Running:        p1Running,
+		Scanning:         scanFn != nil && scanFn(),
+		ThumbBusy:        thumbFn != nil && thumbFn(),
+	}
+}
+
 // WaitBackfillReady 阻塞等待直至满足 P2 执行条件，或 ctx 取消立即返回。
 func (b *Budget) WaitBackfillReady(ctx context.Context) error {
 	if b == nil {

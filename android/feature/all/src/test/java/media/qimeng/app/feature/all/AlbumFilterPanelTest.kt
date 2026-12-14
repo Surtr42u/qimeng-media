@@ -215,7 +215,34 @@ class AlbumFilterPanelTest {
 
         vm.addTag("测试标签二")
         advanceUntilIdle()
-        assertEquals(listOf("测试标签一", "测试标签二"), vm.panelState.value.tags.map { it.name })
+        // 按中文拼音排序：èr（二）< yī（一）
+        assertEquals(listOf("测试标签二", "测试标签一"), vm.panelState.value.tags.map { it.name })
+    }
+
+    @Test
+    fun `标签候选按中文拼音与数字自然序排列 新建后重排 点选不重排`() = runTest(mainDispatcherRule.testDispatcher) {
+        val repo = FakeMediaRepository().apply {
+            tagsStore.clear()
+            tagsStore += listOf(
+                TagSummary(id = "t-blue", name = "蓝色"),
+                TagSummary(id = "t-10", name = "标签10"),
+                TagSummary(id = "t-2", name = "标签2"),
+                TagSummary(id = "t-white", name = "白色"),
+            )
+        }
+        val vm = viewModel(repo)
+        vm.openFilterSheet()
+        advanceUntilIdle()
+        assertEquals(listOf("白色", "标签2", "标签10", "蓝色"), vm.panelState.value.tags.map { it.name })
+
+        // 点选标签只改草稿 tagIds，不重排候选池
+        vm.updatePanelDraft(AlbumPanelDraft(tagIds = listOf("t-blue")))
+        assertEquals(listOf("白色", "标签2", "标签10", "蓝色"), vm.panelState.value.tags.map { it.name })
+
+        // 新建标签后按自然序刷新
+        vm.addTag("标签1")
+        advanceUntilIdle()
+        assertEquals(listOf("白色", "标签1", "标签2", "标签10", "蓝色"), vm.panelState.value.tags.map { it.name })
     }
 
     @Test

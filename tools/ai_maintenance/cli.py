@@ -961,8 +961,16 @@ def main(argv=None) -> int:
         _print_json(payload, sys.stderr)
         return exc.exit_code
     except HTTPStatusError as exc:
-        _print_json({"status": exc.status, "error": "http_error", "body": exc.body,
-                     "target": _error_target()}, sys.stderr)
+        err_payload = {"status": exc.status, "error": "http_error", "body": exc.body,
+                       "target": _error_target()}
+        if not getattr(exc, "operation_may_have_completed", False):
+            code = exc.body.get("code") if isinstance(exc.body, dict) else None
+            next_action = getattr(exc, "next_action", "") or ""
+            if next_action:
+                err_payload["nextAction"] = next_action
+            else:
+                errors.attach_next_action(err_payload, code=code)
+        _print_json(err_payload, sys.stderr)
         return 1
     except NetworkError as exc:
         _print_json({"error": exc.kind, "target": _error_target()}, sys.stderr)

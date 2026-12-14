@@ -10,7 +10,7 @@ FILES = (
     'references/operations.md', 'references/state.md', 'references/targets_registry.example.json',
     'scripts/archive_common.py', 'scripts/archiver.py', 'scripts/batch_archiver.py',
     'scripts/build_manifest.py', 'scripts/merger.py', 'scripts/push_staged.py',
-    'scripts/sync_phone.py', 'scripts/sync_from_phone.py', 'scripts/package_skill.py',
+    'scripts/package_skill.py',
     'tests/test_regressions.py',
 )
 

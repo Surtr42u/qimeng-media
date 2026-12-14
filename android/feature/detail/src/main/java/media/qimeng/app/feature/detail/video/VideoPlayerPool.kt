@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
@@ -18,6 +19,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import media.qimeng.app.core.data.diagnostics.ClientLogLevel
+import media.qimeng.app.core.data.diagnostics.ClientLogRecorder
+import media.qimeng.app.core.data.diagnostics.PlayerBreadcrumbTracker
 import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.model.DetailSubtitle
 import media.qimeng.app.core.network.di.VideoStreamClient
@@ -170,6 +174,8 @@ class VideoPlayerPool @Inject constructor(
     @ApplicationContext context: Context,
     @VideoStreamClient private val videoOkHttpClient: OkHttpClient,
     private val schedulingSignals: SchedulingSignals,
+    private val clientLogRecorder: ClientLogRecorder,
+    private val playerBreadcrumbs: PlayerBreadcrumbTracker,
 ) {
     private val appContext: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -177,6 +183,9 @@ class VideoPlayerPool @Inject constructor(
         schedulingSignals.currentSnapshot().bandwidthTier
     }
     private val rebufferDetector = RebufferDetector()
+
+    @Volatile
+    private var lastRebufferReportAtMs = 0L
 
     @Volatile
     private var defaultTrackSelectionParameters: TrackSelectionParameters? = null
@@ -215,11 +224,18 @@ class VideoPlayerPool @Inject constructor(
         appContext.registerComponentCallbacks(memoryCallbacks)
     }
 
-    internal fun acquire(ownerId: String, onPreempted: () -> Unit): ExoPlayer =
-        core.acquire(ownerId, onPreempted)
+    internal fun acquire(ownerId: String, onPreempted: () -> Unit): ExoPlayer {
+        val player = core.acquire(ownerId, onPreempted)
+        playerBreadcrumbs.onAcquire(sanitizeOwnerTag(ownerId))
+        return player
+    }
 
     internal fun release(ownerId: String) {
+        val wasBorrowed = core.isBorrowedBy(ownerId)
         core.release(ownerId)
+        if (wasBorrowed) {
+            playerBreadcrumbs.onRelease(sanitizeOwnerTag(ownerId))
+        }
     }
 
     internal fun isBorrowedBy(ownerId: String): Boolean = core.isBorrowedBy(ownerId)
@@ -237,6 +253,7 @@ class VideoPlayerPool @Inject constructor(
     ) {
         rebufferDetector.onNewMediaItem()
         bufferPolicy.resetSession()
+        playerBreadcrumbs.onPrepare(startPositionMs = startPositionMs, subtitleCount = subtitles.size)
         val defaults = defaultTrackSelectionParameters
         val defaultSub = defaultSubtitle(subtitles)
         if (defaults != null) {
@@ -306,10 +323,64 @@ class VideoPlayerPool @Inject constructor(
     private fun poolPlayerListener(player: ExoPlayer) = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             // 每次迁移一行（3c 验收靠 logcat 文本证据）
-            Log.i(VIDEO_LOG_TAG, "playbackState -> ${playbackStateName(playbackState)}")
-            if (rebufferDetector.onPlaybackStateChanged(playbackState, player.playWhenReady)) {
+            val stateName = playbackStateName(playbackState)
+            Log.i(VIDEO_LOG_TAG, "playbackState -> $stateName")
+            val rebuffered = rebufferDetector.onPlaybackStateChanged(playbackState, player.playWhenReady)
+            if (rebuffered) {
                 bufferPolicy.onRebuffer()
             }
+            val posMs = player.currentPosition
+            playerBreadcrumbs.onPlaybackStateChanged(
+                state = stateName,
+                positionMs = posMs,
+                playWhenReady = player.playWhenReady,
+                isPlaying = player.isPlaying,
+            )
+            if (rebuffered) {
+                playerBreadcrumbs.onRebuffer(posMs)
+                val now = System.currentTimeMillis()
+                if (now - lastRebufferReportAtMs >= REBUFFER_REPORT_COOLDOWN_MS) {
+                    lastRebufferReportAtMs = now
+                    val trail = playerBreadcrumbs.recentBreadcrumbsSummary()
+                    clientLogRecorder.record(
+                        level = ClientLogLevel.WARN,
+                        message = if (trail.isEmpty()) {
+                            "Video rebuffer pos=${posMs}ms"
+                        } else {
+                            "Video rebuffer pos=${posMs}ms | trail=$trail"
+                        },
+                        page = PAGE_VIDEO,
+                        category = ClientLogRecorder.CATEGORY_PLAYER,
+                        playerState = playerBreadcrumbs.latestSnapshot(),
+                    )
+                }
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            playerBreadcrumbs.onIsPlayingChanged(isPlaying, player.currentPosition)
+        }
+
+        override fun onRenderedFirstFrame() {
+            playerBreadcrumbs.onFirstFrameRendered(player.currentPosition)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val posMs = player.currentPosition
+            playerBreadcrumbs.onPlayerError(error.errorCodeName, posMs)
+            val trail = playerBreadcrumbs.recentBreadcrumbsSummary()
+            clientLogRecorder.record(
+                level = ClientLogLevel.ERROR,
+                message = buildString {
+                    append("PlaybackException code=").append(error.errorCodeName)
+                    error.message?.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+                    if (trail.isNotEmpty()) append(" | trail=").append(trail)
+                },
+                stack = error.stackTraceToString(),
+                page = PAGE_VIDEO,
+                category = ClientLogRecorder.CATEGORY_PLAYER,
+                playerState = playerBreadcrumbs.latestSnapshot(),
+            )
         }
 
         override fun onPositionDiscontinuity(
@@ -323,6 +394,15 @@ class VideoPlayerPool @Inject constructor(
                 rebufferDetector.onSeekDiscontinuity()
             }
         }
+    }
+
+    private fun sanitizeOwnerTag(ownerId: String): String =
+        ownerId.substringBefore(':').trim().take(OWNER_TAG_MAX_CHARS)
+
+    private companion object {
+        const val PAGE_VIDEO = "detail/video"
+        const val OWNER_TAG_MAX_CHARS = 24
+        const val REBUFFER_REPORT_COOLDOWN_MS = 15_000L
     }
 }
 

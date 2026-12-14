@@ -1,9 +1,8 @@
-"""Registry-driven ingestion. Staging is the default; phone delivery is explicit."""
+"""Registry-driven ingestion. Staging is the default; library commit is explicit."""
 import argparse
 from pathlib import Path
 from archive_common import atomic_json, load_json, now
 from archiver import DEFAULT_STAGE_DIR, archive_author
-from sync_phone import DEFAULT_PHONE_BASE, find_adb, sync_author_to_phone
 
 DEFAULT_REGISTRY_PATH = Path(__file__).resolve().parent.parent / 'targets_registry.json'
 
@@ -25,16 +24,10 @@ def main():
     placement.add_argument('--stage', action='store_true', help='预审暂存（默认）')
     placement.add_argument('--direct', action='store_true', help='跳过预审，直接入电脑库')
     parser.add_argument('--stage-dir', default=str(DEFAULT_STAGE_DIR))
-    phone = parser.add_mutually_exclusive_group()
-    phone.add_argument('--sync-phone', action='store_true', help='仅配合 --direct 推送手机')
-    phone.add_argument('--no-phone', action='store_true')
-    parser.add_argument('--serial')
     parser.add_argument('--full', action='store_true', help='全量扫描查漏；默认按已有断点过滤旧媒体')
     parser.add_argument('--cookies')
     parser.add_argument('--delay', type=float, default=0.5)
     args = parser.parse_args()
-    if args.sync_phone and not args.direct:
-        parser.error('--sync-phone requires --direct; reviewed staging uses push_staged.py')
     try:
         registry = load_registry(args.registry)
         targets = [t for t in registry.get('targets', []) if not args.target or
@@ -58,14 +51,6 @@ def main():
                         if result.get(source):
                             target[field] = result[source]
                     save_registry(registry, args.registry)
-                    if args.sync_phone:
-                        adb = find_adb()
-                        if not adb:
-                            raise RuntimeError('Local archive saved; ADB unavailable, phone sync remains pending')
-                        sync_author_to_phone(adb, target['local_dir'],
-                                             phone_base=registry.get('default_phone_base', DEFAULT_PHONE_BASE),
-                                             serial=args.serial,
-                                             phone_rel_path=target.get('phone_rel_path') or target['name'])
             except Exception as exc:
                 failed = True
                 print(f"{target['name']} 未全部完成：{exc}")

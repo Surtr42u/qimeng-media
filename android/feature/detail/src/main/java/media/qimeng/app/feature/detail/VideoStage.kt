@@ -41,9 +41,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
+import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import media.qimeng.app.core.data.diagnostics.PlayerBreadcrumbTracker
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.TimelineTag
 import media.qimeng.app.core.ui.icon.PlayIcon
@@ -53,6 +55,7 @@ import media.qimeng.app.feature.detail.video.TimelineTagEntity
 import media.qimeng.app.feature.detail.video.VideoFullscreenCommand
 import media.qimeng.app.feature.detail.video.VideoFullscreenLevel
 import media.qimeng.app.feature.detail.video.VideoFullscreenStateMachine
+import media.qimeng.app.feature.detail.video.VideoPlaybackEntryPoint
 import media.qimeng.app.feature.detail.video.VideoStageMode
 import media.qimeng.app.feature.detail.video.VideoStageStateMachine
 import media.qimeng.app.feature.detail.video.isLandscapeVideoSize
@@ -233,6 +236,14 @@ internal fun VideoStage(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val breadcrumbs: PlayerBreadcrumbTracker? = remember(context) {
+        runCatching {
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                VideoPlaybackEntryPoint::class.java,
+            ).playerBreadcrumbTracker()
+        }.getOrNull()
+    }
     val ownerId = remember(asset.id) { "${asset.id}:${UUID.randomUUID()}" }
     val machine = remember(ownerId) { VideoStageStateMachine() }
     // UI 侧镜像（machine 为逻辑真源；写入点全在主线程：起播 / ENDED / 恢复播放回调）
@@ -263,6 +274,7 @@ internal fun VideoStage(
      *  主嫌疑，U10-1 三步实验），中途横竖切换跨方向必写语义不变。 */
     fun applyFullscreenCommand(command: VideoFullscreenCommand) {
         fullscreenLevel = command.level
+        breadcrumbs?.onFullscreenChanged(command.level == VideoFullscreenLevel.LANDSCAPE)
         val activity = context.findActivity() ?: return
         // 横屏全屏固定 LANDSCAPE 而非 SENSOR（旧版 MediaDetailFragment.kt:1171 口径：固定
         // 横屏，避免 SENSOR 在两个横屏方向间切换乱闪）；退出回排版态写 PORTRAIT
@@ -293,6 +305,7 @@ internal fun VideoStage(
     val playerState = rememberVideoPlayerState(
         ownerId = ownerId,
         onPreempted = {
+            breadcrumbs?.onPreempted(asset.id.take(24))
             exitFullscreenLevel()
             machine.exitToPoster()
             stageMode = machine.mode
@@ -634,6 +647,7 @@ internal fun VideoStage(
                 factory = { ctx ->
                     BiliPlayerView(ctx).apply {
                         setPlayer(activePlayer, adoptCurrentState = true)
+                        breadcrumbs?.onSurfaceChanged(attached = true, host = "stage")
                         // K2 单级全屏：本视图只上报点击，进/退由状态机裁决（横屏视频才放行；
                         // 防抖共用，覆盖层视图同键同窗）
                         onFullscreen = { requestFullscreenToggle() }
@@ -655,6 +669,7 @@ internal fun VideoStage(
                     }.also { playerView = it }
                 },
                 onRelease = { view ->
+                    breadcrumbs?.onSurfaceChanged(attached = false, host = "stage")
                     view.detachPlayer()
                     if (playerView === view) playerView = null
                 },
@@ -739,8 +754,12 @@ internal fun VideoStage(
             onBookmarkTap = ::handlePlayerBookmark,
             onTagChipLongPress = { entity -> menuTag = entity },
             onReleasePlayerSurface = {
-                playerState.player?.let { current -> playerView?.rebindPlayer(current) }
+                playerState.player?.let { current ->
+                    playerView?.rebindPlayer(current)
+                    breadcrumbs?.onSurfaceChanged(attached = true, host = "stage")
+                }
             },
+            breadcrumbs = breadcrumbs,
         )
     }
 }

@@ -6,7 +6,7 @@
 
 | 工作 | 入口包 / 关键文件 |
 |---|---|
-| 组合根 / CLI | `cmd/qimeng/`（配置 → 装配 → HTTP、`ai-client` 管理、`restore-snapshot` 离线恢复） |
+| 组合根 / CLI | `cmd/qimeng/`（配置 → 装配 → HTTP、`ai-client` 管理含 `clean-retired-scopes`、`restore-snapshot` 离线恢复） |
 | 协议 / 请求适配 | `internal/httpapi/`（标准库 ServeMux，先查 OpenAPI 与 API 专题；`middleware.go` 管安全/鉴权；全包零 `Begin`/`BeginTx`/`WithTx` 事务由 `internal/architecture/` AST 门禁锁定） |
 | 鉴权 / AI 凭据 | `internal/auth/`（管理员会话/签名直链）、`internal/aiauth/`（AI token/scope/限流/审计与退役 scope 兼容） |
 | 领域纯函数（零 IO） | `recommend`、`stats`、`sourcematcher`、`authoring`（AST 纯函数门禁与 `perceptualhash` 纯度白名单均在 `internal/architecture/`） |
@@ -18,7 +18,7 @@
 | 后台让路与哈希补算 | `internal/bgbudget/`（P0/P1/P2 让路与限速）、`internal/hashbackfill/`（SHA-256 补算）、`internal/perceptualhash/` & `internal/phashbackfill/`（Phase 6 dHash/pHash；`perceptualhash` 受 AST 纯度白名单约束） |
 | 推荐/排行/统计装载 | `internal/recommendfeed/`（含每日展示计数批量事务）、`internal/ranking/`、`internal/statsread/`、`internal/eventstats/`（单条浏览事件写入编排与日统计重建）、`internal/discovery/` |
 | 作者体系与公开档案 | `internal/authorattach/`（TXT 片段/镜像）、`internal/authoredit/`（六用例单事务）、`internal/authorimport/`（TXT 导入重建）、`internal/creatorprofile/`（公开档案/离线头像） |
-| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
+| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/applog/`（脱敏+轮转落盘+查询）、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
 
 ---
 
@@ -41,6 +41,7 @@
 | 哈希补算 | `hash_backfill.rate_mbps` | `QIMENG_HASH_BACKFILL_MBPS` | `50` MiB/s（1–500；env 越界拒启，YAML 越界收敛） |
 | 本机入库 | `ingest_local.read_roots` | `QIMENG_INGEST_LOCAL_ROOTS` | 空=默认关闭（独立于 AI 端 `QIMENG_AI_READ_ROOTS`，见 [files API](../docs/api/files.md#入库通道选型与本机直接入库2026-11-28)、[SECURITY](../docs/SECURITY.md#本机直接入库ingest-local2026-11-28)） |
 | 研究网关 | `research.enabled` / `sidecar_endpoint` / `sidecar_token` / `provider_proxy` / `evidence_dir` / 预算 | `QIMENG_RESEARCH_*`（不继承系统 `HTTP_PROXY`） | 默认关闭；`sidecar` 仅 loopback；`provider_proxy` 空=直连+公网校验，非空仅 `http/https/socks5/socks5h` 且 fail-closed 脱敏 `userinfo`（见 [research API](../docs/api/research.md)、[SECURITY](../docs/SECURITY.md#研究-provider-网关出站与显式代理边界adr-00532026-11-30)）；预算 Lens `20/h, 100/d`、Provider `20/m` |
+| 日志落盘 | `log_dir` / `log_level` | `QIMENG_LOG_DIR` / `QIMENG_LOG_LEVEL` | 默认 `<DataDir>/logs`（`_server-common.cmd` 设 `server/logs`，`off` 禁用落盘）；单文件 10 MiB 轮转、最多保留 7 份（≤70 MiB）；默认 `info` |
 | 时区 | `time_zone` | `QIMENG_TIMEZONE` | 空=宿主本地时区；非法 IANA 时区拒启 |
 
 ---

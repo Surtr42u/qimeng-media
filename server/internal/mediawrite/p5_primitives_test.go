@@ -21,10 +21,11 @@ import (
 
 func writeMinimalMP4(t *testing.T, absPath string) []byte {
 	t.Helper()
-	// 合法 ISOBMFF MP4 文件头（ftyp + isom），满足 SniffMagic 与 ValidateUpload。
+	// 合法 ISOBMFF MP4 极简完整容器（ftyp + moov），同时满足 SniffMagic、ValidateUpload 与 ValidateMediaCompleteness。
 	data := []byte{
 		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
 		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'i', 's', 'o', '2',
+		0x00, 0x00, 0x00, 0x08, 'm', 'o', 'o', 'v',
 	}
 	if err := os.WriteFile(absPath, data, 0o600); err != nil {
 		t.Fatal(err)

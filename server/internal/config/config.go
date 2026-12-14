@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -185,6 +186,9 @@ type Config struct {
 	DataDir string `yaml:"data_dir"`
 	// LogLevel 是日志级别：debug/info/warn/error（默认 info）。
 	LogLevel string `yaml:"log_level"`
+	// LogDir 是结构化 JSON 日志落盘目录（YAML `log_dir` / 环境变量 `QIMENG_LOG_DIR`）。
+	// 空值默认落盘至 filepath.Join(DataDir, "logs")；设为 "off" 禁用落盘（便于测试）。
+	LogDir string `yaml:"log_dir"`
 	// TimeZone is an optional IANA location. Empty uses the host's local zone.
 	TimeZone string `yaml:"time_zone"`
 	// Thumbnail 是缩略图管线配置。
@@ -396,6 +400,9 @@ func applyBasicEnv(cfg *Config) error {
 	}
 	if v := os.Getenv("QIMENG_LOG_LEVEL"); v != "" {
 		cfg.LogLevel = v
+	}
+	if v := os.Getenv("QIMENG_LOG_DIR"); v != "" {
+		cfg.LogDir = v
 	}
 	if v := os.Getenv("QIMENG_DB_PATH"); v != "" {
 		cfg.DbPath = v
@@ -642,6 +649,21 @@ func (c *Config) SlogLevel() slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+// EffectiveLogDir 返回生效的结构化日志落盘目录；设为 "off"（大小写不敏感）时返回空串表示禁用落盘。
+func (c *Config) EffectiveLogDir() string {
+	raw := strings.TrimSpace(c.LogDir)
+	if strings.EqualFold(raw, "off") {
+		return ""
+	}
+	if raw != "" {
+		return raw
+	}
+	if strings.TrimSpace(c.DataDir) == "" {
+		return ""
+	}
+	return filepath.Join(c.DataDir, "logs")
 }
 
 // applyAIEnv 覆盖 AI 客户端限流两键。RateLimitPerMinute=0 是显式关闭限流

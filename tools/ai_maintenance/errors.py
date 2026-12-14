@@ -11,6 +11,64 @@
 from __future__ import annotations
 
 
+# Just-in-Time 自愈动作映射：错误码 -> 可执行中文动作（用于 MCP/CLI 错误响应与批量失败项）
+RECOVERY_NEXT_ACTIONS: dict[str, str] = {
+    "SOURCE_BUSY": "源文件正在写入中或尚未释放；请等待几秒待下载完成后重试，严禁跳过检查或改名强行入库。",
+    "INCOMPLETE_MEDIA": "媒体文件不完整或容器被截断（如半截视频缺 moov 原子或残图）；禁止入库，请等待重新下载完整后重试，且绝不可触发外部机器人清理。",
+    "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库白名单；请直接改用 details.suggestedLibraries 中的合法目标库重试。",
+    "DUPLICATE_ASSET": "库内已存在同内容 SHA-256 资产；若确认跳过请改用 duplicatePolicy='skip'，或先向用户核对 details.duplicates。",
+    "TARGET_EXISTS": "目标路径已存在不同内容文件；请先调用 asset.sequence_gaps 查询空号换新编号，严禁覆盖。",
+    "CONFLICT": "目标路径已存在不同内容文件或状态冲突；若为入库/改名冲突请先调用 asset.sequence_gaps 查询空号换新编号（严禁覆盖），若为版本号/并发冲突请先重新读取最新状态再决定。",
+    "FILE_REF_STALE": "源文件自上次浏览后已变动（可能刚下载完成）；请重新调用 files.browse 获取最新 fileRef 再入库。",
+    "FORBIDDEN_SCOPE": "当前 AI 凭据缺少该操作权限或该端点仅限管理员会话；请停止重试并告知用户。",
+}
+
+
+def recovery_hint_for_code(code: str | None) -> str:
+    """按稳定错误码返回 Just-in-Time 可执行中文自愈提示；未命中返回空串。"""
+    if not isinstance(code, str):
+        return ""
+    return RECOVERY_NEXT_ACTIONS.get(code.strip().upper(), "")
+
+
+def attach_next_action(payload: dict, code: str | None = None) -> dict:
+    """为错误或失败条目字典补充 nextAction（写入可能已完成时保持保守，不覆盖既有字段）。"""
+    if not isinstance(payload, dict) or payload.get("operationMayHaveCompleted"):
+        return payload
+    resolved = code or payload.get("code") or payload.get("errorCode") or payload.get("error")
+    hint = recovery_hint_for_code(resolved)
+    if hint and not payload.get("nextAction"):
+        payload["nextAction"] = hint
+    return payload
+
+
+def enrich_result_next_actions(result):
+    """为包含失败状态或批量 items[] 失败条目的工具结果补充 nextAction（不就地破坏原调用方对象）。"""
+    if not isinstance(result, dict):
+        return result
+    out = dict(result)
+    if out.get("status") in ("partial", "failed") or out.get("errorCode") or out.get("code"):
+        attach_next_action(out)
+    items = out.get("items")
+    if isinstance(items, list):
+        enriched_items = []
+        changed = False
+        for item in items:
+            if isinstance(item, dict) and (
+                item.get("status") == "failed" or item.get("errorCode") or item.get("code")
+            ):
+                copy_item = dict(item)
+                attach_next_action(copy_item)
+                if copy_item != item:
+                    changed = True
+                enriched_items.append(copy_item)
+            else:
+                enriched_items.append(item)
+        if changed:
+            out["items"] = enriched_items
+    return out
+
+
 class ToolError(Exception):
     """工具层可分类错误；code 稳定，message 面向人，recovery 可执行。"""
 
@@ -39,6 +97,8 @@ class ToolError(Exception):
         if getattr(self, "operation_may_have_completed", False):
             payload["operationMayHaveCompleted"] = True
             payload["recovery"] = "写入可能已发生；按原操作ID回读，勿换ID或盲目重试。"
+        else:
+            attach_next_action(payload, code=self.code)
         return payload
 
 
@@ -103,6 +163,7 @@ def forbidden_scope(tool_id: str, message: str = "", details=None) -> ToolError:
         exit_code=2,
         recovery="由管理员为该 AI 客户端补授所需 scope（或改用受信执行端）；不要重复提交同一请求。",
         details=details,
+        mutation_rejected=True,
     )
 
 
@@ -148,6 +209,7 @@ def path_not_authorized(kind: str = "路径", *, env_names=(), details=None) -> 
             "（媒体根用 QIMENG_AI_MEDIA_ROOTS）显式授权；模型传参不能扩大授权。"
         ),
         details=payload or None,
+        mutation_rejected=True,
     )
 
 
@@ -163,6 +225,7 @@ def path_unsafe(message: str, details=None) -> ToolError:
             "不要用 .. 逃逸授权根。"
         ),
         details=details,
+        mutation_rejected=True,
     )
 
 
@@ -174,6 +237,7 @@ def file_ref_invalid(message: str = "fileRef 格式非法", details=None) -> Too
         exit_code=2,
         recovery="重新搜索/调用 make_ref 生成 fileRef；不要手工拼接或修改 fileRef。",
         details=details,
+        mutation_rejected=True,
     )
 
 
@@ -185,6 +249,7 @@ def file_ref_stale(message: str = "fileRef 指向的文件已变化", details=No
         exit_code=1,
         recovery="文件已删除或被替换；重新搜索生成新 fileRef 后再执行，不要复用旧 ref。",
         details=details,
+        mutation_rejected=True,
     )
 
 
@@ -196,6 +261,7 @@ def file_ref_unavailable(message: str = "fileRef 的 storage 未配置", details
         exit_code=2,
         recovery="检查 QIMENG_AI_STORAGES 是否仍配置该 storageId；错误只列变量名/ID，不回显物理路径。",
         details=details,
+        mutation_rejected=True,
     )
 
 
@@ -679,4 +745,31 @@ def content_mismatch(message: str = "already_present 的本地源内容与服务
             "也不要删除源文件。"
         ),
         details=details,
+    )
+
+
+def source_busy(message: str = "源文件正在写入中或尚未释放", details=None) -> ToolError:
+    """源文件仍在写入或句柄未释放：入库前写前拒绝，不锁写预算。"""
+    return ToolError(
+        "SOURCE_BUSY",
+        message,
+        category="conflict",
+        exit_code=1,
+        recovery=recovery_hint_for_code("SOURCE_BUSY"),
+        details=details,
+        mutation_rejected=True,
+    )
+
+
+def incomplete_media(message: str = "媒体文件不完整或疑似未完成下载，禁止入库",
+                     details=None) -> ToolError:
+    """0 字节文件、未完成临时后缀或容器截断：写前拦截，严禁入库或触发外部清理。"""
+    return ToolError(
+        "INCOMPLETE_MEDIA",
+        message,
+        category="usage",
+        exit_code=2,
+        recovery=recovery_hint_for_code("INCOMPLETE_MEDIA"),
+        details=details,
+        mutation_rejected=True,
     )

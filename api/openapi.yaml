@@ -150,7 +150,10 @@ paths:
         ② 绝不覆盖已存在文件——目标存在且 size+SHA256 一致返回 already_present（源不动），
         内容不同返回 409；③ 本通道不删除库内资产（删除仍只走回收站端点）。
         移动语义：同分区 rename（原子零拷贝）；跨分区复制 → 长度+SHA256 复核 → 建索引
-        成功后才删源；move=false 只复制、源保留。任何失败都不丢源文件。
+        成功后才删源；move=false 只复制保源。任何失败都不丢源文件。
+        完整性与防抢跑硬门禁：拒绝未完成下载临时后缀（.part/.tmp/.crdownload/.tdl/.downloading/.aria2/.partial），
+        对近 2s 内修改的源文件做写入稳定性复核（写入中返回 409 SOURCE_BUSY），并在落盘前校验容器结构完整性
+        （纯 Go 校验 MP4/MOV/AVIF/WebP/PNG/JPEG/GIF/AVI/MKV/WebM，视频另由可选 ffprobe 兜底；截断返回 422 INCOMPLETE_MEDIA）。
       parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
       requestBody:
         required: true
@@ -163,7 +166,8 @@ paths:
         "400": { description: '请求参数不合法，或命中库级媒体类型白名单拒绝（LIBRARY_MEDIA_TYPE_DISALLOWED，details 附 detectedMediaType/allowedMediaTypes/suggestedLibraries）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "403": { description: '未配置读根，或 sourcePath 不在任何授权读根内', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: '目标已存在且内容不同（CONFLICT），或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: '目标已存在且内容不同（CONFLICT）、源文件正在写入中或尚未稳定（SOURCE_BUSY），或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { description: '媒体文件不完整、已截断或源文件名带未完成下载临时后缀（INCOMPLETE_MEDIA）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
   /api/v1/libraries/{libraryId}/ingest-local/batch:
     post:
@@ -171,7 +175,7 @@ paths:
       description: |
         在单次 HTTP 往返内顺序执行最多 100 项本机直接入库，并允许在入库成功后同批绑定
         初始出处/角色（`source_origin='explicit'`）、标签与常规作者（COS 库禁止绑定常规作者）。
-        单条触发 `LIBRARY_MEDIA_TYPE_DISALLOWED`、目标冲突或重复拒绝时不中断整批，逐项返回状态、
+        单条触发 `LIBRARY_MEDIA_TYPE_DISALLOWED`、`SOURCE_BUSY`、`INCOMPLETE_MEDIA`、目标冲突或重复拒绝时不中断整批，逐项返回状态、
         错误码与目标库建议列表（`suggestedLibraries`）。未撞大小同分区移动继续走 Phase 4 D-09
         零读盘 `rename` 快路径。
       parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
@@ -656,6 +660,7 @@ paths:
         "413": { description: 超过大小上限 }
         "409": { description: '任务参数冲突（UPLOAD_ID_CONFLICT）或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "410": { $ref: "#/components/responses/UploadedAssetGone" }
+        "422": { description: '上传的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   # ---------- 断点续传上传（tus 1.0 核心语义极简子集，ADR-0028） ----------
@@ -755,6 +760,7 @@ paths:
         "404": { description: 会话不存在/已过期，或会话所属库已被删除, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: 'duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "410": { $ref: "#/components/responses/UploadedAssetGone" }
+        "422": { description: '拼装后的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA，会话保留可修正重试）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   /api/v1/assets/{assetId}/replace:
@@ -787,6 +793,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: '乐观锁版本冲突（CONTENT_VERSION_CONFLICT）或新目标路径已被占用（TARGET_EXISTS / CONFLICT）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { description: '替换的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA，旧原件不动）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   /api/v1/duplicates:
@@ -1583,8 +1590,9 @@ paths:
     post:
       summary: 客户端异常批量上报（1~50 条/请求）
       description: |
-        Web/Android 客户端把未捕获异常与告警批量上报，服务端环形缓冲只保留
-        最新 200 条（超出丢最旧），供维护页「客户端异常」排查表读取。
+        Web/Android 客户端把未捕获异常、ANR、播放器/网络错误与告警批量上报，服务端环形缓冲保留
+        最新 1000 条（超出丢最旧），支持按非空 eventId 幂等去重、写入前脱敏（Authorization/Bearer/
+        Cookie/token/sig/password/secret/本机路径/设备序列号）与按 IP/会话限速（429 RATE_LIMITED）。
         批量条数 1~50，超出 400；level 非法 400；单条 message 超 2000 字
         400（协议明确不截断——截断会静默破坏排障现场）。
       requestBody:
@@ -1595,10 +1603,48 @@ paths:
       responses:
         "204": { description: 已记录 }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/RateLimited" }
     get:
-      summary: 已上报客户端异常列表（新→旧；环形缓冲最新 200 条）
+      summary: 已上报客户端异常列表（新→旧；支持过滤与分页，管理员会话及 AI read scope 可访问）
+      description: |
+        读取脱敏后的客户端异常与诊断日志（新→旧，环形缓冲容量 1000 条）。
+        支持按级别、起始时间戳、页面、设备型号、分类过滤及 limit 截断（默认 200，上限 1000）。
+        管理员会话与持有 read scope 的 AI 凭据均可只读访问。
+      parameters:
+        - name: level
+          in: query
+          required: false
+          schema: { type: string, enum: [error, warn, info] }
+          description: 精确级别过滤（error/warn/info）
+        - name: sinceTs
+          in: query
+          required: false
+          schema: { type: integer, format: int64 }
+          description: 仅返回 ts >= sinceTs 的条目（Unix 毫秒）
+        - name: page
+          in: query
+          required: false
+          schema: { type: string, maxLength: 256 }
+          description: 按发生页面子串过滤（大小写不敏感）
+        - name: deviceModel
+          in: query
+          required: false
+          schema: { type: string, maxLength: 64 }
+          description: 按设备型号子串过滤（大小写不敏感）
+        - name: category
+          in: query
+          required: false
+          schema: { type: string, maxLength: 32 }
+          description: 按事件分类精确过滤（大小写不敏感，如 crash/anr/player/network/image/general）
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 200, minimum: 1, maximum: 1000 }
+          description: 最多返回条数（默认 200，范围 1–1000）
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ClientLogPage" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
 
   # ---------- 系统 ----------
   /api/v1/healthz:
@@ -1680,6 +1726,54 @@ paths:
         待补算数量、因 1024px 缩略图尚未生成而暂跳过的资产数、完成百分比及后台运行状态。纯只读统计无副作用。
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PerceptualHashProgress" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/system/logs:
+    get:
+      summary: 服务端脱敏结构化日志查询（新→旧；管理员会话及 AI read scope 可访问，OBS-4）
+      description: |
+        只读查询服务端结构化 JSON 日志（支持内存环形缓冲与近期落盘 jsonl 文件回读，全量脱敏，严禁暴露宿主机绝对路径或凭据）。
+        按时间倒序返回匹配条目与匹配总数。
+      parameters:
+        - name: level
+          in: query
+          required: false
+          schema: { type: string, enum: [debug, info, warn, error] }
+          description: 精确日志级别过滤（debug/info/warn/error）
+        - name: since
+          in: query
+          required: false
+          schema: { type: string, maxLength: 64 }
+          description: 起始时间下界（含，RFC3339 格式）
+        - name: until
+          in: query
+          required: false
+          schema: { type: string, maxLength: 64 }
+          description: 结束时间上界（含，RFC3339 格式）
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 128 }
+          description: 消息、requestId 或附加字段关键词子串过滤（大小写不敏感）
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 100, minimum: 1, maximum: 500 }
+          description: 最多返回条数（默认 100，范围 1–500）
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ServerLogPage" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/system/diagnostics:
+    get:
+      summary: 运行内核只读诊断快照（管理员会话及 AI read scope 可访问，零宿主机敏感路径，OBS-4）
+      description: |
+        返回服务端 Go 运行时（goroutine/heap/GC）、数据库与 WAL 体积、SSE 在线连接数、缩略图排队深度、
+        bgbudget 让路状态、最近错误与慢请求计数，以及可选版本、运行时长与哈希/感知哈希补算进度。
+        不含宿主机磁盘挂载路径或任何敏感路径，安全面向管理员与 AI read scope 开放。
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SystemDiagnostics" } } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   # ---------- 备份热备（库文件在线快照） ----------
@@ -1891,6 +1985,24 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/StateConflict" }
+  /api/v1/ai-clients/clean-retired-scopes:
+    post:
+      summary: 幂等清理存量 AI 客户端的已退役 scope（仅限管理员会话，默认 dryRun=true，OBS-5）
+      description: |
+        扫描全部存量 AI 客户端行：对含已退役 scope（device.apply/backup.restore/maintenance.*）
+        且仍具剩余有效 scope 的客户端剥离退役项并刷新缓存；对仅含退役 scope 的客户端清晰汇报，
+        仅在 dryRun=false 且 revokeRetiredOnly=true 时执行撤销，绝不删除任何客户端行。
+        本端点仅接受管理员会话（AI 凭据一律 403）。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CleanRetiredScopesRequest" }
+      responses:
+        "200": { description: 清理预览或执行结果, content: { application/json: { schema: { $ref: "#/components/schemas/CleanRetiredScopesResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/ai-audit:
     get:
       summary: AI 写操作审计查询（新建倒序 keyset 分页）
@@ -1958,7 +2070,7 @@ components:
       type: object
       required: [code, message]
       properties:
-        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/...） }
+        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/SOURCE_BUSY/INCOMPLETE_MEDIA/...） }
         message: { type: string, description: 人类可读信息（不含内部路径） }
         details:
           type: object
@@ -2189,6 +2301,47 @@ components:
       properties:
         client: { $ref: "#/components/schemas/AiClient" }
         token: { type: string, minLength: 1, description: 明文 Bearer token；服务端只保存哈希，不写日志/审计 }
+
+    CleanRetiredScopesRequest:
+      type: object
+      description: POST /api/v1/ai-clients/clean-retired-scopes 可选请求体（缺省 dryRun=true, revokeRetiredOnly=false）
+      properties:
+        dryRun:
+          type: boolean
+          default: true
+          description: 是否仅预览不落库（默认 true）
+        revokeRetiredOnly:
+          type: boolean
+          default: false
+          description: 是否同时撤销仅含已退役 scope 的客户端（仅 dryRun=false 时生效，默认 false）
+
+    CleanedAiClient:
+      type: object
+      required: [id, label, removedScopes, remainingScopes]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        removedScopes: { type: array, items: { type: string } }
+        remainingScopes: { type: array, items: { type: string } }
+
+    RetiredOnlyAiClient:
+      type: object
+      required: [id, label, removedScopes, revoked]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        removedScopes: { type: array, items: { type: string } }
+        revoked: { type: boolean }
+
+    CleanRetiredScopesResult:
+      type: object
+      description: 存量已退役 AI scope 清理预览或执行摘要（OBS-5）
+      required: [dryRun, scannedCount, cleaned, retiredOnly]
+      properties:
+        dryRun: { type: boolean }
+        scannedCount: { type: integer, minimum: 0 }
+        cleaned: { type: array, items: { $ref: "#/components/schemas/CleanedAiClient" } }
+        retiredOnly: { type: array, items: { $ref: "#/components/schemas/RetiredOnlyAiClient" } }
 
     AiAuditEntry:
       type: object
@@ -3543,14 +3696,22 @@ components:
 
     ClientLogEntry:
       type: object
-      description: 客户端异常上报条目（POST/GET /api/v1/client-logs；服务端环形缓冲最新 200 条，超出丢最旧）
+      description: 客户端异常与诊断上报条目（POST/GET /api/v1/client-logs；服务端环形缓冲最新 1000 条，超出丢最旧，支持 eventId 去重与脱敏）
       required: [ts, level, message]
       properties:
-        ts:     { type: integer, format: int64, description: 事件发生时刻（Unix 毫秒，客户端时钟） }
-        level:  { type: string, enum: [error, warn, info], description: 级别；非法值 400 }
-        message: { type: string, maxLength: 2000, description: 消息文本（超 2000 字 400，不截断） }
-        stack:  { type: string, description: 异常堆栈（可选；仅 error 级别通常携带） }
-        page:   { type: string, description: 发生页面（Web 端为 location.pathname，可选） }
+        ts:          { type: integer, format: int64, description: 事件发生时刻（Unix 毫秒，客户端时钟） }
+        level:       { type: string, enum: [error, warn, info], description: 级别；非法值 400 }
+        message:     { type: string, maxLength: 2000, description: 消息文本（超 2000 字 400，不截断） }
+        stack:       { type: string, description: 异常堆栈（可选；仅 error 级别通常携带） }
+        page:        { type: string, description: 发生页面（Web 端为 location.pathname，Android 为当前页标识，可选） }
+        eventId:     { type: string, maxLength: 64, description: 客户端事件幂等去重键（可选；非空时重复上报不重复存储） }
+        category:    { type: string, maxLength: 32, description: 事件分类（可选，如 crash/anr/player/network/image/general） }
+        appVersion:  { type: string, maxLength: 32, description: 客户端应用版本（可选） }
+        revision:    { type: string, maxLength: 48, description: 客户端构建提交号（可选） }
+        deviceModel: { type: string, maxLength: 64, description: 设备型号（可选；仅型号，严禁设备序列号） }
+        osApi:       { type: integer, format: int32, description: 客户端系统 API 级别（可选，如 Android SDK_INT） }
+        networkType: { type: string, maxLength: 24, description: 网络类型（可选，如 wifi/cellular/ethernet/none） }
+        playerState: { type: string, maxLength: 256, description: 播放器诊断状态摘要（可选，已脱敏） }
 
     ClientLogBatch:
       type: object
@@ -3565,7 +3726,7 @@ components:
 
     ClientLogPage:
       type: object
-      description: GET /api/v1/client-logs 响应（新→旧，环形缓冲最新 200 条）
+      description: GET /api/v1/client-logs 响应（新→旧，默认最多 200 条，最高 1000 条）
       required: [items]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/ClientLogEntry" } }
@@ -3606,6 +3767,68 @@ components:
         devMode:       { type: boolean, description: 开发模式（auth_dev_mode 免密登录）是否开启——Web 维护页「开发模式未关」提醒条数据源（2026-09-30 批A）；生产部署应为 false }
         hashBackfill:  { $ref: "#/components/schemas/HashBackfillProgress", description: '存量内容指纹（SHA-256）后台补算实时进度（Phase 5 P5-3）' }
         phashBackfill: { $ref: "#/components/schemas/PerceptualHashProgress", description: '感知哈希（dHash/pHash）后台补算实时进度（Phase 6 P6-1）' }
+        runtime:       { $ref: "#/components/schemas/SystemRuntimeDiagnostics", description: '运行内核诊断快照（OBS-4，零宿主机敏感路径）' }
+
+    BgBudgetStatus:
+      type: object
+      description: 后台 I/O 让路调度器当前状态快照（OBS-4）
+      required: [foregroundActive, p1Running, scanning, thumbBusy]
+      properties:
+        foregroundActive: { type: boolean, description: 当前是否处于 P0 前台活跃窗口内 }
+        p1Running:        { type: integer, minimum: 0, description: 当前持 P1 执行闸的后台缩略图任务数 }
+        scanning:         { type: boolean, description: 当前是否有媒体库全量/增量扫描进行中 }
+        thumbBusy:        { type: boolean, description: 当前是否有排队中或执行中的缩略图任务 }
+
+    SystemRuntimeDiagnostics:
+      type: object
+      description: 服务端运行内核诊断快照（GET /api/v1/system/diagnostics 与 SystemStatus.runtime 共用，零宿主机挂载路径/敏感路径，OBS-4）
+      required: [goroutines, heapAllocBytes, heapSysBytes, numGc, dbBytes, walBytes, sseClients, thumbQueueDepth, bgBudget, recentSlowRequests, recentErrors]
+      properties:
+        goroutines:         { type: integer, minimum: 0, description: 当前 Go goroutine 总数 }
+        heapAllocBytes:     { type: integer, format: int64, minimum: 0, description: 当前堆已分配活跃字节数（runtime.MemStats.HeapAlloc） }
+        heapSysBytes:       { type: integer, format: int64, minimum: 0, description: 向操作系统申请的堆内存字节数（runtime.MemStats.HeapSys） }
+        numGc:              { type: integer, format: int64, minimum: 0, description: 进程启动以来累计 GC 次数 }
+        dbBytes:            { type: integer, format: int64, minimum: 0, description: SQLite 主库文件当前字节数（不含路径） }
+        walBytes:           { type: integer, format: int64, minimum: 0, description: SQLite WAL 日志文件当前字节数（不存在时为 0） }
+        sseClients:         { type: integer, minimum: 0, description: 当前在线 SSE 客户端连接数 }
+        thumbQueueDepth:    { type: integer, minimum: 0, description: 当前缩略图后台工作池排队任务数 }
+        bgBudget:           { $ref: "#/components/schemas/BgBudgetStatus" }
+        recentSlowRequests: { type: integer, minimum: 0, description: 最近统计窗口内耗时 ≥1s 的慢请求计数 }
+        recentErrors:       { type: integer, minimum: 0, description: 最近统计窗口内服务端 ERROR 日志计数 }
+
+    SystemDiagnostics:
+      type: object
+      description: 运行内核只读诊断响应（GET /api/v1/system/diagnostics，管理员与 AI read scope 可访问，零宿主机敏感路径）
+      required: [runtime]
+      properties:
+        runtime:       { $ref: "#/components/schemas/SystemRuntimeDiagnostics" }
+        version:       { type: string, description: 服务端发布版本与提交身份显示串 }
+        uptimeSeconds: { type: integer, format: int64, minimum: 0, description: 进程运行时长（秒） }
+        hashBackfill:  { $ref: "#/components/schemas/HashBackfillProgress" }
+        phashBackfill: { $ref: "#/components/schemas/PerceptualHashProgress" }
+
+    ServerLogEntry:
+      type: object
+      description: 单条脱敏服务端结构化日志条目（OBS-4）
+      required: [time, level, msg]
+      properties:
+        time:      { type: string, description: 日志时间戳（RFC3339） }
+        level:     { type: string, description: 日志级别（debug/info/warn/error） }
+        msg:       { type: string, description: 脱敏后的日志消息 }
+        requestId: { type: string, description: 可选请求关联 ID }
+        attrs:
+          type: object
+          additionalProperties: { type: string }
+          description: 附加结构化脱敏字段（字符串化，可选）
+
+    ServerLogPage:
+      type: object
+      description: GET /api/v1/system/logs 响应（新→旧，全量脱敏，严禁暴露宿主机路径）
+      required: [items, totalMatched, fileLoggingEnabled]
+      properties:
+        items:              { type: array, items: { $ref: "#/components/schemas/ServerLogEntry" } }
+        totalMatched:       { type: integer, minimum: 0, description: 扫描范围内匹配筛选条件的日志总数 }
+        fileLoggingEnabled: { type: boolean, description: 服务端结构化日志落盘轮转是否已启用 }
 
     HashBackfillProgress:
       type: object

@@ -3,6 +3,8 @@ package media.qimeng.app.feature.detail.video
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import media.qimeng.app.core.data.diagnostics.ClientLogRecorder
+import media.qimeng.app.core.data.diagnostics.PlayerBreadcrumbTracker
 import media.qimeng.app.core.data.prefetch.SchedulingLaneCoordinator
 import media.qimeng.app.core.data.prefetch.SchedulingSignals
 
@@ -16,4 +18,6 @@ interface VideoPlaybackEntryPoint {
     fun videoPlayerPool(): VideoPlayerPool
     fun schedulingSignals(): SchedulingSignals
     fun schedulingLaneCoordinator(): SchedulingLaneCoordinator
+    fun playerBreadcrumbTracker(): PlayerBreadcrumbTracker
+    fun clientLogRecorder(): ClientLogRecorder
 }

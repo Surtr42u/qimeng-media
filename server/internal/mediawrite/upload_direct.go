@@ -98,12 +98,12 @@ func (s *Service) direct(ctx context.Context, input DirectUpload, receipt *db.Sa
 	if err := root.MkdirAll(filepath.FromSlash(path.Join(".", dir)), dirPerm); err != nil {
 		return UploadResult{}, fail(InternalFailure, "创建目标目录", err)
 	}
+	detectedCat := mediaType
 	tmp, contentSHA256, err := s.receiveUploadToRoot(ctx, root, dir, input.Filename, input.Body, input.ContentLength, policy.MaxBytes, func(head []byte) error {
-		detected := mediaType
 		if cat, ok := filing.SniffMediaCategory(head); ok {
-			detected = cat
+			detectedCat = cat
 		}
-		return s.checkLibraryAllowedMediaType(ctx, lib, detected)
+		return s.checkLibraryAllowedMediaType(ctx, lib, detectedCat)
 	})
 	if err != nil {
 		return UploadResult{}, err
@@ -113,6 +113,21 @@ func (s *Service) direct(ctx context.Context, input DirectUpload, receipt *db.Sa
 	tmpInfo, err := root.Stat(tmpRel)
 	if err != nil {
 		return UploadResult{}, fail(InternalFailure, "读取上传暂存大小", err)
+	}
+	if fileMediaType, ok := filing.MediaTypeForFilename(name); ok {
+		if err := filing.ValidateFileCompletenessInRoot(root, tmpRel, fileMediaType); err != nil {
+			sysmon.Default.IncUpload(sysmon.UploadFail)
+			if errors.Is(err, filing.ErrIncompleteMedia) {
+				return UploadResult{}, err
+			}
+			return UploadResult{}, fail(InternalFailure, "校验上传文件容器完整性", err)
+		}
+	}
+	if detectedCat == filing.MediaCategoryVideo && s.videoProbe != nil {
+		if err := s.probeVideoComplete(ctx, tmp); err != nil {
+			sysmon.Default.IncUpload(sysmon.UploadFail)
+			return UploadResult{}, err
+		}
 	}
 	duplicates, skipRes, skipped, err := s.checkUploadDuplicates(ctx, tmpInfo.Size(), contentSHA256, input.DuplicatePolicy)
 	if err != nil || skipped {

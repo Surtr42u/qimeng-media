@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-12-06.1",
-  "rulepackVersion": "2026-12-06.1",
+  "rulesVersion": "2026-12-14.1",
+  "rulepackVersion": "2026-12-14.1",
   "platform": {
     "platformVersion": "3.0.0",
     "toolContractVersion": "4.0.0",
@@ -40,7 +40,13 @@
   "sceneGuides": {
     "overview": {
       "title": "绮梦影库 MCP 两层漏斗总览",
-      "tools": ["guide", "health.check", "library.manage", "files.browse", "read_ref"],
+      "tools": [
+        "guide",
+        "health.check",
+        "library.manage",
+        "files.browse",
+        "read_ref"
+      ],
       "envVars": [
         "QIMENG_API_BASE",
         "QIMENG_API_TOKEN",
@@ -57,26 +63,40 @@
         "两层漏斗：按任务调用 guide(scene) 仅加载单个场景作战清单（≤2KB），绝不跨场景混读。",
         "动态查库：调 library.manage(action='list') 取实时 libraryId/kind/allowedMediaTypes，严禁硬编码库 UUID。",
         "一步直执行：普通写支持 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true。",
-        "环境自检：调 health.check(includeEnv=true) 核对脱敏配置状态；大结果/研究帧用 read_ref 分页续读。",
+        "环境与只读诊断：调 health.check(includeEnv=true) 核对脱敏配置，按需传 includeDiagnostics=true / includeServerLogs=true / includeClientLogs=true 排障；大结果/研究帧用 read_ref 续读。",
         "安全红线：禁止测试写入 8420 真库，禁止泄露 Token/Cookie/私人账号/本机绝对路径。"
       ]
     },
     "regular_ingest": {
       "title": "常规媒体库批量入库（图/视频）",
-      "tools": ["library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest", "author.query"],
-      "envVars": ["QIMENG_AI_STORAGES"],
+      "tools": [
+        "library.manage",
+        "files.browse",
+        "asset.sequence_gaps",
+        "asset.ingest",
+        "author.query"
+      ],
+      "envVars": [
+        "QIMENG_AI_STORAGES"
+      ],
       "rules": [
-        "先调 library.manage(action='list') 核对目标库 kind=normal 与 allowedMediaTypes，绝不凭印象选库。",
-        "查缺号用 asset.sequence_gaps；正式命名严格遵循 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`），先补最小空号。",
-        "默认 asset.ingest(mode='local') 走 Go 批量本机入库（≤100项），一次带 directory/source/characters/tags/authorIds/newAuthorNames。",
-        "遇 Go 服务端魔数拦截 LIBRARY_MEDIA_TYPE_DISALLOWED，按返回的 detectedMediaType 与 suggestedLibraries 秒切正确库，勿吞错。",
-        "仅非同机/小文件兜底用 mode='upload'；写入前建议 dryRun=true 核对清单；未识别作者关联常规作者「其他搁置」。"
+        "查库与缺号：先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps 查缺号（补最小空号）。",
+        "命名规范：常规 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`）；系列 `{出处}  {系列名} {序号}.ext`（如 最终幻想  蜂巢旅馆潜入 1/2/3；各部角色不同逐部写 explicit characters 不入文件名，改基名后回写 characters）；多版本同号加 ` ({版本序号})`。",
+        "入库防呆：files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时禁急入库；默认 asset.ingest(mode='local'，≤100项，支持 dryRun) 一并传 directory/source/characters/tags/authorIds/newAuthorNames，跨机才兜底 upload。",
+        "错误自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按返回 nextAction（或 suggestedLibraries）处置；未识别作者关联「其他搁置」。"
       ]
     },
     "cos_pack_ingest": {
       "title": "COS 套图文件夹快速入库",
-      "tools": ["library.manage", "files.browse", "asset.ingest", "asset.query"],
-      "envVars": ["QIMENG_AI_STORAGES"],
+      "tools": [
+        "library.manage",
+        "files.browse",
+        "asset.ingest",
+        "asset.query"
+      ],
+      "envVars": [
+        "QIMENG_AI_STORAGES"
+      ],
       "rules": [
         "先 library.manage(action='list') 确认目标库 kind=cos；COS 作者与作品由目录拓扑 directory='作者/作品' 扫描派生。",
         "快路径：asset.ingest(mode='local', folder=<目录>, storageId=<根>, directory='作者/作品') 直接展开媒体文件并本机入库（≤100项/批），严禁绕 HTTP upload。",
@@ -87,7 +107,13 @@
     },
     "x_cos_archive": {
       "title": "X/Twitter COS 博主原生归档",
-      "tools": ["twitter.archive", "author.query", "author.upsert", "author.avatar.update", "library.manage"],
+      "tools": [
+        "twitter.archive",
+        "author.query",
+        "author.upsert",
+        "author.avatar.update",
+        "library.manage"
+      ],
       "envVars": [
         "QIMENG_TWITTER_COOKIES_FILE",
         "QIMENG_TWITTER_REGISTRY_FILE",
@@ -103,8 +129,14 @@
     },
     "av_library": {
       "title": "独立 AV 媒体目录规范（未建库前禁扫）",
-      "tools": ["health.check", "files.browse", "guide"],
-      "envVars": ["QIMENG_AV_LIBRARY_DIR"],
+      "tools": [
+        "health.check",
+        "files.browse",
+        "guide"
+      ],
+      "envVars": [
+        "QIMENG_AV_LIBRARY_DIR"
+      ],
       "rules": [
         "根目录仅通过环境变量 QIMENG_AV_LIBRARY_DIR 或授权 storageId 访问，严禁硬编码本机路径。",
         "最高红线：用户明确要求建库前，严禁将 AV 目录加入媒体库策略，严禁触发 library.manage(action='scan')。",
@@ -115,19 +147,35 @@
     },
     "external_tg_inbox": {
       "title": "外部拾光 TG 机器人待整理区（收敛 §20）",
-      "tools": ["health.check", "files.browse", "asset.ingest", "asset.organize", "author.upsert"],
-      "envVars": ["QIMENG_TG_INBOX_DIR", "QIMENG_TG_STAGING_DIR", "SHIGUANG_BOT_ROOT"],
+      "tools": [
+        "health.check",
+        "files.browse",
+        "asset.ingest",
+        "asset.organize",
+        "author.upsert"
+      ],
+      "envVars": [
+        "QIMENG_TG_INBOX_DIR",
+        "QIMENG_TG_STAGING_DIR",
+        "SHIGUANG_BOT_ROOT"
+      ],
       "rules": [
-        "松耦合边界：拾光 TG 机器人保持独立进程与独立 MCP（shiguang-bot），目录仅经 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT 抽象。",
-        "双流支持：兼容「机器人直接下载的完整作品组」与「大文件经手动中转目录配对机器人元数据」的混合入库流。",
-        "先入库后清理红线：必须先经 Go asset.ingest 实际入库并拿到真实 assetId（含回读核对），绝不允许入库前预删机器人记录。",
-        "唯一清理路径：入库确认后复用外部 shiguang-bot 的 bot_archive_group（移出待传区可恢复）或 bot_purge_groups（先备份 SQLite+dry-run+pending guard+force 四件套），绝不在绮梦侧另造第二套 purge 路径。",
-        "外部机器人源码、Token、具体私人组名与本机绝对路径严禁进入仓库、规则或日志。"
+        "松耦合边界：目录仅经 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT 抽象；兼容机器人直下与大文件手动中转混合流。",
+        "完整性硬门禁：files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时等待下载结束；入库前须确认句柄释放、大小/mtime 稳定且 ffmpeg 全片解码零错；asset.ingest 与 Go 服务端按 SOURCE_BUSY / INCOMPLETE_MEDIA 拦截并返回 nextAction，半截文件绝禁入库。",
+        "多版本按已下载数命名：不等待未下载版本；实下校验通过 ≥2 个版本同编号加 (1)/(2)，仅 1 个按单版本命名不加序号。",
+        "先入库后清理红线：必须先经 asset.ingest 实际入库拿真实 assetId 回读确认，才可调外部 shiguang-bot 的 bot_archive_group 或 bot_purge_groups（先备份 SQLite+dry-run+pending guard+force 四件套），半截失败绝禁触发清理。",
+        "隐私红线：外部机器人源码、Token、私人组名与本机绝对路径严禁进入仓库、规则或日志。"
       ]
     },
     "phone_inbox": {
       "title": "手机随手上传收件箱整理",
-      "tools": ["asset.query", "research.work", "asset.sequence_gaps", "asset.organize", "asset.update"],
+      "tools": [
+        "asset.query",
+        "research.work",
+        "asset.sequence_gaps",
+        "asset.organize",
+        "asset.update"
+      ],
       "rules": [
         "拉待整理项：调 asset.query(missingAuthor=true, sourceOrigin='inferred', recentDays=14) 精准锁定近期未归属手机上传。",
         "识别作品与作者：单图/视频先调 research.work（只读零写入），必要时用 research.tool 补证；研究阶段候选恒 unconfirmed。",
@@ -138,7 +186,12 @@
     },
     "subtitles": {
       "title": "外挂字幕 D-19 拓扑与挂载规范",
-      "tools": ["asset.detail", "asset.sequence_gaps", "asset.organize", "duplicate.manage"],
+      "tools": [
+        "asset.detail",
+        "asset.sequence_gaps",
+        "asset.organize",
+        "duplicate.manage"
+      ],
       "rules": [
         "D-19 固定拓扑：外挂字幕统一放 `<库根父目录>/5  字幕/<库名>/<资产相对目录>/`（`5  字幕` 含两个空格且为服务端固定常量，严禁改名或注册为媒体库）。",
         "命名与优先级：主干必须与视频文件名逐字节一致（含空格/括号/大小写），格式 `.zh.ass`/`.en.ass`/`.ja.ass`；同语言优先级 `.ass > .ssa > .srt > .vtt`，UTF-8 ≤8MiB。",
@@ -149,10 +202,16 @@
     },
     "organize": {
       "title": "批量整理、补号改名与字幕随迁",
-      "tools": ["asset.sequence_gaps", "asset.organize", "asset.update", "library.manage"],
+      "tools": [
+        "asset.sequence_gaps",
+        "asset.organize",
+        "asset.update",
+        "library.manage"
+      ],
       "rules": [
         "先调 asset.sequence_gaps(libraryId, source/character/directory) 获取服务端权威 existing/gaps/next 与字幕摘要。",
         "命名规范：常规库 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`），图片与视频独立编号，优先填补最小空号。",
+        "系列作品统一命名：`{出处}  {系列名} {序号}.ext`（如 最终幻想  蜂巢旅馆潜入 1/2/3）；各部角色不同时逐部写 characters（explicit），不把角色写进文件名；同一作品多版本用同编号加 ` ({版本序号})`；改系列基名后必须回写 characters，否则会被推断成系列名。",
         "一步批量整理：调 asset.organize（底层 Go batch-organize，≤100项），支持 namingPrefix + fillGaps=true 自动顺延补号、跨库迁移与外挂字幕原子随迁。",
         "先 dryRun=true 核对目标路径、冲突与目标库白名单，确认后再直执行；遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 修正目标库。",
         "改名后若需覆盖推断的出处/角色或补充作者，再调 asset.update 写显式元数据。"
@@ -171,7 +230,12 @@
     },
     "author": {
       "title": "作者检索、建档与离线头像缓存（§21.4）",
-      "tools": ["author.query", "author.upsert", "author.avatar.update", "research.tool"],
+      "tools": [
+        "author.query",
+        "author.upsert",
+        "author.avatar.update",
+        "research.tool"
+      ],
       "rules": [
         "精准检索：author.query(type='regular'|'cos', q=...) 同时匹配显示名、ID、别名与 X handle；单作者详情传 authorId。",
         "COS 隔离：COS 作者由目录扫描派生，读 X 链接只看 profile.xProfile，绝不调用 /sources，不支持建档/改名/合并/资产作者关联。",
@@ -200,23 +264,44 @@
     "write": {
       "library.manage": {
         "endpoints": [
-          {"method": "PUT", "path": "/api/v1/libraries/{libraryId}/allowed-media-types"},
-          {"method": "POST", "path": "/api/v1/libraries/{libraryId}/scan"}
+          {
+            "method": "PUT",
+            "path": "/api/v1/libraries/{libraryId}/allowed-media-types"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/libraries/{libraryId}/scan"
+          }
         ],
         "implementationStatus": "implemented"
       },
       "asset.update": {
         "endpoints": [
-          {"method": "PUT", "path": "/api/v1/assets/{assetId}/source-characters"},
-          {"method": "PUT", "path": "/api/v1/assets/{assetId}/tags"},
-          {"method": "PUT", "path": "/api/v1/assets/{assetId}/authors"}
+          {
+            "method": "PUT",
+            "path": "/api/v1/assets/{assetId}/source-characters"
+          },
+          {
+            "method": "PUT",
+            "path": "/api/v1/assets/{assetId}/tags"
+          },
+          {
+            "method": "PUT",
+            "path": "/api/v1/assets/{assetId}/authors"
+          }
         ],
         "implementationStatus": "implemented"
       },
       "asset.ingest": {
         "endpoints": [
-          {"method": "POST", "path": "/api/v1/libraries/{libraryId}/ingest-local/batch"},
-          {"method": "POST", "path": "/api/v1/assets/upload"}
+          {
+            "method": "POST",
+            "path": "/api/v1/libraries/{libraryId}/ingest-local/batch"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/assets/upload"
+          }
         ],
         "implementationStatus": "implemented"
       },
@@ -226,8 +311,14 @@
       },
       "asset.trash": {
         "endpoints": [
-          {"method": "DELETE", "path": "/api/v1/assets/{assetId}"},
-          {"method": "POST", "path": "/api/v1/trash/{trashId}/restore"}
+          {
+            "method": "DELETE",
+            "path": "/api/v1/assets/{assetId}"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/trash/{trashId}/restore"
+          }
         ],
         "implementationStatus": "implemented"
       },
@@ -237,10 +328,22 @@
       },
       "author.upsert": {
         "endpoints": [
-          {"method": "POST", "path": "/api/v1/authors"},
-          {"method": "PUT", "path": "/api/v1/authors/{authorId}/profile"},
-          {"method": "PUT", "path": "/api/v1/authors/{authorId}/sources"},
-          {"method": "POST", "path": "/api/v1/authors/merge"}
+          {
+            "method": "POST",
+            "path": "/api/v1/authors"
+          },
+          {
+            "method": "PUT",
+            "path": "/api/v1/authors/{authorId}/profile"
+          },
+          {
+            "method": "PUT",
+            "path": "/api/v1/authors/{authorId}/sources"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/authors/merge"
+          }
         ],
         "implementationStatus": "implemented"
       },
@@ -326,10 +429,15 @@
     "INVALID_INPUT": "参数或 Schema 校验失败，按 message/details 修正后重试。",
     "CONFIGURATION_ERROR": "缺少 QIMENG_* 环境变量或可选依赖，按提示在本机配置；绝不回显密钥或真实路径。",
     "PERMISSION_DENIED": "执行端未授予对应权限，检查 QIMENG_AI_GRANTED_PERMISSIONS。",
-    "FORBIDDEN_SCOPE": "服务端 AI 客户端 scope 未覆盖该操作，需管理员在服务端补授。",
+    "FORBIDDEN_SCOPE": "当前 AI 凭据缺少该操作权限或该端点仅限管理员会话；请停止重试并告知用户。",
     "CONFIRM_REQUIRED": "高危写操作（移回收站/合并重复/合并作者）未传 confirm=true；先向用户展示 preview 获确认后再传 confirm=true。",
-    "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库 allowedMediaTypes；按返回的 detectedMediaType 与 suggestedLibraries 切换目标库。",
-    "CONFLICT": "目标文件/revision/状态冲突；重新读取现状后决定，不静默覆盖。",
+    "SOURCE_BUSY": "源文件正在写入中或尚未释放；请等待几秒待下载完成后重试，严禁跳过检查或改名强行入库。",
+    "INCOMPLETE_MEDIA": "媒体文件不完整或容器被截断（如半截视频缺 moov 原子或残图）；禁止入库，请等待重新下载完整后重试，且绝不可触发外部机器人清理。",
+    "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库白名单；请直接改用 details.suggestedLibraries 中的合法目标库重试。",
+    "DUPLICATE_ASSET": "库内已存在同内容 SHA-256 资产；若确认跳过请改用 duplicatePolicy='skip'，或先向用户核对 details.duplicates。",
+    "TARGET_EXISTS": "目标路径已存在不同内容文件；请先调用 asset.sequence_gaps 查询空号换新编号，严禁覆盖。",
+    "FILE_REF_STALE": "源文件自上次浏览后已变动（可能刚下载完成）；请重新调用 files.browse 获取最新 fileRef 再入库。",
+    "CONFLICT": "目标路径已存在不同内容文件或 revision/状态冲突；若为入库/改名冲突先调用 asset.sequence_gaps 查询空号换新编号（严禁覆盖），否则重新读取现状再决定。",
     "TWITTER_ACCESS_BLOCKED": "X/Twitter CDN 返回 401/403/429，抓取已中止且断点未推进；检查 Cookie 或稍后重试。"
   },
   "workflows": [
@@ -338,8 +446,18 @@
       "title": "两层漏斗标准流程",
       "steps": [
         "1. 根据用户意图调用 guide(scene) 仅加载单场景中文清单（≤2KB）。",
-        "2. 动态调用 library.manage(action='list') / health.check(includeEnv=true) 核对库与脱敏环境。",
+        "2. 动态调用 library.manage(action='list') / health.check(includeEnv=true，按需附 includeDiagnostics/includeServerLogs/includeClientLogs) 核对库与运行状态。",
         "3. 普通写先 dryRun=true 预演再一步直执行；高危写展示 preview 获确认后带 confirm=true 执行。"
+      ]
+    },
+    {
+      "id": "record_before_cleanup",
+      "title": "清理前先固化来源记录 + 下载完整性校验（2026-12-10 用户确认的硬规则）",
+      "steps": [
+        "1. 删除机器人卡片消息、移出待传区、删除本地下载之前，必须先把每组来源信息固化成可查记录：作者、期数、角色、出处、文件名与体积、原帖 chat_id/message_id、Telegram file_id；至少保留一份账本备份 + 一份可读清单。",
+        "2. 用户确认可据此找回原帖后才允许执行清除；不得先删记录再补查。",
+        "3. 拷贝仍在下载的文件前必须做两道校验：先用非零字节范围确认已写满（Telegram 预分配满尺寸，只看 size 会误判），再用 ffmpeg 全片解码确认 0 个 Invalid NAL/missing picture；两道都过才允许拷入库，拷完对库内副本再解码一次。",
+        "4. 同内容多版本取舍：保留画质更高的版本（分辨率 > 码率 > 体积），把低画质旧版移回收站；内容完全一致（sha256 相同）时保留最早入库、带观看记录的一条。"
       ]
     }
   ],
@@ -390,7 +508,10 @@
   },
   "mediaOrganize": {
     "endpoint": "POST /api/v1/assets/batch-organize",
-    "tools": ["asset.sequence_gaps", "asset.organize"],
+    "tools": [
+      "asset.sequence_gaps",
+      "asset.organize"
+    ],
     "rules": [
       "单批上限 100 项，支持 dryRun=true 预检冲突与目标路径。",
       "支持 namingPrefix + fillGaps=true 由 Go 服务端原子分配最小空号并重命名。",
@@ -400,26 +521,39 @@
   },
   "ingestLocal": {
     "endpoint": "POST /api/v1/libraries/{libraryId}/ingest-local/batch",
-    "tools": ["asset.ingest"],
-    "envVars": ["QIMENG_AI_STORAGES", "QIMENG_INGEST_LOCAL_ROOTS"],
+    "tools": [
+      "asset.ingest"
+    ],
+    "envVars": [
+      "QIMENG_AI_STORAGES",
+      "QIMENG_INGEST_LOCAL_ROOTS"
+    ],
     "rules": [
       "同机/同分区默认 mode='local' 走批量本机入库（≤100项/批），支持一次携带初始元数据（directory/source/characters/tags/authorIds/newAuthorNames/duplicatePolicy）。",
-      "COS 套图快路径可直接传 folder（+ 可选 storageId/recursive）安全展开目录内媒体文件，无需调用方手拼路径数组。",
+      "COS 套图快路径可直接传 folder（+ 可选 storageId/recursive）安全展开目录内媒体文件；本地前置跳过/拦截临时后缀与 0 字节文件（INCOMPLETE_MEDIA / skippedIncomplete）。",
       "COS 库（kind=cos 或 authorAttach=false）强制拦截 authorIds/newAuthorNames/source/characters/characterEntries。",
       "源路径必须落在 QIMENG_AI_STORAGES 与服务端 QIMENG_INGEST_LOCAL_ROOTS 根内、不得位于已注册媒体库根内、拒绝符号链接与 .. 越界。",
-      "遇 LIBRARY_MEDIA_TYPE_DISALLOWED 完整保留 detectedMediaType/allowedMediaTypes/suggestedLibraries，不吞错；非同机/小文件兜底用 mode='upload'。"
+      "失败项 items[].nextAction 与 HTTP 错误自动附 Just-in-Time 自愈提示（SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / CONFLICT 等）；非同机/小文件兜底用 mode='upload'。"
     ]
   },
   "localFiles": {
-    "tools": ["files.browse"],
-    "envVars": ["QIMENG_AI_STORAGES", "QIMENG_AI_STORAGE_ROOTS"],
+    "tools": [
+      "files.browse"
+    ],
+    "envVars": [
+      "QIMENG_AI_STORAGES",
+      "QIMENG_AI_STORAGE_ROOTS"
+    ],
     "rules": [
-      "files.browse(action='storages') 枚举已授权逻辑存储根，action='search' 有界搜索未入库文件并返回不透明 fileRef 与相对路径，不回显物理绝对路径。",
+      "files.browse(action='storages') 枚举已授权逻辑存储根，action='search' 有界搜索未入库文件并返回不透明 fileRef、ageSeconds、likelyIncomplete/incompleteReason 与本页 incompleteCount/warning，不回显物理绝对路径。",
       "仅用于未入库文件发现，不替代已入库资产的 asset.query/asset.organize。"
     ]
   },
   "research": {
-    "tools": ["research.work", "research.tool"],
+    "tools": [
+      "research.work",
+      "research.tool"
+    ],
     "rules": [
       "单图/视频只读研究先用 research.work（零业务写入，candidates 恒 unconfirmed）；补充反查/探针/头像核验用 research.tool。",
       "识图优先序：Google Lens → Yandex → SauceNAO/trace.moe/ascii2d/IQDB；R18 内容仅走国外免费免账号通道，禁用需要 Turnstile 验证码或国内平台通道。",
@@ -429,7 +563,9 @@
     ]
   },
   "researchArtifacts": {
-    "tools": ["read_ref"],
+    "tools": [
+      "read_ref"
+    ],
     "rules": [
       "research.work / research.tool 发布的抽帧（frameRefs）与研究证据（evidenceRef）均使用受控 artifactRef（a1_<32hex>）。",
       "统一通过 read_ref 分页续读文本或以标准 MCP image 块查看采样帧，绝不泄露本机物理路径。"
@@ -469,64 +605,196 @@
       "title": "与文件名主干逐字节一致",
       "cover": "DMM 官方封面转 800×538 PNG（attached_pic=1；MKV 使用附件写入）",
       "remux": "仅 ffmpeg `-c copy` 一次完成（改名+标签+封面），禁止重编码；完成后 ffprobe 回读校验 title/封面/时长（±1.5s）。",
-      "scrapeSources": ["JavDB", "123av"]
+      "scrapeSources": [
+        "JavDB",
+        "123av"
+      ]
     },
     "subtitles": "遵循 D-19 放 `<库根父目录>/5  字幕/<库名>/<视频名>.<lang>.ass`（UTF-8，ASS Title 与视频主干一致）；自带硬字幕作品不重复生成。"
   },
   "toolCatalog": {
     "version": "2.0.0",
     "domains": [
-      {"id": "system", "label": "系统与导游"},
-      {"id": "media", "label": "媒体与整理"},
-      {"id": "author", "label": "作者与头像"},
-      {"id": "research", "label": "识图与研究"}
+      {
+        "id": "system",
+        "label": "系统与导游"
+      },
+      {
+        "id": "media",
+        "label": "媒体与整理"
+      },
+      {
+        "id": "author",
+        "label": "作者与头像"
+      },
+      {
+        "id": "research",
+        "label": "识图与研究"
+      }
     ],
     "tools": [
-      {"id": "guide", "domain": "system", "permission": "read"},
-      {"id": "read_ref", "domain": "system", "permission": "read"},
-      {"id": "health.check", "domain": "system", "permission": "read"},
-      {"id": "library.manage", "domain": "media", "permission": "read"},
-      {"id": "asset.query", "domain": "media", "permission": "read"},
-      {"id": "asset.detail", "domain": "media", "permission": "read"},
-      {"id": "asset.update", "domain": "media", "permission": "asset.write"},
-      {"id": "asset.ingest", "domain": "media", "permission": "asset.upload"},
-      {"id": "asset.organize", "domain": "media", "permission": "media.organize"},
-      {"id": "asset.sequence_gaps", "domain": "media", "permission": "read"},
-      {"id": "asset.trash", "domain": "media", "permission": "read"},
-      {"id": "duplicate.manage", "domain": "media", "permission": "read"},
-      {"id": "author.query", "domain": "author", "permission": "read"},
-      {"id": "author.upsert", "domain": "author", "permission": "author.profile.write"},
-      {"id": "author.avatar.update", "domain": "author", "permission": "author.profile.write"},
-      {"id": "files.browse", "domain": "media", "permission": "read"},
-      {"id": "research.work", "domain": "research", "permission": "research"},
-      {"id": "research.tool", "domain": "research", "permission": "research"},
-      {"id": "twitter.archive", "domain": "media", "permission": "read"}
+      {
+        "id": "guide",
+        "domain": "system",
+        "permission": "read"
+      },
+      {
+        "id": "read_ref",
+        "domain": "system",
+        "permission": "read"
+      },
+      {
+        "id": "health.check",
+        "domain": "system",
+        "permission": "read"
+      },
+      {
+        "id": "library.manage",
+        "domain": "media",
+        "permission": "read"
+      },
+      {
+        "id": "asset.query",
+        "domain": "media",
+        "permission": "read"
+      },
+      {
+        "id": "asset.detail",
+        "domain": "media",
+        "permission": "read"
+      },
+      {
+        "id": "asset.update",
+        "domain": "media",
+        "permission": "asset.write"
+      },
+      {
+        "id": "asset.ingest",
+        "domain": "media",
+        "permission": "asset.upload"
+      },
+      {
+        "id": "asset.organize",
+        "domain": "media",
+        "permission": "media.organize"
+      },
+      {
+        "id": "asset.sequence_gaps",
+        "domain": "media",
+        "permission": "read"
+      },
+      {
+        "id": "asset.trash",
+        "domain": "media",
+        "permission": "read"
+      },
+      {
+        "id": "duplicate.manage",
+        "domain": "media",
+        "permission": "read"
+      },
+      {
+        "id": "author.query",
+        "domain": "author",
+        "permission": "read"
+      },
+      {
+        "id": "author.upsert",
+        "domain": "author",
+        "permission": "author.profile.write"
+      },
+      {
+        "id": "author.avatar.update",
+        "domain": "author",
+        "permission": "author.profile.write"
+      },
+      {
+        "id": "files.browse",
+        "domain": "media",
+        "permission": "read"
+      },
+      {
+        "id": "research.work",
+        "domain": "research",
+        "permission": "research"
+      },
+      {
+        "id": "research.tool",
+        "domain": "research",
+        "permission": "research"
+      },
+      {
+        "id": "twitter.archive",
+        "domain": "media",
+        "permission": "read"
+      }
     ]
   },
   "playbooks": {
     "regular.ingest": {
       "domain": "media",
       "title": "常规媒体库批量入库",
-      "baseTools": ["guide", "library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest"],
-      "ruleSections": ["ingestLocal", "mediaNaming", "permissions"]
+      "baseTools": [
+        "guide",
+        "library.manage",
+        "files.browse",
+        "asset.sequence_gaps",
+        "asset.ingest"
+      ],
+      "ruleSections": [
+        "ingestLocal",
+        "mediaNaming",
+        "permissions"
+      ]
     },
     "cos.pack.ingest": {
       "domain": "media",
       "title": "COS 套图文件夹快路径入库",
-      "baseTools": ["guide", "library.manage", "files.browse", "asset.ingest", "asset.query"],
-      "ruleSections": ["ingestLocal", "localFiles", "permissions"]
+      "baseTools": [
+        "guide",
+        "library.manage",
+        "files.browse",
+        "asset.ingest",
+        "asset.query"
+      ],
+      "ruleSections": [
+        "ingestLocal",
+        "localFiles",
+        "permissions"
+      ]
     },
     "x.cos.archive": {
       "domain": "media",
       "title": "X/Twitter COS 博主原生归档",
-      "baseTools": ["guide", "twitter.archive", "author.query", "author.upsert", "author.avatar.update", "library.manage"],
-      "ruleSections": ["ingestLocal", "authorActions", "permissions"]
+      "baseTools": [
+        "guide",
+        "twitter.archive",
+        "author.query",
+        "author.upsert",
+        "author.avatar.update",
+        "library.manage"
+      ],
+      "ruleSections": [
+        "ingestLocal",
+        "authorActions",
+        "permissions"
+      ]
     },
     "media.organize": {
       "domain": "media",
       "title": "批量整理、补号改名与字幕随迁",
-      "baseTools": ["guide", "asset.sequence_gaps", "asset.organize", "asset.update"],
-      "ruleSections": ["mediaOrganize", "mediaNaming", "subtitles", "permissions"]
+      "baseTools": [
+        "guide",
+        "asset.sequence_gaps",
+        "asset.organize",
+        "asset.update"
+      ],
+      "ruleSections": [
+        "mediaOrganize",
+        "mediaNaming",
+        "subtitles",
+        "permissions"
+      ]
     },
     "duplicates.cleanup": {
       "domain": "media",
@@ -537,14 +805,32 @@
     "author.profile": {
       "domain": "author",
       "title": "作者检索、建档与离线头像",
-      "baseTools": ["guide", "author.query", "author.upsert", "author.avatar.update"],
-      "ruleSections": ["authorActions", "fields", "permissions"]
+      "baseTools": [
+        "guide",
+        "author.query",
+        "author.upsert",
+        "author.avatar.update"
+      ],
+      "ruleSections": [
+        "authorActions",
+        "fields",
+        "permissions"
+      ]
     },
     "research.work": {
       "domain": "research",
       "title": "单图/视频只读作品研究",
-      "baseTools": ["guide", "research.work", "research.tool", "read_ref"],
-      "ruleSections": ["research", "researchArtifacts", "permissions"]
+      "baseTools": [
+        "guide",
+        "research.work",
+        "research.tool",
+        "read_ref"
+      ],
+      "ruleSections": [
+        "research",
+        "researchArtifacts",
+        "permissions"
+      ]
     }
   }
 }

@@ -17,7 +17,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import openapi, versions
+from . import errors, openapi, versions
 
 _HANDLER_CACHE: dict[str, object] = {}
 _HANDLER_LOCK = threading.Lock()
@@ -69,7 +69,8 @@ COMMON_ERROR_CODES = (
     {"code": "PERMISSION_DENIED", "category": "permission", "exitCode": 2,
      "recovery": "检查 QIMENG_AI_GRANTED_PERMISSIONS。"},
     {"code": "FORBIDDEN_SCOPE", "category": "permission", "exitCode": 2,
-     "recovery": "服务端 AI 客户端 scope 未覆盖该操作，需管理员补授。"},
+     "recovery": "服务端 AI 客户端 scope 未覆盖该操作，需管理员补授。",
+     "nextAction": errors.recovery_hint_for_code("FORBIDDEN_SCOPE")},
     {"code": "CONFIRM_REQUIRED", "category": "permission", "exitCode": 2,
      "recovery": "向用户展示 preview 并获确认后，带 confirm=true 重新调用。"},
     {"code": "INVALID_INPUT", "category": "usage", "exitCode": 2,
@@ -79,7 +80,14 @@ COMMON_ERROR_CODES = (
     {"code": "HTTP_ERROR", "category": "remote", "exitCode": 1,
      "recovery": "按 status 与 body.code（如 LIBRARY_MEDIA_TYPE_DISALLOWED）处理。"},
     {"code": "CONFLICT", "category": "conflict", "exitCode": 1,
-     "recovery": "重新读取现状核对后再执行，不静默覆盖。"},
+     "recovery": "重新读取现状核对后再执行，不静默覆盖。",
+     "nextAction": errors.recovery_hint_for_code("CONFLICT")},
+    {"code": "TARGET_EXISTS", "category": "conflict", "exitCode": 1,
+     "recovery": "目标路径已存在不同内容文件，不覆盖。",
+     "nextAction": errors.recovery_hint_for_code("TARGET_EXISTS")},
+    {"code": "FILE_REF_STALE", "category": "conflict", "exitCode": 1,
+     "recovery": "源文件自上次浏览后已变动，需重新浏览获取新 fileRef。",
+     "nextAction": errors.recovery_hint_for_code("FILE_REF_STALE")},
 )
 
 
@@ -276,7 +284,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         version="2.0.0",
         kind="read",
         domain="system",
-        description="检查服务健康、本地权限、SHA-256 补算进度与脱敏环境变量。",
+        description="检查服务健康、本地权限、补算进度、脱敏环境及可选系统诊断/服务端与客户端日志。",
         permission="read",
         read_only=True,
         side_effects=False,
@@ -285,6 +293,17 @@ TOOLS: tuple[ToolSpec, ...] = (
             "ready": _bool(),
             "includeBackfill": _bool(),
             "includeEnv": _bool(),
+            "includeDiagnostics": _bool(),
+            "includeServerLogs": _bool(),
+            "includeClientLogs": _bool(),
+            "logLevel": _str("", enum=("debug", "info", "warn", "error")),
+            "since": _str("", max_len=64),
+            "q": _str("", max_len=128),
+            "logLimit": _int("", min_v=1, max_v=200),
+            "sinceTs": _int("", min_v=0),
+            "page": _str("", max_len=128),
+            "deviceModel": _str("", max_len=64),
+            "category": _str("", max_len=32),
         }),
         handler_ref="ai_maintenance.tools_core:health_check",
     ),
@@ -434,6 +453,18 @@ TOOLS: tuple[ToolSpec, ...] = (
             "newAuthorNames": _arr(_str()),
         }, req=("libraryId",)),
         handler_ref="ai_maintenance.tools_ingest_v2:asset_ingest",
+        error_codes=(
+            {"code": "SOURCE_BUSY", "category": "conflict", "exitCode": 1,
+             "nextAction": errors.recovery_hint_for_code("SOURCE_BUSY")},
+            {"code": "INCOMPLETE_MEDIA", "category": "usage", "exitCode": 2,
+             "nextAction": errors.recovery_hint_for_code("INCOMPLETE_MEDIA")},
+            {"code": "LIBRARY_MEDIA_TYPE_DISALLOWED", "category": "usage", "exitCode": 2,
+             "nextAction": errors.recovery_hint_for_code("LIBRARY_MEDIA_TYPE_DISALLOWED")},
+            {"code": "DUPLICATE_ASSET", "category": "conflict", "exitCode": 1,
+             "nextAction": errors.recovery_hint_for_code("DUPLICATE_ASSET")},
+            {"code": "CONFLICT", "category": "conflict", "exitCode": 1,
+             "nextAction": errors.recovery_hint_for_code("CONFLICT")},
+        ),
     ),
     # 9. asset.organize
     ToolSpec(
@@ -647,7 +678,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         version="2.0.0",
         kind="read",
         domain="media",
-        description="列授权存储根(storages)或有界搜索本地文件(search)。",
+        description="列授权存储根(storages)或有界搜索本地文件(search，自动标注 likelyIncomplete 半截/写入中文件)。",
         permission="read",
         read_only=True,
         side_effects=False,
@@ -777,6 +808,9 @@ TOOL_ALIASES: dict[str, tuple[str, dict]] = {
     "research.lens": ("research.tool", {"action": "lens"}),
     "platform.result.read": ("read_ref", {"kind": "result"}),
     "platform.artifact.read": ("read_ref", {"kind": "artifact"}),
+    "system.diagnose": ("health.check", {"includeDiagnostics": True}),
+    "system.logs": ("health.check", {"includeServerLogs": True}),
+    "client.logs": ("health.check", {"includeClientLogs": True}),
 }
 
 TOOL_RULES_REFS: dict[str, tuple[str, ...]] = {

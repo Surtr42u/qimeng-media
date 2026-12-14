@@ -8,6 +8,7 @@
 - **选型原则**：源文件与媒体库同机/同分区（含局域网挂载）→ 走本机直接入库 `POST /api/v1/libraries/{libraryId}/ingest-local`（同盘 `rename` 毫秒级）；外网、手机 App、跨设备 → 走 `POST /assets/upload` / `POST /uploads` 分片流式上传。两者共用 `mediawrite` 入库管线，索引结果完全一致。
 - **请求 `{sourcePath, fileName, directory?, move?}`**：
   - `sourcePath` 须位于 `ingest_local.read_roots`（`QIMENG_INGEST_LOCAL_ROOTS`，空则一律拒绝）内绝对路径；目标目录限库根内；文件名走清洗/扩展名白名单 + 魔数嗅探。
+  - **防写入中抢跑与容器完整性硬门禁**：拒绝未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）；近 2s 修改源文件复核写入稳定性与落位大小，变动中返回 `409 SOURCE_BUSY`；本机入库、直传、分片完成与无损替换均在落盘前执行纯 Go 容器完整性校验（本机入库视频另走可选 `ffprobe` 兜底），不完整/截断返回 `422 INCOMPLETE_MEDIA`；批量本机入库单项命中 `SOURCE_BUSY`/`INCOMPLETE_MEDIA` 时写入单项错误码且不中断同批其他完整文件。
   - `move` 默认 `true`：同分区原子 `rename`；跨分区复制 → 长度+SHA256 复核 → 建索引成功后删源。`move=false` 仅复制保源；任意失败不丢源。
   - **幂等与防覆盖**：目标已存在且 size+SHA256 一致 → `200 {status:"already_present"}`（源不动）；内容不同 → `409`（绝不覆盖）。本通道不删库内资产。
 - **响应与 AI 侧边界**：`IngestLocalResult` 成功入库返回 `201`（`status=ingested`）。MCP 侧 `asset.ingest.local.prepare`（单次 ≤50 文件/64GiB，源须在 `QIMENG_AI_STORAGES` 内且不在库根内）与 `asset.ingest.local`（逐文件入库并 `GET /assets/{id}` 回读校验，不一致报 `READBACK_MISMATCH`）见 [ai_maintenance/README](../../tools/ai_maintenance/README.md#5-filerefartifactref-与安全边界)；服务端 `QIMENG_INGEST_LOCAL_ROOTS` 与 AI 侧 `QIMENG_AI_STORAGES` 独立配置，不可互代。

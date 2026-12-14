@@ -171,6 +171,21 @@ func (s *Service) CompleteUploadSessionWithResult(ctx context.Context, id string
 		sysmon.Default.IncUpload(sysmon.UploadFail)
 		return UploadResult{}, err
 	}
+	if fileMediaType, ok := filing.SniffMagic(head); ok {
+		if err := filing.ValidateFileCompleteness(seal.Path, fileMediaType); err != nil {
+			sysmon.Default.IncUpload(sysmon.UploadFail)
+			if errors.Is(err, filing.ErrIncompleteMedia) {
+				return UploadResult{}, err
+			}
+			return UploadResult{}, fail(InternalFailure, "校验分片成品容器完整性", err)
+		}
+	}
+	if detectedCat == filing.MediaCategoryVideo && s.videoProbe != nil {
+		if err := s.probeVideoComplete(ctx, seal.Path); err != nil {
+			sysmon.Default.IncUpload(sysmon.UploadFail)
+			return UploadResult{}, err
+		}
+	}
 	var duplicates []DuplicateAsset
 	if seal.PlacedRel == "" {
 		contentSHA := seal.ContentSHA256

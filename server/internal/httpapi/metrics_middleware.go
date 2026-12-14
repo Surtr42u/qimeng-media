@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"qimeng-media/server/internal/applog"
 	"qimeng-media/server/internal/sysmon"
 )
 
@@ -100,12 +101,19 @@ func (r *statusRecorder) statusCode() int {
 }
 
 // newMetricsMiddleware 构造 gen 路由的指标中间件。参数化 metrics 实例
-// 便于单测用独立 registry 断言；进程装配传 sysmon.Default（server.go）。
+// 便于单测用独立 registry 断言；进程装配经 newMetricsMiddlewareWithObserver 挂载慢请求观察。
 //
 // 已知口径（OBSERVABILITY.md 注记）：绑定层 400（query 参数校验失败）、
 // 未匹配路由 404 与方法不匹配 405（后两者 ServeMux 直接兜底）发生在
 // 中间件之前/之外，不进入 http 指标。
 func newMetricsMiddleware(m *sysmon.BusinessMetrics) func(http.Handler) http.Handler {
+	return newMetricsMiddlewareWithObserver(m, nil)
+}
+
+// slowRequestObserver 是耗时达到 applog.SlowRequestThreshold（≥1s）的请求回调。
+type slowRequestObserver func(r *http.Request, endpoint string, status int, dur time.Duration)
+
+func newMetricsMiddlewareWithObserver(m *sysmon.BusinessMetrics, onSlow slowRequestObserver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			endpoint := metricsEndpointPattern(r.Pattern)
@@ -119,8 +127,13 @@ func newMetricsMiddleware(m *sysmon.BusinessMetrics) func(http.Handler) http.Han
 			rec := &statusRecorder{ResponseWriter: w}
 			start := time.Now()
 			next.ServeHTTP(rec, r)
-			m.IncHTTPRequest(endpoint, r.Method, rec.statusCode())
-			m.ObserveHTTPRequestDuration(endpoint, time.Since(start).Seconds())
+			dur := time.Since(start)
+			status := rec.statusCode()
+			m.IncHTTPRequest(endpoint, r.Method, status)
+			m.ObserveHTTPRequestDuration(endpoint, dur.Seconds())
+			if onSlow != nil && dur >= applog.SlowRequestThreshold {
+				onSlow(r, endpoint, status, dur)
+			}
 		})
 	}
 }

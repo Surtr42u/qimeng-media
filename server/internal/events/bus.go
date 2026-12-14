@@ -178,6 +178,16 @@ func (b *Bus) Publish(e Event) error {
 	return nil
 }
 
+// SubscriberCount 返回当前活跃订阅者数量（只读，供运行内核诊断采样，OBS-4）。
+func (b *Bus) SubscriberCount() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.subs)
+}
+
 // Close 关闭总线：全部订阅通道立即关闭，之后的 Publish/Subscribe 返回 ErrBusClosed。
 // 幂等，可与 Publish/Subscribe/Subscription.Close 并发调用。
 func (b *Bus) Close() {

@@ -7,6 +7,7 @@ import { Pill } from '@/components/ui/pill'
 import { useReplaceAssetTags } from '@/hooks/use-assets'
 import { useCreateTag, useTags } from '@/hooks/use-tags'
 import { provenanceNote } from '@/lib/provenance'
+import { sortTagsByName } from '@/lib/tag-order'
 
 /**
  * 详情页标签行（B站式互动行下方）：当前标签胶囊展示 + 「管理」弹窗。
@@ -45,6 +46,7 @@ export function AssetTagRow({ assetId, tags }: { assetId: string; tags: AssetDet
 /** 标签管理弹窗（radix Dialog 统一包封装，样式段 .detail-dialog-* 全走 token） */
 function TagDialog({ assetId, tags, onClose }: { assetId: string; tags: Tag[]; onClose: () => void }) {
   const { data: pool } = useTags()
+  const sortedPool = sortTagsByName(pool ?? [])
   const createTag = useCreateTag()
   const replaceTags = useReplaceAssetTags()
   const [selected, setSelected] = useState<string[]>(() =>
@@ -94,7 +96,7 @@ function TagDialog({ assetId, tags, onClose }: { assetId: string; tags: Tag[]; o
             点选标签挂到本文件，保存时整体替换当前标签。
           </Dialog.Description>
           <div className="detail-dialog-body">
-            {(pool ?? []).map((t) => (
+            {sortedPool.map((t) => (
               <Pill
                 key={t.id ?? t.name}
                 active={Boolean(t.id && selected.includes(t.id))}
@@ -103,7 +105,7 @@ function TagDialog({ assetId, tags, onClose }: { assetId: string; tags: Tag[]; o
                 {t.name}
               </Pill>
             ))}
-            {(pool ?? []).length === 0 ? <p className="grid-empty">暂无标签</p> : null}
+            {sortedPool.length === 0 ? <p className="grid-empty">暂无标签</p> : null}
           </div>
           <div className="tag-newrow">
             <input

@@ -15,8 +15,6 @@ import archiver
 import build_manifest
 import merger
 import push_staged
-import sync_from_phone as reverse
-import sync_phone
 import package_skill
 import zipfile
 
@@ -167,12 +165,12 @@ class ArchiveTests(Fixture):
 
     def test_stage_references_existing_copy_and_push_keeps_both_sources(self):
         stage, registry, source = self.stage()
-        self.assertTrue(self.push(registry, sync_phone_device=False))
+        self.assertTrue(self.push(registry))
         self.archive([self.message('205')], stage_dir=stage,
                      download=lambda session, item, directory, delay: self.write_in(directory, b'staged fixture'))
         self.assertEqual(list(common.media_files(stage)), [])
         self.assertNotIn('205:1', common.load_json(self.root/'library'/common.LEDGER)['media_records'])
-        self.assertTrue(self.push(registry, sync_phone_device=False))
+        self.assertTrue(self.push(registry))
         state = common.load_json(self.root/'library'/common.LEDGER)
         self.assertEqual(state['media_records']['205:1']['filename'], state['media_records']['200:1']['filename'])
         self.assertEqual(len(list(common.media_files(self.root/'library'))), 1)
@@ -182,7 +180,7 @@ class ArchiveTests(Fixture):
         self.archive([self.message('201')], stage_dir=stage,
                      download=lambda session, item, directory, delay: self.write_in(directory, source.read_bytes()))
         self.assertEqual(list(common.media_files(stage)), [source])
-        self.assertTrue(self.push(registry, sync_phone_device=False))
+        self.assertTrue(self.push(registry))
         names = [r['filename'] for r in common.load_json(self.root/'library'/common.LEDGER)['media_records'].values()]
         self.assertEqual(names, ['album/' + source.name] * 2)
         self.assertFalse(stage.exists())
@@ -345,27 +343,20 @@ class PushTests(Fixture):
         self.write('library/album/作品_角色_10.jpg',b'old10')
         names=self.root/'names.json'
         common.atomic_json(names,{'200:1':'作品_角色_1.jpg'})
-        self.assertTrue(self.push(registry,sync_phone_device=False,names=names))
+        self.assertTrue(self.push(registry,names=names))
         self.assertEqual(old.read_bytes(),b'old')
         self.assertTrue((old.parent/'作品_角色_11.jpg').exists())
 
-    def test_phone_failure_keeps_sources_and_retry_does_not_duplicate(self):
+    def test_push_commits_and_cleans_stage_without_phone(self):
         stage,registry,source=self.stage()
-        with patch.object(push_staged,'find_adb',return_value='MOCK'), \
-             patch.object(push_staged,'sync_author_to_phone',side_effect=RuntimeError('offline')):
-            self.assertFalse(self.push(registry))
-        self.assertTrue(source.exists())
-        self.assertEqual(len(list(common.media_files(self.root/'library'))),1)
-        with patch.object(push_staged,'find_adb',return_value='MOCK'), \
-             patch.object(push_staged,'sync_author_to_phone',return_value=True):
-            self.assertTrue(self.push(registry))
+        self.assertTrue(self.push(registry))
         self.assertFalse(stage.exists())
         self.assertEqual(len(list(common.media_files(self.root/'library'))),1)
 
     def test_all_rejected_files_are_committed_as_tombstones(self):
         stage,registry,source=self.stage()
         source.unlink()
-        self.assertTrue(self.push(registry,sync_phone_device=False))
+        self.assertTrue(self.push(registry,))
         state=common.load_json(self.root/'library'/common.LEDGER)
         self.assertEqual(state['media_records']['200:1']['status'],'rejected')
         self.assertFalse(stage.exists())
@@ -373,19 +364,19 @@ class PushTests(Fixture):
     def test_byte_identical_legacy_file_is_reused(self):
         stage,registry,source=self.stage()
         self.write('library/album/已有角色图.jpg',source.read_bytes())
-        self.assertTrue(self.push(registry,sync_phone_device=False))
+        self.assertTrue(self.push(registry,))
         self.assertEqual(len(list(common.media_files(self.root/'library'))),1)
 
     def test_untracked_files_block_cleanup(self):
         stage,registry,source=self.stage()
         (stage/'untracked.jpg').write_bytes(b'unknown')
-        self.assertFalse(self.push(registry,sync_phone_device=False))
+        self.assertFalse(self.push(registry,))
         self.assertTrue(source.exists())
 
     def test_changed_source_blocks_commit(self):
         stage,registry,source=self.stage()
         source.write_bytes(b'changed')
-        self.assertFalse(self.push(registry,sync_phone_device=False))
+        self.assertFalse(self.push(registry,))
         self.assertTrue(source.exists())
 
     def test_failed_staging_record_is_retained_for_retry(self):
@@ -393,7 +384,7 @@ class PushTests(Fixture):
         meta=common.read_stage(stage/common.STAGING)
         meta['records']['201:1']=dict(archiver._item(self.message('201')),status='failed')
         common.atomic_json(stage/common.STAGING,meta)
-        self.assertFalse(self.push(registry,sync_phone_device=False))
+        self.assertFalse(self.push(registry,))
         self.assertTrue((stage/common.STAGING).exists())
         self.assertEqual(common.read_stage(stage/common.STAGING)['records']['201:1']['status'],'failed')
 
@@ -401,111 +392,8 @@ class PushTests(Fixture):
         stage,registry,source=self.stage()
         names=self.root/'names.json'
         common.atomic_json(names,{'200:1':'../escape.jpg'})
-        self.assertFalse(self.push(registry,sync_phone_device=False,names=names))
+        self.assertFalse(self.push(registry,names=names))
         self.assertTrue(source.exists())
-
-
-class PhoneTests(Fixture):
-    def test_adb_failure_raises(self):
-        failed=subprocess.CompletedProcess([],1,stdout='',stderr='device offline')
-        with patch.object(sync_phone.subprocess,'run',return_value=failed):
-            with self.assertRaises(RuntimeError): sync_phone.run_adb('MOCK',['shell','find'])
-
-    def test_device_selection_rejects_offline_and_multiple(self):
-        for output in ('List of devices attached\nabc offline\n',
-                       'List of devices attached\na device\nb device\n'):
-            with patch.object(sync_phone,'run_adb',return_value=output):
-                with self.assertRaises(RuntimeError): sync_phone.connected_serial('MOCK')
-
-    def test_incomplete_phone_listing_rejected(self):
-        with patch.object(sync_phone,'run_adb',return_value='/sdcard/Album/a.jpg'):
-            with self.assertRaises(RuntimeError): sync_phone.snapshot_phone('MOCK','serial','/sdcard/Album')
-
-    def test_failed_phone_listing_preserves_local_files(self):
-        local=self.write('library/[撤回珍藏]_old.jpg')
-        with patch.object(reverse,'connected_serial',return_value='serial'), \
-             patch.object(reverse,'snapshot_phone',side_effect=RuntimeError('offline')):
-            with self.assertRaises(RuntimeError):
-                reverse.reverse_sync_author('MOCK',self.root/'library','/sdcard/Album',apply=True)
-        self.assertTrue(local.exists())
-
-    def test_empty_phone_album_requires_explicit_opt_in(self):
-        local=self.write('library/old.jpg')
-        with patch.object(reverse,'connected_serial',return_value='serial'), \
-             patch.object(reverse,'snapshot_phone',return_value={}):
-            with self.assertRaises(RuntimeError):
-                reverse.reverse_sync_author('MOCK',self.root/'library','/sdcard/Album',apply=True)
-        self.assertTrue(local.exists())
-
-    def test_reverse_preview_does_not_mutate(self):
-        old=self.write('library/old.jpg')
-        raw={'new.jpg':'/sdcard/Album/new.jpg'}
-        with patch.object(reverse,'connected_serial',return_value='serial'), \
-             patch.object(reverse,'snapshot_phone',return_value=raw):
-            result=reverse.reverse_sync_author('MOCK',self.root/'library','/sdcard/Album')
-        self.assertEqual(result['remove_to_quarantine'],['old.jpg'])
-        self.assertTrue(old.exists())
-        self.assertFalse((old.parent/'.sync_quarantine').exists())
-
-    def test_reverse_apply_quarantines_and_keeps_protected(self):
-        old=self.write('library/old.jpg',b'old')
-        protected=self.write('library/[撤回珍藏]_special.jpg',b'protected')
-        raw={'new.jpg':'/sdcard/Album/new.jpg'}
-        def adb(*args,**kwargs):
-            command=args[1]
-            if 'pull' in command: Path(command[-1]).write_bytes(b'new')
-            return ''
-        digest=__import__('hashlib').sha256(b'new').hexdigest()
-        with patch.object(reverse,'connected_serial',return_value='serial'), \
-             patch.object(reverse,'snapshot_phone',return_value=raw), \
-             patch.object(reverse,'remote_sha256',return_value=digest), \
-             patch.object(reverse,'run_adb',side_effect=adb):
-            result=reverse.reverse_sync_author('MOCK',self.root/'library','/sdcard/Album',apply=True)
-        self.assertFalse(old.exists())
-        self.assertTrue((Path(result['quarantine_dir'])/'old.jpg').exists())
-        self.assertTrue(protected.exists())
-        self.assertEqual((old.parent/'new.jpg').read_bytes(),b'new')
-
-    def test_phone_copy_failure_never_returns_success(self):
-        media=self.write('library/image.jpg')
-        with patch.object(sync_phone,'connected_serial',return_value='serial'), \
-             patch.object(sync_phone,'_remote_exists',return_value=False), \
-             patch.object(sync_phone,'run_adb',side_effect=RuntimeError('push failed')):
-            with self.assertRaises(RuntimeError):
-                sync_phone.sync_author_to_phone('MOCK',media.parent,files_subset=[media])
-
-    def test_phone_hash_mismatch_fails(self):
-        media=self.write('library/image.jpg')
-        with patch.object(sync_phone,'connected_serial',return_value='serial'), \
-             patch.object(sync_phone,'_remote_exists',return_value=False), \
-             patch.object(sync_phone,'run_adb',return_value=''), \
-             patch.object(sync_phone,'remote_sha256',return_value='0'*64):
-            with self.assertRaises(RuntimeError):
-                sync_phone.sync_author_to_phone('MOCK',media.parent,files_subset=[media],do_scan=False)
-
-    def test_phone_filename_conflict_fails_before_push(self):
-        media=self.write('library/image.jpg')
-        with patch.object(sync_phone,'connected_serial',return_value='serial'), \
-             patch.object(sync_phone,'_remote_exists',return_value=True), \
-             patch.object(sync_phone,'snapshot_phone',return_value={'image.jpg':'/sdcard/Albums/image.jpg'}), \
-             patch.object(sync_phone,'remote_sha256',return_value='0'*64), \
-             patch.object(sync_phone,'run_adb') as adb:
-            with self.assertRaises(RuntimeError):
-                sync_phone.sync_author_to_phone('MOCK',media.parent,files_subset=[media])
-            adb.assert_not_called()
-
-    def test_phone_copy_verifies_successful_transfer(self):
-        media=self.write('library/image.jpg')
-        with patch.object(sync_phone,'connected_serial',return_value='serial'), \
-             patch.object(sync_phone,'_remote_exists',return_value=False), \
-             patch.object(sync_phone,'run_adb',return_value='') as adb, \
-             patch.object(sync_phone,'remote_sha256',return_value=common.sha256(media)):
-            self.assertTrue(sync_phone.sync_author_to_phone('MOCK',media.parent,files_subset=[media],do_scan=False))
-            self.assertTrue(any('push' in call.args[1] for call in adb.call_args_list))
-
-    def test_album_path_cannot_override_base(self):
-        for album in ('/sdcard/elsewhere','../elsewhere'):
-            with self.assertRaises(ValueError): sync_phone.author_phone_dir('/sdcard/Albums',album)
 
 
 class PackageTests(Fixture):

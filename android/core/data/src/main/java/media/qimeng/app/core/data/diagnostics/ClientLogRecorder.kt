@@ -1,85 +1,183 @@
 package media.qimeng.app.core.data.diagnostics
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import java.io.IOException
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import media.qimeng.app.core.data.repository.BusinessApiFactory
+import media.qimeng.sdk.infrastructure.ClientException
 import media.qimeng.sdk.infrastructure.ResponseType
 
 /**
- * 客户端异常上报通道（POST /api/v1/client-logs；协议 openapi ClientLogBatch，
- * GUIDE_API「客户端异常」行；服务端 kv_settings 环形缓冲最新 200 条）。
+ * 客户端异常与诊断面包屑上报通道（POST /api/v1/client-logs；协议 openapi ClientLogBatch）。
  *
- * 与 Web 端 lib/client-logs.ts 同款策略（两端口径互相锚定，改动须同步）：
+ * 持久化与重试策略（`OBS-3`）：
+ * - 每次 `record(...)` 在调用线程完成轻量脱敏、`eventId` 与设备/网络/播放上下文快照封装，
+ *   再经 `scope`（`Dispatchers.IO` + 串行锁）异步落盘（[ClientLogStore]，上限 500 条 / 512 KiB，超限丢最旧）
+ *   并调度 flush；
  * - 队列满 [FLUSH_BATCH_THRESHOLD] 条立即 flush，否则 [FLUSH_INTERVAL_MS] 定时 flush；
- * - flush 失败静默丢弃本批（上报是旁路设施，绝不重试放大故障），仅 logcat 留痕；
- * - message 截 [MESSAGE_MAX_RUNES] 字（协议上限，超限服务端整批 400）、
- *   stack 截 [STACK_MAX_CHARS] 字符（Web 同款防御，防单条巨堆栈撑爆环形缓冲）。
- *
- * Android 增量口径（Web 没有的场景）：
- * - 崩溃路径（[flushBlockingOnCrash]）：未捕获异常处理起后台线程同步补发并限时等待——
- *   崩溃线程可能是主线程（不能直接出网），限时 join 防止拖死崩溃流程；
- * - 断网期间的崩溃/错误会随批丢弃（与 Web 的「失败即弃」一致）。取舍（诚实口径）：
- *   不做磁盘持久化离线队列——异常上报是低频排障辅助，离线丢批可接受，不值得为它
- *   引入第二套持久化队列（行为上报 ViewEventQueue 已有一套，语义不同不宜混用）。
+ * - 网络错误 / 5xx / 未登录等瞬态失败保留磁盘条目并按 30s → 60s → 5m 单调时钟指数退避，同时在
+ *   `ON_START` 回前台时补传；仅 HTTP `400` 格式拒收丢弃坏批防死循环；`204` 成功后移除已发条目，
+ *   服务端依赖 `eventId` 实现重复上报幂等；
+ * - 崩溃路径专用入口 [recordSync] 同步落盘后由 [flushBlockingOnCrash] 启后台线程限时 `<= 1.5s` 尽力补发。
  */
-class ClientLogRecorder @Inject constructor(
+@Singleton
+class ClientLogRecorder internal constructor(
     private val sender: ClientLogSender,
+    private val store: ClientLogStore,
+    private val deviceContext: DiagnosticDeviceContext,
+    private val playerBreadcrumbs: PlayerBreadcrumbTracker?,
+    scopeCoroutineContext: CoroutineContext,
+    private val clockMs: () -> Long,
+    private val monotonicClockMs: () -> Long = clockMs,
+    private val uuidProvider: () -> String,
 ) {
+    @Inject
+    constructor(
+        sender: ClientLogSender,
+        store: ClientLogStore,
+        deviceContext: DiagnosticDeviceContext,
+        playerBreadcrumbs: PlayerBreadcrumbTracker,
+    ) : this(
+        sender = sender,
+        store = store,
+        deviceContext = deviceContext,
+        playerBreadcrumbs = playerBreadcrumbs,
+        scopeCoroutineContext = Dispatchers.IO,
+        clockMs = System::currentTimeMillis,
+        monotonicClockMs = SystemClock::elapsedRealtime,
+        uuidProvider = { UUID.randomUUID().toString() },
+    )
 
-    constructor(sender: ClientLogSender, scopeCoroutineContext: CoroutineContext) : this(sender) {
-        scope = CoroutineScope(SupervisorJob() + scopeCoroutineContext)
-    }
+    /** 兼容纯内存单测构造（无磁盘 store）。 */
+    constructor(sender: ClientLogSender) : this(
+        sender = sender,
+        store = InMemoryClientLogStore(QUEUE_CAPACITY),
+        deviceContext = DiagnosticDeviceContext.EMPTY,
+        playerBreadcrumbs = null,
+        scopeCoroutineContext = Dispatchers.IO,
+        clockMs = System::currentTimeMillis,
+        monotonicClockMs = { System.nanoTime() / NANOS_PER_MILLI },
+        uuidProvider = { UUID.randomUUID().toString() },
+    )
 
-    /** 异步触发专用（flush 定时/回前台补传）；崩潰路径不经它（见 flushBlockingOnCrash） */
-    private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 兼容既有两参测试构造（注入测试协程上下文）。 */
+    constructor(sender: ClientLogSender, scopeCoroutineContext: CoroutineContext) : this(
+        sender = sender,
+        store = InMemoryClientLogStore(QUEUE_CAPACITY),
+        deviceContext = DiagnosticDeviceContext.EMPTY,
+        playerBreadcrumbs = null,
+        scopeCoroutineContext = scopeCoroutineContext,
+        clockMs = System::currentTimeMillis,
+        monotonicClockMs = { System.nanoTime() / NANOS_PER_MILLI },
+        uuidProvider = { UUID.randomUUID().toString() },
+    )
+
+    /** 异步落盘与 flush 调度专用；崩溃同步落盘（recordSync）与补发（flushBlockingOnCrash）不依赖它。 */
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + scopeCoroutineContext)
+    private val writeMutex = Mutex()
+    private val flushMutex = Mutex()
 
     private val lock = Any()
-    private val queue = ArrayDeque<PendingClientLog>()
     private var timerArmed = false
+    private var timerJob: Job? = null
+    private var consecutiveFailures = 0
+    private var nextRetryAtMs = 0L
 
     /**
-     * 记一条异常（入口全 try-catch：上报器自身异常绝不外抛——崩潰处理器里抛错会
-     * 吞掉真正的崩溃栈）。
+     * 记一条异常或诊断面包屑（入口全 try-catch：上报器自身异常绝不外抛）。
+     * 调用线程仅完成轻量脱敏与上下文快照封装，磁盘写入与 flush 调度均交由 [scope] 异步执行，
+     * 避免主线程同步全量重写 JSON + `fd.sync()`。
      */
     fun record(
         level: ClientLogLevel,
         message: String,
         stack: String? = null,
         page: String? = null,
+        category: String? = CATEGORY_GENERAL,
+        playerState: String? = null,
     ) {
         try {
-            when (submit(level, message, stack, page)) {
-                FlushHint.NOW -> scope.launch { runCatching { flushNow() } }
-                FlushHint.LATER -> armTimer()
-                FlushHint.IDLE -> Unit
+            val entry = buildEntry(level, message, stack, page, category, playerState)
+            scope.launch {
+                runCatching {
+                    val hint = writeMutex.withLock { appendEntryLocked(entry) }
+                    when (hint) {
+                        FlushHint.NOW -> flushNow()
+                        FlushHint.LATER -> armTimer(FLUSH_INTERVAL_MS)
+                        FlushHint.IDLE -> Unit
+                    }
+                }.onFailure { err ->
+                    Log.w(LOG_TAG, "async record failed (swallowed): ${err.message}")
+                }
             }
         } catch (ignored: Throwable) {
             Log.w(LOG_TAG, "record failed (swallowed): ${ignored.message}")
         }
     }
 
-    /** 回前台/启动补传入口（DiagnosticsBootstrapper ON_START 调用）；失败静默 */
+    /**
+     * 崩溃处理器专用同步落盘入口：在调用线程同步完成脱敏封装与 [ClientLogStore.append]，
+     * 确保进程终止前条目已完整落盘，随后配合 [flushBlockingOnCrash] 限时补发。
+     */
+    fun recordSync(
+        level: ClientLogLevel,
+        message: String,
+        stack: String? = null,
+        page: String? = null,
+        category: String? = CATEGORY_GENERAL,
+        playerState: String? = null,
+    ) {
+        try {
+            val entry = buildEntry(level, message, stack, page, category, playerState)
+            synchronized(lock) {
+                store.append(entry)
+            }
+        } catch (ignored: Throwable) {
+            Log.w(LOG_TAG, "recordSync failed (swallowed): ${ignored.message}")
+        }
+    }
+
+    /** 回前台/启动补传入口（DiagnosticsBootstrapper ON_START 调用）：忽略退避立即尝试补传。 */
     fun flushAsync() {
-        scope.launch { runCatching { flushNow() } }
+        scope.launch { runCatching { flushNow(ignoreBackoff = true) } }
     }
 
     /**
-     * 崩溃路径专用：起后台线程同步 flush（崩溃线程可能是主线程，不能直接出网）
-     * 并限时等待；超时/失败即放弃，把崩溃交还给系统。必须在崩溃处理器内调用。
+     * 崩溃路径专用：前置 [recordSync] 已同步落盘保证断网/重启 100% 不丢；
+     * 本处再起后台守护线程同步补发并限时等待 `<= 1.5s`，超时或失败即交还系统流程。
      */
     fun flushBlockingOnCrash() {
         try {
-            val worker = Thread { runBlocking { runCatching { flushNow() } } }
+            if (store.size() == 0) return
+            val worker = Thread(
+                {
+                    runBlocking {
+                        runCatching {
+                            withTimeoutOrNull(CRASH_FLUSH_JOIN_MS) {
+                                flushNow(ignoreBackoff = true)
+                            }
+                        }
+                    }
+                },
+                "qimeng-crash-log-flush",
+            ).apply { isDaemon = true }
             worker.start()
             worker.join(CRASH_FLUSH_JOIN_MS)
         } catch (ignored: Throwable) {
@@ -87,68 +185,159 @@ class ClientLogRecorder @Inject constructor(
         }
     }
 
-    /** 同步入队 + 截断 + 容量裁剪；返回是否需要触发 flush（测试锚点：纯同步语义） */
+    /** 同步脱敏 + 补齐上下文 + 生成 eventId + 立即落盘；返回 flush 触发分档（纯同步测试锚点）。 */
     @VisibleForTesting
     internal fun submit(
         level: ClientLogLevel,
         message: String,
         stack: String?,
         page: String?,
+        category: String? = CATEGORY_GENERAL,
+        playerState: String? = null,
     ): FlushHint {
-        synchronized(lock) {
-            queue.addLast(
-                PendingClientLog(
-                    ts = System.currentTimeMillis(),
-                    level = level,
-                    message = message.take(MESSAGE_MAX_RUNES),
-                    stack = stack?.take(STACK_MAX_CHARS),
-                    page = page,
-                ),
-            )
-            while (queue.size > QUEUE_CAPACITY) {
-                queue.removeFirst() // 丢最旧（与服务端环形缓冲同口径）
+        val entry = buildEntry(level, message, stack, page, category, playerState)
+        return appendEntryLocked(entry)
+    }
+
+    private fun buildEntry(
+        level: ClientLogLevel,
+        message: String,
+        stack: String?,
+        page: String?,
+        category: String?,
+        playerState: String?,
+    ): PendingClientLog {
+        val snapshot = runCatching { deviceContext.current() }.getOrElse { DiagnosticDeviceSnapshot() }
+        val resolvedCategory = category?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(CATEGORY_MAX_CHARS)
+            ?: CATEGORY_GENERAL
+        val rawPlayerState = playerState ?: if (
+            resolvedCategory == CATEGORY_CRASH ||
+            resolvedCategory == CATEGORY_ANR ||
+            resolvedCategory == CATEGORY_PLAYER
+        ) {
+            playerBreadcrumbs?.latestSnapshot()
+        } else {
+            null
+        }
+        return PendingClientLog(
+            ts = clockMs(),
+            level = level,
+            message = ClientLogRedactor.redact(message).take(MESSAGE_MAX_RUNES),
+            stack = stack?.let { ClientLogRedactor.redact(it).take(STACK_MAX_CHARS) },
+            page = page?.let { ClientLogRedactor.redact(it).take(PAGE_MAX_CHARS) },
+            eventId = uuidProvider().take(EVENT_ID_MAX_CHARS),
+            category = resolvedCategory,
+            appVersion = snapshot.appVersion?.take(APP_VERSION_MAX_CHARS),
+            revision = snapshot.revision?.take(REVISION_MAX_CHARS),
+            deviceModel = snapshot.deviceModel?.take(DEVICE_MODEL_MAX_CHARS),
+            osApi = snapshot.osApi,
+            networkType = snapshot.networkType?.take(NETWORK_TYPE_MAX_CHARS),
+            playerState = rawPlayerState?.let {
+                ClientLogRedactor.redact(it).take(PLAYER_STATE_MAX_CHARS)
+            },
+        )
+    }
+
+    private fun appendEntryLocked(entry: PendingClientLog): FlushHint = synchronized(lock) {
+        store.append(entry)
+        val now = monotonicClockMs()
+        if (now < nextRetryAtMs) {
+            return FlushHint.IDLE
+        }
+        val size = store.size()
+        return when {
+            size >= FLUSH_BATCH_THRESHOLD -> FlushHint.NOW
+            !timerArmed -> {
+                timerArmed = true
+                FlushHint.LATER
             }
-            return when {
-                queue.size >= FLUSH_BATCH_THRESHOLD -> FlushHint.NOW
-                !timerArmed -> {
-                    timerArmed = true
-                    FlushHint.LATER
+            else -> FlushHint.IDLE
+        }
+    }
+
+    /**
+     * 排干当前持久化队列：按协议单批上限切块发送：
+     * - 204 成功：从磁盘移除本批条目并重置退避；
+     * - 400 坏批拒收：仅丢弃本批防死循环，继续后续批次；
+     * - 网络/5xx/未登录：保留磁盘条目，按 30s → 60s → 5m 单调时钟指数退避并挂起重试定时器。
+     */
+    @VisibleForTesting
+    internal suspend fun flushNow(ignoreBackoff: Boolean = false) {
+        flushMutex.withLock {
+            val now = monotonicClockMs()
+            val retryBlocked = synchronized(lock) {
+                if (!ignoreBackoff && now < nextRetryAtMs) {
+                    true
+                } else {
+                    timerJob?.cancel()
+                    timerJob = null
+                    timerArmed = false
+                    false
                 }
-                else -> FlushHint.IDLE
+            }
+            if (retryBlocked) return
+
+            val batch = store.snapshot()
+            if (batch.isEmpty()) return
+
+            var sent = 0
+            var dropped = 0
+            for (chunk in batch.chunked(CLIENT_LOGS_BATCH_MAX)) {
+                when (sender.sendWithStatus(chunk)) {
+                    ClientLogSendResult.SUCCESS -> {
+                        store.removeProcessed(chunk)
+                        synchronized(lock) {
+                            consecutiveFailures = 0
+                            nextRetryAtMs = 0L
+                        }
+                        sent += chunk.size
+                    }
+                    ClientLogSendResult.DROP_BAD_BATCH -> {
+                        store.removeProcessed(chunk)
+                        dropped += chunk.size
+                        Log.w(LOG_TAG, "POST /client-logs 400 dropped bad batch n=${chunk.size}")
+                    }
+                    ClientLogSendResult.RETRY_LATER -> {
+                        val backoffMs = synchronized(lock) {
+                            consecutiveFailures += 1
+                            val delayMs = computeRetryBackoffMs(consecutiveFailures)
+                            nextRetryAtMs = monotonicClockMs() + delayMs
+                            delayMs
+                        }
+                        Log.w(
+                            LOG_TAG,
+                            "POST /client-logs retryable failure kept=${store.size()} " +
+                                "sent=$sent backoffMs=$backoffMs",
+                        )
+                        armTimer(backoffMs, bypassBackoffOnFire = true)
+                        return
+                    }
+                }
+            }
+            if (sent > 0 || dropped > 0) {
+                Log.d(LOG_TAG, "POST /client-logs finished sent=$sent dropped=$dropped remaining=${store.size()}")
             }
         }
     }
 
-    /** 排干当前队列：按协议单批上限切块发送；任一块失败整批丢弃（Web 同口径） */
-    @VisibleForTesting
-    internal suspend fun flushNow() {
-        val batch = synchronized(lock) {
-            val snapshot = queue.toList()
-            queue.clear()
-            timerArmed = false
-            snapshot
-        }
-        if (batch.isEmpty()) return
-        var sent = 0
-        for (chunk in batch.chunked(CLIENT_LOGS_BATCH_MAX)) {
-            if (!sender.send(chunk)) {
-                Log.w(
-                    LOG_TAG,
-                    "POST /client-logs dropped batch=${batch.size} sent=$sent " +
-                        "(失败即弃，不重试)",
-                )
+    private fun armTimer(delayMs: Long, bypassBackoffOnFire: Boolean = false) {
+        synchronized(lock) {
+            if (!bypassBackoffOnFire && store.size() == 0) {
+                timerArmed = false
                 return
             }
-            sent += chunk.size
-        }
-        Log.d(LOG_TAG, "POST /client-logs ok n=$sent")
-    }
-
-    private fun armTimer() {
-        scope.launch {
-            delay(FLUSH_INTERVAL_MS)
-            synchronized(lock) { timerArmed = false }
-            runCatching { flushNow() }
+            timerJob?.cancel()
+            timerArmed = true
+            timerJob = scope.launch {
+                delay(delayMs)
+                synchronized(lock) {
+                    timerArmed = false
+                    timerJob = null
+                }
+                runCatching { flushNow(ignoreBackoff = bypassBackoffOnFire) }
+            }
         }
     }
 
@@ -157,98 +346,175 @@ class ClientLogRecorder @Inject constructor(
 
     companion object {
         private const val LOG_TAG = "ClientLogRecorder"
+        private const val NANOS_PER_MILLI = 1_000_000L
 
-        /** 队列容量：对齐服务端环形缓冲 200 条（clientlogs.go clientLogsCapacity），超出丢最旧 */
-        const val QUEUE_CAPACITY = 200
+        /** 队列容量上限：500 条，超出丢最旧。 */
+        const val QUEUE_CAPACITY = FileClientLogStore.MAX_ENTRIES
 
-        /** 单次 POST 批量上限（协议 ClientLogBatch maxItems=50；超限服务端 400） */
+        /** 单次 POST 批量上限（协议 ClientLogBatch maxItems=50；超限服务端 400）。 */
         const val CLIENT_LOGS_BATCH_MAX = 50
 
-        /** 满即 flush 的批量阈值（Web MAX_QUEUE 同款：协议单批上限 50，10 条一批留足余量） */
+        /** 满即 flush 的批量阈值。 */
         const val FLUSH_BATCH_THRESHOLD = 10
 
-        /** 定时 flush 间隔（毫秒）：低频错误不至于攒到进程死亡都没发出去（Web 同款） */
+        /** 定时 flush 间隔（毫秒）。 */
         const val FLUSH_INTERVAL_MS = 30_000L
 
-        /** message 截断长度（= 协议 maxLength 2000 字；超限服务端整批 400 不截断，客户端必须自己截） */
+        /** message 截断长度（= 协议 maxLength 2000 字）。 */
         const val MESSAGE_MAX_RUNES = 2000
 
-        /** stack 截断长度（协议未约束的客户端防御，Web STACK_MAX 同款） */
+        /** stack 截断长度。 */
         const val STACK_MAX_CHARS = 8000
 
-        /** 崩溃补发等待上限（毫秒）：崩溃流程不能被上报拖死 */
-        const val CRASH_FLUSH_JOIN_MS = 3_000L
+        /** 崩溃补发等待上限（毫秒，<= 1.5s）。 */
+        const val CRASH_FLUSH_JOIN_MS = 1_500L
+
+        /** 失败指数退避阶梯：30s → 60s → 5m。 */
+        val RETRY_BACKOFF_STEPS_MS = longArrayOf(30_000L, 60_000L, 300_000L)
+
+        const val CATEGORY_GENERAL = "general"
+        const val CATEGORY_CRASH = "crash"
+        const val CATEGORY_ANR = "anr"
+        const val CATEGORY_PLAYER = "player"
+        const val CATEGORY_NETWORK = "network"
+        const val CATEGORY_IMAGE = "image"
+
+        const val EVENT_ID_MAX_CHARS = 64
+        const val CATEGORY_MAX_CHARS = 32
+        const val APP_VERSION_MAX_CHARS = 32
+        const val REVISION_MAX_CHARS = 48
+        const val DEVICE_MODEL_MAX_CHARS = 64
+        const val NETWORK_TYPE_MAX_CHARS = 24
+        const val PLAYER_STATE_MAX_CHARS = 256
+        const val PAGE_MAX_CHARS = 128
+
+        internal fun computeRetryBackoffMs(consecutiveFailures: Int): Long {
+            if (consecutiveFailures <= 0) return 0L
+            val index = (consecutiveFailures - 1).coerceAtMost(RETRY_BACKOFF_STEPS_MS.lastIndex)
+            return RETRY_BACKOFF_STEPS_MS[index]
+        }
     }
 }
 
-/** 待上报条目（协议 ClientLogEntry 的客户端侧形态，wire 值映射收在发送器） */
+/** 待上报条目（协议 ClientLogEntry 的客户端侧形态，新增字段全可选以兼容单测）。 */
 data class PendingClientLog(
     val ts: Long,
     val level: ClientLogLevel,
     val message: String,
     val stack: String?,
     val page: String?,
+    val eventId: String? = null,
+    val category: String? = null,
+    val appVersion: String? = null,
+    val revision: String? = null,
+    val deviceModel: String? = null,
+    val osApi: Int? = null,
+    val networkType: String? = null,
+    val playerState: String? = null,
 )
 
-/** 协议 level 三枚举的客户端侧形态（非法 wire 值服务端 400，映射单源在此） */
+/** 协议 level 三枚举的客户端侧形态（非法 wire 值服务端 400，映射单源在此）。 */
 enum class ClientLogLevel(val wire: String) {
     ERROR("error"),
     WARN("warn"),
     INFO("info"),
 }
 
-/**
- * 队列出网端口（立接口理由同 ViewEventSender：flush 的切块/失败即弃语义要在
- * JVM 单测锁定，SDK/IO 细节可替换）。
- */
+/** 单批出网发送结果分类（决定删除、丢坏批或持久化退避重试）。 */
+enum class ClientLogSendResult {
+    SUCCESS,
+    DROP_BAD_BATCH,
+    RETRY_LATER,
+}
+
+/** 队列出网端口（接口化保证 flush 的重试/400丢弃/204删除语义可由纯 JVM 单测锁定）。 */
 interface ClientLogSender {
-    /** 发送一批（1~50 条）；不抛出网异常，成败折叠进返回值（取消除外） */
+    /** 兼容简化接口：true 视作 SUCCESS，false 视作 RETRY_LATER。 */
     suspend fun send(events: List<PendingClientLog>): Boolean
+
+    suspend fun sendWithStatus(events: List<PendingClientLog>): ClientLogSendResult =
+        if (send(events)) ClientLogSendResult.SUCCESS else ClientLogSendResult.RETRY_LATER
 }
 
 /**
- * 生成 SDK 实现。协议只认 204，用 WithHttpInfo 变体拿真实状态码；每个出网请求
- * 打一行 logcat（文本证据协议）。未登录时 BusinessApiFactory.create() 抛
- * IllegalStateException——折叠为失败丢弃（未登录期间的错误本就无处可报）。
+ * 生成 SDK 实现：
+ * - 未登录（无 serverUrl 或无有效 token）直接返回 [ClientLogSendResult.RETRY_LATER] 保留待传，
+ *   避免未登录发请求触发 401 全局失效广播；
+ * - HTTP 204 → [ClientLogSendResult.SUCCESS]；
+ * - HTTP 400 → [ClientLogSendResult.DROP_BAD_BATCH]（防坏批卡死队列）；
+ * - 5xx / 网络异常 / 限流等 → [ClientLogSendResult.RETRY_LATER]。
  */
 @Singleton
 class SdkClientLogSender @Inject constructor(
     private val apiFactory: BusinessApiFactory,
 ) : ClientLogSender {
 
-    override suspend fun send(events: List<PendingClientLog>): Boolean {
+    override suspend fun send(events: List<PendingClientLog>): Boolean =
+        sendWithStatus(events) == ClientLogSendResult.SUCCESS
+
+    override suspend fun sendWithStatus(events: List<PendingClientLog>): ClientLogSendResult {
+        if (events.isEmpty()) return ClientLogSendResult.SUCCESS
         Log.d(LOG_TAG, "POST /client-logs n=${events.size}")
         return withContext(Dispatchers.IO) {
+            if (!apiFactory.hasAuthToken()) {
+                return@withContext ClientLogSendResult.RETRY_LATER
+            }
             try {
                 val response = apiFactory.create()
-                    .apiV1ClientLogsPostWithHttpInfo(
-                        events.toSdkBatch(),
-                    )
-                // 协议只认 204；4xx（校验拒绝）/5xx 一律按失败丢弃
-                response.responseType == ResponseType.Success && response.statusCode == 204
-            } catch (e: kotlinx.coroutines.CancellationException) {
+                    .apiV1ClientLogsPostWithHttpInfo(events.toSdkBatch())
+                when {
+                    response.responseType == ResponseType.Success && response.statusCode == HTTP_NO_CONTENT ->
+                        ClientLogSendResult.SUCCESS
+                    response.responseType == ResponseType.ClientError && response.statusCode == HTTP_BAD_REQUEST ->
+                        ClientLogSendResult.DROP_BAD_BATCH
+                    else -> ClientLogSendResult.RETRY_LATER
+                }
+            } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: ClientException) {
+                if (e.statusCode == HTTP_BAD_REQUEST) {
+                    ClientLogSendResult.DROP_BAD_BATCH
+                } else {
+                    ClientLogSendResult.RETRY_LATER
+                }
+            } catch (e: IOException) {
                 Log.w(LOG_TAG, "send io-failed n=${events.size}: ${e.message}")
-                false
+                ClientLogSendResult.RETRY_LATER
+            } catch (e: Exception) {
+                Log.w(LOG_TAG, "send failed n=${events.size}: ${e.message}")
+                ClientLogSendResult.RETRY_LATER
             }
         }
     }
 
+    @VisibleForTesting
+    internal fun toSdkBatch(events: List<PendingClientLog>): media.qimeng.sdk.models.ClientLogBatch =
+        events.toSdkBatch()
+
     private fun List<PendingClientLog>.toSdkBatch() = media.qimeng.sdk.models.ClientLogBatch(
-        events = map {
-            media.qimeng.sdk.models.ClientLogEntry(
-                ts = it.ts,
-                level = media.qimeng.sdk.models.ClientLogEntry.Level.entries
-                    .first { level -> level.value == it.level.wire },
-                message = it.message,
-                stack = it.stack,
-                page = it.page,
-            )
-        },
+        events = map { it.toSdkEntry() },
+    )
+
+    private fun PendingClientLog.toSdkEntry() = media.qimeng.sdk.models.ClientLogEntry(
+        ts = ts,
+        level = media.qimeng.sdk.models.ClientLogEntry.Level.entries
+            .first { levelOption -> levelOption.value == level.wire },
+        message = message,
+        stack = stack,
+        page = page,
+        eventId = eventId,
+        category = category,
+        appVersion = appVersion,
+        revision = revision,
+        deviceModel = deviceModel,
+        osApi = osApi,
+        networkType = networkType,
+        playerState = playerState,
     )
 
     companion object {
         private const val LOG_TAG = "ClientLogSender"
+        private const val HTTP_NO_CONTENT = 204
+        private const val HTTP_BAD_REQUEST = 400
     }
 }
