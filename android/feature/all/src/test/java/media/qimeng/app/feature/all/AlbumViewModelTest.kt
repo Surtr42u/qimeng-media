@@ -1,9 +1,13 @@
 package media.qimeng.app.feature.all
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -588,5 +592,16 @@ class AlbumViewModelTest {
             assertEquals("auth-1", repo.facetsCalls[1].query.authorId)
             assertNull(repo.facetsCalls[2].query.authorId)
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `主线程立即调度下构造相册VM不因init初始化顺序触发空指针`() {
+        val immediate = UnconfinedTestDispatcher()
+        Dispatchers.setMain(immediate)
+        val repo = FakeMediaRepository()
+        val vm = viewModel(repo)
+        assertEquals(1, repo.facetsCalls.size)
+        assertNull(vm.pinchColumns.value)
+    }
 }
 

@@ -147,6 +147,20 @@ class AlbumViewModel @Inject constructor(
             DataStoreGridPrefsRepository.DEFAULT_ALBUM_COLUMNS,
         )
 
+    /**
+     * 双指缩放期间的瞬时列数（null=无进行中手势，展示持久化值）。
+     * 必须声明在 init 之前，避免 Main.immediate 构造期同步协程访问未初始化字段。
+     */
+    private val _pinchColumns = MutableStateFlow<Int?>(null)
+    val pinchColumns: StateFlow<Int?> = _pinchColumns.asStateFlow()
+
+    /**
+     * 按相同 [FacetsQuery] 共享单飞 Deferred，消除并发/无筛选同参的 4x/8x 冗余 `/assets/facets`。
+     * 必须声明在 init 之前：真机 viewModelScope 使用 Dispatchers.Main.immediate，init 内
+     * reloadAll() → loadFacets() 会同步进入 synchronized(inFlightFacets)。
+     */
+    private val inFlightFacets = mutableMapOf<FacetsQuery, Deferred<FacetsResult>>()
+
     init {
         reloadAll()
     }
@@ -324,14 +338,6 @@ class AlbumViewModel @Inject constructor(
             gridPrefs.setAlbumColumns(next)
         }
     }
-
-    /**
-     * 双指缩放期间的瞬时列数（null=无进行中手势，展示持久化值）。
-     * 手势逐事件步进只改内存、不落盘——DataStore 写有延迟，逐帧写会卡顿且无意义；
-     * 手势结束由 [commitPinchColumns] 统一持久化一次。
-     */
-    private val _pinchColumns = MutableStateFlow<Int?>(null)
-    val pinchColumns: StateFlow<Int?> = _pinchColumns.asStateFlow()
 
     /** 双指缩放步进（delta=±1：放大减列、缩小加列，语义见 AllScreen 手势），clamp 2..5 */
     fun adjustColumnsLive(delta: Int) {
@@ -626,9 +632,6 @@ class AlbumViewModel @Inject constructor(
             }
         }
     }
-
-    /** 按相同 [FacetsQuery] 共享单飞 Deferred，消除并发/无筛选同参的 4x/8x 冗余 `/assets/facets`。 */
-    private val inFlightFacets = mutableMapOf<FacetsQuery, Deferred<FacetsResult>>()
 
     private fun fetchFacetSingleFlight(query: FacetsQuery): Deferred<FacetsResult> {
         val created = synchronized(inFlightFacets) {
