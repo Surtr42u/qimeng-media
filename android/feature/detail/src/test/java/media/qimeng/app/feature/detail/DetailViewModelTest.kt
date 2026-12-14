@@ -4,13 +4,17 @@ import android.content.ComponentCallbacks2
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1331,4 +1335,20 @@ class DetailViewModelTest {
             vm.onScreenDisposed()
             assertEquals(InteractionState.IDLE, coordinator.currentStatus().snapshot.interactionState)
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `主线程立即调度下构造详情VM不因init初始化顺序触发空指针`() {
+        val immediate = UnconfinedTestDispatcher()
+        Dispatchers.setMain(immediate)
+        val repo = FakeDetailRepository().apply {
+            cachedSnapshotById["b"] = detail("b", mediaType = MediaKind.IMAGE)
+            detailResult = detail("b", mediaType = MediaKind.IMAGE)
+        }
+        val batch = MediaBatchIndex().apply { ids = listOf("a", "b", "c") }
+        val vm = viewModel(repo, batchIndex = batch)
+        assertNull(vm.uiState.value.errorMessage)
+        assertEquals("b", vm.uiState.value.asset?.id)
+        vm.viewModelScope.cancel()
+    }
 }

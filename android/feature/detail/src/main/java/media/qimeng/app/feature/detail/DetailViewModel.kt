@@ -181,6 +181,34 @@ class DetailViewModel @Inject constructor(
      */
     internal var progressThrottle = ProgressThrottlePolicy()
 
+    /**
+     * 堆占用比例读取（超大图预载收紧依据）。必须声明在 init 块之前：真机 viewModelScope
+     * 使用 Dispatchers.Main.immediate，init 内 StateFlow 收集会同步调用 publishPreloadTargets()，
+     * 若属性位于 init 之后则在构造期仍为 null 并直接触发 NPE。
+     */
+    internal var heapUsedRatioProvider: () -> Float = {
+        val runtime = Runtime.getRuntime()
+        val max = runtime.maxMemory().toFloat()
+        val javaRatio = if (max <= 0f) 0f else (runtime.totalMemory() - runtime.freeMemory()) / max
+        val nativeRatio = runCatching {
+            // 当前native分配区大小不是内存上限；两类占用都对照应用堆预算。
+            if (max <= 0f) 0f else Debug.getNativeHeapAllocatedSize().toFloat() / max
+        }.getOrDefault(0f)
+        maxOf(javaRatio, nativeRatio)
+    }
+
+    /** 窗口序（策略产出，目标发布按此序对齐「距当前最近优先」） */
+    private var preloadWindowOrder: List<String> = emptyList()
+
+    /** 窗口内邻位详情取到的目标（id → target；就绪一个发布一个） */
+    private val preloadTargetsById = mutableMapOf<String, DetailPreloadTarget>()
+
+    /** 原图临时盘缓存是否开启（供 `DISK_ONLY` 预热准入；关闭档自动降级为 `SKIP`） */
+    private var originalDiskCacheEnabled: Boolean = true
+
+    /** 本 VM 生命周期内已发起过详情取数的预载 id（去重：标签保存重拉不重复预载） */
+    private val prefetchedIds = mutableSetOf<String>()
+
     init {
         // 3d：进入详情 = open 打点一次 + 开 dwell 会话（open 每实例一次由 reporter 幂等保证）
         analyticsReporter?.onDetailEntered()
@@ -377,37 +405,7 @@ class DetailViewModel @Inject constructor(
         return batchIndex.assetIdAt(current, delta)
     }
 
-    // ---------- 预加载窗口（拍板③，3b） ----------
-
-    /**
-     * 堆占用比例读取（超大图预载收紧依据）。internal var 供单测注入定值——
-     * 生产默认**双通道取 max**（旧版 isMemoryComfortable 口径）：Java 堆 (total-free)/max
-     * 与 native 堆 allocated/max——两者都对照应用堆预算。API26+ 大图 bitmap 在 native 堆，只看 Java 堆
-     * 会漏判真紧张（native 已涨爆而 Java 堆空闲）。native 读取 runCatching 兜底回 0
-     * （JVM 单测 android.jar stub 不可调，回退只看 Java 通道=宽松不收紧）。
-     */
-    internal var heapUsedRatioProvider: () -> Float = {
-        val runtime = Runtime.getRuntime()
-        val max = runtime.maxMemory().toFloat()
-        val javaRatio = if (max <= 0f) 0f else (runtime.totalMemory() - runtime.freeMemory()) / max
-        val nativeRatio = runCatching {
-            // 当前native分配区大小不是内存上限；两类占用都对照应用堆预算。
-            if (max <= 0f) 0f else Debug.getNativeHeapAllocatedSize().toFloat() / max
-        }.getOrDefault(0f)
-        maxOf(javaRatio, nativeRatio)
-    }
-
-    /** 窗口序（策略产出，目标发布按此序对齐「距当前最近优先」） */
-    private var preloadWindowOrder: List<String> = emptyList()
-
-    /** 窗口内邻位详情取到的目标（id → target；就绪一个发布一个） */
-    private val preloadTargetsById = mutableMapOf<String, DetailPreloadTarget>()
-
-    /** 原图临时盘缓存是否开启（供 `DISK_ONLY` 预热准入；关闭档自动降级为 `SKIP`） */
-    private var originalDiskCacheEnabled: Boolean = true
-
-    /** 本 VM 生命周期内已发起过详情取数的预载 id（去重：标签保存重拉不重复预载） */
-    private val prefetchedIds = mutableSetOf<String>()
+    // ---------- 预加载窗口（拍板③，3b；相关状态属性已前置到 init 之前防 Main.immediate 构造期 NPE） ----------
 
     /**
      * 进入详情后对窗口（前 1 后 2）内 id 拉详情取直链，发布到 [DetailUiState.preloadTargets]，
