@@ -38,7 +38,7 @@
 | trash_items / trash_bytes（Gauge） | 回收站条目数与占用 |
 | backup_last_success_timestamp（Gauge） | 最近一次成功备份快照的完成时刻（Unix 秒；0=进程内尚无成功快照，2026-09-19 任务Q 批B 起） |
 
-系统快照 `sysmon.Collector.Snapshot()` 输出与 openapi SystemStatus 对齐；PerCore（按核 CPU 明细）已补进协议并接线 `/api/v1/system/status` 与 `/metrics`（Bearer 鉴权，httpapi/system.go，2026-08-27 M2 后端）。Phase 5 P5-3 起 `SystemStatus` 附带可选 `hashBackfill`（存量内容指纹 SHA-256 后台补算实时进度：`totalAssets`/`hashedAssets`/`pendingAssets`/`progressPercent`/`running`/`rateMBps`），并提供独立只读端点 `GET /api/v1/system/hash-backfill`（向 AI `read` scope 开放，`/api/v1/system/status` 仍维持仅管理员会话可见）。Phase 6 P6-1 起 `SystemStatus` 另附可选 `phashBackfill`（感知哈希 dHash/pHash 后台补算实时进度：`totalAssets`/`hashedAssets`/`pendingAssets`/`missingThumbAssets`/`progressPercent`/`running`/`algoVersion`，生产启用 15s 短缓存并在变更/补算结束时即时失效），并提供独立只读端点 `GET /api/v1/system/phash-backfill`（同向 AI `read` scope 开放）。
+系统快照 `sysmon.Collector.Snapshot()` 输出与 openapi SystemStatus 对齐；PerCore（按核 CPU 明细）已补进协议并接线 `/api/v1/system/status` 与 `/metrics`（Bearer 鉴权，httpapi/system.go，2026-08-27 M2 后端）。Phase 5 P5-3 起 `SystemStatus` 附带可选 `hashBackfill`（存量内容指纹 SHA-256 后台补算实时进度：`totalAssets`/`hashedAssets`/`pendingAssets`/`progressPercent`/`running`/`rateMBps`），并提供独立只读端点 `GET /api/v1/system/hash-backfill`（向 AI `read` scope 开放，`/api/v1/system/status` 仍维持仅管理员会话可见）。Phase 6 P6-1 起 `SystemStatus` 另附可选 `phashBackfill`（感知哈希 dHash/pHash 后台补算实时进度：`totalAssets`/`hashedAssets`/`pendingAssets`/`missingThumbAssets`/`progressPercent`/`running`/`algoVersion`，生产启用 15s 短缓存并在变更/补算结束时即时失效），并提供独立只读端点 `GET /api/v1/system/phash-backfill`（同向 AI `read` scope 开放）。OBS-4 起 `SystemStatus` 附带可选 `runtime`（共享 schema `SystemRuntimeDiagnostics`：Go `goroutines`/`heapAllocBytes`/`heapSysBytes`/`numGc`、SQLite `dbBytes`/`walBytes`、在线 `sseClients`、`thumbQueueDepth`、`bgBudget` 状态及最近 15 分钟窗口 `recentSlowRequests`/`recentErrors`），并独立提供零宿主机敏感路径的只读端点 `GET /api/v1/system/diagnostics` 与脱敏服务端日志查询端点 `GET /api/v1/system/logs`（两者均向管理员会话与 AI `read` scope 开放）。
 
 ### 指标埋点接线与口径注记
 
@@ -84,8 +84,9 @@
 
 ## 日志
 
-- `slog` 结构化 JSON 日志：时间/级别/模块/事件/关键字段（直写 stdout；容器部署的落盘轮转已实现——`deploy/docker-compose.yml` 对服务配置 json-file 驱动，max-size 10MB × max-file 3 封顶，2026-10-01 第四百一十九笔；非 Docker 形态的应用层自行落盘仍为规划项）。
-- 访问日志（方法/路径/状态/耗时/token 前 4 位）为规划项未实现：当前请求级可观测性由 http_requests_total / http_request_duration_seconds 指标覆盖（计数与延迟，不含逐请求日志）。实现时须遵守 SECURITY 红线 7 脱敏口径。
+- `slog` 结构化 JSON 日志与轮转落盘（`server/internal/applog/`，OBS-4）：`applog.RotatingStore` 同时输出至 stdout 与 `<logDir>/qimeng-YYYYMMDD.jsonl`（默认 `log_dir` 为 `<DataDir>/logs`，PC 启动器 `_server-common.cmd` 指向 `server/logs/`；设为 `off` 可禁用落盘；单文件上限 10 MiB 轮转，最多保留 7 份即 ≤70 MiB，自动删除最旧文件；内存维护最近 500 条脱敏环形缓冲并支持回读近期 jsonl 文件，优雅退出时 `Close()` 刷盘）。容器部署仍保留 `deploy/docker-compose.yml` 的 json-file 驱动配置（max-size 10MB × max-file 3）。
+- 敏感信息统一脱敏：落盘、内存查询与客户端异常上报（`clientlogs.go`）共用 `applog.RedactString` 与敏感键过滤，自动清理 `Authorization`、`Bearer`、`Cookie`、`token=`、`sig=`、`password`、`secret`、本机用户绝对路径（`C:\Users\<user>\...`、`/Users/<user>/...`、`/home/<user>/...`）及疑似设备序列号；`GET /api/v1/system/logs` 绝不暴露宿主机绝对路径。
+- 慢请求与错误窗口：HTTP 中间件（`httpapi/metrics_middleware.go`）对非排除路由耗时 ≥1s 的请求递增最近 15 分钟窗口 `recentSlowRequests` 计数并记脱敏 `Warn` 日志（含 `requestId`/`method`/`path`/`endpoint`/`status`/`durationMs`，不含 query 参数秘密）；`ERROR` 日志自动计入 `recentErrors`，经 `GET /api/v1/system/diagnostics` 与 `SystemStatus.runtime` 暴露。全量逐请求访问日志仍不开启（日常请求计数与延迟由 `http_requests_total` / `http_request_duration_seconds` 覆盖）。
 - `推荐顺序冷算分段耗时`：仅顺序快照未命中时记录 seed/candidates/query/algorithm。query 包含规模观察、事件/标签查询、行解码、标签映射及 Item 转换；algorithm 包含完整评分/混合及直接 ID 装配。输入复用拆分后 Item 转换从 algorithm 移至 query，比较旧分段数据时需考虑该边界变化。命中取页仍查询元数据、装配作者/COS 字段并回写展示计数，这些及单飞等待/HTTP 编码/网络不计入该日志。完整请求延迟使用 HTTP 指标，旧限量页算法日志不可直接与完整顺序计算比较。
 
 - `推荐预热共享输入装载完成`：本轮首次需要冷算时记录 candidates/elapsedMs（查询、映射及 Item 转换），另记 prepareMs 表示本轮只执行一次的 seed 无关算法准备；elapsedMs 仍只含装载转换。两个 seed 独立评分，完成日志统计整轮耗时；全命中不记录装载日志。结构性失效中止预热记 Debug，读取/计算错误记 Warn，不写展示计数。

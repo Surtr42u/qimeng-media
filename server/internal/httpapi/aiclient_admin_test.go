@@ -1,14 +1,20 @@
 package httpapi
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"qimeng-media/server/internal/aiauth"
+	"qimeng-media/server/internal/auth"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/store"
+	"qimeng-media/server/internal/store/db"
 )
 
 // TestAIClientAdminEndpoints 覆盖凭据管理 HTTP 面：管理员会话可创建/列表/
@@ -171,11 +177,16 @@ func TestRequiredAIScopeAssetSubroutes(t *testing.T) {
 		{http.MethodPut, "/api/v1/authors/a1/profile/avatar", aiauth.ScopeAuthorWrite, true},
 		{http.MethodDelete, "/api/v1/authors/a1", aiauth.ScopeAuthorDestructive, true},
 		{http.MethodGet, "/api/v1/system/hash-backfill", aiauth.ScopeRead, true},
+		{http.MethodGet, "/api/v1/system/phash-backfill", aiauth.ScopeRead, true},
+		{http.MethodGet, "/api/v1/system/logs", aiauth.ScopeRead, true},
+		{http.MethodGet, "/api/v1/system/diagnostics", aiauth.ScopeRead, true},
+		{http.MethodGet, "/api/v1/client-logs", aiauth.ScopeRead, true},
+		{http.MethodPost, "/api/v1/client-logs", "", false},
 		{http.MethodPut, "/api/v1/config", "", false},
 		{http.MethodGet, "/api/v1/ai-clients", "", false},
+		{http.MethodPost, "/api/v1/ai-clients/clean-retired-scopes", "", false},
 		{http.MethodGet, "/api/v1/ai-audit", "", false},
 		{http.MethodGet, "/metrics", "", false},
-		{http.MethodGet, "/api/v1/client-logs", "", false},
 		{http.MethodGet, "/api/v1/config", "", false},
 		{http.MethodGet, "/api/v1/system/status", "", false},
 	}
@@ -203,5 +214,64 @@ func TestAIClientAuthorAvatarScope(t *testing.T) {
 		strings.NewReader(avatarBody), "application/json", nil)
 	if status != http.StatusNotFound {
 		t.Fatalf("author.write scope 写不存在作者头像缓存 = %d %s，期望 404（已通过 scope 门禁）", status, body)
+	}
+}
+
+// TestAIClientObservabilityReadAndCleanRetiredScopes 锁定 OBS-3/OBS-4 AI read 只读诊断放行
+// 与管理面隔离，及 OBS-5 POST /api/v1/ai-clients/clean-retired-scopes 仅管理员会话访问。
+func TestAIClientObservabilityReadAndCleanRetiredScopes(t *testing.T) {
+	env := newAIHTTPEnv(t)
+	_, readToken := env.createClient(t, "obs-reader", []aiauth.Scope{aiauth.ScopeRead}, nil)
+
+	// AI read scope 可只读访问脱敏客户端日志、服务端日志与内核诊断。
+	for _, path := range []string{"/api/v1/client-logs", "/api/v1/system/logs", "/api/v1/system/diagnostics"} {
+		if status, body := env.request(t, http.MethodGet, path, readToken, nil, "", nil); status != http.StatusOK {
+			t.Fatalf("AI read 访问 %s = %d %s，期望 200", path, status, body)
+		}
+	}
+	// AI 凭据仍被禁止写 client-logs、读 /system/status、/metrics、/config 与清理退役 scope。
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/client-logs"},
+		{http.MethodGet, "/api/v1/system/status"},
+		{http.MethodGet, "/metrics"},
+		{http.MethodGet, "/api/v1/config"},
+		{http.MethodPost, "/api/v1/ai-clients/clean-retired-scopes"},
+	} {
+		if status, body := env.request(t, tc.method, tc.path, readToken, nil, "", nil); status != http.StatusForbidden {
+			t.Fatalf("AI 调用 %s %s = %d %s，期望 403", tc.method, tc.path, status, body)
+		}
+	}
+
+	// 写入两条存量退役 scope 客户端行，验证管理员清理端点的 dryRun 默认与执行行为。
+	ctx := context.Background()
+	nowStr := store.FormatTimestamp(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	for _, row := range []db.CreateAiClientParams{
+		{ID: "legacy-mixed", Label: "mixed", TokenHash: auth.TokenHash("tok-legacy-m"), ScopesJson: `["read","device.apply"]`, DeviceIdsJson: `[]`, CreatedAt: nowStr, ExpiresAt: sql.NullString{}, RevokedAt: sql.NullString{}, LastUsedAt: sql.NullString{}},
+		{ID: "legacy-retired", Label: "retired-only", TokenHash: auth.TokenHash("tok-legacy-r"), ScopesJson: `["maintenance.read"]`, DeviceIdsJson: `[]`, CreatedAt: nowStr, ExpiresAt: sql.NullString{}, RevokedAt: sql.NullString{}, LastUsedAt: sql.NullString{}},
+	} {
+		if err := env.q.CreateAiClient(ctx, row); err != nil {
+			t.Fatalf("插入存量客户端失败: %v", err)
+		}
+	}
+
+	// 1. 空 body 默认 dryRun=true。
+	status, body := env.request(t, http.MethodPost, "/api/v1/ai-clients/clean-retired-scopes", env.adminToken, nil, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("默认 dryRun = %d %s", status, body)
+	}
+	var preview gen.CleanRetiredScopesResult
+	if err := json.Unmarshal(body, &preview); err != nil || !preview.DryRun || len(preview.Cleaned) != 1 || len(preview.RetiredOnly) != 1 {
+		t.Fatalf("预览结果异常: %+v err=%v", preview, err)
+	}
+
+	// 2. 显式 dryRun=false + revokeRetiredOnly=true 执行清理。
+	status, body = env.request(t, http.MethodPost, "/api/v1/ai-clients/clean-retired-scopes", env.adminToken,
+		strings.NewReader(`{"dryRun":false,"revokeRetiredOnly":true}`), "application/json", nil)
+	if status != http.StatusOK {
+		t.Fatalf("执行清理 = %d %s", status, body)
+	}
+	var applied gen.CleanRetiredScopesResult
+	if err := json.Unmarshal(body, &applied); err != nil || applied.DryRun || len(applied.Cleaned) != 1 || len(applied.RetiredOnly) != 1 || !applied.RetiredOnly[0].Revoked {
+		t.Fatalf("执行清理结果异常: %+v err=%v", applied, err)
 	}
 }

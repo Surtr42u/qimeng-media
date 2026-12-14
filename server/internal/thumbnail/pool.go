@@ -151,6 +151,14 @@ func (p *WorkerPool) Submit(t Task) error {
 	}
 }
 
+// QueueDepth 返回当前后台工作池队列中等待消费的任务数（只读近似值，OBS-4）。
+func (p *WorkerPool) QueueDepth() int {
+	if p == nil {
+		return 0
+	}
+	return len(p.tasks)
+}
+
 // PendingCount 返回队列等待与正在执行的后台任务总数（并发安全近似值，供 bgbudget 让路判断）。
 func (p *WorkerPool) PendingCount() int {
 	if p == nil {

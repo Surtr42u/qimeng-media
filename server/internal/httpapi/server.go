@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"qimeng-media/server/internal/aiauth"
+	"qimeng-media/server/internal/applog"
 	"qimeng-media/server/internal/authorattach"
 	"qimeng-media/server/internal/authoredit"
 	"qimeng-media/server/internal/authorimport"
@@ -103,6 +105,8 @@ type Deps struct {
 	Now func() time.Time
 	// Logger 结构化日志；nil 用 slog.Default。
 	Logger *slog.Logger
+	// LogStore 结构化日志落盘与内存诊断存储（OBS-4）；nil 时 /system/logs 返回空列表且不计慢请求。
+	LogStore *applog.RotatingStore
 	// Version 服务版本（SSE hello 帧回显）。
 	Version string
 	// Attach 上传挂靠编排服务（authorattach.Service，ADR-0019）；nil 时
@@ -158,11 +162,14 @@ type Server struct {
 	ttl       time.Duration
 	now       func() time.Time
 	logger    *slog.Logger
+	logStore  *applog.RotatingStore
 
-	authState  *authState
-	authLimit  *authLimiter
-	sse        *events.Handler
-	scanStates *scanStateMap // 库扫描态（内存跟踪；库表无此列，scanner 接线后回写）
+	authState       *authState
+	authLimit       *authLimiter
+	clientLogsMu    sync.Mutex
+	clientLogsLimit *clientLogLimiter
+	sse             *events.Handler
+	scanStates      *scanStateMap // 库扫描态（内存跟踪；库表无此列，scanner 接线后回写）
 	// recommendCache 推荐流响应缓存（recommend_cache.go，2026-09-18 性能批）。
 	recommendCache *recommendCache
 	// dirs 目录树缓存（dirs_cache.go，审计 R3 2026-09-20 性能批）。
@@ -263,29 +270,31 @@ func New(deps Deps) (*Server, error) {
 		rev = libraryrevision.NewService(deps.Queries, logger, now)
 	}
 	s := &Server{
-		conn:           deps.Conn,
-		q:              deps.Queries,
-		bus:            deps.Bus,
-		cfg:            deps.Cfg,
-		thumbs:         deps.Thumbs,
-		scanner:        sc,
-		sysStatus:      deps.SysStatus,
-		backup:         deps.Backup,
-		metrics:        deps.Metrics,
-		secret:         deps.MediaSecret,
-		ttl:            ttl,
-		now:            now,
-		logger:         logger,
-		attach:         attach,
-		mirror:         mirror,
-		authorEdit:     authorEdit,
-		rev:            rev,
-		authState:      newAuthState(),
-		authLimit:      newAuthLimiter(authRateLimitMax, authRateLimitWindow),
-		scanStates:     newScanStateMap(),
-		recommendCache: newRecommendCache(),
-		dirs:           newDirsCache(now),
-		startedAt:      now(),
+		conn:            deps.Conn,
+		q:               deps.Queries,
+		bus:             deps.Bus,
+		cfg:             deps.Cfg,
+		thumbs:          deps.Thumbs,
+		scanner:         sc,
+		sysStatus:       deps.SysStatus,
+		backup:          deps.Backup,
+		metrics:         deps.Metrics,
+		secret:          deps.MediaSecret,
+		ttl:             ttl,
+		now:             now,
+		logger:          logger,
+		logStore:        deps.LogStore,
+		attach:          attach,
+		mirror:          mirror,
+		authorEdit:      authorEdit,
+		rev:             rev,
+		authState:       newAuthState(),
+		authLimit:       newAuthLimiter(authRateLimitMax, authRateLimitWindow),
+		clientLogsLimit: newClientLogLimiter(clientLogsRatePerMinute, clientLogsRateBurst, clientLogsLimiterMaxKeys),
+		scanStates:      newScanStateMap(),
+		recommendCache:  newRecommendCache(),
+		dirs:            newDirsCache(now),
+		startedAt:       now(),
 	}
 	s.writes = deps.Writes
 	s.creatorProfiles = deps.CreatorProfiles
@@ -410,9 +419,9 @@ func New(deps Deps) (*Server, error) {
 	mux := http.NewServeMux()
 	api := gen.HandlerWithOptions(s, gen.StdHTTPServerOptions{
 		BaseRouter: mux,
-		// HTTP 请求指标中间件：一处覆盖全部 gen 路由，行为与排除清单
+		// HTTP 请求指标与慢请求观察中间件：一处覆盖全部 gen 路由，行为与排除清单
 		// 见 metrics_middleware.go 与 docs/OBSERVABILITY.md。
-		Middlewares: []gen.MiddlewareFunc{newMetricsMiddleware(sysmon.Default)},
+		Middlewares: []gen.MiddlewareFunc{newMetricsMiddlewareWithObserver(sysmon.Default, s.onSlowRequest)},
 		// 绑定层错误（路径参数非法等）统一输出 Error JSON 而非裸文本，
 		// 与三端 SDK 的错误反序列化约定一致。
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {

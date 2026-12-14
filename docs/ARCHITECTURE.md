@@ -130,7 +130,8 @@
 | `eventstats` | 单条浏览/播放事件写入编排（`RecordViewEvent`：跨库目标解析与 ADR-0037 重映射、open/play 日去重、幂等落库、`asset_daily_stats` 累加与外键 787 `unmatched` 提交）及事件日统计持写锁事务重建，单资产恢复与全量管理重建共用；调用 stats 纯函数与 store | HTTP 依赖、事务外读真相再替换 |
 | `events` | 进程内事件总线、SSE | 模块间直接函数调用（跨模块通知走事件） |
 | `auth` | token 签发/校验、签名直链 | — |
-| `sysmon` | 系统指标采集 | — |
+| `applog` | 结构化 JSON 日志脱敏（`RedactString` 供服务端与 `clientlogs` 共用）、按日/10 MiB 轮转落盘（≤7 份）、内存 500 条环形缓冲与近期文件回读查询、15 分钟错误/慢请求窗口计数（OBS-3/OBS-4） | HTTP/DB/业务包反向依赖、暴露宿主机绝对路径或明文凭据 |
+| `sysmon` | 系统指标采集与只读运行内核采样（goroutine/heap/GC/DB-WAL 字节数，不暴露路径） | — |
 | `backup` | 库文件热备快照调度：VACUUM INTO 在线快照 + 定时调度 + 轮转保留 + 快照目录管理 | 碰媒体库文件与业务表（只管 DataDir/backups 快照） |
 | `libraryrevision` | 库内容修订号单调计数（kv_settings 持久化唯一真相源，ADR-0026） | 语义扩展到资产集合之外的变更面 |
 | `uploadsess` | 断点续传上传会话：内存注册表、会话数/字节预算（含孤儿）+ DataDir/uploads-tmp 分片暂存与过期清扫（ADR-0028/0049） | HTTP/协议语义与入库编排（在 mediawrite） |
@@ -222,7 +223,7 @@
 - **手动多端云端出包流水线（仅按需触发，不增加日常 PR CI 耗时）**：
   - [`.github/workflows/build-pc.yml`](../.github/workflows/build-pc.yml)：Windows `amd64` 服务端（`qimeng-server.exe`）+ `web-dist/` + `release-manifest.json`（artifact `pc-windows-amd64`，7 天保留）。
   - [`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml)：手动 `workflow_dispatch` 输出纯客户端轻量 Release APK（`app-release-apk`），以 `testDebugUnitTest` + `:core:model:test` + `lintRelease` 为上传阻断门禁。
-  - [`.github/workflows/build-nas.yml`](../.github/workflows/build-nas.yml)：手动 `workflow_dispatch`（可选 `all` / `amd64` / `arm64`，默认 `all`），在 `ubuntu-latest` 重建 Go/Web 接口层与构建后静态交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=<arch>`），装配 `web-dist/`、`deploy/{Dockerfile,config-docker.yaml,docker-compose.yml,docker-compose.hardened.yml}` 与 `release-manifest.json`（`arm64` 经 `qemu-user-static` 仿真核验 `-version`），输出 `nas-linux-amd64` / `nas-linux-arm64`（7 天保留）。
+  - [`.github/workflows/build-nas.yml`](../.github/workflows/build-nas.yml)：手动 `workflow_dispatch`（可选 `all` / `amd64` / `arm64`，默认 `all`），在 `ubuntu-latest` 重建 Go/Web 接口层与构建后静态交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=<arch>`），装配 `web-dist/`、`deploy/{Dockerfile,config-docker.yaml,docker-compose.yml,docker-compose.hardened.yml}` 与 `release-manifest.json`（`arm64` 经 `qemu-user-binfmt` 仿真核验 `-version`），输出 `nas-linux-amd64` / `nas-linux-arm64`（7 天保留）。
   - [`.github/workflows/build-desktop.yml`](../.github/workflows/build-desktop.yml)：手动 `workflow_dispatch`，在 `windows-latest` 先跑阻断门禁 `cargo test --locked`（`desktop/src-tauri`），再运行 `npm ci` + `npx tauri build --bundles nsis` 输出 Windows 桌面壳 NSIS 候选安装包 `desktop-windows-x64`（7 天保留，不含自动更新器，规避中文 `productName` 的 WiX `LGHT0311` 代码页问题）。
   - 以上流水线产物**仅为候选产物**，正式部署/使用前须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁，并在对应 PC/真机/Windows 桌面/目标 NAS 硬件完成实机验收。
 - **镜像构建**：`make docker-build` 构建 amd64 镜像（debian-slim + ffmpeg + 静态二进制 + SPA，deploy/Dockerfile），2026-09-22 fnOS 虚拟机彩排记录保留；`build-nas.yml` 已提供 `linux/amd64` 与 `linux/arm64` 候选静态包与部署清单导出，但当前无 NAS 硬件，未来设备须另行镜像构建与实机验收；基础镜像已固定清单 digest

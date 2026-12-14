@@ -27,7 +27,7 @@
 | 4 | 上传滥用 | 四道校验：扩展名白名单 + 文件头魔数嗅探 + 声明大小/卷余量与暂存总预算 + 目标路径防穿越；流式写临时文件 + 原子 `rename` |
 | 5 | 无鉴权访问 | 除 `/api/v1/healthz`、`/api/v1/readyz`、`GET /api/v1/instance`（仅返随机 `instanceId` + `version`，`no-store`，仍过 `hostCheck`）与 auth 端点（setup/login/dev-login）外全部要求 Bearer；媒体与字幕直链走短期 HMAC 签名，禁裸直链 |
 | 6 | 请求体与跨站滥用 | JSON body 上限 1 MiB（`decodeJSON`）；全量 JSON 端点强制 `Content-Type: application/json`（阻断跨站 no-cors 简单请求抢注 setup/login）；分页 size 与 SSE 连接数有界 |
-| 7 | 信息泄露 | 错误响应不含内部路径/堆栈；明文 token 响应固定 `Cache-Control: no-store`；`/metrics` 随全局 Bearer 门禁（访问日志脱敏待实现） |
+| 7 | 信息泄露 | 错误响应不含内部路径/堆栈；明文 token 响应固定 `Cache-Control: no-store`；`/metrics` 随全局 Bearer 门禁；服务端落盘日志与客户端日志均经 `applog.RedactString` 脱敏且诊断端点禁曝宿主机绝对路径 |
 | 8 | 公网暴露 | 永不开公网端口映射；远程访问仅走 Tailscale/WireGuard 隧道 |
 
 ---
@@ -51,9 +51,9 @@
 
 ## 独立 AI 客户端凭据、scope 与审计（ADR-0057 P1/P2，2026-11-08）
 
-- **凭据与隔离**：`ai_clients` 仅存 token SHA-256，明文仅创建/轮换输出一次（不落日志/审计）；服务端先验管理员会话、未命中再验 AI 凭据（统一 401，互不升级），进程缓存 `DefaultCacheTTL = 5s`（刷新失败 fail-closed 401）。`GET/POST/DELETE /api/v1/ai-clients*` 与 `GET /api/v1/ai-audit` **仅限管理员会话**（AI token 即使含 `admin` scope 亦 403）；本地 CLI `qimeng ai-client create|list|rotate|revoke` 可用。
-- **服务端强制 scope（唯一权威 `server/internal/httpapi/aiclient.go`）**：未映射写请求一律默认 403 `FORBIDDEN_SCOPE`；读兜底 `read`（不含 `/metrics`/`/client-logs`/`/config`/`/system/status` 等管理面）；高危动作 `author.destructive`（合并/删作者）与 `asset.delete`（删资产/永久删回收站）须显式单独授予，常规写分域为 `research`/`author.write`/`asset.author.write`/`asset.write`/`asset.upload`/`tag.write`/`source.write`/`library.write`/`media.organize`/`trash.restore`/`backup.export`。
-- **已退役 scope 兼容（Phase 1 `D-01` / Phase 5 `D-02`）**：`device.apply`、`backup.restore` 与 `maintenance.{read,write,execute}` 均已移出签发白名单（新建 400）；加载存量 `ai_clients` 时平滑剥离并记 `Warn`，不阻断同凭据其余有效 scope；剥离后无有效 scope 则拒绝鉴权；混入未知 scope 仍 fail-closed 拒绝。
+- **凭据与隔离**：`ai_clients` 仅存 token SHA-256，明文仅创建/轮换输出一次（不落日志/审计）；服务端先验管理员会话、未命中再验 AI 凭据（统一 401，互不升级），进程缓存 `DefaultCacheTTL = 5s`（刷新失败 fail-closed 401）。`GET/POST/DELETE /api/v1/ai-clients*`（含 `POST /api/v1/ai-clients/clean-retired-scopes`）与 `GET /api/v1/ai-audit` **仅限管理员会话**（AI token 即使含 `admin` scope 亦 403）；本地 CLI `qimeng ai-client create|list|rotate|revoke|clean-retired-scopes` 可用。
+- **服务端强制 scope（唯一权威 `server/internal/httpapi/aiclient.go`）**：未映射写请求一律默认 403 `FORBIDDEN_SCOPE`；读兜底 `read`（OBS-3/OBS-4 起允许 AI `read` scope 只读访问已脱敏的 `GET /api/v1/client-logs`、`GET /api/v1/system/logs` 与零宿主机路径的 `GET /api/v1/system/diagnostics`；`POST /api/v1/client-logs`、`/metrics`、`/api/v1/config`、`/api/v1/system/status`、`/api/v1/ai-clients*`、`/api/v1/ai-audit` 仍严格仅限管理员会话）；高危动作 `author.destructive`（合并/删作者）与 `asset.delete`（删资产/永久删回收站）须显式单独授予，常规写分域为 `research`/`author.write`/`asset.author.write`/`asset.write`/`asset.upload`/`tag.write`/`source.write`/`library.write`/`media.organize`/`trash.restore`/`backup.export`。
+- **已退役 scope 兼容与存量清理（Phase 1 `D-01` / Phase 5 `D-02` / OBS-5）**：`device.apply`、`backup.restore` 与 `maintenance.{read,write,execute}` 均已移出签发白名单（新建 400）；加载存量 `ai_clients` 时平滑剥离并记 `Warn`，不阻断同凭据其余有效 scope；剥离后无有效 scope 则拒绝鉴权；混入未知 scope 仍 fail-closed 拒绝。运维可通过本机 CLI `qimeng ai-client clean-retired-scopes` 或仅管理员会话的 `POST /api/v1/ai-clients/clean-retired-scopes`（均默认 `dryRun=true`）幂等剥离存量退役 scope 并刷新缓存；仅含退役 scope 的客户端仅在显式 `revokeRetiredOnly=true` 且非 `dryRun` 时撤销，绝不删除任何客户端行。
 - **限流与审计**：单实例令牌桶默认 600 次/分、突发 120（`QIMENG_AI_RATE_LIMIT_*`，0 关闭，429 + `Retry-After`）；所有 AI 写请求（含 403）只增写入 `ai_audit`（不记请求/响应体，管理员不写）。已知缺口：无 Web 管理 UI、无动作级确认 token、无多实例共享限流、`ai_audit` 无自动裁剪。
 
 ### AI 本地执行根、`fileRef`/`artifactRef` 与可信恢复

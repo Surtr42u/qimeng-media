@@ -34,10 +34,10 @@ import (
 // aiClientCommand 是本地管理子命令名（main 在 flag.Parse 前按首参数分发）。
 const aiClientCommand = "ai-client"
 
-// runAIClientCommand 执行 qimeng ai-client <create|list|revoke|rotate>。
+// runAIClientCommand 执行 qimeng ai-client <create|list|revoke|rotate|clean-retired-scopes>。
 func runAIClientCommand(args []string, stdout io.Writer, logger *slog.Logger) error {
 	if len(args) == 0 {
-		return fmt.Errorf("用法: qimeng %s <create|list|revoke|rotate> [参数]", aiClientCommand)
+		return fmt.Errorf("用法: qimeng %s <create|list|revoke|rotate|clean-retired-scopes> [参数]", aiClientCommand)
 	}
 	switch args[0] {
 	case "create":
@@ -48,8 +48,10 @@ func runAIClientCommand(args []string, stdout io.Writer, logger *slog.Logger) er
 		return runAIClientRevoke(args[1:], stdout, logger)
 	case "rotate":
 		return runAIClientRotate(args[1:], stdout, logger)
+	case "clean-retired-scopes":
+		return runAIClientCleanRetiredScopes(args[1:], stdout, logger)
 	default:
-		return fmt.Errorf("未知子命令 %q；用法: qimeng %s <create|list|revoke|rotate>", args[0], aiClientCommand)
+		return fmt.Errorf("未知子命令 %q；用法: qimeng %s <create|list|revoke|rotate|clean-retired-scopes>", args[0], aiClientCommand)
 	}
 }
 
@@ -192,6 +194,51 @@ func runAIClientRotate(args []string, stdout io.Writer, logger *slog.Logger) err
 		return err
 	}
 	_, err = io.WriteString(stdout, "警告：旧令牌立即失效；新令牌只显示一次，请立即更新执行端环境变量。\n")
+	return err
+}
+
+// runAIClientCleanRetiredScopes 幂等预览或清理存量 AI 客户端中的已退役 scope（OBS-5）。
+// 默认 -dry-run=true 仅输出预览摘要，显式 -dry-run=false 才落库。
+func runAIClientCleanRetiredScopes(args []string, stdout io.Writer, logger *slog.Logger) error {
+	fs, configPath := newAIClientFlagSet("clean-retired-scopes")
+	dryRun := fs.Bool("dry-run", true, "是否仅预览不写库（默认 true）")
+	revokeRetiredOnly := fs.Bool("revoke-retired-only", false, "是否撤销仅含退役 scope 的客户端（仅 -dry-run=false 时生效）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("clean-retired-scopes 不接受位置参数")
+	}
+	res, closeFn, err := withAIClientService(*configPath, logger, func(service *aiauth.Service) (aiauth.CleanRetiredScopesResult, error) {
+		return service.CleanRetiredScopes(context.Background(), aiauth.CleanRetiredScopesInput{
+			DryRun:            *dryRun,
+			RevokeRetiredOnly: *revokeRetiredOnly,
+		})
+	})
+	closeAIClientService(closeFn, logger)
+	if err != nil {
+		return err
+	}
+	mode := "执行"
+	if res.DryRun {
+		mode = "预览(dry-run)"
+	}
+	lines := []string{
+		fmt.Sprintf("已退役 AI scope 清理 [%s]：扫描 %d 个客户端，可清理 %d 个，纯退役 %d 个",
+			mode, res.ScannedCount, len(res.Cleaned), len(res.RetiredOnly)),
+	}
+	for _, c := range res.Cleaned {
+		lines = append(lines, fmt.Sprintf("  [清理] id=%s label=%s removed=%s remaining=%s",
+			c.ID, c.Label, strings.Join(c.RemovedScopes, ","), joinScopes(c.RemainingScopes)))
+	}
+	for _, r := range res.RetiredOnly {
+		lines = append(lines, fmt.Sprintf("  [纯退役] id=%s label=%s removed=%s revoked=%v",
+			r.ID, r.Label, strings.Join(r.RemovedScopes, ","), r.Revoked))
+	}
+	if res.DryRun && (len(res.Cleaned) > 0 || len(res.RetiredOnly) > 0) {
+		lines = append(lines, "提示：当前为 dry-run 预览，未修改数据库；如需执行请追加 -dry-run=false。")
+	}
+	_, err = io.WriteString(stdout, strings.Join(lines, "\n")+"\n")
 	return err
 }
 

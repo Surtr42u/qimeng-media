@@ -24,6 +24,7 @@ rem ============================================================
 setlocal enabledelayedexpansion
 cd /d "%~dp0server"
 set QIMENG_DATA_DIR=%~dp0qimeng-data
+set QIMENG_LOG_DIR=%~dp0server\logs
 rem Dev-mode passwordless login (user agreement: local daily use
 rem stays passwordless; see docs/HANDOVER.md user agreements).
 rem MUST be off for production/remote deployment (docs/SECURITY.md "Dev mode").

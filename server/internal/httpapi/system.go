@@ -5,7 +5,11 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
 
+	"qimeng-media/server/internal/applog"
 	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/phashbackfill"
@@ -41,7 +45,190 @@ func (s *Server) GetApiV1SystemStatus(w http.ResponseWriter, r *http.Request) {
 		gp := toGenPerceptualHashProgress(pProgress)
 		result.PhashBackfill = &gp
 	}
+	rt := s.collectRuntimeDiagnostics()
+	result.Runtime = &rt
 	writeJSON(w, http.StatusOK, result)
+}
+
+// GetApiV1SystemDiagnostics 返回运行内核只读诊断快照（管理员会话与 AI read scope 可访问，
+// 零宿主机挂载路径/敏感路径，OBS-4）。
+func (s *Server) GetApiV1SystemDiagnostics(w http.ResponseWriter, r *http.Request) {
+	rt := s.collectRuntimeDiagnostics()
+	version := s.version
+	uptime := int64(s.now().Sub(s.startedAt) / time.Second)
+	if uptime < 0 {
+		uptime = 0
+	}
+	result := gen.SystemDiagnostics{
+		Runtime:       rt,
+		Version:       &version,
+		UptimeSeconds: &uptime,
+	}
+	if progress, err := s.queryHashBackfillProgress(r.Context()); err != nil {
+		s.logger.Warn("诊断接口查询内容指纹补算进度失败（降级省略字段）", "err", err)
+	} else {
+		gp := toGenHashBackfillProgress(progress)
+		result.HashBackfill = &gp
+	}
+	if pProgress, err := s.queryPhashBackfillProgress(r.Context()); err != nil {
+		s.logger.Warn("诊断接口查询感知哈希补算进度失败（降级省略字段）", "err", err)
+	} else {
+		gp := toGenPerceptualHashProgress(pProgress)
+		result.PhashBackfill = &gp
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// GetApiV1SystemLogs 查询脱敏后的服务端结构化 JSON 日志（新→旧；管理员与 AI read scope 可访问，OBS-4）。
+func (s *Server) GetApiV1SystemLogs(w http.ResponseWriter, r *http.Request, params gen.GetApiV1SystemLogsParams) {
+	filter, ok := parseServerLogFilter(w, params)
+	if !ok {
+		return
+	}
+	if s.logStore == nil {
+		writeJSON(w, http.StatusOK, gen.ServerLogPage{
+			Items:              []gen.ServerLogEntry{},
+			TotalMatched:       0,
+			FileLoggingEnabled: false,
+		})
+		return
+	}
+	res := s.logStore.Query(filter)
+	items := make([]gen.ServerLogEntry, 0, len(res.Items))
+	for _, entry := range res.Items {
+		item := gen.ServerLogEntry{
+			Time:  entry.Time.UTC().Format(time.RFC3339),
+			Level: entry.Level,
+			Msg:   entry.Msg,
+		}
+		if entry.RequestID != "" {
+			rid := entry.RequestID
+			item.RequestId = &rid
+		}
+		if len(entry.Attrs) > 0 {
+			attrs := make(map[string]string, len(entry.Attrs))
+			for k, v := range entry.Attrs {
+				attrs[k] = v
+			}
+			item.Attrs = &attrs
+		}
+		items = append(items, item)
+	}
+	writeJSON(w, http.StatusOK, gen.ServerLogPage{
+		Items:              items,
+		TotalMatched:       res.TotalMatched,
+		FileLoggingEnabled: res.FileLoggingEnabled,
+	})
+}
+
+func parseServerLogFilter(w http.ResponseWriter, params gen.GetApiV1SystemLogsParams) (applog.QueryFilter, bool) {
+	filter := applog.QueryFilter{Limit: applog.DefaultQueryLimit}
+	if params.Level != nil {
+		lv := strings.ToLower(strings.TrimSpace(string(*params.Level)))
+		switch lv {
+		case "debug", "info", "warn", "error":
+			filter.Level = lv
+		default:
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "level 须为 debug/info/warn/error")
+			return applog.QueryFilter{}, false
+		}
+	}
+	if params.Since != nil && strings.TrimSpace(*params.Since) != "" {
+		ts, err := parseRFC3339Param(*params.Since)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "since 须为合法 RFC3339 时间戳")
+			return applog.QueryFilter{}, false
+		}
+		filter.Since = &ts
+	}
+	if params.Until != nil && strings.TrimSpace(*params.Until) != "" {
+		ts, err := parseRFC3339Param(*params.Until)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "until 须为合法 RFC3339 时间戳")
+			return applog.QueryFilter{}, false
+		}
+		filter.Until = &ts
+	}
+	if params.Q != nil {
+		q := strings.TrimSpace(*params.Q)
+		if len([]rune(q)) > 128 {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "q 长度不能超过 128 字符")
+			return applog.QueryFilter{}, false
+		}
+		filter.Query = q
+	}
+	if params.Limit != nil {
+		if *params.Limit < 1 || *params.Limit > applog.MaxQueryLimit {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "limit 须在 1–500 之间")
+			return applog.QueryFilter{}, false
+		}
+		filter.Limit = *params.Limit
+	}
+	return filter, true
+}
+
+func parseRFC3339Param(raw string) (time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t.UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return t.UTC(), nil
+}
+
+// collectRuntimeDiagnostics 汇聚 Go 运行时、库/WAL 体积、SSE、缩略图队列、bgbudget 与错误/慢请求计数。
+func (s *Server) collectRuntimeDiagnostics() gen.SystemRuntimeDiagnostics {
+	rt := sysmon.CollectRuntimeStats(s.resolveDBPath())
+	bgSnap := s.bgBudget.Snapshot()
+	recentErrors, recentSlow := s.logStore.RecentStats()
+	return gen.SystemRuntimeDiagnostics{
+		Goroutines:      rt.Goroutines,
+		HeapAllocBytes:  rt.HeapAllocBytes,
+		HeapSysBytes:    rt.HeapSysBytes,
+		NumGc:           rt.NumGC,
+		DbBytes:         rt.DBBytes,
+		WalBytes:        rt.WALBytes,
+		SseClients:      s.sse.ActiveConnections(),
+		ThumbQueueDepth: s.thumbs.QueueDepth(),
+		BgBudget: gen.BgBudgetStatus{
+			ForegroundActive: bgSnap.ForegroundActive,
+			P1Running:        bgSnap.P1Running,
+			Scanning:         bgSnap.Scanning,
+			ThumbBusy:        bgSnap.ThumbBusy,
+		},
+		RecentSlowRequests: recentSlow,
+		RecentErrors:       recentErrors,
+	}
+}
+
+// resolveDBPath 推导当前 SQLite 主库路径供内部 os.Stat 计算字节数；绝不向 API 输出路径本身。
+func (s *Server) resolveDBPath() string {
+	if s.cfg == nil {
+		return ""
+	}
+	if p := strings.TrimSpace(s.cfg.DbPath); p != "" {
+		return p
+	}
+	if dir := strings.TrimSpace(s.cfg.DataDir); dir != "" {
+		return filepath.Join(dir, "qimeng.db")
+	}
+	return ""
+}
+
+// onSlowRequest 记录耗时达到慢请求门槛（≥1s）的请求计数与脱敏日志（不含 query 秘密）。
+func (s *Server) onSlowRequest(r *http.Request, endpoint string, status int, dur time.Duration) {
+	s.logStore.RecordSlowRequest(s.now())
+	s.logger.Warn("HTTP 慢请求",
+		"requestId", aiRequestID(r),
+		"method", r.Method,
+		"path", applog.RedactString(r.URL.Path),
+		"endpoint", endpoint,
+		"status", status,
+		"durationMs", dur.Milliseconds(),
+	)
 }
 
 // GetApiV1SystemHashBackfill 返回存量 SHA-256 补算实时进度（只读，AI read scope 可访问）。

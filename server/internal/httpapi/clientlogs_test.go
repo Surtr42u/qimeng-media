@@ -231,3 +231,139 @@ func TestClientLogsUnauthorized(t *testing.T) {
 		t.Fatalf("无 token GET 期望 401，得到 %d", resp2.StatusCode)
 	}
 }
+
+func strPtr(v string) *string { return &v }
+func int32Ptr(v int32) *int32 { return &v }
+
+// TestClientLogsExtendedFieldsDedupAndRedaction 验证 OBS-3 扩展字段、eventId 幂等去重、
+// 敏感信息脱敏与多维查询参数过滤。
+func TestClientLogsExtendedFieldsDedupAndRedaction(t *testing.T) {
+	env := newTestEnv(t)
+	fakeBearer := "demo" + strings.Repeat("a", 10)
+	fakeSig := strings.Repeat("9", 10)
+	fakeSerial := "SN" + strings.Repeat("6", 8)
+	fakeStateTok := "demo" + strings.Repeat("b", 8)
+	e1 := gen.ClientLogEntry{
+		Ts:          1000,
+		Level:       gen.ClientLogEntryLevelError,
+		Message:     `播放器失败 Authorization: Bearer ` + fakeBearer + ` path=C:\Users\alice\v.mp4 sig=` + fakeSig + ` serialNumber=` + fakeSerial,
+		Page:        strPtr("/detail/video"),
+		EventId:     strPtr("evt-001"),
+		Category:    strPtr("player"),
+		AppVersion:  strPtr("0.2.4"),
+		Revision:    strPtr("a3c7c1ac"),
+		DeviceModel: strPtr("NX721J"),
+		OsApi:       int32Ptr(35),
+		NetworkType: strPtr("wifi"),
+		PlayerState: strPtr("STATE_BUFFERING tok" + "en=" + fakeStateTok),
+	}
+	e2 := gen.ClientLogEntry{
+		Ts:          2000,
+		Level:       gen.ClientLogEntryLevelWarn,
+		Message:     "弱网重连",
+		Page:        strPtr("/home"),
+		EventId:     strPtr("evt-002"),
+		Category:    strPtr("network"),
+		DeviceModel: strPtr("Pixel 9"),
+	}
+
+	// 同批含重复 eventId + 二次重传同一 eventId，均须幂等只保留 1 条。
+	resp := env.postLogs(t, batchJSON(t, e1, e1, e2))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("首次上报期望 204，得到 %d", resp.StatusCode)
+	}
+	resp = env.postLogs(t, batchJSON(t, e1))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("重复上报期望 204，得到 %d", resp.StatusCode)
+	}
+
+	items := getLogs(t, env)
+	if len(items) != 2 {
+		t.Fatalf("去重后条数 = %d，期望 2", len(items))
+	}
+	// 新→旧：items[1] 为 e1。
+	got := items[1]
+	for _, secret := range []string{fakeBearer, "alice", fakeSig, fakeSerial, fakeStateTok} {
+		if strings.Contains(got.Message, secret) || (got.PlayerState != nil && strings.Contains(*got.PlayerState, secret)) {
+			t.Errorf("脱敏失败，仍含 %q: msg=%q state=%v", secret, got.Message, got.PlayerState)
+		}
+	}
+	if got.EventId == nil || *got.EventId != "evt-001" ||
+		got.Category == nil || *got.Category != "player" ||
+		got.DeviceModel == nil || *got.DeviceModel != "NX721J" ||
+		got.OsApi == nil || *got.OsApi != 35 {
+		t.Errorf("扩展字段回读异常: %+v", got)
+	}
+
+	// 组合查询过滤：level + sinceTs + page + deviceModel + category + limit。
+	qResp := env.do(t, http.MethodGet, "/api/v1/client-logs?level=error&sinceTs=500&page=video&deviceModel=nx721j&category=player&limit=10", "")
+	defer func() { _ = qResp.Body.Close() }()
+	if qResp.StatusCode != http.StatusOK {
+		t.Fatalf("过滤查询期望 200，得到 %d", qResp.StatusCode)
+	}
+	var filtered gen.ClientLogPage
+	if err := json.NewDecoder(qResp.Body).Decode(&filtered); err != nil {
+		t.Fatalf("解码过滤结果失败: %v", err)
+	}
+	if len(filtered.Items) != 1 || filtered.Items[0].Ts != 1000 {
+		t.Fatalf("过滤结果异常: %+v", filtered.Items)
+	}
+}
+
+// TestClientLogsCapacity1000AndRateLimit 验证 1000 条环形容量与限速 429 RATE_LIMITED。
+func TestClientLogsCapacity1000AndRateLimit(t *testing.T) {
+	env := newTestEnv(t)
+	// 写 21 批 × 50 = 1050 条（每批前推进 2s 确保不撞限速）。
+	for batchIdx := 0; batchIdx < 21; batchIdx++ {
+		env.clock.advance(2 * time.Second)
+		batch := make([]gen.ClientLogEntry, 0, 50)
+		for j := 1; j <= 50; j++ {
+			num := batchIdx*50 + j
+			batch = append(batch, gen.ClientLogEntry{
+				Ts: int64(num), Level: gen.ClientLogEntryLevelInfo, Message: fmt.Sprintf("k%d", num),
+			})
+		}
+		resp := env.postLogs(t, batchJSON(t, batch...))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("第 %d 批上报期望 204，得到 %d", batchIdx, resp.StatusCode)
+		}
+	}
+	resp := env.do(t, http.MethodGet, "/api/v1/client-logs?limit=1000", "")
+	defer func() { _ = resp.Body.Close() }()
+	var page gen.ClientLogPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		t.Fatalf("解码失败: %v", err)
+	}
+	if len(page.Items) != 1000 {
+		t.Fatalf("1000 条环形容量异常: len=%d", len(page.Items))
+	}
+	if page.Items[0].Message != "k1050" || page.Items[999].Message != "k51" {
+		t.Fatalf("1000 条环形边界异常: first=%v last=%v", page.Items[0].Message, page.Items[999].Message)
+	}
+
+	// 同刻突发 20 次放行，第 21 次 429 RATE_LIMITED，推进时钟后恢复。
+	env.clock.advance(2 * time.Minute)
+	payload := batchJSON(t, gen.ClientLogEntry{Ts: 9999, Level: gen.ClientLogEntryLevelWarn, Message: "burst"})
+	for i := 0; i < clientLogsRateBurst; i++ {
+		r := env.postLogs(t, payload)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusNoContent {
+			t.Fatalf("突发第 %d 次期望 204，得到 %d", i+1, r.StatusCode)
+		}
+	}
+	limited := env.postLogs(t, payload)
+	body, _ := io.ReadAll(limited.Body)
+	_ = limited.Body.Close()
+	if limited.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(body), codeRateLimited) || limited.Header.Get("Retry-After") == "" {
+		t.Fatalf("超限期望 429 RATE_LIMITED + Retry-After，得到 %d %s retry=%q", limited.StatusCode, body, limited.Header.Get("Retry-After"))
+	}
+	env.clock.advance(2 * time.Second)
+	recovered := env.postLogs(t, payload)
+	_ = recovered.Body.Close()
+	if recovered.StatusCode != http.StatusNoContent {
+		t.Fatalf("时钟推进后应恢复 204，得到 %d", recovered.StatusCode)
+	}
+}
