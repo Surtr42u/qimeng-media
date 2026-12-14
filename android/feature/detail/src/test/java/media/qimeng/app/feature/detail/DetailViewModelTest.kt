@@ -1345,7 +1345,7 @@ class DetailViewModelTest {
             cachedSnapshotById["b"] = detail("b", mediaType = MediaKind.IMAGE)
             detailResult = detail("b", mediaType = MediaKind.IMAGE)
         }
-        val batch = MediaBatchIndex().apply { set(listOf("a", "b", "c")) }
+        val batch = MediaBatchIndex().apply { ids = listOf("a", "b", "c") }
         val vm = viewModel(repo, batchIndex = batch)
         assertNull(vm.uiState.value.errorMessage)
         assertEquals("b", vm.uiState.value.asset?.id)
