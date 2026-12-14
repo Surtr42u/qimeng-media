@@ -437,7 +437,7 @@
     "DUPLICATE_ASSET": "库内已存在同内容 SHA-256 资产；若确认跳过请改用 duplicatePolicy='skip'，或先向用户核对 details.duplicates。",
     "TARGET_EXISTS": "目标路径已存在不同内容文件；请先调用 asset.sequence_gaps 查询空号换新编号，严禁覆盖。",
     "FILE_REF_STALE": "源文件自上次浏览后已变动（可能刚下载完成）；请重新调用 files.browse 获取最新 fileRef 再入库。",
-    "CONFLICT": "目标文件/revision/状态冲突；重新读取现状后决定，不静默覆盖。",
+    "CONFLICT": "目标路径已存在不同内容文件或 revision/状态冲突；若为入库/改名冲突先调用 asset.sequence_gaps 查询空号换新编号（严禁覆盖），否则重新读取现状再决定。",
     "TWITTER_ACCESS_BLOCKED": "X/Twitter CDN 返回 401/403/429，抓取已中止且断点未推进；检查 Cookie 或稍后重试。"
   },
   "workflows": [
@@ -533,7 +533,7 @@
       "COS 套图快路径可直接传 folder（+ 可选 storageId/recursive）安全展开目录内媒体文件；本地前置跳过/拦截临时后缀与 0 字节文件（INCOMPLETE_MEDIA / skippedIncomplete）。",
       "COS 库（kind=cos 或 authorAttach=false）强制拦截 authorIds/newAuthorNames/source/characters/characterEntries。",
       "源路径必须落在 QIMENG_AI_STORAGES 与服务端 QIMENG_INGEST_LOCAL_ROOTS 根内、不得位于已注册媒体库根内、拒绝符号链接与 .. 越界。",
-      "失败项 items[].nextAction 与 HTTP 错误自动附 Just-in-Time 自愈提示（SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET 等）；非同机/小文件兜底用 mode='upload'。"
+      "失败项 items[].nextAction 与 HTTP 错误自动附 Just-in-Time 自愈提示（SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / CONFLICT 等）；非同机/小文件兜底用 mode='upload'。"
     ]
   },
   "localFiles": {

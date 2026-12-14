@@ -80,7 +80,8 @@ COMMON_ERROR_CODES = (
     {"code": "HTTP_ERROR", "category": "remote", "exitCode": 1,
      "recovery": "按 status 与 body.code（如 LIBRARY_MEDIA_TYPE_DISALLOWED）处理。"},
     {"code": "CONFLICT", "category": "conflict", "exitCode": 1,
-     "recovery": "重新读取现状核对后再执行，不静默覆盖。"},
+     "recovery": "重新读取现状核对后再执行，不静默覆盖。",
+     "nextAction": errors.recovery_hint_for_code("CONFLICT")},
     {"code": "TARGET_EXISTS", "category": "conflict", "exitCode": 1,
      "recovery": "目标路径已存在不同内容文件，不覆盖。",
      "nextAction": errors.recovery_hint_for_code("TARGET_EXISTS")},
@@ -461,6 +462,8 @@ TOOLS: tuple[ToolSpec, ...] = (
              "nextAction": errors.recovery_hint_for_code("LIBRARY_MEDIA_TYPE_DISALLOWED")},
             {"code": "DUPLICATE_ASSET", "category": "conflict", "exitCode": 1,
              "nextAction": errors.recovery_hint_for_code("DUPLICATE_ASSET")},
+            {"code": "CONFLICT", "category": "conflict", "exitCode": 1,
+             "nextAction": errors.recovery_hint_for_code("CONFLICT")},
         ),
     ),
     # 9. asset.organize

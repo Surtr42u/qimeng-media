@@ -8,12 +8,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getApiV1Tags, postApiV1Tags } from '@/api/generated'
 import { unwrapSdkResult } from '@/lib/api-client'
 import { TAGS_QUERY_KEY } from '@/lib/query-keys'
+import { sortTagsByName } from '@/lib/tag-order'
 
-/** 标签池全量列表（名称/文件数） */
+/** 标签池全量列表（名称/文件数，按中文拼音 + 数字自然序排列） */
 export function useTags() {
   return useQuery({
     queryKey: TAGS_QUERY_KEY,
     queryFn: () => unwrapSdkResult(getApiV1Tags()),
+    select: sortTagsByName,
   })
 }
 

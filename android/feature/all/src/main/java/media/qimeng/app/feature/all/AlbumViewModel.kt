@@ -45,7 +45,9 @@ import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.PARTITION_KEY_ALL
 import media.qimeng.app.core.model.PanelFeedback
 import media.qimeng.app.core.model.RankingPeriod
+import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.Zone
+import media.qimeng.app.core.model.orderTagsByName
 import media.qimeng.app.core.model.panelDraft
 import media.qimeng.app.core.model.toRegularAuthorSeeds
 import media.qimeng.app.core.model.withOtherBucketLast
@@ -308,7 +310,11 @@ class AlbumViewModel @Inject constructor(
     private fun loadTags() {
         viewModelScope.launch {
             runCatching { mediaRepository.tags() }
-                .onSuccess { _panelState.value = _panelState.value.copy(tags = it) }
+                .onSuccess { tags ->
+                    _panelState.value = _panelState.value.copy(
+                        tags = orderTagsByName(tags, TagSummary::name, TagSummary::id),
+                    )
+                }
                 .onFailure {
                     // 候选流失败属列表级加载失败，沿用列表加载文案（与面板操作失败语义分流，P2-1）
                     _uiState.value = _uiState.value.copy(errorMessage = LIST_LOAD_FAILED_MESSAGE)

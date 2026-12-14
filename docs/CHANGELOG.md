@@ -1,3 +1,15 @@
+## fix(obs): OBS-3/4/5 落地收口、媒体完整性硬门禁、MCP 自愈引导补齐与双端标签池排序对齐（2026-12-14 第七百五十五笔）
+
+执行 AI：未知（当前会话元数据未暴露实际模型型号；由独立 Swarm 执行代理 `obs-fix-android-web-mcp` 在分支 `obs/fix-android-web-mcp` 完成收口修复与文档同步，前序 `hotfix/obs-20261214` 合并项沿用既有提交记录）
+
+- **前序基线**：Phase 1–7（[PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`）已合入并装机 8420 PC；[PR #88](https://github.com/Surtr42u/qimeng-media/pull/88)（`master@3bf7fd6d`）已合入主干修复 Android `DetailViewModel`/`AlbumViewModel` 构造期初始化顺序崩溃。
+- **本批（PR #89，`hotfix/obs-20261214` + `obs/fix-android-web-mcp`，零 Migration）交付与收口**：
+  - **`OBS-3` Android 诊断加固与 CI 回归修复**：`MainThreadWatchdogCore` 引入 `generation` 门控与单调递增 `tickId`（`onStart`/`onStop` 递增 `generation` 并重置 `postedAtMs`/`reportedForCurrentTick`，仅同代探测 `Runnable` 允许更新 `completedTickId`），修复 `DiagnosticsAndWatchdogTest` 假 `postToMain` 丢弃 `Runnable` 导致的卡死并补前后台迟到回归；`ClientLogRecorder` 拆分调用线程轻量脱敏封装与 `scope`（`Dispatchers.IO` + `writeMutex`）异步落盘/调度，新增 `recordSync` 专供 `DiagnosticsBootstrapper` 未捕获崩溃处理器同步落盘再 `flushBlockingOnCrash`；退避改用单调时钟（生产 `SystemClock::elapsedRealtime`，单测默认复用注入时钟）且重试定时器到期传 `ignoreBackoff = true` 防 NTP 回拨/提前唤醒中断重试，并将 `ClientLogRecorderTest` 逐级退避等待改为 `runCurrent()` 验收 `30s → 60s → 5m → 5m → 204`。
+  - **双端标签多选池排序对齐（`GUIDE_UI.md`）**：Android 在 `core/model/TagOrder.kt` 提取共享纯函数 `orderTagsByName`（`Collator(SIMPLIFIED_CHINESE)` + `[0-9]+` 自然数字比较 + 完整名 + `id` tie-break），委托 `DetailTagOrder` 并统一接通 `SdkMediaRepositories.tags()`、`HomeViewModel` 与 `AlbumViewModel`；Web 新增 `web/src/lib/tag-order.ts`（`sortTagsByName` 基于 `Intl.Collator(LOCALE_ZH, { numeric: true })`）并统一接通 `useTags`（`select`）、`PanelFilters` 与 `AssetTagRow` 管理弹窗；详情已挂载标签均保留服务端关联时间倒序不变，补齐 `TagOrderTest.kt`、`tag-order.test.ts` 与筛选面板 VM 单测。
+  - **服务端 `OBS-4/5`、媒体完整性硬门禁与 MCP 自愈优化（含 `CONFLICT`）**：合并 `hotfix/obs-20261214` 既有的 `OBS-3/4/5` 服务端日志落盘/内核诊断/退役 scope 清理、Go `filing/completeness.go` `409 SOURCE_BUSY` / `422 INCOMPLETE_MEDIA` 防写入抢跑与容器完整性硬门禁、`codegen` 回填（`2b81345d`）及规则包 `2026-12-14.1`；在 `tools/ai_maintenance/errors.py` `RECOVERY_NEXT_ACTIONS`、`registry.py`、`rules.json` 与 `README.md` 补充 `"CONFLICT"` 自愈引导并在 `test_ai_mcp_v4_contract.py` 补充单元测试与 `ingest-local/batch` 回归断言。
+  - **权威文档同步**：同步 `docs/GUIDE_UI.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`、`tools/README.md` 与本记录。
+- **验证与限制**：本分支本地实跑 `python -X utf8 tools/check_docs.py`、`python -m unittest discover -s tools -p 'test_ai_*.py'`（390 项，7 项跳过，0 失败）、`Intl.Collator` Node 口径校验与 `check_privacy.py --mode staged`；按本地零重型构建约定未在本地运行 `./gradlew` / `npm run build` / `go test`，PR #89 尚待云端 GitHub Actions 全套门禁通过、合入 `master` 及 8420 PC / 真机 `NX721J` 装机验收（`OBS-2` 待装机后取证）。
+
 ## refactor(phase7): Phase 7 服务端零事务边界收口、AST 门禁升级、权威文档终版对齐与多端出包流水线（2026-12-14 第七百五十四笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度，主控协调与收口）+ Gemini 4 Neon（高思考强度，`P7-1` 服务端编排下沉与 `p7-verifier` 独立只读终审）+ Gemini 4 Hydrogen（极高思考强度，`P7-2` 权威文档同步、归档降容与多端出包流水线）
@@ -90,18 +102,6 @@
   - `P4-4`（`a19ec74f` / `60d544f7` / `ccaafe1d` / `8f9c72f7` / `8758299c`，`D-11`）：新增 `GET /api/v1/duplicates` 与 `POST /api/v1/duplicates/merge`（强制同 `library.kind` 隔离、幂等键防重放冲突、按 ADR-0059 例外归并 `view_events` 并重算 `asset_daily_stats`、同步作者 TXT、不冲突外挂字幕随动迁移、副本入回收站），新增 [ADR-0059](adr/0059-同指纹重复合并与浏览事件归并例外.md)；Web 新增 `/app/maintenance/duplicates`「重复文件体检页」（常规/COS 严格隔离、混合组仅允许同类型子集、二次确认告知回收站边界与结构化回执/warnings 展示）；移除 `DuplicatePolicy` schema 冗余 `default: allow` 解决 Android Kotlin 生成枚举编译失败并同步 `api/sdk.lock`。
 - 云端验证（代码 SHA `8758299c` 全部 **17/17** 绿灯通过）：`codegen.yml` `46702457330`（及前置 `46696911646`，已更新 `api/sdk.lock` 与 `store/db/`）、`ci.yml` `46703317922`（7/7：`openapi` / `server` `-race` / `server-windows-filing` / `web` / `sdk-chain` / `android` / `desktop`）、`docs.yml` `46703312388`（2/2）、`security.yml` `46703312419`（7/7）、`ai-api-pilot.yml` `46703312296`（1/1）。
 - 同步文档与边界：前序与本收尾提交已同步 `api/openapi.yaml`、`docs/adr/0059-*.md`、`docs/api/`、`docs/domain/`、`docs/SECURITY.md`、`docs/GUIDE_UI.md`、`server/README.md`、`web/README.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`，并将第七百一十八笔归档至 `docs/history/CHANGELOG-20261108.md`（维持最近 30 笔）。当前 PR #77（及 PR #76）尚未合并至 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`。
-
-## refactor(all): Phase 3 快赢体验批——搜索尾数分词、删库取消扫描、匿名实例接口、Android 搜索/切网与桌面壳增强（2026-12-01 第七百四十七笔）
-
-执行 AI：Gemini 4 Neon（超高思考强度主代理调度 + HY 高/Neon 高分级复用与跨阶段换血 Swarm 团队：p3-server / p3-ui-desktop / p3-android-net / p3-verifier）
-
-- 交付范围（PR #75，分支 `refactor/phase-3-ux-polish`，基于 `master@b8f2479b` 到代码 HEAD `e76bf2b7`，共 74 files changed, +4886 / -264；历史迁移 `0001`–`0026` 零改动）：
-  - `P3-1`（`6cc1b6e3`，`D-06`）：`searchtoken.Match` 新增原词优先后的尾数分词回落（`天使15` → `天使 15`/`朱诺19`/`DVA34`，`2B`/`MP4`/`H264`/`(15)` 零回归，`matchBareNumber` 防 `天使15` 误命中 `天使 150`，列表/总数/6 路 facets 同口径）；`scanner/cancel.go` 实现 `CancelLibraryScan`，删库/禁用时非阻塞主动取消目标库在途扫描与监听。
-  - `P3-2`（`6cc1b6e3` / `733f8e36` / `74215652` / `40826f88`）：OpenAPI 新增匿名只读 `GET /api/v1/instance`（复用 `kv_settings.instance_id` 并发幂等持久化 + `Cache-Control: no-store` + `hostCheck` 守卫，云端 `codegen` 更新 `api/sdk.lock` 至 `733f8e36`）；Android `QimengCapsuleTextField` 新增 `TextFieldValue` 重载（保留 `String` 签名零破坏兼容），`SearchScreen` 手打保留 IME `composition` 与中间光标（与本地前态比对防同帧连击回写），点选词丸置尾清组词，非空右侧展示 `×` 清空按钮并保持焦点与键盘。
-  - `P3-3`（`66adf6f5` / `3c6384f3`，`D-07`）：Android LAN ↔ Tailscale 主/备地址无感自动切换——严格限 `{primary, fallback}` 白名单（`LanServerDiscovery` 绝不介入已登录会话），蜂窝网络自动跳过私网主地址；切网前经独立 `@AnonymousProbeClient`（禁重定向、8 KiB 上限）先匿名核验 `GET /api/v1/instance` `instanceId` 与 `boundInstanceId` 一致，再 `POST /api/v1/auth/verify` 校验凭据并原子切网，401/403 永不触发切服，支持同实例上传续传与 SSE 重连。
-  - `P3-4`（`0ee571d1` / `40826f88`）：Tauri 2 桌面壳 `save_server_url` 改异步并在落盘/改状态前于 Rust 侧向 `<normalized>/api/v1/instance` 发起匿名探活（`reqwest` `.no_proxy()`、5s 超时、禁重定向、≤64 KiB、校验 HTTP 200 与非空 `instanceId`，不放宽 CSP/CORS）；`navigation_allowed` 升级为完整 origin `(scheme, host, port_or_known_default)` 判定并同步覆盖主窗与 `on_new_window` 受管子窗；切服自动关闭旧服子窗口。
-- 云端验证（代码 SHA `e76bf2b7` 首轮全部 **17/17** 一次全绿）：`codegen.yml` `46599921711`（`api/sdk.lock` → `733f8e36`）、`ci.yml` `46636112964`（7/7：`openapi`/`server` `-race` 11m24s/`server-windows-filing` 1m44s/`web` 2m30s/`sdk-chain` 1m12s/`android` 4m52s/`desktop` 2m45s）、`docs.yml` `46636112983`（2/2）、`security.yml` `46636112948`（7/7）、`ai-api-pilot.yml` `46636113153`（1/1）。
-- 同步文档与边界：前序提交已同步 `docs/domain/filtering.md`、`docs/api/browse.md`、`docs/api/auth-system.md`、`docs/GUIDE_UI.md`、`docs/SECURITY.md`、`server/README.md`、`android/README.md`、`desktop/README.md`；本收尾提交同步 `docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`，并将第七百一十七笔归档至 `docs/history/CHANGELOG-20261108.md`（维持最近 30 笔）。当前 PR #75 尚未合并 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`；真机搜索 IME、蜂窝↔Wi-Fi Tailscale 切网、外挂字幕与桌面壳实跑待发包后验收。
 
 ## AI 署名约定（沿用旧项目 QimengMedia 惯例）
 

@@ -18,6 +18,7 @@ RECOVERY_NEXT_ACTIONS: dict[str, str] = {
     "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库白名单；请直接改用 details.suggestedLibraries 中的合法目标库重试。",
     "DUPLICATE_ASSET": "库内已存在同内容 SHA-256 资产；若确认跳过请改用 duplicatePolicy='skip'，或先向用户核对 details.duplicates。",
     "TARGET_EXISTS": "目标路径已存在不同内容文件；请先调用 asset.sequence_gaps 查询空号换新编号，严禁覆盖。",
+    "CONFLICT": "目标路径已存在不同内容文件或状态冲突；若为入库/改名冲突请先调用 asset.sequence_gaps 查询空号换新编号（严禁覆盖），若为版本号/并发冲突请先重新读取最新状态再决定。",
     "FILE_REF_STALE": "源文件自上次浏览后已变动（可能刚下载完成）；请重新调用 files.browse 获取最新 fileRef 再入库。",
     "FORBIDDEN_SCOPE": "当前 AI 凭据缺少该操作权限或该端点仅限管理员会话；请停止重试并告知用户。",
 }

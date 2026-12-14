@@ -110,7 +110,7 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 | `rulepackVersion` (`2026-12-14.1`) | `rules.json` 规则版本 | 规则变化后旧计划须重建 |
 | `openapiSha256` | OpenAPI 字节指纹 | 仅来源追踪；工具按各自声明端点/字段独立核对兼容性 |
 
-- **Just-in-Time `nextAction` 自愈引导**：`errors.py`（`recovery_hint_for_code`）与 `execution.py`/`mcp_server.py`/`tools_ingest_v2.py` 统一为 `SOURCE_BUSY`、`INCOMPLETE_MEDIA`、`LIBRARY_MEDIA_TYPE_DISALLOWED`、`DUPLICATE_ASSET`、`TARGET_EXISTS`、`FILE_REF_STALE`、`FORBIDDEN_SCOPE` 注入可执行的中文 `nextAction`（含 `asset.ingest` 批量结果的 `items[].nextAction`）。
+- **Just-in-Time `nextAction` 自愈引导**：`errors.py`（`recovery_hint_for_code`）与 `execution.py`/`mcp_server.py`/`tools_ingest_v2.py` 统一为 `SOURCE_BUSY`、`INCOMPLETE_MEDIA`、`LIBRARY_MEDIA_TYPE_DISALLOWED`、`DUPLICATE_ASSET`、`TARGET_EXISTS`、`CONFLICT`、`FILE_REF_STALE`、`FORBIDDEN_SCOPE` 注入可执行的中文 `nextAction`（含 `asset.ingest` 批量结果的 `items[].nextAction`）。
 
 - **测试入口**（全用合成数据与 `127.0.0.1` stub，含 `test_ai_mcp_v4_contract.py` 对 `duplicate.manage(action='similar')` 只读审阅回归；实际门禁以云端 `docs.yml` 与 `ai-api-pilot.yml` 为准）：
   - `python -m unittest discover -s tools -p 'test_ai_*.py'`

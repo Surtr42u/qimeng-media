@@ -24,6 +24,7 @@ internal class MainThreadWatchdogCore(
 ) {
     private val stateLock = Any()
     private var running = false
+    private var generation = 0L
     private var pendingTickId = 0L
 
     @Volatile
@@ -35,8 +36,9 @@ internal class MainThreadWatchdogCore(
     fun onStart() {
         synchronized(stateLock) {
             running = true
-            pendingTickId = 0L
-            completedTickId = 0L
+            generation += 1L
+            completedTickId = pendingTickId
+            postedAtMs = 0L
             reportedForCurrentTick = false
         }
     }
@@ -44,8 +46,9 @@ internal class MainThreadWatchdogCore(
     fun onStop() {
         synchronized(stateLock) {
             running = false
-            pendingTickId = 0L
-            completedTickId = 0L
+            generation += 1L
+            completedTickId = pendingTickId
+            postedAtMs = 0L
             reportedForCurrentTick = false
         }
     }
@@ -59,7 +62,9 @@ internal class MainThreadWatchdogCore(
         val shouldContinue = synchronized(stateLock) {
             if (!running) return@synchronized false
             if (isDebuggerConnected()) {
-                pendingTickId = completedTickId
+                generation += 1L
+                completedTickId = pendingTickId
+                postedAtMs = 0L
                 reportedForCurrentTick = false
                 return@synchronized true
             }
@@ -67,13 +72,18 @@ internal class MainThreadWatchdogCore(
             val now = clockMs()
             if (pendingTickId == completedTickId) {
                 val nextId = pendingTickId + 1L
+                val capturedGeneration = generation
                 pendingTickId = nextId
                 postedAtMs = now
                 reportedForCurrentTick = false
                 val posted = runCatching {
                     postToMain(
                         Runnable {
-                            completedTickId = nextId
+                            synchronized(stateLock) {
+                                if (generation == capturedGeneration) {
+                                    completedTickId = nextId
+                                }
+                            }
                         },
                     )
                 }.getOrDefault(false)

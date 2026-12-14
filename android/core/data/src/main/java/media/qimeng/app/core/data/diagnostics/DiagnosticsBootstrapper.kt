@@ -9,7 +9,7 @@ import javax.inject.Singleton
 
 /**
  * 客户端异常与卡顿监测的启动接线（App `onCreate` 调一次 [onAppCreate]）：
- * - 全局未捕获异常：先同步记录脱敏日志并落盘（[ClientLogRecorder.record]），再限时 `<= 1.5s`
+ * - 全局未捕获异常：先同步记录脱敏日志并落盘（[ClientLogRecorder.recordSync]），再限时 `<= 1.5s`
  *   补发（[ClientLogRecorder.flushBlockingOnCrash]），最后交还原处理器；包装全程吞异常，
  *   绝不干扰系统崩溃流程；
  * - 前后台生命周期：`ON_START` 异步补传积压日志并启动 [MainThreadWatchdog]，
@@ -63,7 +63,7 @@ class DiagnosticsBootstrapper @Inject constructor(
         previous: Thread.UncaughtExceptionHandler?,
     ): Thread.UncaughtExceptionHandler = Thread.UncaughtExceptionHandler { thread, throwable ->
         try {
-            recorder.record(
+            recorder.recordSync(
                 level = ClientLogLevel.ERROR,
                 message = "Uncaught exception on thread=${thread.name}: " +
                     "${throwable::class.java.name}: ${throwable.message}",

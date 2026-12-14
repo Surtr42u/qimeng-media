@@ -1,7 +1,9 @@
 package media.qimeng.app.core.data.diagnostics
 
 import coil3.request.CachePolicy
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -113,6 +115,31 @@ class DiagnosticsAndWatchdogTest {
     }
 
     @Test
+    fun `bootstrapper crash handler uses recordSync even when async scope is paused`() {
+        val dir = tmp.newFolder("crash-sync-paused")
+        val pausedDispatcher = StandardTestDispatcher()
+        val recorder = ClientLogRecorder(
+            sender = RecordingSender(ClientLogSendResult.RETRY_LATER),
+            store = FileClientLogStore(dir),
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            playerBreadcrumbs = null,
+            scopeCoroutineContext = pausedDispatcher,
+            clockMs = { 1_765_700_000_123L },
+            uuidProvider = { "crash-sync-1" },
+        )
+        val bootstrapper = DiagnosticsBootstrapper(recorder)
+
+        var sawPersistedBeforePrevious = false
+        val handler = bootstrapper.createUncaughtExceptionHandler { _, _ ->
+            sawPersistedBeforePrevious = FileClientLogStore(dir).snapshot().any {
+                it.eventId == "crash-sync-1" && it.category == ClientLogRecorder.CATEGORY_CRASH
+            }
+        }
+        handler.uncaughtException(Thread.currentThread(), IllegalStateException("crash-now"))
+        assertTrue(sawPersistedBeforePrevious)
+    }
+
+    @Test
     fun `watchdog detects stall beyond 2500ms attaches playerState and respects cooldown`() {
         val store = InMemoryClientLogStore()
         val sender = RecordingSender(ClientLogSendResult.RETRY_LATER)
@@ -133,11 +160,21 @@ class DiagnosticsAndWatchdogTest {
         )
 
         var completeProbesImmediately = false
+        val pendingMainRunnables = ArrayDeque<Runnable>()
+        fun drainMainQueue() {
+            while (pendingMainRunnables.isNotEmpty()) {
+                pendingMainRunnables.removeFirst().run()
+            }
+        }
+
         val watchdog = MainThreadWatchdog(
             recorder = recorder,
             playerBreadcrumbs = breadcrumbs,
             postToMain = { runnable ->
-                if (completeProbesImmediately) runnable.run()
+                pendingMainRunnables.addLast(runnable)
+                if (completeProbesImmediately) {
+                    drainMainQueue()
+                }
                 true
             },
             mainThreadStackTrace = { "at app.MainActivity.heavyWork(MainActivity.kt:10)" },
@@ -166,7 +203,8 @@ class DiagnosticsAndWatchdogTest {
         assertTrue(first.stack.orEmpty().contains("heavyWork"))
         assertTrue(first.playerState.orEmpty().contains("state=BUFFERING"))
 
-        // 主线程恢复后若很快再次卡死（在 60s 冷却期内），不得重复刷屏
+        // 主线程恢复（执行队列中挂起的探测 Runnable）后若很快再次卡死（在 60s 冷却期内），不得重复刷屏
+        drainMainQueue()
         completeProbesImmediately = true
         watchdog.stepOnceForTest() // 探测完成
         completeProbesImmediately = false
@@ -176,8 +214,9 @@ class DiagnosticsAndWatchdogTest {
         watchdog.stepOnceForTest()
         assertEquals(1, store.size())
 
-        // 越过 60s 冷却期后再次允许上报
+        // 越过 60s 冷却期并恢复主线程后再次卡死，允许上报
         nowMs += 60_000L
+        drainMainQueue()
         completeProbesImmediately = true
         watchdog.stepOnceForTest()
         completeProbesImmediately = false
@@ -190,6 +229,72 @@ class DiagnosticsAndWatchdogTest {
         // stop 后停止监测
         watchdog.stop()
         assertFalse(watchdog.stepOnceForTest())
+    }
+
+    @Test
+    fun `watchdog onStop and onStart ignores late runnable from prior generation without false ANR`() {
+        val store = InMemoryClientLogStore()
+        var nowMs = 1_000L
+        val recorder = ClientLogRecorder(
+            sender = RecordingSender(ClientLogSendResult.RETRY_LATER),
+            store = store,
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            playerBreadcrumbs = null,
+            scopeCoroutineContext = UnconfinedTestDispatcher(),
+            clockMs = { nowMs },
+            uuidProvider = { "anr-gen-$nowMs" },
+        )
+
+        val postedQueue = ArrayDeque<Runnable>()
+        val watchdog = MainThreadWatchdog(
+            recorder = recorder,
+            playerBreadcrumbs = null,
+            postToMain = { runnable ->
+                postedQueue.addLast(runnable)
+                true
+            },
+            mainThreadStackTrace = { "at app.MainActivity.work(MainActivity.kt:20)" },
+            isDebuggerConnected = { false },
+            clockMs = { nowMs },
+            anrThresholdMs = 2_500L,
+            cooldownMs = 0L,
+        )
+
+        // 1) 前台投递 probe1 后立即退后台；久停后回前台投递并完成 probe2，此时 probe1 迟到执行不得回退 completedTickId 误报假 ANR
+        watchdog.start()
+        watchdog.stepOnceForTest()
+        assertEquals(1, postedQueue.size)
+        val staleProbe1 = postedQueue.removeFirst()
+
+        watchdog.stop()
+        nowMs += 10_000L
+        watchdog.start()
+
+        watchdog.stepOnceForTest() // 投递 probe2（新代际）
+        assertEquals(1, postedQueue.size)
+        postedQueue.removeFirst().run() // probe2 正常完成
+
+        staleProbe1.run() // 旧代际 probe1 迟到执行：必须被 generation 门控忽略
+        nowMs += 5_000L
+        watchdog.stepOnceForTest()
+        assertEquals(0, store.size())
+
+        // 2) 若新代际 probe3 确实卡死，旧代际迟到 Runnable 同样不得冒充已完成而掩盖真 ANR
+        watchdog.stepOnceForTest() // 投递 probe3（卡死未执行）
+        assertEquals(1, postedQueue.size)
+        val stalledProbe3 = postedQueue.removeFirst()
+
+        watchdog.stop()
+        nowMs += 10_000L
+        watchdog.start()
+
+        watchdog.stepOnceForTest() // 投递新代际 probe4（同样卡死）
+        assertEquals(1, postedQueue.size)
+        stalledProbe3.run() // 旧代际 probe3 迟到执行，不应满足 probe4
+
+        nowMs += 2_600L
+        watchdog.stepOnceForTest()
+        assertEquals(1, store.size())
     }
 
     @Test

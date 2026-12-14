@@ -1668,6 +1668,7 @@ class NextActionRecoveryTests(unittest.TestCase):
             "LIBRARY_MEDIA_TYPE_DISALLOWED",
             "DUPLICATE_ASSET",
             "TARGET_EXISTS",
+            "CONFLICT",
             "FILE_REF_STALE",
             "FORBIDDEN_SCOPE",
         )
@@ -1682,6 +1683,7 @@ class NextActionRecoveryTests(unittest.TestCase):
             errors.source_busy(),
             errors.incomplete_media(),
             errors.target_exists(),
+            errors.conflict("target conflict"),
             errors.file_ref_stale(),
             errors.forbidden_scope("duplicate.manage"),
         ):
@@ -1754,9 +1756,9 @@ class NextActionRecoveryTests(unittest.TestCase):
                         self._send(
                             200,
                             {
-                                "total": 5,
+                                "total": 6,
                                 "ingested": 0,
-                                "failed": 5,
+                                "failed": 6,
                                 "items": [
                                     {
                                         "index": 0,
@@ -1790,6 +1792,12 @@ class NextActionRecoveryTests(unittest.TestCase):
                                         "fileName": "e.jpg",
                                         "status": "failed",
                                         "errorCode": "TARGET_EXISTS",
+                                    },
+                                    {
+                                        "index": 5,
+                                        "fileName": "f.jpg",
+                                        "status": "failed",
+                                        "errorCode": "CONFLICT",
                                     },
                                 ],
                             },
@@ -1864,6 +1872,10 @@ class NextActionRecoveryTests(unittest.TestCase):
             self.assertEqual(
                 errors.recovery_hint_for_code("TARGET_EXISTS"),
                 items[4]["nextAction"],
+            )
+            self.assertEqual(
+                errors.recovery_hint_for_code("CONFLICT"),
+                items[5]["nextAction"],
             )
 
             # 4) fileRef 失效 -> FILE_REF_STALE + nextAction

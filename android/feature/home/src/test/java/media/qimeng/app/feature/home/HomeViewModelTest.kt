@@ -35,6 +35,7 @@ import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.NameSuggestion
 import media.qimeng.app.core.model.RecommendPaging
 import media.qimeng.app.core.model.RankingPeriod
+import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.network.AuthApi
 import media.qimeng.app.core.network.AuthApiFactory
 import media.qimeng.app.core.network.ServerConfigDataSource
@@ -167,6 +168,18 @@ class HomeViewModelTest {
         override suspend fun suggestions(q: String, limit: Int, recommend: Boolean): List<NameSuggestion> = emptyList()
 
         override suspend fun assetOrigUrl(assetId: String): String? = null
+
+        val tagsStore = mutableListOf<TagSummary>()
+        private var tagSeq = 1
+
+        override suspend fun tags(): List<TagSummary> = tagsStore.toList()
+
+        override suspend fun createTag(name: String): TagSummary =
+            TagSummary(id = "tag-${tagSeq++}", name = name).also { tagsStore += it }
+
+        override suspend fun deleteTag(tagId: String) {
+            tagsStore.removeAll { it.id == tagId }
+        }
     }
 
     private class FakeGridPrefsRepository : GridPrefsRepository {
@@ -1156,5 +1169,42 @@ class HomeViewModelTest {
             assertEquals(listOf(1L), repo.recommendationsCalls)
             assertTrue(viewModel.uiState.value.recommend.loaded)
             assertNull(viewModel.uiState.value.errorMessage)
+        }
+
+    @Test
+    fun `筛选面板标签候选按中文拼音与数字自然序排列 新建后重排 点选不重排`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeMediaRepository().apply {
+                tagsStore += listOf(
+                    TagSummary(id = "t-blue", name = "蓝色"),
+                    TagSummary(id = "t-10", name = "标签10"),
+                    TagSummary(id = "t-2", name = "标签2"),
+                    TagSummary(id = "t-white", name = "白色"),
+                )
+            }
+            val viewModel = viewModel(repo)
+            advanceUntilIdle()
+
+            viewModel.openFilterSheet()
+            advanceUntilIdle()
+            assertEquals(
+                listOf("白色", "标签2", "标签10", "蓝色"),
+                viewModel.uiState.value.filterPanel.tags.map { it.name },
+            )
+
+            // 点选标签只更新草稿，不重排候选池
+            viewModel.updatePanelDraft(AlbumPanelDraft(tagIds = listOf("t-blue")))
+            assertEquals(
+                listOf("白色", "标签2", "标签10", "蓝色"),
+                viewModel.uiState.value.filterPanel.tags.map { it.name },
+            )
+
+            // 新建标签后重新按拼音 + 数字自然序排列
+            viewModel.addTag("标签1")
+            advanceUntilIdle()
+            assertEquals(
+                listOf("白色", "标签1", "标签2", "标签10", "蓝色"),
+                viewModel.uiState.value.filterPanel.tags.map { it.name },
+            )
         }
 }
