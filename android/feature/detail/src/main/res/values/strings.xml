@@ -21,10 +21,6 @@
     <string name="detail_play_video">播放视频</string>
     <!-- 图片舞台无障碍描述（3b ZoomImageView 桥接：手势语义入文案，TalkBack 用户可发现交互） -->
     <string name="detail_image_zoom_desc">图片预览，双指缩放，左右滑动切换相邻</string>
-    <!-- 详情原图 >150ms 真实进度提示（P6.5-4b / D-23 #2：取代 1024px 糊缩略图占位） -->
-    <string name="detail_original_loading_percent">原图加载中 %1$d%%</string>
-    <string name="detail_original_loading">原图加载中…</string>
-    <string name="detail_original_decoding">原图解码中…</string>
 
     <!-- 图片态解码失败提示（RES #27：损坏原件不黑屏哑失败；Coil Target 不区分网络/解码失败）。
         2026-09-18 文案分档：传输类失败（超时/断流，重试即恢复的多数派）改用 detail_image_network_failed，

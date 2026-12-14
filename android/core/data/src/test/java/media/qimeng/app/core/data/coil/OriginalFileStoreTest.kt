@@ -10,6 +10,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
@@ -167,7 +168,7 @@ class OriginalFileStoreTest {
                     readHeaders(socket)
                     socket.getOutputStream().apply {
                         write("HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n".toByteArray())
-                        write(ByteArray(40 * 1024))
+                        write(ByteArray(260 * 1024))
                         flush()
                     }
                     release.await(10, TimeUnit.SECONDS)
@@ -176,6 +177,7 @@ class OriginalFileStoreTest {
             val http = OkHttpClient()
             val activeCall = AtomicReference<Call?>()
             val ephemeralDir = tmp.newFolder("ephemeral_cancel")
+            val fakeClockNs = AtomicLong(0L)
             val store = RealOriginalFileStore(
                 ephemeralDir = ephemeralDir,
                 callFactoryProvider = {
@@ -184,6 +186,7 @@ class OriginalFileStoreTest {
                 diskCacheProvider = { null },
                 isDiskCacheEnabledProvider = { false },
                 onTransferRecorded = { _, _ -> },
+                nanoTimeProvider = { fakeClockNs.addAndGet(150L * 1_000_000L) },
             )
             val firstChunkSeen = CompletableDeferred<Unit>()
             val sawCancellation = AtomicBoolean(false)
@@ -249,6 +252,52 @@ class OriginalFileStoreTest {
                     caught = e
                 }
                 assertEquals(503, caught?.code)
+            } finally {
+                listener.close()
+                server.join(1000)
+                http.connectionPool.evictAll()
+                http.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun `进度回调严格受100ms与256KiB双门槛节流防止高速下载风暴`() = runBlocking {
+        val payload = ByteArray(1024 * 1024) { idx -> (idx % 251).toByte() }
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            val server = thread(isDaemon = true) {
+                listener.accept().use { socket ->
+                    readHeaders(socket)
+                    socket.getOutputStream().apply {
+                        write(
+                            "HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n"
+                                .toByteArray(),
+                        )
+                        write(payload)
+                        flush()
+                    }
+                }
+            }
+            val http = OkHttpClient()
+            // 每次读取仅推进 5ms（< 100ms 节流窗），中间循环不得狂调 onProgress
+            val fakeClockNs = AtomicLong(0L)
+            val store = RealOriginalFileStore(
+                ephemeralDir = tmp.newFolder("ephemeral_throttle"),
+                callFactoryProvider = { http },
+                diskCacheProvider = { null },
+                isDiskCacheEnabledProvider = { false },
+                onTransferRecorded = { _, _ -> },
+                nanoTimeProvider = { fakeClockNs.addAndGet(5L * 1_000_000L) },
+            )
+            try {
+                val events = mutableListOf<OriginalDownloadProgress>()
+                store.acquire("http://127.0.0.1:${listener.localPort}/media/orig/fast-1m") { events += it }.use { lease ->
+                    assertEquals(payload.size.toLong(), lease.sizeBytes)
+                }
+                // 仅起止 2 次（0 与 1 MiB）或极少量节流事件，绝非 32 KiB 级别风暴
+                assertTrue("预期严格节流，实际回调次数=${events.size}", events.size <= 3)
+                assertEquals(0L, events.first().bytesRead)
+                assertEquals(payload.size.toLong(), events.last().bytesRead)
             } finally {
                 listener.close()
                 server.join(1000)

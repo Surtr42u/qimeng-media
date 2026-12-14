@@ -20,7 +20,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import media.qimeng.app.core.data.coil.OriginalDownloadProgress
 import media.qimeng.app.core.data.coil.OriginalFileLease
 import media.qimeng.app.core.data.coil.OriginalFileStore
 import media.qimeng.app.core.data.coil.SignedMediaCacheKeys
@@ -70,10 +69,10 @@ internal sealed interface OriginalImageLoadOutcome {
 
 /**
  * 执行一次 1:1 零让步原图加载管线（`P6.5-4b` / `D-23` #1）：
- * 1. `≤ 4096px` 静态图与动图先查 Coil `MemoryCache`（0ms 瞬出）；
- * 2. 未命中则经 [OriginalFileStore] 拉取或命中本地原件（同步汇报真实字节进度与 EWMA 吞吐）；
- * 3. 元数据缺宽高时先零像素 `inJustDecodeBounds` 探测真尺寸后分流；
- * 4. `> 4096px` 静态图走 [TiledOriginalImageController]（冷门格式如 AVIF 优雅降级整图解码），
+ * 1. `≤ 4096px` 静态图与动图先按 `stableKey` 查 Coil `MemoryCache`（0ms 瞬出）；
+ * 2. 未命中则经 [OriginalFileStore] 拉取或命中本地原件（无进度回调零开销，同步上报 EWMA 吞吐）；
+ * 3. 仅 `TILED_ORIGINAL` 与元数据缺宽高的 `PROBE_LOCAL_BOUNDS` 才探测文件头，已知 `≤ 4096px` 静态图直跳探测；
+ * 4. `> 4096px` 静态图走 [TiledOriginalImageController]（首帧上屏前不阻塞采样亮度；冷门格式优雅降级整图解码），
  *    `≤ 4096px` 静态图走 `allowHardware(true)` GPU 硬件直出，动图走 `AnimatedImageDecoder`。
  */
 internal suspend fun loadOriginalImagePipeline(
@@ -85,8 +84,6 @@ internal suspend fun loadOriginalImagePipeline(
     originalFileStore: OriginalFileStore?,
     diskCacheEnabled: Boolean,
     memoryPressureProvider: () -> MemoryPressure,
-    onProgress: (OriginalDownloadProgress) -> Unit,
-    onPhaseChanged: (OriginalLoadPhase) -> Unit,
 ): OriginalImageLoadOutcome {
     val initialRoute = resolveOriginalRenderRoute(asset.mediaType, asset.width, asset.height)
     val stableKey = SignedMediaCacheKeys.stableKey(url) ?: url
@@ -95,23 +92,26 @@ internal suspend fun loadOriginalImagePipeline(
     if (initialRoute == OriginalImageRenderRoute.HARDWARE_BITMAP ||
         initialRoute == OriginalImageRenderRoute.ANIMATED
     ) {
-        tryMemoryCacheHit(context, originalLoader, url, initialRoute)?.let { return it }
+        tryMemoryCacheHit(context, originalLoader, url, stableKey, initialRoute)?.let { return it }
     }
 
     if (originalFileStore == null) {
-        return loadDirectFallback(context, originalLoader, url, initialRoute, diskCacheEnabled)
+        return loadDirectFallback(context, originalLoader, url, stableKey, initialRoute, diskCacheEnabled)
     }
 
     var pendingLease: OriginalFileLease? = null
     var pendingController: TiledOriginalImageController? = null
     try {
-        val lease = originalFileStore.acquire(url, onProgress)
+        val lease = originalFileStore.acquire(url)
         pendingLease = lease
         currentCoroutineContext().ensureActive()
-        onPhaseChanged(OriginalLoadPhase.DECODING)
 
         val decodeStartNs = System.nanoTime()
-        val probedBounds = if (initialRoute != OriginalImageRenderRoute.ANIMATED) {
+        // 服务端已给出精确宽高且 ≤ 4096px（HARDWARE_BITMAP）或动图（ANIMATED）时跳过重复文件头探测。
+        val probedBounds = if (
+            initialRoute == OriginalImageRenderRoute.TILED_ORIGINAL ||
+            initialRoute == OriginalImageRenderRoute.PROBE_LOCAL_BOUNDS
+        ) {
             probeLocalImageBounds(lease.file)
         } else {
             null
@@ -135,14 +135,9 @@ internal suspend fun loadOriginalImagePipeline(
             )
             if (controller != null) {
                 // open() 成功后立即把 lease 所有权移交给 controller，取消/异常时统一由 controller.release() 回收。
+                // 首帧上屏前不阻塞跑亮度采样，由 ZoomableOriginalImage 在上屏后异步采样。
                 pendingController = controller
                 pendingLease = null
-                currentCoroutineContext().ensureActive()
-                val luminance = withContext(Dispatchers.Default) {
-                    val base = controller.baseBitmap
-                    if (base.isRecycled) null
-                    else sampleTopRegionLuminance(base.width, base.height, base::getPixel)
-                }
                 currentCoroutineContext().ensureActive()
                 val outcome = OriginalImageLoadOutcome.TiledReady(
                     controller = controller,
@@ -150,7 +145,7 @@ internal suspend fun loadOriginalImagePipeline(
                     height = controller.logicalHeight,
                     sourceLabel = originalFileSourceLabel(lease.source),
                     decodeElapsedMs = elapsedMsSince(decodeStartNs),
-                    precomputedLuminance = luminance,
+                    precomputedLuminance = null,
                 )
                 pendingController = null
                 return outcome
@@ -216,12 +211,14 @@ private suspend fun tryMemoryCacheHit(
     context: Context,
     originalLoader: ImageLoader,
     url: String,
+    stableKey: String,
     route: OriginalImageRenderRoute,
 ): OriginalImageLoadOutcome.DrawableReady? {
     val startNs = System.nanoTime()
     val allowHw = route == OriginalImageRenderRoute.HARDWARE_BITMAP
     val request = ImageRequest.Builder(context)
         .data(url)
+        .memoryCacheKey(stableKey)
         .size(Size.ORIGINAL)
         .maxBitmapSize(Size.ORIGINAL)
         .memoryCachePolicy(CachePolicy.ENABLED)
@@ -250,6 +247,7 @@ private suspend fun loadDirectFallback(
     context: Context,
     originalLoader: ImageLoader,
     url: String,
+    stableKey: String,
     route: OriginalImageRenderRoute,
     diskCacheEnabled: Boolean,
 ): OriginalImageLoadOutcome.DrawableReady {
@@ -257,6 +255,7 @@ private suspend fun loadDirectFallback(
     val allowHw = route != OriginalImageRenderRoute.ANIMATED
     val request = ImageRequest.Builder(context)
         .data(url)
+        .memoryCacheKey(stableKey)
         .size(Size.ORIGINAL)
         .maxBitmapSize(Size.ORIGINAL)
         .memoryCachePolicy(CachePolicy.ENABLED)

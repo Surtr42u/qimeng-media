@@ -5,17 +5,11 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.util.Log
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,18 +35,15 @@ import coil3.SingletonImageLoader
 import dagger.hilt.android.EntryPointAccessors
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import media.qimeng.app.core.data.coil.OriginalDownloadProgress
+import kotlinx.coroutines.withContext
 import media.qimeng.app.core.data.coil.OriginalFileLease
 import media.qimeng.app.core.data.coil.OriginalImageLoaderEntryPoint
 import media.qimeng.app.core.data.prefetch.MemoryPressure
 import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.feature.detail.image.OriginalImageLoadOutcome
-import media.qimeng.app.feature.detail.image.OriginalLoadPhase
-import media.qimeng.app.feature.detail.image.OriginalProgressGate
-import media.qimeng.app.feature.detail.image.OriginalProgressUiState
 import media.qimeng.app.feature.detail.image.TiledOriginalImageController
 import media.qimeng.app.feature.detail.image.ZoomImageView
 import media.qimeng.app.feature.detail.image.loadOriginalImagePipeline
@@ -60,15 +51,6 @@ import media.qimeng.app.feature.detail.image.sampleTopLuminanceAsync
 
 /** 解码失败覆盖层文案区横向内边距（窄文案可读性；舞台中央提示不顶满宽） */
 private val DECODE_ERROR_HORIZONTAL_PADDING = 24.dp
-
-/** `> 150 ms` 原图加载进度环容器样式常量 */
-private val PROGRESS_INDICATOR_SIZE = 32.dp
-private val PROGRESS_STROKE_WIDTH = 3.dp
-private val PROGRESS_PILL_CORNER = 16.dp
-private val PROGRESS_PILL_HORIZONTAL_PADDING = 20.dp
-private val PROGRESS_PILL_VERTICAL_PADDING = 16.dp
-private val PROGRESS_ITEM_SPACING = 10.dp
-private const val PROGRESS_PILL_ALPHA = 0.72f
 
 /** 获取详情原图管线 Hilt 入口点（Preview 或非 Hilt 测试环境安全回退 null）。 */
 @Composable
@@ -84,9 +66,9 @@ internal fun rememberOriginalImageEntryPoint(context: Context): OriginalImageLoa
 
 /**
  * 详情图片/动图原图 1:1 零让步渲染内容件（`P6.5-4b` / `D-23` #1/#2）：
- * - 彻底去除 `1024px` 缩略图占位，改为 `< 150 ms` 零提示直出原图、仅 `≥ 150 ms` 显示轻量真实百分比进度环；
+ * - 原图直出、无缩略图垫底、无进度圈遮挡：加载期保持干净舞台底色（backdrop），原图就绪后直接 1:1 上屏；
  * - 实际加载与 1:1 瓦片/硬件直出分流下沉至 [loadOriginalImagePipeline]（零 4096 静默缩图）；
- * - `StatusBarLuminance` 顶部取色解耦至已缓存缩略图/小缩样或瓦片底图，绝不迫使原图整张软解。
+ * - `StatusBarLuminance` 顶部取色在原图上屏后异步采样（已缓存缩略图/小缩样或瓦片底图），绝不阻塞首帧或迫使原图整张软解。
  */
 @Composable
 internal fun ZoomableOriginalImage(
@@ -121,12 +103,6 @@ internal fun ZoomableOriginalImage(
     val activeTiledRef = remember(asset.id, asset.origUrl) { AtomicReference<TiledOriginalImageController?>(null) }
     val activeLeaseRef = remember(asset.id, asset.origUrl) { AtomicReference<OriginalFileLease?>(null) }
 
-    var loadPhase by remember(asset.id, asset.origUrl) { mutableStateOf(OriginalLoadPhase.IDLE) }
-    var downloadProgress by remember(asset.id, asset.origUrl) {
-        mutableStateOf(OriginalDownloadProgress(bytesRead = 0L, totalBytes = asset.sizeBytes))
-    }
-    var progressDelayElapsed by remember(asset.id, asset.origUrl) { mutableStateOf(false) }
-
     var decodeFailed by remember(asset.id, asset.origUrl) { mutableStateOf(false) }
     var failureKind by remember(asset.id, asset.origUrl) { mutableStateOf(ImageFailureKind.DECODE) }
     var retryAttempt by remember(asset.id, asset.origUrl) { mutableIntStateOf(0) }
@@ -147,25 +123,6 @@ internal fun ZoomableOriginalImage(
             controller.onMemoryPressure(snap.memoryPressure)
         }
     }
-
-    // >150ms 延迟门控：低于 150ms 完成加载时本协程取消，进度环绝不闪现。
-    val isLoadingActive = loadPhase == OriginalLoadPhase.DOWNLOADING || loadPhase == OriginalLoadPhase.DECODING
-    LaunchedEffect(asset.id, asset.origUrl, retryAttempt, isLoadingActive) {
-        if (!isLoadingActive) {
-            progressDelayElapsed = false
-            return@LaunchedEffect
-        }
-        progressDelayElapsed = false
-        delay(OriginalProgressGate.PROGRESS_INDICATOR_DELAY_MS)
-        progressDelayElapsed = true
-    }
-
-    val progressUi = OriginalProgressGate.evaluate(
-        phase = loadPhase,
-        elapsedMs = if (progressDelayElapsed) OriginalProgressGate.PROGRESS_INDICATOR_DELAY_MS else 0L,
-        bytesRead = downloadProgress.bytesRead,
-        totalBytes = downloadProgress.totalBytes,
-    )
 
     Box(modifier = modifier) {
         AndroidView(
@@ -202,13 +159,6 @@ internal fun ZoomableOriginalImage(
             },
         )
 
-        if (!decodeFailed && progressUi.visible) {
-            OriginalLoadingOverlay(
-                progressUi = progressUi,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-
         if (decodeFailed) {
             DecodeErrorOverlay(
                 failureKind = failureKind,
@@ -235,8 +185,6 @@ internal fun ZoomableOriginalImage(
                     currentOnLoading()
                     decodeFailed = false
                     failureKind = ImageFailureKind.DECODE
-                    downloadProgress = OriginalDownloadProgress(bytesRead = 0L, totalBytes = asset.sizeBytes)
-                    loadPhase = OriginalLoadPhase.DOWNLOADING
                     val totalStartNs = System.nanoTime()
 
                     try {
@@ -251,20 +199,25 @@ internal fun ZoomableOriginalImage(
                             memoryPressureProvider = {
                                 schedulingSignals?.currentSnapshot()?.memoryPressure ?: MemoryPressure.NORMAL
                             },
-                            onProgress = { progress ->
-                                downloadProgress = OriginalDownloadProgress(
-                                    bytesRead = progress.bytesRead,
-                                    totalBytes = progress.totalBytes ?: asset.sizeBytes,
-                                )
-                            },
-                            onPhaseChanged = { nextPhase -> loadPhase = nextPhase },
                         )
                         when (outcome) {
                             is OriginalImageLoadOutcome.TiledReady -> {
                                 activeTiledRef.getAndSet(outcome.controller)?.release()
                                 tiledController = outcome.controller
-                                loadPhase = OriginalLoadPhase.READY
                                 currentOnLoaded(outcome.width, outcome.height, outcome.precomputedLuminance)
+                                if (outcome.precomputedLuminance == null) {
+                                    val controller = outcome.controller
+                                    launch {
+                                        val sampled = withContext(Dispatchers.Default) {
+                                            val base = controller.baseBitmap
+                                            if (base.isRecycled) null
+                                            else runCatching {
+                                                sampleTopRegionLuminance(base.width, base.height, base::getPixel)
+                                            }.getOrNull()
+                                        }
+                                        sampled?.let { currentOnLuminance(it) }
+                                    }
+                                }
                             }
 
                             is OriginalImageLoadOutcome.DrawableReady -> {
@@ -272,7 +225,6 @@ internal fun ZoomableOriginalImage(
                                     activeLeaseRef.getAndSet(retained)?.close()
                                 }
                                 originalDrawable = outcome.drawable
-                                loadPhase = OriginalLoadPhase.READY
                                 currentOnLoaded(outcome.width, outcome.height, outcome.precomputedLuminance)
                                 if (outcome.precomputedLuminance == null) {
                                     val tempLease = outcome.luminanceLease
@@ -305,7 +257,6 @@ internal fun ZoomableOriginalImage(
                         throw cancelled
                     } catch (error: Throwable) {
                         failureKind = classifyImageFailure(error)
-                        loadPhase = OriginalLoadPhase.FAILED
                         decodeFailed = true
                         Log.d(
                             DETAIL_PERF_LOG_TAG,
@@ -325,57 +276,6 @@ internal fun ZoomableOriginalImage(
             } finally {
                 (originalDrawable as? Animatable)?.stop()
             }
-        }
-    }
-}
-
-/** `> 150 ms` 原图加载轻量进度环覆盖层（取代 1024px 缩略图占位，深/浅主题与沉浸黑底均清晰可读）。 */
-@Composable
-private fun OriginalLoadingOverlay(
-    progressUi: OriginalProgressUiState,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(PROGRESS_PILL_CORNER),
-        color = Color.Black.copy(alpha = PROGRESS_PILL_ALPHA),
-        contentColor = Color.White,
-    ) {
-        Column(
-            modifier = Modifier.padding(
-                horizontal = PROGRESS_PILL_HORIZONTAL_PADDING,
-                vertical = PROGRESS_PILL_VERTICAL_PADDING,
-            ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(PROGRESS_ITEM_SPACING),
-        ) {
-            val percent = progressUi.percent
-            if (!progressUi.isDecoding && percent != null) {
-                CircularProgressIndicator(
-                    progress = { (percent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier.size(PROGRESS_INDICATOR_SIZE),
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.25f),
-                    strokeWidth = PROGRESS_STROKE_WIDTH,
-                )
-            } else {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(PROGRESS_INDICATOR_SIZE),
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.25f),
-                    strokeWidth = PROGRESS_STROKE_WIDTH,
-                )
-            }
-            val label = when {
-                progressUi.isDecoding -> stringResource(R.string.detail_original_decoding)
-                percent != null -> stringResource(R.string.detail_original_loading_percent, percent)
-                else -> stringResource(R.string.detail_original_loading)
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White,
-            )
         }
     }
 }

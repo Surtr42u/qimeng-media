@@ -14,6 +14,10 @@
   - **Go 媒体完整性硬门禁**：`filing/completeness.go` + `mediawrite` 落地防写入中抢跑（临时后缀/近 2s 修改 250ms 复核，返 `409 SOURCE_BUSY`）与纯 Go 容器完整性校验 + `ffprobe` 兜底（截断/空件返 `422 INCOMPLETE_MEDIA`）。
   - **MCP 自愈优化（规则包 `2026-12-14.1`）**：`health.check` 接入服务端/客户端日志与运行诊断，`files.browse` 标注 `likelyIncomplete`，`asset.ingest` 本地拦截未完成文件，`errors.py` `RECOVERY_NEXT_ACTIONS` 补齐 `CONFLICT` 等 Just-in-Time `nextAction` 自愈引导。
   - **双端标签多选池排序对齐**：Android（`core/model/TagOrder.kt` `orderTagsByName` 覆盖 `DetailTagOrder`、`SdkMediaRepositories.tags()`、`HomeViewModel`、`AlbumViewModel`）与 Web（`web/src/lib/tag-order.ts` `sortTagsByName` 覆盖 `useTags`、`PanelFilters`、`AssetTagRow`）统一按中文拼音 + 数字自然序排列，保留详情已挂载标签关联时间倒序。
+- **在途 Android 真机回归热修（分支 `hotfix/android-playback-image-thumb-20261214`，基于 `master@a72ff788`，零 Migration，待云端 CI 与合并验收）**：
+  - **视频起播闪退（P0）**：`AdaptiveVideoLoadControl` 移除 Kotlin 接口委托 `: LoadControl by delegate`，改为显式转发 Media3 1.11.1 `LoadControl` 全部非废弃方法并在 `onStopped`/`onReleased` 清理播放器状态，根治 `getBackBufferDurationUs not implemented` 崩溃并补齐生命周期回归单测；
+  - **缩略图已缓存滑动变灰重解**：`QimengMediaGrid` 恢复可见 `AssetCard` `paused = false`（`isFastFling` 仅停后台 `P2/P3` 预取），`QimengThumbnail` 在 `paused = true` 时改 `networkCachePolicy(DISABLED)` 保缓存 0 灰块，`CoilMemoryPolicy` 将 `TRIM_MEMORY_UI_HIDDEN` 从 `CLEAR` 改为 `TRIM_HALF`；
+  - **原图无遮挡直出与 10 MB 原图 4 处底层瓶颈**：按用户最新拍板彻底移除 `OriginalLoadingOverlay` 加载圈及未用字符串且不恢复缩略图垫底（加载期保持干净舞台底色、原图就绪直接 1:1 上屏）；`OriginalFileStore` 升级 `256 KiB` 流读与默认零回调、`OriginalImageLoaderPipeline` 补 `memoryCacheKey(stableKey)` / `HARDWARE_BITMAP` 跳过冗余文件头探测 / `TILED_ORIGINAL` 首帧不阻塞亮度采样、`TiledOriginalImageController.open` 并行建索引与解底图、`DetailPreloadPolicy` 放宽至 `16 MiB` / `64 MiB` 像素。
 - **当前接手清单与工作区提醒**：
   1. **主工作区保护**：`server/console-buffer-20261207.txt` 为未跟踪现场缓冲文件，操作时**严禁 `git add -A` 或覆盖**；
   2. **下一步**：合入 `obs/fix-android-web-mcp` 至 `hotfix/obs-20261214` 并跑通 PR #89 云端全套 CI（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）→ 合入 `master` → 云端出包并装机 8420 PC 与真机 `NX721J` 验收（随后复现取证 `OBS-2`）。
@@ -37,7 +41,7 @@
 | **PC 服务端 + Web（8420 真机装机）** | `master@a3c7c1ac`（Phase 1–7 已合入并装机 PC；`master@3bf7fd6d` PR #88 已合入） | `/readyz` 正常、全库 SHA-256 补算 100% 完成；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询及 PR #89 `OBS-4`/`OBS-5`/媒体完整性门禁待合入发包后装机验收 |
 | **Android 真机（`NX721J`）** | `master@fe7afaae`（装机）；源码主干已合入 Phase 6.5 / `OBS-1` / Phase 7 / PR #88 | 2026-12-11 完成双频只读实测（`0 ANR / 0 Crash`）；Phase 6.5、`OBS-1`、PR #88 与 PR #89（`OBS-3` 异步诊断/标签排序）均待发新 APK 装机回归，`OBS-2` 视频卡死取证待续 |
 | **Tauri 2 桌面连接壳** | `master@a3c7c1ac`（源码已合入，含手动 `build-desktop.yml`） | Windows 桌面壳尚未发新包实跑验收 |
-| **在途稳定性热修 PR** | **PR #89**（`hotfix/obs-20261214` + `obs/fix-android-web-mcp`，零 Migration） | 涵盖 `OBS-3/4/5`、Go 媒体完整性硬门禁、MCP `CONFLICT` 等 `nextAction` 自愈与双端标签排序对齐；待合入并跑通云端 CI，**尚未合入 `master`、尚未装机** |
+| **在途稳定性热修 PR** | **PR #89**（已合入 `master@a72ff788`）与在途 **`hotfix/android-playback-image-thumb-20261214`**（零 Migration） | `hotfix/android-playback-image-thumb-20261214` 根治真机 `NX721J` 视频起播闪退、缩略图滑动变灰重解、移除原图加载圈（原图直出、无缩略图垫底、无进度圈遮挡）与 10 MB 原图 4 处性能瓶颈；待云端 CI 与合并出包验收 |
 | **未来 NAS 硬件** | `deploy/` amd64 Compose | 当前无 NAS 硬件，未来设备须重新部署与掉电/权限验收 |
 
 ## 3. 本地操作与安全约定

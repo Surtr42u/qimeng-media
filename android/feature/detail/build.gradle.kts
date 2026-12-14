@@ -12,6 +12,12 @@ plugins {
 
 android {
     namespace = "media.qimeng.app.feature.detail"
+
+    testOptions {
+        // Media3 DefaultLoadControl / Timeline.Window 在 JVM 单测中触及 android.net.Uri.EMPTY / android.util.Log stub，
+        // 放行返回默认值（与 :core:data / :feature:settings / :feature:manage 单测配置一致）。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

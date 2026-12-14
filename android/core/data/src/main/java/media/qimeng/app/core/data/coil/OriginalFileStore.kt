@@ -99,10 +99,10 @@ interface OriginalFileStore {
     /** 仅查本地原图磁盘缓存（零网络流量）；未命中或关闭档返回 null。 */
     suspend fun openCached(url: String): OriginalFileLease?
 
-    /** 获取原图本地文件租约：先查盘，未命中则流式下载并实时回调字节进度。 */
+    /** 获取原图本地文件租约：先查盘，未命中则流式下载（未传入 [onProgress] 时零进度回调开销）。 */
     suspend fun acquire(
         url: String,
-        onProgress: (OriginalDownloadProgress) -> Unit = {},
+        onProgress: ((OriginalDownloadProgress) -> Unit)? = null,
     ): OriginalFileLease
 
     /** 仅落原图盘缓存不占解码 RAM（供 `Lane P1` `DISK_ONLY` 预热；关闭档直接跳过返回 false）。 */
@@ -164,7 +164,7 @@ class RealOriginalFileStore internal constructor(
 
     override suspend fun acquire(
         url: String,
-        onProgress: (OriginalDownloadProgress) -> Unit,
+        onProgress: ((OriginalDownloadProgress) -> Unit)?,
     ): OriginalFileLease = withKeyLock(stableCacheKey(url)) {
         acquireLocked(url = url, allowEphemeral = true, onProgress = onProgress)
             ?: throw IOException("原图文件写入失败")
@@ -181,7 +181,7 @@ class RealOriginalFileStore internal constructor(
                 return@withKeyLock true
             }
             val lease = try {
-                acquireLocked(url = url, allowEphemeral = false, onProgress = {})
+                acquireLocked(url = url, allowEphemeral = false, onProgress = null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
@@ -199,7 +199,7 @@ class RealOriginalFileStore internal constructor(
     private suspend fun acquireLocked(
         url: String,
         allowEphemeral: Boolean,
-        onProgress: (OriginalDownloadProgress) -> Unit,
+        onProgress: ((OriginalDownloadProgress) -> Unit)?,
     ): OriginalFileLease? = withContext(Dispatchers.IO) {
         val key = stableCacheKey(url)
         val cacheEnabled = isDiskCacheEnabledProvider()
@@ -207,7 +207,7 @@ class RealOriginalFileStore internal constructor(
 
         if (diskCache != null) {
             openValidSnapshot(diskCache, key)?.let { cached ->
-                onProgress(OriginalDownloadProgress(bytesRead = cached.sizeBytes, totalBytes = cached.sizeBytes))
+                onProgress?.invoke(OriginalDownloadProgress(bytesRead = cached.sizeBytes, totalBytes = cached.sizeBytes))
                 return@withContext cached
             }
             val editor = runCatching { diskCache.openEditor(key) }.getOrNull()
@@ -280,7 +280,7 @@ class RealOriginalFileStore internal constructor(
     private suspend fun streamDownloadToSink(
         url: String,
         sink: BufferedSink,
-        onProgress: (OriginalDownloadProgress) -> Unit,
+        onProgress: ((OriginalDownloadProgress) -> Unit)?,
     ): Long = coroutineScope {
         val requestJob = coroutineContext.job
         val activeCall = AtomicReference<Call?>()
@@ -311,24 +311,26 @@ class RealOriginalFileStore internal constructor(
                 val source = body.source()
                 var lastReportBytes = 0L
                 var lastReportNs = startedAtNs
-                onProgress(OriginalDownloadProgress(bytesRead = 0L, totalBytes = totalBytes))
+                onProgress?.invoke(OriginalDownloadProgress(bytesRead = 0L, totalBytes = totalBytes))
                 while (true) {
                     requestJob.ensureActive()
                     val read = source.read(sink.buffer, DOWNLOAD_CHUNK_BYTES)
                     if (read == -1L) break
                     totalRead += read
                     sink.emitCompleteSegments()
-                    val nowNs = nanoTimeProvider()
-                    if (totalRead - lastReportBytes >= PROGRESS_MIN_DELTA_BYTES ||
-                        nowNs - lastReportNs >= PROGRESS_MIN_INTERVAL_NS
-                    ) {
-                        lastReportBytes = totalRead
-                        lastReportNs = nowNs
-                        onProgress(OriginalDownloadProgress(bytesRead = totalRead, totalBytes = totalBytes))
+                    if (onProgress != null) {
+                        val nowNs = nanoTimeProvider()
+                        if (totalRead - lastReportBytes >= PROGRESS_MIN_DELTA_BYTES &&
+                            nowNs - lastReportNs >= PROGRESS_MIN_INTERVAL_NS
+                        ) {
+                            lastReportBytes = totalRead
+                            lastReportNs = nowNs
+                            onProgress(OriginalDownloadProgress(bytesRead = totalRead, totalBytes = totalBytes))
+                        }
                     }
                 }
                 sink.flush()
-                onProgress(
+                onProgress?.invoke(
                     OriginalDownloadProgress(
                         bytesRead = totalRead,
                         totalBytes = totalBytes ?: totalRead.takeIf { it > 0L },
@@ -369,9 +371,9 @@ class RealOriginalFileStore internal constructor(
         SignedMediaCacheKeys.stableKey(url) ?: url
 
     private companion object {
-        const val DOWNLOAD_CHUNK_BYTES = 32L * 1024L
-        const val PROGRESS_MIN_DELTA_BYTES = 32L * 1024L
-        const val PROGRESS_MIN_INTERVAL_NS = 50L * 1_000_000L
+        const val DOWNLOAD_CHUNK_BYTES = 256L * 1024L
+        const val PROGRESS_MIN_DELTA_BYTES = 256L * 1024L
+        const val PROGRESS_MIN_INTERVAL_NS = 100L * 1_000_000L
         const val NANOS_PER_MS = 1_000_000L
         const val EPHEMERAL_FILE_PREFIX = "orig_"
         const val EPHEMERAL_FILE_SUFFIX = ".tmp"

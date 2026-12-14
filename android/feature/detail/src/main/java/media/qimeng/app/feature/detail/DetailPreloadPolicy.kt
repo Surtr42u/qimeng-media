@@ -24,14 +24,14 @@ enum class PreloadMode {
  *   `MEMORY_AND_DISK` / `DISK_ONLY` / `SKIP`。
  */
 object DetailPreloadPolicy {
-    /** 内存预热单文件字节预算（8 MiB）；超出后降级为 `DISK_ONLY`（开启原图盘缓存时）。 */
-    const val MAX_ORIGINAL_PREFETCH_BYTES = 8L * 1024L * 1024L
+    /** 内存预热单文件字节预算（16 MiB，覆盖常见 10 MB 级高清图）；超出后降级为 `DISK_ONLY`（开启原图盘缓存时）。 */
+    const val MAX_ORIGINAL_PREFETCH_BYTES = 16L * 1024L * 1024L
 
     /** 仅落盘预热单文件字节上限（80 MiB），防止极端巨文件长时间占用后台连接槽。 */
     const val MAX_DISK_PRELOAD_BYTES = 80L * 1024L * 1024L
 
-    /** 已知尺寸时按 ARGB8888 估计，内存预热不超过 32 MiB 像素；当前原图仍保持原始像素。 */
-    const val MAX_DECODED_PREFETCH_BYTES = 32L * 1024L * 1024L
+    /** 已知尺寸时按 ARGB8888 估计，内存预热不超过 64 MiB 像素（覆盖 4096×4096）；当前原图仍保持原始像素。 */
+    const val MAX_DECODED_PREFETCH_BYTES = 64L * 1024L * 1024L
 
     /** 允许内存+盘预热的预计传输时间阈值（秒）：超此耗时降级为仅落盘。 */
     const val MAX_MEMORY_PRELOAD_TRANSFER_SECONDS = 1.5

@@ -32,10 +32,10 @@ enum class MemoryCacheTrimAction {
     /** 无需修剪 */
     NONE,
 
-    /** 减半修剪至 `maxSize / 2`（中度内存压力 / 后台驻留） */
+    /** 减半修剪至 `maxSize / 2`（中度内存压力 / 后台驻留 / UI 不可见保热点缩略图） */
     TRIM_HALF,
 
-    /** 彻底清空（严重内存压力 / UI 不可见 / 低内存兜底） */
+    /** 彻底清空（严重内存压力 / 低内存兜底） */
     CLEAR,
 }
 
@@ -58,18 +58,19 @@ fun computeMemoryCacheMaxBytes(maxHeapBytes: Long, isLowRam: Boolean): Long {
 
 /**
  * 纯函数：将系统 `ComponentCallbacks2.onTrimMemory(level)` 映射为分级修剪动作（`P6.5-4b` / `D-23` #6）：
- * - `RUNNING_MODERATE / RUNNING_LOW / BACKGROUND / MODERATE` → [MemoryCacheTrimAction.TRIM_HALF]
- * - `RUNNING_CRITICAL / COMPLETE / UI_HIDDEN` → [MemoryCacheTrimAction.CLEAR]
+ * - `RUNNING_MODERATE / RUNNING_LOW / UI_HIDDEN / BACKGROUND / MODERATE` → [MemoryCacheTrimAction.TRIM_HALF]
+ *   （短时切后台/切 app 保留一半热点缩略图，回前台零重解）；
+ * - `RUNNING_CRITICAL / COMPLETE`（及 `onLowMemory`）→ [MemoryCacheTrimAction.CLEAR]。
  */
 @Suppress("DEPRECATION")
 fun resolveMemoryCacheTrimAction(level: Int): MemoryCacheTrimAction = when (level) {
     ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
     ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
-    ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
     -> MemoryCacheTrimAction.CLEAR
 
     ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
     ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+    ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
     ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
     ComponentCallbacks2.TRIM_MEMORY_MODERATE,
     -> MemoryCacheTrimAction.TRIM_HALF

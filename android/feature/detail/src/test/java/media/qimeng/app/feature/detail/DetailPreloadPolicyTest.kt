@@ -25,7 +25,7 @@ class DetailPreloadPolicyTest {
         val candidates = listOf(
             target("compressedHuge", dims = ImageDims(7680, 4320)),
             target("invalid", 0), target("unknown", null),
-            target("boundary", DetailPreloadPolicy.MAX_ORIGINAL_PREFETCH_BYTES, ImageDims(4096, 2048)),
+            target("boundary", DetailPreloadPolicy.MAX_ORIGINAL_PREFETCH_BYTES, ImageDims(4096, 4096)),
             target("small", dims = ImageDims(512, 512)),
         )
         assertEquals(listOf("boundary", "small"), DetailPreloadPolicy.eligibleTargets(candidates, 0.3f).map { it.assetId })
@@ -119,8 +119,9 @@ class DetailPreloadPolicyTest {
     @Test
     fun `智能邻位预热决策 - 按内存水位与带宽耗时区分SKIP和DISK_ONLY与MEMORY_AND_DISK`() {
         val normalImg = target("normal", size = 2L * 1024 * 1024, dims = ImageDims(2048, 2048))
+        val hd10MbImg = target("hd10m", size = 12L * 1024 * 1024, dims = ImageDims(3000, 3000))
         val hugeImg = target("huge", size = 18L * 1024 * 1024, dims = ImageDims(6000, 6000))
-        val largeFile = target("large", size = 12L * 1024 * 1024, dims = ImageDims(3000, 3000))
+        val largeFile = target("large", size = 20L * 1024 * 1024, dims = ImageDims(3000, 3000))
         val videoPoster = target("video", size = null, dims = null, video = true)
 
         // 1. CRITICAL 内存水位：全部图片 SKIP，仅视频海报放行
@@ -139,7 +140,7 @@ class DetailPreloadPolicyTest {
             DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 5.5, diskCacheEnabled = true),
         )
 
-        // 3. >4096px 超大图 / MODERATE 水位 / 大文件：盘缓存开启 → DISK_ONLY；关闭档 → SKIP
+        // 3. >4096px 超大图 / MODERATE 水位 / 超 16 MiB 大文件：盘缓存开启 → DISK_ONLY；关闭档 → SKIP
         assertEquals(
             PreloadMode.DISK_ONLY,
             DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 0.8, diskCacheEnabled = true),
@@ -157,10 +158,14 @@ class DetailPreloadPolicyTest {
             DetailPreloadPolicy.decidePreloadMode(largeFile, MemoryPressure.NORMAL, 0.3f, 0.6, diskCacheEnabled = true),
         )
 
-        // 4. 常规 ≤4096px + 内存充裕 + 预计传输快：MEMORY_AND_DISK
+        // 4. 常规 ≤4096px（含 10~16 MiB 高清图）+ 内存充裕 + 预计传输快：MEMORY_AND_DISK
         assertEquals(
             PreloadMode.MEMORY_AND_DISK,
             DetailPreloadPolicy.decidePreloadMode(normalImg, MemoryPressure.NORMAL, 0.3f, 0.3, diskCacheEnabled = true),
+        )
+        assertEquals(
+            PreloadMode.MEMORY_AND_DISK,
+            DetailPreloadPolicy.decidePreloadMode(hd10MbImg, MemoryPressure.NORMAL, 0.3f, 0.6, diskCacheEnabled = true),
         )
 
         // 5. eligibleTargets 混合编排与 DISK_ONLY 限量（最多 2 张）
