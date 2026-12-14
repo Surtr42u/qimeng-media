@@ -70,6 +70,9 @@ class BusinessApiFactory private constructor(
 
     /** 当前登录会话绑定的服务端实例 UUID（上传队列同实例 LAN ↔ Tailscale 无感切网续传判定用）。 */
     fun currentBoundInstanceId(): String? = serverConfig.currentBoundInstanceId()
+
+    /** 当前是否持有非空会话 token（旁路诊断上报避开未登录态出网触发 401 广播）。 */
+    fun hasAuthToken(): Boolean = !serverConfig.currentToken().isNullOrBlank()
 }
 
 /**
