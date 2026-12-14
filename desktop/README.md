@@ -45,6 +45,12 @@ npm run dev       # 开发调试
 npm run build     # 出包（产物在 src-tauri/target/release/bundle/）
 ```
 
+### 云端候选出包（build-desktop.yml）
+
+手动按需触发 [build-desktop.yml](../.github/workflows/build-desktop.yml)（仅 `workflow_dispatch`，不影响日常 PR CI 耗时），在 `windows-latest` 先于 `desktop/src-tauri` 运行 `cargo test --locked` 作为**阻断门禁**，通过后于 `desktop/` 执行 `npm ci` + `npm run build`，上传 `desktop/src-tauri/target/release/bundle/` 为 `desktop-windows-x64`（7 天保留）。
+
+> **候选产物边界**：artifact **仅为候选产物**，**不包含自动更新器**；正式使用前必须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁，并在 Windows 实机完成安装、探活与主/子窗实跑验收。
+
 ## 行为说明
 
 - **保存前实例探活**：设置窗提交地址后，在 Rust 侧向 `<normalized>/api/v1/instance` 发起匿名 `GET` 探活（5 秒超时、禁用重定向、限制 64 KiB 响应体，严格校验 HTTP 200 与非空 `instanceId`），失败不覆盖既有 `server.json` 与 `ServerState` 并返回中文提示；不放宽设置窗 CSP 或服务端 CORS。

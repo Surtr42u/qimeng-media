@@ -1,0 +1,104 @@
+name: 云端出包（NAS Linux amd64/arm64 服务端与 Web）
+
+# 手动候选出包（workflow_dispatch，不增加日常 PR CI 耗时）：
+# 仅产出静态 Linux 服务端二进制、Web 静态资源、Docker 部署清单与 release-manifest.json 候选包。
+# 仅为候选产物，正式部署须核对同一 commit SHA 的完整 CI/安全/文档门禁，且须在目标 NAS 硬件实机验收。
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 目标 Linux 架构（all / amd64 / arm64）
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - amd64
+          - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  nas:
+    name: NAS Linux amd64/arm64 服务端与 Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.13' }
+      # 与 ci.yml/Makefile 同版本生成器；生成物不入库，SDK 锁由完整 CI 校验。
+      - name: 生成 Go 接口层
+        working-directory: server
+        run: go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0 -config internal/httpapi/gen/oapi-codegen.yaml ../api/openapi.yaml
+      - name: 安装 Web 锁定依赖
+        working-directory: web
+        run: npm ci
+      - name: 生成 Web SDK
+        working-directory: web
+        run: npx openapi-ts -f src/api/openapi-ts.config.ts
+      - name: 构建 Web
+        working-directory: web
+        run: npm run build
+      # release_manifest.py 须执行 `qimeng-server -version` 核验内置 VCS 身份；
+      # x86_64 runner 运行交叉编译的 arm64 静态 ELF 需启用 qemu-user-static binfmt。
+      - name: 准备 ARM64 用户态仿真（仅含 arm64 构建时）
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'arm64'
+        env:
+          QIMENG_CI_APT_RETRIES: '2'
+          QIMENG_CI_APT_TIMEOUT_SECONDS: '30'
+        run: |
+          while IFS= read -r -d '' apt_source_file; do
+            sudo sed -i -E 's|https?://azure\.archive\.ubuntu\.com/ubuntu/?|https://archive.ubuntu.com/ubuntu/|g' "$apt_source_file"
+            if grep -Fq 'azure.archive.ubuntu.com' "$apt_source_file"; then
+              echo "Ubuntu source still uses the slow Azure mirror: $apt_source_file" >&2
+              exit 1
+            fi
+          done < <(find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' -o -name 'apt-mirrors*.txt' \) -print0)
+          apt_options=(-o Acquire::ForceIPv4=true -o "Acquire::Retries=$QIMENG_CI_APT_RETRIES" -o "Acquire::http::Timeout=$QIMENG_CI_APT_TIMEOUT_SECONDS" -o "Acquire::https::Timeout=$QIMENG_CI_APT_TIMEOUT_SECONDS")
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64 || true
+          sudo systemctl restart systemd-binfmt.service || true
+      - name: 静态交叉编译并装配 linux/amd64 候选包
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'amd64'
+        run: |
+          mkdir -p build/nas-amd64
+          (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ../build/nas-amd64/qimeng-server ./cmd/qimeng)
+          rm -rf build/nas-amd64/web-dist
+          cp -a web/dist build/nas-amd64/web-dist
+          cp deploy/Dockerfile deploy/config-docker.yaml deploy/docker-compose.yml deploy/docker-compose.hardened.yml build/nas-amd64/
+          python tools/release_manifest.py --server build/nas-amd64/qimeng-server --web build/nas-amd64/web-dist --output build/nas-amd64/release-manifest.json
+      - name: 静态交叉编译并装配 linux/arm64 候选包
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'arm64'
+        run: |
+          mkdir -p build/nas-arm64
+          (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o ../build/nas-arm64/qimeng-server ./cmd/qimeng)
+          rm -rf build/nas-arm64/web-dist
+          cp -a web/dist build/nas-arm64/web-dist
+          cp deploy/Dockerfile deploy/config-docker.yaml deploy/docker-compose.yml deploy/docker-compose.hardened.yml build/nas-arm64/
+          build/nas-arm64/qimeng-server -version
+          python tools/release_manifest.py --server build/nas-arm64/qimeng-server --web build/nas-arm64/web-dist --output build/nas-arm64/release-manifest.json
+      - name: 上传 NAS Linux amd64 候选包（仅为候选产物，正式部署须核对同 SHA 完整门禁并在目标 NAS 实机验收）
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'amd64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nas-linux-amd64
+          path: build/nas-amd64/
+          retention-days: 7
+      - name: 上传 NAS Linux arm64 候选包（仅为候选产物，正式部署须核对同 SHA 完整门禁并在目标 NAS 实机验收）
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nas-linux-arm64
+          path: build/nas-arm64/
+          retention-days: 7

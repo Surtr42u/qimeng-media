@@ -7,16 +7,16 @@
 | 工作 | 入口包 / 关键文件 |
 |---|---|
 | 组合根 / CLI | `cmd/qimeng/`（配置 → 装配 → HTTP、`ai-client` 管理、`restore-snapshot` 离线恢复） |
-| 协议 / 请求适配 | `internal/httpapi/`（标准库 ServeMux，先查 OpenAPI 与 API 专题；`middleware.go` 管安全/鉴权） |
+| 协议 / 请求适配 | `internal/httpapi/`（标准库 ServeMux，先查 OpenAPI 与 API 专题；`middleware.go` 管安全/鉴权；全包零 `Begin`/`BeginTx`/`WithTx` 事务由 `internal/architecture/` AST 门禁锁定） |
 | 鉴权 / AI 凭据 | `internal/auth/`（管理员会话/签名直链）、`internal/aiauth/`（AI token/scope/限流/审计与退役 scope 兼容） |
-| 领域纯函数（零 IO） | `recommend`、`stats`、`sourcematcher`、`authoring`（AST 纯函数门禁在 `internal/architecture/`） |
+| 领域纯函数（零 IO） | `recommend`、`stats`、`sourcematcher`、`authoring`（AST 纯函数门禁与 `perceptualhash` 纯度白名单均在 `internal/architecture/`） |
 | 持久化与迁移 | `internal/store/`（sqlc 生成代码、查询装载、`searchtoken` 全文谓词与 `natsort` 自然序 SQL 函数）、`migrations/`（ADR-0011 只增不改） |
 | 扫描与目录监听 | `internal/scanner/`（全量/增量扫描、`reconcile.go` 移动/哈希保身份、可选 `bgbudget` 前台让路、动态监听、ADR-0004/0039） |
-| 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/无损替换/重复合并/批量整理） |
+| 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/恢复/无损替换/重复合并/相似聚类装配/批量整理/资产标签整体替换事务） |
 | 上传会话与字幕 | `internal/uploadsess/`（分片暂存与预算）、`internal/subtitle/`（「`5  字幕`」sidecar 解析与转 VTT） |
 | 缩略图与预热 | `internal/thumbnail/`（`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测）、`internal/thumbnailwarmup/`（回填/尺寸补算/孤儿对账） |
-| 后台让路与哈希补算 | `internal/bgbudget/`（P0/P1/P2 让路与限速）、`internal/hashbackfill/`（SHA-256 补算）、`internal/perceptualhash/` & `internal/phashbackfill/`（Phase 6 dHash/pHash） |
-| 推荐/排行/统计装载 | `internal/recommendfeed/`、`internal/ranking/`、`internal/statsread/`、`internal/eventstats/`、`internal/discovery/` |
+| 后台让路与哈希补算 | `internal/bgbudget/`（P0/P1/P2 让路与限速）、`internal/hashbackfill/`（SHA-256 补算）、`internal/perceptualhash/` & `internal/phashbackfill/`（Phase 6 dHash/pHash；`perceptualhash` 受 AST 纯度白名单约束） |
+| 推荐/排行/统计装载 | `internal/recommendfeed/`（含每日展示计数批量事务）、`internal/ranking/`、`internal/statsread/`、`internal/eventstats/`（单条浏览事件写入编排与日统计重建）、`internal/discovery/` |
 | 作者体系与公开档案 | `internal/authorattach/`（TXT 片段/镜像）、`internal/authoredit/`（六用例单事务）、`internal/authorimport/`（TXT 导入重建）、`internal/creatorprofile/`（公开档案/离线头像） |
 | 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
 
@@ -68,7 +68,7 @@
 ## 构建身份
 
 - 发布版本唯一源为 `internal/buildinfo/version.txt`（Android 同读；安装序号独立在 `android-version-code.txt`）。系统状态、SSE hello 与匿名 `GET /api/v1/instance`（返回持久化 `kv_settings.instance_id` UUID v4，`Cache-Control: no-store`，禁泄路径/内网）共用 `版本+短SHA[.dirty]`。`qimeng-server -version` 仅输出 JSON 退出（不读配置/不启库）。
-- 日常 PC 出包走 [build-pc.yml](../.github/workflows/build-pc.yml)，根目录启动 bat 共用 `_server-common.cmd` 直接运行已装二进制；「无头后端」复用已有健康后端作只读监测（关监测窗不停后台），新启动服务输出到控制台并追加启动横幅至 `server/console.log`。
+- 日常 PC 出包走 [build-pc.yml](../.github/workflows/build-pc.yml)，NAS Linux（`amd64`/`arm64`）候选静态包与部署清单按需手动走 [build-nas.yml](../.github/workflows/build-nas.yml)（均为候选产物，正式部署须核对同 SHA 完整 CI/安全/文档门禁及目标硬件实机验收）；根目录启动 bat 共用 `_server-common.cmd` 直接运行已装二进制；「无头后端」复用已有健康后端作只读监测（关监测窗不停后台），新启动服务输出到控制台并追加启动横幅至 `server/console.log`。
 - CI FFmpeg 依赖使用 Ubuntu 官方 archive 源替换 Azure 镜像（IPv4/超时重试，失败即阻断）。
 
 ---

@@ -23,6 +23,12 @@ Windows 启动脚本会在拉起新服务前检查 8420 是否被 `winnat` 保�
 
 artifact 仅为候选包。AI 部署前必须核对产物来源 SHA 对应的 ci/security/docs 全部必需检查，并按当前用户授权处理审查边界，再核对签名与摘要；缺少必需 CI 检查、失败或过期结果均不取得发布资格。工作流绿色或 artifact 存在不能单独放行，不自动部署。项目审查重点见 [AGENTS Review guidelines](../AGENTS.md#review-guidelines)；后续发布逐次核验，不把旧装机记录当新版本资格。
 
+## NAS 云端候选包（build-nas.yml）
+
+手动按需触发 [build-nas.yml](../.github/workflows/build-nas.yml)（仅 `workflow_dispatch`，不增加日常 PR CI 耗时；`arch` 可选 `all` / `amd64` / `arm64`，默认 `all`），在 `ubuntu-latest` 生成 Go/Web 接口层并构建 `web/dist` 后静态交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=<arch>`），打包 `qimeng-server`、`web-dist/`、`deploy/{Dockerfile,config-docker.yaml,docker-compose.yml,docker-compose.hardened.yml}` 与 `release-manifest.json`（`arm64` 经 `qemu-user-static` 仿真运行 `-version` 核验身份），上传 `nas-linux-amd64` / `nas-linux-arm64`（7 天保留）。
+
+> **候选产物边界**：artifact **仅为候选产物**（不含用户数据、配置或预建镜像）；正式部署前必须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁与清单逐文件哈希，解压后目录即可直接作为 `docker build -f Dockerfile -t qimeng-media:1.0 .` 构建上下文，并在目标 NAS 硬件完成实机验收。
+
 ## NAS 文件清单
 
 | 文件 | 用途 |
@@ -30,6 +36,7 @@ artifact 仅为候选包。AI 部署前必须核对产物来源 SHA 对应的 ci
 | `Dockerfile` | 服务端镜像构建（debian-slim + ffmpeg + 静态二进制 + SPA 产物） |
 | `config-docker.yaml` | 打进镜像的兜底配置（生产安全基线，部署差异走环境变量） |
 | `docker-compose.yml` | 生产样例：端口/卷挂载/健康检查/自动重启 |
+| `docker-compose.hardened.yml` | 可选非 root / `cap_drop: [ALL]` / `no-new-privileges` 安全叠加配置 |
 
 ## 第一步 · 开发机构建产物
 
@@ -115,8 +122,8 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.hardened.ym
 
 ## 遗留项
 
-- **buildx 双架构（arm64）**：2026-09-22 记录为 fnOS 虚拟机 amd64 彩排；当前无 NAS 硬件。arm64 镜像按未来设备需求构建并验收，不能把旧里程碑当目标硬件证明。
-- 非 root/降权配置已提供，目标卷权限未验收，按下节显式选择并验证；基础镜像 digest 已固定并核对官方清单，当前镜像构建与 CI 镜像产出仍待落实。
+- **buildx 双架构（arm64）**：2026-09-22 记录为 fnOS 虚拟机 amd64 彩排；当前无 NAS 硬件。[build-nas.yml](../.github/workflows/build-nas.yml) 已提供 `linux/amd64` 与 `linux/arm64` 静态二进制及部署件候选包导出，但最终 Docker 镜像构建与目标 NAS 硬件（含 arm64）仍须按未来设备实机验收，不能把旧彩排或候选包当目标硬件证明。
+- 非 root/降权配置已提供，目标卷权限未验收，按下节显式选择并验证；基础镜像 digest 已固定并核对官方清单，实际镜像构建与目标设备运行验收仍待落实。
 - 端口改动属协议改动：`api/openapi.yaml`、`config-docker.yaml`、compose 三处同步。
 
 ## 实测记录（2026-09-22，fnOS 虚拟机彩排）
