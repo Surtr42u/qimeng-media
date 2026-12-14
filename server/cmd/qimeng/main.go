@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"qimeng-media/server/internal/applog"
 	"qimeng-media/server/internal/authorattach"
 	"qimeng-media/server/internal/authoredit"
 	"qimeng-media/server/internal/authorimport"
@@ -132,9 +133,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: cfg.SlogLevel(),
-	}))
+	logStore, logErr := applog.NewRotatingStore(applog.Options{
+		LogDir: cfg.EffectiveLogDir(),
+		Level:  cfg.SlogLevel(),
+		Stdout: os.Stdout,
+	})
+	if logErr != nil {
+		bootLogger.Warn("初始化结构化日志落盘失败，降级为仅 stdout 与内存缓冲", "error", logErr)
+		logStore, _ = applog.NewRotatingStore(applog.Options{
+			LogDir: "off",
+			Level:  cfg.SlogLevel(),
+			Stdout: os.Stdout,
+		})
+	}
+	logger := slog.New(logStore)
 	slog.SetDefault(logger)
 
 	// SECURITY「开发模式」边界的启动期提醒：dev 免密登录等价于无凭据登录
@@ -350,6 +362,7 @@ func main() {
 		MediaSecret: secret,
 		TokenTTL:    cfg.TokenTTL,
 		Logger:      logger,
+		LogStore:    logStore,
 		Version:     version,
 		// 上传挂靠编排 + 作者总表镜像 + 作者编辑用例（ADR-0019：DI 在
 		// main；三服务无额外外部依赖，缺省实例即生产实现，这里显式装配是
@@ -503,6 +516,9 @@ func main() {
 		logger.Error("关闭数据库失败", "error", err)
 	}
 	logger.Info("已完全退出")
+	if err := logStore.Close(); err != nil {
+		bootLogger.Warn("关闭结构化日志文件失败", "error", err)
+	}
 }
 
 // loopbackListen 判断监听地址是否只绑回环（SECURITY 开发模式边界提醒的

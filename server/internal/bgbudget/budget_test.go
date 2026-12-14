@@ -282,3 +282,34 @@ func TestRateLimitedReaderPreservesRateUnderWindowsTimerGranularity(t *testing.T
 		t.Fatalf("Windows 滴答粒度下限速平均耗时失准: elapsed=%v, want [70ms, 140ms]", elapsed)
 	}
 }
+
+func TestBudgetSnapshot(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC))
+	scanning := false
+	thumbBusy := false
+	b := New(Options{
+		Now:         clk.Now,
+		IsScanning:  func() bool { return scanning },
+		IsThumbBusy: func() bool { return thumbBusy },
+	})
+	snap := b.Snapshot()
+	if snap.ForegroundActive || snap.P1Running != 0 || snap.Scanning || snap.ThumbBusy {
+		t.Fatalf("初始快照应全为空闲: %+v", snap)
+	}
+
+	b.TouchForeground()
+	scanning = true
+	thumbBusy = true
+	release, err := b.AcquireWarmupExec(context.Background())
+	if err != nil {
+		t.Fatalf("AcquireWarmupExec 失败: %v", err)
+	}
+	snap = b.Snapshot()
+	if !snap.ForegroundActive || snap.P1Running != 1 || !snap.Scanning || !snap.ThumbBusy {
+		t.Fatalf("忙碌态快照异常: %+v", snap)
+	}
+	release()
+	if snap := b.Snapshot(); snap.P1Running != 0 {
+		t.Fatalf("释放后 P1Running 应归零，得到 %d", snap.P1Running)
+	}
+}

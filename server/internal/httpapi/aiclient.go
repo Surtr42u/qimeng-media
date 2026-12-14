@@ -151,16 +151,22 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 		return "", "", false
 	case path == "/api/v1/ai-audit" || strings.HasPrefix(path, "/api/v1/ai-audit/"):
 		return "", "", false
-	// 管理面诊断/配置 GET 不向 AI 开放：metrics 暴露端点×状态码与耗时画像，
-	// client-logs 含客户端异常堆栈，config/system-status 属运维面。read 兜底
-	// 只覆盖业务只读面，避免"只读"被解释成"运维只读"。
-	case path == "/metrics" || path == "/api/v1/client-logs" ||
-		path == "/api/v1/config" || path == "/api/v1/system/status":
+	// 管理面运维/配置 GET 仅限管理员会话：metrics 暴露端点×状态码与耗时画像，
+	// config/system-status 含宿主机挂载路径与运维敏感面。
+	case path == "/metrics" || path == "/api/v1/config" || path == "/api/v1/system/status":
 		return "", "", false
-	// 存量 SHA-256 与感知哈希（dHash/pHash）补算进度及视觉相似只读体检均属只读业务状态
-	// （不含系统运维敏感指标），向 AI read 开放（Phase 5 P5-3 / Phase 6 P6-1）。
-	case (path == "/api/v1/system/hash-backfill" || path == "/api/v1/system/phash-backfill" || path == "/api/v1/duplicates/similar") && read:
+	// 已脱敏客户端日志、服务端结构化日志、运行内核诊断（零宿主机路径）及
+	// 存量 SHA-256/感知哈希补算进度与视觉相似只读体检均向 AI read scope 开放（OBS-3/OBS-4）。
+	case (path == "/api/v1/client-logs" ||
+		path == "/api/v1/system/logs" ||
+		path == "/api/v1/system/diagnostics" ||
+		path == "/api/v1/system/hash-backfill" ||
+		path == "/api/v1/system/phash-backfill" ||
+		path == "/api/v1/duplicates/similar") && read:
 		return aiauth.ScopeRead, "read", true
+	// POST /api/v1/client-logs 仅面向客户端上报，不向 AI 写路径开放。
+	case path == "/api/v1/client-logs":
+		return "", "", false
 	case strings.HasPrefix(path, "/api/v1/backups"):
 		return aiauth.ScopeBackupExport, "backup.export", true
 	case strings.HasPrefix(path, "/api/v1/research/"):

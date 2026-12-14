@@ -147,6 +147,14 @@ func (g *Generator) WarmupConcurrency() int { return g.warmupConcurrency }
 // httpapi 分发侧用它拼 ThumbPath 的扩展名与 ServeContent 的文件名。
 func (g *Generator) StillFormat() StillFormat { return g.stillFormat }
 
+// QueueDepth 返回当前后台预热工作池排队等待的任务深度（只读近似值，OBS-4）。
+func (g *Generator) QueueDepth() int {
+	if g == nil || g.pool == nil {
+		return 0
+	}
+	return g.pool.QueueDepth()
+}
+
 // HasPendingWork 报告当前是否存在排队中或执行中的缩略图任务，供 bgbudget P2 补算让路。
 func (g *Generator) HasPendingWork() bool {
 	if g == nil {

@@ -10,12 +10,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"qimeng-media/server/internal/applog"
+	"qimeng-media/server/internal/bgbudget"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/store"
@@ -126,6 +130,10 @@ func TestSystemStatusOK(t *testing.T) {
 	}
 	if got["version"] != "test-v1" || got["uptimeSeconds"].(float64) != 5 {
 		t.Errorf("version/uptimeSeconds = %v/%v, 期望 test-v1/5", got["version"], got["uptimeSeconds"])
+	}
+	rt, ok := got["runtime"].(map[string]any)
+	if !ok || rt["goroutines"].(float64) <= 0 {
+		t.Errorf("SystemStatus 应包含 runtime 诊断快照，得到 %v", got["runtime"])
 	}
 }
 
@@ -267,5 +275,125 @@ func TestMetricsUnavailable(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("未装配期望 503，得到 %d", resp.StatusCode)
+	}
+}
+
+// TestSystemDiagnosticsAndLogs 验证 OBS-4 /api/v1/system/diagnostics 与 /api/v1/system/logs
+// 契约：返回内核诊断、脱敏结构化日志与零宿主机路径暴露。
+func TestSystemDiagnosticsAndLogs(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "qimeng.db")
+	conn, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("打开测试库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := store.Migrate(conn); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+
+	logDir := filepath.Join(dataDir, "logs")
+	now := time.Date(2026, 12, 14, 14, 0, 0, 0, time.UTC)
+	logStore, err := applog.NewRotatingStore(applog.Options{
+		LogDir: logDir,
+		Level:  slog.LevelInfo,
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("创建 RotatingStore 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = logStore.Close() })
+	logger := slog.New(logStore)
+	fakeBearer := "demo" + strings.Repeat("c", 10)
+	logger.Info("服务就绪", "requestId", "req-boot")
+	logger.Error(`读取失败 Bearer `+fakeBearer+` path=C:\Users\alice\sample.db`, "requestId", "req-err-1")
+	logStore.RecordSlowRequest(now)
+
+	budget := bgbudget.New(bgbudget.Options{Now: func() time.Time { return now }})
+	budget.TouchForeground()
+
+	cfg := &config.Config{DataDir: dataDir, DbPath: dbPath}
+	apisrv, err := New(Deps{
+		Conn: conn, Queries: db.New(conn), Bus: events.NewBus(logger, 0),
+		Cfg: cfg, Thumbs: thumbnail.NewGenerator(dataDir, logger, thumbnail.Options{}),
+		MediaSecret: []byte("test-secret-0123456789abcdef0123456789"),
+		Logger:      logger, LogStore: logStore, BgBudget: budget,
+		Now: func() time.Time { return now.Add(30 * time.Second) }, Version: "0.2.4-test",
+	})
+	if err != nil {
+		t.Fatalf("组装服务失败: %v", err)
+	}
+	ts := httptest.NewServer(apisrv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Post(ts.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"password":"diag-test-password"}`))
+	if err != nil {
+		t.Fatalf("setup 失败: %v", err)
+	}
+	var tok struct{ Token string }
+	_ = json.NewDecoder(resp.Body).Decode(&tok)
+	_ = resp.Body.Close()
+
+	// 1. GET /api/v1/system/diagnostics：零宿主机路径，包含运行态与错误/慢请求计数。
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/system/diagnostics", nil)
+	req.Header.Set("Authorization", "Bearer "+tok.Token)
+	dResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /system/diagnostics 失败: %v", err)
+	}
+	dRaw, _ := io.ReadAll(dResp.Body)
+	_ = dResp.Body.Close()
+	if dResp.StatusCode != http.StatusOK {
+		t.Fatalf("diagnostics 期望 200，得到 %d %s", dResp.StatusCode, dRaw)
+	}
+	if strings.Contains(string(dRaw), dataDir) || strings.Contains(string(dRaw), "qimeng.db") {
+		t.Fatalf("diagnostics 不得暴露宿主机路径: %s", dRaw)
+	}
+	var diag map[string]any
+	if err := json.Unmarshal(dRaw, &diag); err != nil {
+		t.Fatalf("解码 diagnostics 失败: %v", err)
+	}
+	rt := diag["runtime"].(map[string]any)
+	if rt["recentErrors"].(float64) < 1 || rt["recentSlowRequests"].(float64) < 1 || rt["dbBytes"].(float64) <= 0 {
+		t.Fatalf("runtime 诊断指标异常: %+v", rt)
+	}
+
+	// 2. GET /api/v1/system/logs：按级别/关键词查询并严格脱敏。
+	lReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/system/logs?level=error&q=req-err-1&limit=10", nil)
+	lReq.Header.Set("Authorization", "Bearer "+tok.Token)
+	lResp, err := http.DefaultClient.Do(lReq)
+	if err != nil {
+		t.Fatalf("GET /system/logs 失败: %v", err)
+	}
+	lRaw, _ := io.ReadAll(lResp.Body)
+	_ = lResp.Body.Close()
+	if lResp.StatusCode != http.StatusOK {
+		t.Fatalf("system/logs 期望 200，得到 %d %s", lResp.StatusCode, lRaw)
+	}
+	if strings.Contains(string(lRaw), fakeBearer) || strings.Contains(string(lRaw), "alice") || strings.Contains(string(lRaw), logDir) {
+		t.Fatalf("system/logs 泄露敏感信息或路径: %s", lRaw)
+	}
+	var logPage struct {
+		Items              []map[string]any `json:"items"`
+		TotalMatched       int              `json:"totalMatched"`
+		FileLoggingEnabled bool             `json:"fileLoggingEnabled"`
+	}
+	if err := json.Unmarshal(lRaw, &logPage); err != nil {
+		t.Fatalf("解码 system/logs 失败: %v", err)
+	}
+	if !logPage.FileLoggingEnabled || logPage.TotalMatched != 1 || len(logPage.Items) != 1 {
+		t.Fatalf("system/logs 查询结果异常: %+v", logPage)
+	}
+
+	// 3. 非法 since 返回 400。
+	badReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/system/logs?since=not-a-time", nil)
+	badReq.Header.Set("Authorization", "Bearer "+tok.Token)
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatalf("非法 since 请求失败: %v", err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("非法 since 期望 400，得到 %d", badResp.StatusCode)
 	}
 }

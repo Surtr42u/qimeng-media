@@ -85,6 +85,7 @@ config/*.local.yaml
 
 # 日志
 *.log
+server/logs/
 
 # 协议生成物（make sdk 随时重建，不入库；仅生成器配置入库）
 server/internal/httpapi/gen/*.gen.go

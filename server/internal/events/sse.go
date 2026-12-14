@@ -131,6 +131,14 @@ func NewHandler(bus *Bus, opts ...Option) *Handler {
 	return h
 }
 
+// ActiveConnections 返回当前在线的 SSE 客户端连接数（只读，OBS-4）。
+func (h *Handler) ActiveConnections() int {
+	if h == nil {
+		return 0
+	}
+	return int(h.conns.Load())
+}
+
 // notifyConns 把当前活跃连接数推给装配期注册的 gauge 回调（绝对值 Set，
 // 并发下取 conns 的某一时刻快照，gauge 语义允许近似）。
 func (h *Handler) notifyConns() {

@@ -25,6 +25,9 @@ UPDATE ai_clients SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL;
 -- name: RotateAiClientToken :execrows
 UPDATE ai_clients SET token_hash = ? WHERE id = ? AND revoked_at IS NULL;
 
+-- name: UpdateAiClientScopes :execrows
+UPDATE ai_clients SET scopes_json = ? WHERE id = ?;
+
 -- name: TouchAiClientLastUsed :exec
 UPDATE ai_clients SET last_used_at = ? WHERE id = ?;
 

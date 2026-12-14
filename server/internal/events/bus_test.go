@@ -327,3 +327,30 @@ func TestConcurrentSmoke(t *testing.T) {
 	bus.Close()
 	readerWG.Wait() // 读者因订阅通道关闭而退出，不挂死
 }
+
+func TestBusSubscriberCount(t *testing.T) {
+	bus := NewBus(discardLogger(), 4)
+	if got := bus.SubscriberCount(); got != 0 {
+		t.Fatalf("初始订阅数 = %d，期望 0", got)
+	}
+	s1, err := bus.Subscribe(TopicLibraryChanged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := bus.Subscribe(TopicScanProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bus.SubscriberCount(); got != 2 {
+		t.Fatalf("双订阅计数 = %d，期望 2", got)
+	}
+	s1.Close()
+	if got := bus.SubscriberCount(); got != 1 {
+		t.Fatalf("退订后计数 = %d，期望 1", got)
+	}
+	bus.Close()
+	s2.Close()
+	if got := bus.SubscriberCount(); got != 0 {
+		t.Fatalf("关闭后计数 = %d，期望 0", got)
+	}
+}
