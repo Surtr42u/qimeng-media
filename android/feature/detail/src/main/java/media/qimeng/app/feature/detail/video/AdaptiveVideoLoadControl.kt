@@ -318,7 +318,10 @@ internal class AdaptiveVideoLoadControl private constructor(
         timeline: Timeline,
         mediaPeriodId: MediaPeriodId,
         bufferedDurationUs: Long,
-    ): Boolean = delegate.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+    ): Boolean {
+        if (loadingByPlayer.values.any { it }) return false
+        return delegate.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+    }
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         val profile = policy.currentProfile()

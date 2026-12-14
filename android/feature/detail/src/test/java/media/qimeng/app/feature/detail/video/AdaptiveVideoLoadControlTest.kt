@@ -242,7 +242,11 @@ class AdaptiveVideoLoadControlTest {
         assertFalse(loadControl.shouldStartPlayback(params))
         assertFalse(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
         loadControl.onStopped(playerId)
+        assertTrue(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
         loadControl.onPrepared(playerId)
+        assertTrue(loadControl.shouldContinueLoading(params))
+        assertFalse(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
         loadControl.onReleased(playerId)
+        assertTrue(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
     }
 }
