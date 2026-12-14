@@ -3,23 +3,20 @@
 > 只记录当前形态、最新装机/源码边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-14。
 
 <a id="00d-2026-12-11-phase-5-装机现场phase-6-pr-83-审查断点与-phase-65-冻结"></a>
-## 0.0d 2026-12-14 Phase 6/6.5 合入与双端云端出包就绪、Phase 7（PR #87）全绿待合入
+## 0.0d 2026-12-14 Phase 1–7 已合入并装机 PC、PR #88 已合入、PR #89（OBS-3/4/5 + 媒体完整性 + 标签排序 + MCP）待合并验收
 
-- **生产装机基线（Phase 1–5，`master@fe7afaae`，schema `0028`，2026-12-07 装机）**：
-  - PC `qimeng-server 0.2.3 / fe7afaae / schema 28`（升级前真库冷备 `qimeng-data/backups/qimeng-pre-upgrade-phase5-20261207.db`，全库 SHA-256 补算 100% 完成，`/readyz` 正常）；Android 纯客户端 `0.2.3 / versionCode 38`（真机 `NX721J`，未触碰 `emulator-5554`）；Windows 桌面壳与未来 NAS 仍未装机验收。
-  - 2026-12-07 现场记录的 `OBS-2`–`OBS-5` 保留于 [`REFACTOR_RUNBOOK.md §7`](REFACTOR_RUNBOOK.md#7-稳定性与可观测性专项2026-12-07-用户现场反馈obs-1obs-5)（`OBS-1` 已随 Phase 6.5 合入 `master` 待真机回归）。
-- **Phase 6（[PR #83](https://github.com/Surtr42u/qimeng-media/pull/83)）、上游安全修复（[PR #85](https://github.com/Surtr42u/qimeng-media/pull/85)）与 Phase 6.5（[PR #86](https://github.com/Surtr42u/qimeng-media/pull/86)，含 `OBS-1`）均已全绿合入 `master@e507b707`（schema `0029`）**：
-  - 主线合入后门禁全绿：`ci.yml` [`49235356153`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235356153) 7/7 ✓、`docs.yml` [`49235356071`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235356071) 2/2 ✓、`security.yml` [`49235356081`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235356081) 6/6 ✓。
-  - **双端云端候选包已于 `master@e507b707` 构建就绪**（7 天保留，**尚未装机 PC 8420 / 真机 `NX721J` / Windows 桌面壳 / 未来 NAS**）：
-    - Windows 服务端 + Web（`pc-windows-amd64`）：`build-pc.yml` [`49235425259`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235425259) ✓
-    - Android 纯客户端 Release APK（`app-release-apk`，同签名 + 单测 + Release Lint 全过）：`build-apk.yml` [`49235429551`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235429551) ✓
-- **Phase 7（[PR #87](https://github.com/Surtr42u/qimeng-media/pull/87)，分支 `refactor/phase-7-package-cleanup`，基于 `master@e507b707`）已完成实施、独立终审清零与 17/17 全绿，待用户批准合入 `master`**：
-  - **`P7-1`（`716cfbb8` → `0fa07389`，零协议/SQL/Schema 变更）**：将 `httpapi` 最后 3 处 `BeginTx`/`WithTx` 事务编排下沉至 `eventstats.RecordViewEvent`、`mediawrite.Service.ReplaceAssetTags` 与 `recommendfeed.RecordDailyShown`，删除 `Server.rollbackTx` 并拆分 `scanner_iface.go` 使 `server.go` 降至 525 行；升级 `TestAllHTTPAPIHandlersDoNotOwnTransactions`（全 `httpapi` 73 文件零事务 AST 门禁）与 `TestPerceptualHashDependencies` 纯度门禁；清偿 `server/.golangci.yml` 两处陈旧排除与未用变量 `pngHead`。
-  - **`P7-2`（`385aa994` → `0fa07389` + NSIS P2 修正）**：新增两条手动 `workflow_dispatch` 候选出包流水线 `.github/workflows/build-nas.yml`（Linux `amd64`/`arm64` 静态二进制 + `web-dist` + `deploy/` + `release-manifest.json`）与 `.github/workflows/build-desktop.yml`（先跑 `cargo test --locked` 阻断门禁，再显式 `npx tauri build --bundles nsis` 输出 Unicode NSIS 安装包规避 WiX `LGHT0311`）；终版对齐 `CAPABILITY_MAP.md`、`ARCHITECTURE.md` 及 `server`/`deploy`/`desktop` README，并归档最旧 5 笔 `CHANGELOG` 消除全部软告警。
-  - **独立终审与云端验收**：`p7-verifier` 独立只读复核结论 **`0 P0 / 0 P1 / 0 P2 / 0 P3`**（原 1 项 `build-desktop.yml` WiX 代码页 P2 已修并增量确认）；代码头 `0fa07389` 取得 **17/17 全绿**（`ci.yml` [`49237489463`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489463) 7/7 ✓、`docs.yml` [`49237489498`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489498) 2/2 ✓、`security.yml` [`49237489578`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489578) 7/7 ✓、`ai-api-pilot.yml` [`49237489456`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489456) 1/1 ✓）。两条新手动工作流需合入 `master` 后按需手动触发实跑。
+- **主干合入与装机现状**：
+  - **Phase 1–7**（[PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`，schema `0029`）已合入主干并装机 8420 PC（含 Phase 6 视觉相似去重、Phase 6.5 内网提速/自然序/Android 自适应调度与 `OBS-1`、Phase 7 服务端零事务边界收口与 AST 门禁）；[PR #88](https://github.com/Surtr42u/qimeng-media/pull/88)（`master@3bf7fd6d`）已合入主干修复 Android `DetailViewModel`/`AlbumViewModel` 构造期 `init` 顺序崩溃。
+  - Windows 桌面壳（`build-desktop.yml`）、未来 NAS 硬件（`build-nas.yml`）与 Android 真机 `NX721J` 对 Phase 6.5/`OBS-1`/`PR #88`/`PR #89` 的实机回归仍待后续发包/装机验收；2026-12-07 现场记录的 `OBS-2`（真机视频卡死取证）待具备 `OBS-3`/`OBS-4` 后推进。
+- **在途 PR #89（分支 `hotfix/obs-20261214`，基于 `master@3bf7fd6d` + `codegen` 回填 `2b81345d`，待云端 CI 与合并验收）**：
+  - **`OBS-3`**：Android `ClientLogRecorder` 异步落盘（`buildEntry` 在调用线程完成轻量脱敏快照、`store.append` 与 flush 调度下沉 `Dispatchers.IO` + `writeMutex`，新增 `recordSync` 供 `DiagnosticsBootstrapper` 崩溃处理器同步落盘）、`SystemClock::elapsedRealtime` 单调时钟退避（+ 重试定时器 `ignoreBackoff = true` 防 NTP 回拨/提前唤醒中断）、`MainThreadWatchdog` `generation` 门控与单调 `tickId` 防前后台切换竞态，并修复 `DiagnosticsAndWatchdogTest` / `ClientLogRecorderTest` 2 条 CI 失败单测；服务端扩展 `POST/GET /api/v1/client-logs` 持久化留存与 AI 只读查询。
+  - **`OBS-4` / `OBS-5`**：Go `applog.RotatingStore`（10 MiB × 7 份 JSONL 轮转）+ `GET /api/v1/system/{logs,diagnostics}` 与 `SystemStatus.runtime` 运行内核诊断暴露；`qimeng ai-client clean-retired-scopes` / `POST /api/v1/ai-clients/clean-retired-scopes` 幂等剥离存量退役 AI scope（同步 `build-nas.yml` 修复）。
+  - **Go 媒体完整性硬门禁**：`filing/completeness.go` + `mediawrite` 落地防写入中抢跑（临时后缀/近 2s 修改 250ms 复核，返 `409 SOURCE_BUSY`）与纯 Go 容器完整性校验 + `ffprobe` 兜底（截断/空件返 `422 INCOMPLETE_MEDIA`）。
+  - **MCP 自愈优化（规则包 `2026-12-14.1`）**：`health.check` 接入服务端/客户端日志与运行诊断，`files.browse` 标注 `likelyIncomplete`，`asset.ingest` 本地拦截未完成文件，`errors.py` `RECOVERY_NEXT_ACTIONS` 补齐 `CONFLICT` 等 Just-in-Time `nextAction` 自愈引导。
+  - **双端标签多选池排序对齐**：Android（`core/model/TagOrder.kt` `orderTagsByName` 覆盖 `DetailTagOrder`、`SdkMediaRepositories.tags()`、`HomeViewModel`、`AlbumViewModel`）与 Web（`web/src/lib/tag-order.ts` `sortTagsByName` 覆盖 `useTags`、`PanelFilters`、`AssetTagRow`）统一按中文拼音 + 数字自然序排列，保留详情已挂载标签关联时间倒序。
 - **当前接手清单与工作区提醒**：
-  1. **主工作区保护**：用户本机仍保留未提交的 `docs/AI_PLATFORM_TASKBOOK.md`、`tools/ai_maintenance/`、`tools/twitter_skill/`、`tools/test_ai_*` 与未跟踪 `server/console-buffer-20261207.txt`，操作时**严禁 `git add -A` 或覆盖**；
-  2. **下一步**：经用户批准合入 [PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) 至 `master`（Phase 1–7 原地重构路线图收官）→ 按用户意愿执行 `master` 候选包在 8420 PC 与真机 `NX721J` 装机验收（及按需手动验证 `build-nas.yml`/`build-desktop.yml`），并视需要另切分支推进 `OBS-2`–`OBS-5`。
+  1. **主工作区保护**：`server/console-buffer-20261207.txt` 为未跟踪现场缓冲文件，操作时**严禁 `git add -A` 或覆盖**；
+  2. **下一步**：合入 `obs/fix-android-web-mcp` 至 `hotfix/obs-20261214` 并跑通 PR #89 云端全套 CI（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）→ 合入 `master` → 云端出包并装机 8420 PC 与真机 `NX721J` 验收（随后复现取证 `OBS-2`）。
 
 ## 1. 当前使用形态
 
@@ -37,11 +34,10 @@
 
 | 端 / 分支 | 当前基线 | 状态与未验边界 |
 |---|---|---|
-| **PC 服务端 + Web（8420 真机装机）** | `master@fe7afaae`（`0.2.3 / schema 28`，2026-12-07 装机） | `/readyz` 正常、全库 SHA-256 补算 100% 完成；升级前冷备 `qimeng-pre-upgrade-phase5-20261207.db`；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询与 `OBS-4` 日志落盘仍待验收/补齐 |
-| **Android 真机（`NX721J`）** | `master@fe7afaae`（`0.2.3 / versionCode 38`，2026-12-07 装机） | 2026-12-11 完成 2.4 GHz / 5 GHz 双频只读实测（`0 ANR / 0 Crash`），12 条调度与渲染瓶颈已冻结进 Phase 6.5 `P6.5-4`；蜂窝↔Wi-Fi 实网切网、首帧字幕复验与 `OBS-2` 视频卡死取证待续 |
-| **Tauri 2 桌面连接壳** | `master@fe7afaae`（源码已合入） | Windows 桌面壳尚未发新包实跑验收 |
-| **Phase 6 + 6.5 & 安全修复（已合入 `master`）** | `master@e507b707`（PR #83 + PR #85 + PR #86，schema `0029`） | **主线全套门禁全绿且双端候选包已就绪**（`build-pc.yml` [`49235425259`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235425259) ✓、`build-apk.yml` [`49235429551`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235429551) ✓）；**尚未装机 PC 8420 / 真机 `NX721J` / Windows 桌面壳 / 未来 NAS** |
-| **Phase 7 待合入 PR** | [PR #87](https://github.com/Surtr42u/qimeng-media/pull/87)（`refactor/phase-7-package-cleanup`，已验证代码头 `0fa07389`，零协议/Migration 变更） | `P7-1` + `P7-2` 已实现、独立终审清零（`p7-verifier` `0 P0/P1/P2/P3`）且 **17/17 全绿**（`ci.yml` [`49237489463`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489463)）；**尚未合入 `master`、新建 `build-nas.yml`/`build-desktop.yml` 尚未在云端手动触发实跑** |
+| **PC 服务端 + Web（8420 真机装机）** | `master@a3c7c1ac`（Phase 1–7 已合入并装机 PC；`master@3bf7fd6d` PR #88 已合入） | `/readyz` 正常、全库 SHA-256 补算 100% 完成；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询及 PR #89 `OBS-4`/`OBS-5`/媒体完整性门禁待合入发包后装机验收 |
+| **Android 真机（`NX721J`）** | `master@fe7afaae`（装机）；源码主干已合入 Phase 6.5 / `OBS-1` / Phase 7 / PR #88 | 2026-12-11 完成双频只读实测（`0 ANR / 0 Crash`）；Phase 6.5、`OBS-1`、PR #88 与 PR #89（`OBS-3` 异步诊断/标签排序）均待发新 APK 装机回归，`OBS-2` 视频卡死取证待续 |
+| **Tauri 2 桌面连接壳** | `master@a3c7c1ac`（源码已合入，含手动 `build-desktop.yml`） | Windows 桌面壳尚未发新包实跑验收 |
+| **在途稳定性热修 PR** | **PR #89**（`hotfix/obs-20261214` + `obs/fix-android-web-mcp`，零 Migration） | 涵盖 `OBS-3/4/5`、Go 媒体完整性硬门禁、MCP `CONFLICT` 等 `nextAction` 自愈与双端标签排序对齐；待合入并跑通云端 CI，**尚未合入 `master`、尚未装机** |
 | **未来 NAS 硬件** | `deploy/` amd64 Compose | 当前无 NAS 硬件，未来设备须重新部署与掉电/权限验收 |
 
 ## 3. 本地操作与安全约定

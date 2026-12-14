@@ -22,6 +22,7 @@ import media.qimeng.app.core.model.PanelSizeRange
 import media.qimeng.app.core.model.PanelTagMode
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.TxtImportSummary
+import media.qimeng.app.core.model.orderTagsByName
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.sdk.apis.DefaultApi
 import media.qimeng.sdk.infrastructure.ClientError
@@ -233,7 +234,7 @@ class SdkMediaRepository @Inject constructor(
         val api = apiFactory.create()
         logRequest("GET /tags", "")
         val tags = withContext(Dispatchers.IO) { api.apiV1TagsGet() }
-        return tags.map(SdkMappers::toTagSummary)
+        return orderTagsByName(tags.map(SdkMappers::toTagSummary), TagSummary::name, TagSummary::id)
     }
 
     override suspend fun createTag(name: String): TagSummary {

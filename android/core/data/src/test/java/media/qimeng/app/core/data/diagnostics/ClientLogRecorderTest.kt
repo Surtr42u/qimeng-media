@@ -4,9 +4,11 @@ import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import media.qimeng.app.core.data.repository.BusinessApiFactory
 import media.qimeng.app.core.network.ServerConfigDataSource
@@ -112,27 +114,150 @@ class ClientLogRecorderTest {
 
         // 越过 30s 自动触发第 2 次重试（仍失败 → 退避升至 60s）
         advanceTimeBy(1L)
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(2, sender.batches.size)
         assertEquals(1, store.size())
 
         advanceTimeBy(59_999L)
         assertEquals(2, sender.batches.size)
         advanceTimeBy(1L)
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(3, sender.batches.size) // 越过 60s 第 3 次重试 → 退避升至 5m
 
         advanceTimeBy(299_999L)
         assertEquals(3, sender.batches.size)
         advanceTimeBy(1L)
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(4, sender.batches.size) // 越过 5m 第 4 次重试 → 封顶 5m
 
         advanceTimeBy(299_999L)
         assertEquals(4, sender.batches.size)
         advanceTimeBy(1L)
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(5, sender.batches.size) // 第 5 次 204 成功
+        assertEquals(0, store.size())
+    }
+
+    @Test
+    fun `record offloads store append to scope while preserving call-site snapshot`() = runTest {
+        val store = InMemoryClientLogStore()
+        val sender = FakeSender()
+        var wallMs = 1_000L
+        val breadcrumbs = PlayerBreadcrumbTracker().apply {
+            onAcquire("v-1")
+            onPlaybackStateChanged("BUFFERING", 500L, playWhenReady = true, isPlaying = false)
+        }
+        val rec = ClientLogRecorder(
+            sender = sender,
+            store = store,
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            playerBreadcrumbs = breadcrumbs,
+            scopeCoroutineContext = StandardTestDispatcher(testScheduler),
+            clockMs = { wallMs },
+            uuidProvider = { "async-evt-1" },
+        )
+
+        rec.record(
+            level = ClientLogLevel.WARN,
+            message = "buffering stall",
+            page = "detail",
+            category = ClientLogRecorder.CATEGORY_PLAYER,
+        )
+        // 调用线程返回时未执行同步落盘，不阻塞主线程
+        assertEquals(0, store.size())
+
+        // 在异步落盘前修改时钟与播放器状态，落盘条目仍保留调用时刻快照
+        wallMs = 9_999L
+        breadcrumbs.onPlaybackStateChanged("ENDED", 9_000L, playWhenReady = false, isPlaying = false)
+
+        runCurrent()
+        assertEquals(1, store.size())
+        val saved = store.snapshot().single()
+        assertEquals(1_000L, saved.ts)
+        assertTrue(saved.playerState.orEmpty().contains("state=BUFFERING"))
+    }
+
+    @Test
+    fun `record completes deterministically under UnconfinedTestDispatcher and triggers threshold flush`() {
+        val store = InMemoryClientLogStore()
+        val sender = FakeSender()
+        var seq = 0
+        val rec = ClientLogRecorder(
+            sender = sender,
+            store = store,
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            playerBreadcrumbs = null,
+            scopeCoroutineContext = UnconfinedTestDispatcher(),
+            clockMs = { 1_000L + seq },
+            uuidProvider = { "unconfined-${++seq}" },
+        )
+
+        repeat(ClientLogRecorder.FLUSH_BATCH_THRESHOLD) { i ->
+            rec.record(ClientLogLevel.WARN, "msg-$i")
+        }
+        assertEquals(1, sender.batches.size)
+        assertEquals(ClientLogRecorder.FLUSH_BATCH_THRESHOLD, sender.batches.single().size)
+        assertEquals(0, store.size())
+    }
+
+    @Test
+    fun `recordSync persists synchronously even when scope dispatcher is paused`() = runTest {
+        val store = InMemoryClientLogStore()
+        val rec = ClientLogRecorder(
+            sender = FakeSender(),
+            store = store,
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            playerBreadcrumbs = null,
+            scopeCoroutineContext = StandardTestDispatcher(testScheduler),
+            clockMs = { 5_000L },
+            uuidProvider = { "sync-evt-1" },
+        )
+
+        rec.recordSync(
+            level = ClientLogLevel.ERROR,
+            message = "fatal crash",
+            category = ClientLogRecorder.CATEGORY_CRASH,
+        )
+        assertEquals(1, store.size())
+        assertEquals("sync-evt-1", store.snapshot().single().eventId)
+    }
+
+    @Test
+    fun `monotonic backoff resists NTP wall-clock rollback and armed timer ignores early wakeup`() = runTest {
+        val store = InMemoryClientLogStore()
+        val sender = FakeSender().apply {
+            nextResults.addLast(ClientLogSendResult.RETRY_LATER)
+            nextResults.addLast(ClientLogSendResult.RETRY_LATER)
+            nextResults.addLast(ClientLogSendResult.SUCCESS)
+        }
+        var wallMs = 1_765_700_000_000L
+        var monotonicMs = 10_000L
+        val rec = ClientLogRecorder(
+            sender = sender,
+            store = store,
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            playerBreadcrumbs = null,
+            scopeCoroutineContext = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { wallMs },
+            monotonicClockMs = { monotonicMs },
+            uuidProvider = { "mono-evt" },
+        )
+
+        rec.submit(ClientLogLevel.ERROR, "err", null, "detail")
+        rec.flushNow()
+        assertEquals(1, sender.batches.size)
+
+        // 模拟 NTP 墙钟倒拨 1 小时，但单调时钟推进 30s -> 手动 flush 正常放行（不被墙钟回拨卡死）
+        wallMs -= 3_600_000L
+        monotonicMs += 30_000L
+        rec.flushNow()
+        assertEquals(2, sender.batches.size)
+
+        // 模拟 armTimer 到期但单调时钟因抖动落后 1ms（nextRetryAtMs - 1）-> 仍由 ignoreBackoff = true 触发补发
+        monotonicMs += 59_999L
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(3, sender.batches.size)
         assertEquals(0, store.size())
     }
 

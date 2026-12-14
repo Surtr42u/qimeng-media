@@ -31,6 +31,8 @@ import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.PanelFeedback
 import media.qimeng.app.core.model.RankingPeriod
 import media.qimeng.app.core.model.RecommendPaging
+import media.qimeng.app.core.model.TagSummary
+import media.qimeng.app.core.model.orderTagsByName
 import media.qimeng.app.core.model.withPanelDraft
 import media.qimeng.app.core.network.ServerReadinessProbe
 
@@ -498,9 +500,11 @@ class HomeViewModel @Inject constructor(
     private fun loadTags() {
         viewModelScope.launch {
             runSuspendCatching { mediaRepository.tags() }
-                .onSuccess {
+                .onSuccess { tags ->
                     _uiState.value = _uiState.value.copy(
-                        filterPanel = _uiState.value.filterPanel.copy(tags = it),
+                        filterPanel = _uiState.value.filterPanel.copy(
+                            tags = orderTagsByName(tags, TagSummary::name, TagSummary::id),
+                        ),
                     )
                 }
                 .onFailure {

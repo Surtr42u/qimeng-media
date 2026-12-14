@@ -7,7 +7,7 @@
  */
 
 import type { Tag } from '@/api/generated'
-import { LOCALE_ZH } from '@/lib/constants'
+import { sortTagsByName } from '@/lib/tag-order'
 import {
   ORDER_OPTIONS,
   PLAYS_OPTIONS,
@@ -137,7 +137,7 @@ export interface PanelFiltersProps {
   /** 面板折叠开关（父组件「更多筛选」按钮驱动，照原型 hidden 语义） */
   hidden: boolean
   state: PanelFilterState
-  /** 标签池（服务端全量，按名称升序由 hook 排好序前原样传入，组件内排序） */
+  /** 标签池（服务端全量，经 sortTagsByName 按中文拼音与数字自然序排列） */
   tagPool: Tag[]
   tagInputOpen: boolean
   setFilter: <K extends keyof PanelFilterState>(key: K, value: PanelFilterState[K]) => void
@@ -161,9 +161,7 @@ export function PanelFilters({
   onCloseTagInput,
   onAddTag,
 }: PanelFiltersProps) {
-  const sortedPool = [...tagPool].sort((a, b) =>
-    (a.name ?? '').localeCompare(b.name ?? '', LOCALE_ZH),
-  )
+  const sortedPool = sortTagsByName(tagPool)
 
   return (
     <div className="search-filters" hidden={hidden}>
