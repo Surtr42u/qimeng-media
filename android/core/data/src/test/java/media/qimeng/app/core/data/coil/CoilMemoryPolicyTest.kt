@@ -46,6 +46,7 @@ class CoilMemoryPolicyTest {
         val halfLevels = listOf(
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
             ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
             ComponentCallbacks2.TRIM_MEMORY_MODERATE,
         )
@@ -56,7 +57,6 @@ class CoilMemoryPolicyTest {
         val clearLevels = listOf(
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
             ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
-            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
         )
         clearLevels.forEach { level ->
             assertEquals("level=$level", MemoryCacheTrimAction.CLEAR, resolveMemoryCacheTrimAction(level))

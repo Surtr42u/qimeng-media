@@ -1,8 +1,16 @@
 package media.qimeng.app.feature.detail.video
 
+import androidx.media3.common.C
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
+import androidx.media3.exoplayer.source.TrackGroupArray
 import media.qimeng.app.core.data.prefetch.BandwidthTier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -203,5 +211,42 @@ class AdaptiveVideoLoadControlTest {
         // 切换新片复位：回到 READY 前不误报
         detector.onNewMediaItem()
         assertFalse(detector.onPlaybackStateChanged(RebufferDetector.STATE_BUFFERING, playWhenReady = true))
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test
+    fun `AdaptiveVideoLoadControl显式转发Media3全部LoadControl接口回调零异常`() {
+        val policy = AdaptiveVideoBufferPolicy { BandwidthTier.FAST }
+        val loadControl: LoadControl = AdaptiveVideoLoadControl(policy = policy)
+        val playerId = PlayerId.UNSET
+        val mediaPeriodId = MediaPeriodId(Any())
+        val params = LoadControl.Parameters(
+            playerId,
+            Timeline.EMPTY,
+            mediaPeriodId,
+            0L,
+            500_000L,
+            1f,
+            true,
+            false,
+            C.TIME_UNSET,
+            C.TIME_UNSET,
+        )
+
+        assertNotNull(loadControl.getAllocator(playerId))
+        loadControl.onPrepared(playerId)
+        assertEquals(0L, loadControl.getBackBufferDurationUs(playerId))
+        assertFalse(loadControl.retainBackBufferFromKeyframe(playerId))
+        loadControl.onTracksSelected(params, TrackGroupArray.EMPTY, emptyArray())
+        assertTrue(loadControl.shouldContinueLoading(params))
+        assertFalse(loadControl.shouldStartPlayback(params))
+        assertFalse(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
+        loadControl.onStopped(playerId)
+        assertTrue(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
+        loadControl.onPrepared(playerId)
+        assertTrue(loadControl.shouldContinueLoading(params))
+        assertFalse(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
+        loadControl.onReleased(playerId)
+        assertTrue(loadControl.shouldContinuePreloading(playerId, Timeline.EMPTY, mediaPeriodId, 0L))
     }
 }

@@ -1,3 +1,14 @@
+## fix(app): 根治 Media3 视频起播闪退、缩略图滑动变灰重解、移除原图加载圈与 10MB 原图下载解码 4 处瓶颈（2026-12-14 第七百五十六笔）
+
+执行 AI：未知（当前会话元数据未暴露实际模型型号；由独立 Swarm 执行代理 `android-perf-hotfix` 在分支 `hotfix/android-playback-image-thumb-20261214` 完成根治修复、单测补充与权威文档同步）
+
+- **修复范围**（分支 `hotfix/android-playback-image-thumb-20261214`，基于 `master@a72ff788`，仅改动 `android/` 与受影响权威文档，零 Schema/OpenAPI 变更）：
+  - **P0 视频点播放闪退**：`AdaptiveVideoLoadControl` 移除 Kotlin 接口委托 `: LoadControl by delegate`（Kotlin 不转发 Java `default` 方法导致 Media3 `getBackBufferDurationUs(PlayerId)` 抛 `IllegalStateException`），改为显式实现 Media3 `1.11.1` `LoadControl` 全部 10 个非废弃方法转发至 `DefaultLoadControl`，并在 `onStopped`/`onReleased` 清理 `loadingByPlayer`；在 `AdaptiveVideoLoadControlTest` 补齐 `getAllocator`/`onPrepared`/`getBackBufferDurationUs`/`retainBackBufferFromKeyframe`/`onTracksSelected`/`onStopped`/`onReleased` 回归测试（`:feature:detail` 配置 `unitTests.isReturnDefaultValues = true` 放行 `Timeline.Window` 静态 stub）。
+  - **缩略图已缓存滑动变灰重解**：`QimengMediaGrid` 将两处 `AssetCard(..., paused = isFastFling)` 改回 `paused = false`（`isFastFling` 仅停后台 `Lane P2/P3` 预取下载，不阻可见卡片出图）；`QimengThumbnail` 在外部传入 `paused = true` 时不再将 `model` 置 `null`，改以 `networkCachePolicy(CachePolicy.DISABLED)` 保 RAM/磁盘缓存 0 灰块瞬出；`CoilMemoryPolicy` 将 `TRIM_MEMORY_UI_HIDDEN` 从 `CLEAR` 改为 `TRIM_HALF`（切后台保留一半热点缩略图，仅 `RUNNING_CRITICAL`/`COMPLETE`/`onLowMemory` 清空），同步更新 `CoilMemoryPolicyTest` 与 `QimengMediaGridCellsTest`。
+  - **原图直出无加载圈遮挡（用户最新拍板）**：彻底删除 `ZoomableOriginalImage` 的 `OriginalLoadingOverlay` 加载圈、进度状态、`OriginalProgressGate`/`OriginalLoadPhase`/`OriginalProgressUiState` 与 `detail_original_loading*`/`detail_original_decoding` 未使用字符串，且不恢复 `thumbDrawable` 缩略图垫底——详情加载期保持干净舞台底色，原图就绪后直接 1:1 上屏。
+  - **10 MB 原图下载与解码 4 处性能瓶颈**：`OriginalFileStore` 分块由 `32 KiB` 升至 `256 KiB`，默认 `onProgress = null` 零回调开销，显式订阅时改 `>= 256 KiB && >= 100 ms` 严格节流并补 `OriginalFileStoreTest` 节流回归；`OriginalImageLoaderPipeline` 为 `tryMemoryCacheHit` 补齐 `.memoryCacheKey(stableKey)`、`HARDWARE_BITMAP` 跳过冗余 `probeLocalImageBounds`、`TILED_ORIGINAL` 首帧上屏前不阻塞跑 `sampleTopRegionLuminance`（交 `ZoomableOriginalImage` 上屏后异步采样）；`TiledOriginalImageController.open` 以 `coroutineScope` 并行执行 `BitmapRegionDecoder.newInstance` 与 `baseBitmap` 解码（失败/取消原子回收不泄漏）；`DetailPreloadPolicy` 放宽至 `16 MiB` / `64 MiB` 解码像素并同步更新 `DetailPreloadPolicyTest`。
+- **文档与验证**：同步 `docs/GUIDE_UI.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`android/README.md` 与本记录；本地实跑 `tools/check_docs.py` 与 `tools/check_privacy.py --mode staged` 通过，全量 Android 编译/单测/Lint 按约定交云端 GitHub Actions CI 验收，尚待合并与真机 `NX721J` 装机回归。
+
 ## fix(obs): OBS-3/4/5 落地收口、媒体完整性硬门禁、MCP 自愈引导补齐与双端标签池排序对齐（2026-12-14 第七百五十五笔）
 
 执行 AI：未知（当前会话元数据未暴露实际模型型号；由独立 Swarm 执行代理 `obs-fix-android-web-mcp` 在分支 `obs/fix-android-web-mcp` 完成收口修复与文档同步，前序 `hotfix/obs-20261214` 合并项沿用既有提交记录）
@@ -90,18 +101,6 @@
   - 已正式合并至 `master` Merge Commit **`fe7afaae`**（`fe7afaae7209426c9ec443654486de1f83f493c5`），合并后 `master` CI 全绿：`ci.yml` [`47763376396`](https://github.com/Surtr42u/qimeng-media/actions/runs/47763376396)、`docs.yml` [`47763376509`](https://github.com/Surtr42u/qimeng-media/actions/runs/47763376509)、`security.yml` [`47763376391`](https://github.com/Surtr42u/qimeng-media/actions/runs/47763376391)；
   - **未装机边界**：Phase 5 尚未装机 8420 PC / Android 真机 / Windows 桌面壳 / 未来 NAS、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`。
 - 同步文档与归档：前序提交已同步 `api/openapi.yaml`、`docs/ARCHITECTURE.md`、`docs/SECURITY.md`、`docs/OBSERVABILITY.md`、`docs/GUIDE_UI.md`、`docs/CAPABILITY_MAP.md`、`docs/AI_PLATFORM_TASKBOOK.md`、`docs/domain/matching.md`、`docs/api/{authors,browse,files,maintenance}.md`、`web/README.md`、`android/README.md`、`tools/README.md`、`tools/ai_maintenance/{README,INSTALL_TEMPLATE}.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`；`14eb5769` 已将第七百一十九笔（2026-11-08）原样归档至 `docs/history/CHANGELOG-20261108.md`（维持最近 30 笔），后续在 `p6/docs-align` 补齐合入 `master@fe7afaae` 与 `17/17` 实证回填（不新增第 31 笔）。
-
-## refactor(all): Phase 4 内容 SHA-256 指纹、文件安全机制、原件无损替换与同指纹重复体检合并（2026-12-02 第七百四十八笔）
-
-执行 AI：Gemini 4 Neon（超高思考强度主控）+ Gemini 4 Neon (High) / Gemini 4 Hydrogen (High)
-
-- 交付范围（PR #77，分支 `refactor/phase-4-hash-safety`，基于 `master@0a6e0e9c` 到代码 HEAD `8758299c`，共 112 files changed, +12301 / -427；历史迁移 `0001`–`0026` 零改动）：
-  - `P4-1`（`6f8ab17d` / `bd2475d4`，`D-08`/`D-09`）：新增 Migration `0027_asset_content_hash`（`content_sha256`、`content_version`、`file_intents`、`asset_merges`）；实现 `internal/bgbudget` 后台 I/O 三级让路调度器（P0 前台请求零阻塞、P1 缩略图预热退让、P2 存量 SHA-256 严格单并发 + 流式读限速 `QIMENG_HASH_BACKFILL_MBPS`）；打通直传/分片/扫描与 `ingest-local` 按 `size_bytes` 预检快路径（无撞大小毫秒级 rename、撞大小同步计算 SHA-256）。
-  - `P4-2`（`cdab4992` / `843e19d4`，`D-10`）：实现 `file_intents` 进行中物理操作崩溃恢复与同事务清理（零双状态源），补齐跨根双 `os.Root` 句柄与 `fsync`、移动死锁修复与暂存清理，以及 Windows 仅大小写改名可恢复两步改名保护。
-  - `P4-3`（`c8d6660b` / `8f9c72f7`）：升级扫描 `reconcile` 按内容 SHA-256 跨目录搬家/改名/mtime 变化保身份；直传/分片/ingest-local 三通道补齐 `duplicatePolicy`（`allow`/`skip`/`reject`，返 `duplicateMatches` / `409 DUPLICATE_ASSET`）；新增乐观锁 `content_version` 无损替换端点 `POST /api/v1/assets/{assetId}/replace`（旧原件安全移入回收站，核对字幕与作者 TXT）。
-  - `P4-4`（`a19ec74f` / `60d544f7` / `ccaafe1d` / `8f9c72f7` / `8758299c`，`D-11`）：新增 `GET /api/v1/duplicates` 与 `POST /api/v1/duplicates/merge`（强制同 `library.kind` 隔离、幂等键防重放冲突、按 ADR-0059 例外归并 `view_events` 并重算 `asset_daily_stats`、同步作者 TXT、不冲突外挂字幕随动迁移、副本入回收站），新增 [ADR-0059](adr/0059-同指纹重复合并与浏览事件归并例外.md)；Web 新增 `/app/maintenance/duplicates`「重复文件体检页」（常规/COS 严格隔离、混合组仅允许同类型子集、二次确认告知回收站边界与结构化回执/warnings 展示）；移除 `DuplicatePolicy` schema 冗余 `default: allow` 解决 Android Kotlin 生成枚举编译失败并同步 `api/sdk.lock`。
-- 云端验证（代码 SHA `8758299c` 全部 **17/17** 绿灯通过）：`codegen.yml` `46702457330`（及前置 `46696911646`，已更新 `api/sdk.lock` 与 `store/db/`）、`ci.yml` `46703317922`（7/7：`openapi` / `server` `-race` / `server-windows-filing` / `web` / `sdk-chain` / `android` / `desktop`）、`docs.yml` `46703312388`（2/2）、`security.yml` `46703312419`（7/7）、`ai-api-pilot.yml` `46703312296`（1/1）。
-- 同步文档与边界：前序与本收尾提交已同步 `api/openapi.yaml`、`docs/adr/0059-*.md`、`docs/api/`、`docs/domain/`、`docs/SECURITY.md`、`docs/GUIDE_UI.md`、`server/README.md`、`web/README.md`、`docs/REFACTOR_RUNBOOK.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`，并将第七百一十八笔归档至 `docs/history/CHANGELOG-20261108.md`（维持最近 30 笔）。当前 PR #77（及 PR #76）尚未合并至 `master`、未装机 8420 PC / Android 真机 / Windows 桌面壳、未向 8420 写测试数据、未触碰雷电模拟器 `emulator-5554`。
 
 ## AI 署名约定（沿用旧项目 QimengMedia 惯例）
 

@@ -10,13 +10,16 @@ import android.os.Build
 import android.util.Log
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
@@ -304,51 +307,82 @@ internal class TiledOriginalImageController private constructor(
             bounds: ProbedImageBounds,
             initialPressure: MemoryPressure,
         ): TiledOriginalImageController? = withContext(Dispatchers.IO) {
-            val decoder = try {
-                createRegionDecoder(lease.file)
-            } catch (_: IOException) {
-                return@withContext null
-            } catch (_: IllegalArgumentException) {
-                return@withContext null
-            }
-            if (decoder == null) return@withContext null
-
             val baseSampleSize = computeBaseLayerSampleSize(bounds.logicalWidth, bounds.logicalHeight)
-            val baseOptions = BitmapFactory.Options().apply {
-                inSampleSize = baseSampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val rawBase = runCatching {
-                BitmapFactory.decodeFile(lease.file.absolutePath, baseOptions)
-            }.getOrNull()
-            if (rawBase == null) {
-                runCatching { decoder.recycle() }
-                return@withContext null
-            }
-            val orientedBase = runCatching {
-                applyExifTransform(rawBase, bounds.exifTransform)
-            }.getOrElse {
-                runCatching { rawBase.recycle() }
-                runCatching { decoder.recycle() }
-                return@withContext null
-            }
-            if (!coroutineContext.isActive) {
-                runCatching { orientedBase.recycle() }
-                runCatching { decoder.recycle() }
+            val decoderRef = AtomicReference<BitmapRegionDecoder?>(null)
+            val baseRef = AtomicReference<Bitmap?>(null)
+            var handedOff = false
+            try {
+                // 并行建 BitmapRegionDecoder 索引与解码底图，砍半超大图首帧解码延迟；
+                // 任一分支失败或协程取消时统一由 atomic ref + finally 回收，不泄漏 decoder/bitmap/lease。
+                val (decoder, orientedBase) = coroutineScope {
+                    val decoderDeferred = async(Dispatchers.IO) {
+                        val created = try {
+                            createRegionDecoder(lease.file)
+                        } catch (_: IOException) {
+                            null
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        }
+                        if (created != null) {
+                            decoderRef.set(created)
+                            if (!isActive) {
+                                decoderRef.getAndSet(null)?.let {
+                                    runCatching { if (!it.isRecycled) it.recycle() }
+                                }
+                                return@async null
+                            }
+                        }
+                        created
+                    }
+                    val baseDeferred = async(Dispatchers.IO) {
+                        val baseOptions = BitmapFactory.Options().apply {
+                            inSampleSize = baseSampleSize
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val rawBase = runCatching {
+                            BitmapFactory.decodeFile(lease.file.absolutePath, baseOptions)
+                        }.getOrNull() ?: return@async null
+                        val oriented = runCatching {
+                            applyExifTransform(rawBase, bounds.exifTransform)
+                        }.getOrElse {
+                            runCatching { if (!rawBase.isRecycled) rawBase.recycle() }
+                            return@async null
+                        }
+                        baseRef.set(oriented)
+                        if (!isActive) {
+                            baseRef.getAndSet(null)?.let {
+                                runCatching { if (!it.isRecycled) it.recycle() }
+                            }
+                            return@async null
+                        }
+                        oriented
+                    }
+                    decoderDeferred.await() to baseDeferred.await()
+                }
+                if (decoder == null || orientedBase == null) {
+                    return@withContext null
+                }
                 coroutineContext.ensureActive()
+                val controller = TiledOriginalImageController(
+                    lease = lease,
+                    decoder = decoder,
+                    baseBitmap = orientedBase,
+                    baseLayerSampleSize = baseSampleSize,
+                    rawWidth = bounds.rawWidth,
+                    rawHeight = bounds.rawHeight,
+                    logicalWidth = bounds.logicalWidth,
+                    logicalHeight = bounds.logicalHeight,
+                    exifTransform = bounds.exifTransform,
+                    initialPressure = initialPressure,
+                )
+                handedOff = true
+                controller
+            } finally {
+                if (!handedOff) {
+                    baseRef.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+                    decoderRef.getAndSet(null)?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+                }
             }
-            TiledOriginalImageController(
-                lease = lease,
-                decoder = decoder,
-                baseBitmap = orientedBase,
-                baseLayerSampleSize = baseSampleSize,
-                rawWidth = bounds.rawWidth,
-                rawHeight = bounds.rawHeight,
-                logicalWidth = bounds.logicalWidth,
-                logicalHeight = bounds.logicalHeight,
-                exifTransform = bounds.exifTransform,
-                initialPressure = initialPressure,
-            )
         }
 
         private fun createRegionDecoder(file: File): BitmapRegionDecoder? =

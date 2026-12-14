@@ -127,22 +127,22 @@ class QimengMediaGridCellsTest {
     }
 
     @Test
-    fun `GridFlingTracker 滞回检测高速Fling并在减速或停帧恢复出图`() {
+    fun `GridFlingTracker 滞回检测高速Fling并在减速或停帧恢复预取`() {
         val tracker = GridFlingTracker(pauseSpeedPxPerSec = 1_600f, resumeSpeedPxPerSec = 700f)
 
-        // 慢速拖动（500 px/s）：始终不暂停
+        // 慢速拖动（500 px/s）：始终不暂停预取
         assertFalse(tracker.onScrollDelta(deltaPx = 50, nowMs = 0L, isScrollInProgress = true))
         assertFalse(tracker.onScrollDelta(deltaPx = 50, nowMs = 100L, isScrollInProgress = true))
         assertFalse(tracker.isFastFling)
 
-        // 高速 Fling（4000 px/s，连续多帧跨越暂停阈值 1600 px/s）：进入暂停
+        // 高速 Fling（4000 px/s，连续多帧跨越暂停阈值 1600 px/s）：暂停后台预取
         tracker.onScrollDelta(deltaPx = 400, nowMs = 200L, isScrollInProgress = true)
         assertTrue(tracker.onScrollDelta(deltaPx = 400, nowMs = 300L, isScrollInProgress = true))
 
         // 中速滞回带（保持 ~1100 px/s，介于 700~1600 之间）：维持暂停防临界抖动
         assertTrue(tracker.onScrollDelta(deltaPx = 100, nowMs = 400L, isScrollInProgress = true))
 
-        // 减速跌破恢复阈值（~100 px/s，连续帧平滑降至 < 700）：恢复出图
+        // 减速跌破恢复阈值（~100 px/s，连续帧平滑降至 < 700）：恢复后台预取
         tracker.onScrollDelta(deltaPx = 5, nowMs = 500L, isScrollInProgress = true)
         assertFalse(tracker.onScrollDelta(deltaPx = 5, nowMs = 600L, isScrollInProgress = true))
 

@@ -1,10 +1,15 @@
 package media.qimeng.app.feature.detail.video
 
 import androidx.media3.common.C
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -246,15 +251,16 @@ internal class RebufferDetector(
 
 /**
  * 字节封顶自适应 Media3 [LoadControl]（P6.5-4c / 根因 #11）：
- * 委托 [DefaultLoadControl] 管理 `Allocator` 与生命周期回调，并在每次加载/起播裁决时
- * 实时读取 [AdaptiveVideoBufferPolicy] 的当前档位配置（硬顶 `24~32 MiB` 且字节上限优先）。
+ * 显式转发 [LoadControl] 全部非废弃接口方法至 [DefaultLoadControl]（禁止使用 Kotlin `: LoadControl by delegate`，
+ * 否则 Java 接口 `default` 方法不会被委托并直接回落抛出 `IllegalStateException`），
+ * 并在每次加载/起播裁决时实时读取 [AdaptiveVideoBufferPolicy] 的当前档位配置（硬顶 `24~32 MiB` 且字节上限优先）。
  */
 @UnstableApi
 internal class AdaptiveVideoLoadControl private constructor(
     private val policy: AdaptiveVideoBufferPolicy,
     private val allocator: DefaultAllocator,
     private val delegate: DefaultLoadControl,
-) : LoadControl by delegate {
+) : LoadControl {
 
     constructor(
         policy: AdaptiveVideoBufferPolicy,
@@ -276,6 +282,46 @@ internal class AdaptiveVideoLoadControl private constructor(
     )
 
     private val loadingByPlayer = ConcurrentHashMap<PlayerId, Boolean>()
+
+    override fun getAllocator(playerId: PlayerId): Allocator = delegate.getAllocator(playerId)
+
+    override fun onPrepared(playerId: PlayerId) {
+        delegate.onPrepared(playerId)
+    }
+
+    override fun onTracksSelected(
+        parameters: LoadControl.Parameters,
+        trackGroups: TrackGroupArray,
+        trackSelections: Array<out ExoTrackSelection?>,
+    ) {
+        delegate.onTracksSelected(parameters, trackGroups, trackSelections)
+    }
+
+    override fun onStopped(playerId: PlayerId) {
+        loadingByPlayer.remove(playerId)
+        delegate.onStopped(playerId)
+    }
+
+    override fun onReleased(playerId: PlayerId) {
+        loadingByPlayer.remove(playerId)
+        delegate.onReleased(playerId)
+    }
+
+    override fun getBackBufferDurationUs(playerId: PlayerId): Long =
+        delegate.getBackBufferDurationUs(playerId)
+
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean =
+        delegate.retainBackBufferFromKeyframe(playerId)
+
+    override fun shouldContinuePreloading(
+        playerId: PlayerId,
+        timeline: Timeline,
+        mediaPeriodId: MediaPeriodId,
+        bufferedDurationUs: Long,
+    ): Boolean {
+        if (loadingByPlayer.values.any { it }) return false
+        return delegate.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+    }
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         val profile = policy.currentProfile()

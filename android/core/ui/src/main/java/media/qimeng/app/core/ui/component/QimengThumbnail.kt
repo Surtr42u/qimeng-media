@@ -27,9 +27,9 @@ import coil3.request.allowHardware
  * 接入本组件）——组件内不重复配置，规格事实记档于此。
  *
  * @param model 直链字符串；null = 占位（列表请求中或服务端未返回）
- * @param paused 滚动暂停缩略图加载（任务I I5，GUIDE_UI §浏览历史 L394 / §收藏页 L411）：
- *   true 且尚未成功加载过 → 暂不下发请求只出占位底（滚动结束后恢复加载）；**已成功加载的
- *   保持画面不清空**（对齐旧版 Glide pauseOnScroll 语义：滚动中不闪白，仅推迟新请求）。
+ * @param paused 滚动暂停网络下载（任务I I5，GUIDE_UI §浏览历史 L394 / §收藏页 L411）：
+ *   true 且尚未成功加载过 → 不置空 `model`，仅通过 `networkCachePolicy(CachePolicy.DISABLED)` 暂停未缓存项的网络下载，
+ *   保留 RAM 内存缓存与磁盘缓存命中 0 灰块瞬出；**已成功加载的保持画面不清空**。
  *   默认 false（首页/搜索/全部页等既有调用方行为零变化）
  * @param diskCacheEnabled 磁盘缓存开关（2026-09-18 新增，默认 true 零行为变化）：
  *   调用方对**动图原件直链**传 false——原件不落盘（U10-5 口径外延到网格：原件体积大，
@@ -48,15 +48,20 @@ fun QimengThumbnail(
     diskCacheEnabled: Boolean = true,
     allowHardware: Boolean = true,
 ) {
-    // 「成功加载过」逐 model 记账：paused 恢复后（或 model 换新）重置，重新参与暂停门控
+    // 「成功加载过」逐 model 记账：paused 恢复后（或 model 换新）重置，重新参与网络暂停门控
     var loaded by remember(model) { mutableStateOf(false) }
     val context = LocalContext.current
-    // 禁磁盘或禁硬件位图须构造请求级 ImageRequest；remember 防 recomposition 重建请求重复发起
-    val configuredModel = remember(model, diskCacheEnabled, allowHardware) {
-        model?.takeIf { !diskCacheEnabled || !allowHardware }?.let {
+    val cacheOnly = paused && !loaded
+    // 禁磁盘、禁硬件位图或暂停网络时须构造请求级 ImageRequest；remember 防 recomposition 重建请求。
+    // paused=true 时绝不将 model 置 null，仅禁用网络（networkCachePolicy=DISABLED），
+    // 确保 RAM/磁盘已缓存缩略图在快速滑动时 0 灰块秒出。
+    val configuredModel = remember(model, diskCacheEnabled, allowHardware, cacheOnly) {
+        model?.takeIf { !diskCacheEnabled || !allowHardware || cacheOnly }?.let {
             ImageRequest.Builder(context)
                 .data(it)
+                .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(if (diskCacheEnabled) CachePolicy.ENABLED else CachePolicy.DISABLED)
+                .networkCachePolicy(if (cacheOnly) CachePolicy.DISABLED else CachePolicy.ENABLED)
                 .allowHardware(allowHardware)
                 .build()
         }
@@ -64,11 +69,7 @@ fun QimengThumbnail(
     // 占位/错误底：旧版 ?attr/qmColorChipBg → 本项目主题角色映射 secondaryContainer
     // （Theme.kt 映射注释；日 #F0F0F2 / 夜 #2E2E2E 成对），任务L L1 起替代 surfaceVariant
     AsyncImage(
-        model = when {
-            paused && !loaded -> null
-            configuredModel != null -> configuredModel
-            else -> model
-        },
+        model = configuredModel ?: model,
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,
         placeholder = ColorPainter(MaterialTheme.colorScheme.secondaryContainer),

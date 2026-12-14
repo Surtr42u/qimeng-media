@@ -84,10 +84,10 @@ private const val GRID_PRELOAD_DISTANCE = 6
 /** 网格邻位磁盘预热最大并发度（P2 通道受控 ≤ 2 路）。 */
 private const val GRID_PREFETCH_CONCURRENCY = 2
 
-/** 触发暂停新缩略图解码的高速 Fling 速度阈值（dp/s）。 */
+/** 触发暂停后台 P2/P3 邻位预取下载的高速 Fling 速度阈值（dp/s，不阻断可见卡片出图）。 */
 internal const val GRID_FLING_PAUSE_SPEED_DP_PER_SEC = 1_600f
 
-/** 减速恢复新缩略图解码的速度阈值（dp/s，滞回防临界抖动）。 */
+/** 减速恢复后台 P2/P3 邻位预取下载的速度阈值（dp/s，滞回防临界抖动）。 */
 internal const val GRID_FLING_RESUME_SPEED_DP_PER_SEC = 700f
 
 /** 滚动停帧恢复时间（毫秒）：手指按停但未抬手时，超过该无位移窗口立即退出 Fling 暂停态。 */
@@ -107,8 +107,8 @@ internal fun filterUncachedPrefetchUrls(
 
 /**
  * 网格高速 Fling 检测器（纯 JVM 状态机，支持单测锁定）：
- * 慢速拖拽/浏览时保持 `isFastFling = false` 正常出图；高速 Fling 超阈值时进入 `true` 暂缓新解码，
- * 减速至恢复阈值以下或停止滚动立即回落 `false`。
+ * 慢速拖拽/浏览时保持 `isFastFling = false` 正常预取；高速 Fling 超阈值时进入 `true` 仅暂缓后台
+ * `Lane P2/P3` 邻位预取下载（绝不阻断可见 `AssetCard` 出图），减速至恢复阈值以下或停止滚动立即回落 `false`。
  */
 internal class GridFlingTracker(
     private val pauseSpeedPxPerSec: Float,
@@ -573,7 +573,8 @@ fun QimengMediaGrid(
                         AssetCard(
                             asset = asset,
                             animatedUrlResolver = animatedUrlResolver,
-                            paused = isFastFling,
+                            // isFastFling 仅用于暂停后台 Lane P2/P3 预取，绝不阻断可见卡片出图。
+                            paused = false,
                             isSelected = asset.id in selectedAssetIds,
                             isSelectionMode = isSelectionMode,
                             onAssetClick = onAssetClick,
@@ -586,7 +587,8 @@ fun QimengMediaGrid(
                             AssetCard(
                                 asset = asset,
                                 animatedUrlResolver = animatedUrlResolver,
-                                paused = isFastFling,
+                                // isFastFling 仅用于暂停后台 Lane P2/P3 预取，绝不阻断可见卡片出图。
+                                paused = false,
                                 isSelected = asset.id in selectedAssetIds,
                                 isSelectionMode = isSelectionMode,
                                 onAssetClick = onAssetClick,
