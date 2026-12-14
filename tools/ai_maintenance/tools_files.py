@@ -43,7 +43,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import errors
+from . import errors, media_types
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
@@ -53,6 +53,7 @@ DEFAULT_MAX_DEPTH = 4
 MAX_DEPTH_LIMIT = 8
 MAX_CURSOR_CHARS = 2048
 CURSOR_VERSION = 1
+RECENT_WRITE_AGE_SECONDS = 3
 MEDIA_TYPES = ("image", "video", "other", "any")
 
 # 仅在 fileref/media_scan 不可用时作为分类兜底；正常路径复用 media_scan.media_type。
@@ -377,6 +378,19 @@ def _iso_time(value: float) -> str:
     return datetime.fromtimestamp(value, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _incomplete_status(name: str, size: int, mtime: float, now: float) -> tuple[int, bool, str]:
+    """标注距 mtime 秒数，并识别 0 字节、临时后缀或 3 秒内刚修改的疑似未完成文件。"""
+    age_seconds = max(0, int(now - float(mtime)))
+    reasons: list[str] = []
+    if size == 0:
+        reasons.append("0 字节空文件")
+    if media_types.is_incomplete_temp_name(name):
+        reasons.append("未完成下载临时后缀")
+    if age_seconds < RECENT_WRITE_AGE_SECONDS:
+        reasons.append("文件 3 秒内刚被修改，可能仍在写入中")
+    return age_seconds, bool(reasons), "；".join(reasons)
+
+
 # --------------------------------------------------------------------------- #
 # cursor（无状态、不透明）
 # --------------------------------------------------------------------------- #
@@ -489,7 +503,7 @@ def files_search(ctx, payload: dict) -> dict:
     limits = {"limit": limit, "maxLimit": MAX_LIMIT, "maxScanEntries": MAX_SCAN_ENTRIES,
               "maxDepth": MAX_DEPTH_LIMIT, "maxExtensions": MAX_EXTENSIONS}
     unavailable = {
-        "files": [], "count": 0, "truncated": False, "nextCursor": None,
+        "files": [], "count": 0, "incompleteCount": 0, "truncated": False, "nextCursor": None,
         "limits": limits, "available": False, "hint": UNAVAILABLE_HINT,
         "scanned": {"entries": 0, "files": 0, "directories": 0,
                     "skippedHidden": 0, "skippedSymlinks": 0, "skippedDepth": 0,
@@ -567,6 +581,8 @@ def files_search(ctx, payload: dict) -> dict:
         unavailable["hint"] = FILE_REF_HINT
         return unavailable
     files = []
+    now = time.time()
+    incomplete_count = 0
     for item in page:
         try:
             metadata = build_ref(root / item["relativePath"], storage_id,
@@ -585,17 +601,28 @@ def files_search(ctx, payload: dict) -> dict:
         # {fileRef, storageId, relativePath} 自洽；cursor 仍按请求 storage 编码。
         ref_storage = metadata.get("storageId")
         ref_relative = metadata.get("relativePath")
-        files.append({
+        file_name = str(metadata.get("name") or item["name"])
+        file_size = int(metadata.get("size", item["size"]))
+        age_seconds, likely_incomplete, incomplete_reason = _incomplete_status(
+            file_name, file_size, item["mtime"], now
+        )
+        entry = {
             "fileRef": file_ref,
-            "name": str(metadata.get("name") or item["name"]),
+            "name": file_name,
             "storageId": ref_storage if isinstance(ref_storage, str) and ref_storage
             else storage_id,
             "relativePath": ref_relative if isinstance(ref_relative, str) and ref_relative
             else item["relativePath"],
             "mediaType": str(metadata.get("mediaType") or item["mediaType"]),
-            "size": int(metadata.get("size", item["size"])),
+            "size": file_size,
             "modifiedAt": str(metadata.get("modifiedAt") or _iso_time(item["mtime"])),
-        })
+            "ageSeconds": age_seconds,
+            "likelyIncomplete": likely_incomplete,
+        }
+        if likely_incomplete:
+            entry["incompleteReason"] = incomplete_reason
+            incomplete_count += 1
+        files.append(entry)
     # 游标只使用请求 storage 内的扫描相对路径（与输出行可能被覆盖的字段无关）。
     next_cursor = _encode_cursor(storage_id, page[-1]["relativePath"]) \
         if has_more and page else None
@@ -606,6 +633,7 @@ def files_search(ctx, payload: dict) -> dict:
     result = {
         "files": files,
         "count": len(files),
+        "incompleteCount": incomplete_count,
         "truncated": truncated,
         "nextCursor": next_cursor,
         "limits": limits,
@@ -613,6 +641,11 @@ def files_search(ctx, payload: dict) -> dict:
         "available": True,
         "storageId": storage_id,
     }
+    if incomplete_count > 0:
+        result["warning"] = (
+            f"本页发现 {incomplete_count} 个疑似未完成或正在写入中的文件，"
+            "请勿急于入库，等待下载结束并复核完整后再调用 asset.ingest"
+        )
     if scan_limit:
         result["hint"] = (
             f"扫描达到 {MAX_SCAN_ENTRIES} 条硬上限：结果可能不完整，"

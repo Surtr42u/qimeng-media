@@ -19,8 +19,8 @@ PLATFORM_VERSION = "3.0.0"
 # 4.0.0（2026-12-06）：工具面破坏性重构为 ≤19 个高内聚工具与一步直执行契约。
 TOOL_CONTRACT_VERSION = "4.0.0"
 
-# 领域规则包与导游清单版本（与 P5-4b rules.json 同步）。
-RULES_VERSION = "2026-12-13.2"
+# 领域规则包与导游清单版本（与规则源 rules.json 同步）。
+RULES_VERSION = "2026-12-14.1"
 RULEPACK_VERSION = RULES_VERSION
 
 # 规则包（rules.json 与生成物）的 Schema 版本。

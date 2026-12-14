@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-12-13.2",
-  "rulepackVersion": "2026-12-13.2",
+  "rulesVersion": "2026-12-14.1",
+  "rulepackVersion": "2026-12-14.1",
   "platform": {
     "platformVersion": "3.0.0",
     "toolContractVersion": "4.0.0",
@@ -63,7 +63,7 @@
         "两层漏斗：按任务调用 guide(scene) 仅加载单个场景作战清单（≤2KB），绝不跨场景混读。",
         "动态查库：调 library.manage(action='list') 取实时 libraryId/kind/allowedMediaTypes，严禁硬编码库 UUID。",
         "一步直执行：普通写支持 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true。",
-        "环境自检：调 health.check(includeEnv=true) 核对脱敏配置状态；大结果/研究帧用 read_ref 分页续读。",
+        "环境与只读诊断：调 health.check(includeEnv=true) 核对脱敏配置，按需传 includeDiagnostics=true / includeServerLogs=true / includeClientLogs=true 排障；大结果/研究帧用 read_ref 续读。",
         "安全红线：禁止测试写入 8420 真库，禁止泄露 Token/Cookie/私人账号/本机绝对路径。"
       ]
     },
@@ -80,12 +80,10 @@
         "QIMENG_AI_STORAGES"
       ],
       "rules": [
-        "先调 library.manage(action='list') 核对目标库 kind=normal 与 allowedMediaTypes，绝不凭印象选库。",
-        "查缺号用 asset.sequence_gaps；正式命名严格遵循 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`），先补最小空号。",
-        "系列作品统一命名：`{出处}  {系列名} {序号}.ext`（如 最终幻想  蜂巢旅馆潜入 1/2/3）；各部角色不同时逐部写 characters（explicit），不把角色写进文件名；同一作品多版本用同编号加 ` ({版本序号})`；改系列基名后必须回写 characters，否则会被推断成系列名。",
-        "默认 asset.ingest(mode='local') 走 Go 批量本机入库（≤100项），一次带 directory/source/characters/tags/authorIds/newAuthorNames。",
-        "遇 Go 服务端魔数拦截 LIBRARY_MEDIA_TYPE_DISALLOWED，按返回的 detectedMediaType 与 suggestedLibraries 秒切正确库，勿吞错。",
-        "仅非同机/小文件兜底用 mode='upload'；写入前建议 dryRun=true 核对清单；未识别作者关联常规作者「其他搁置」。"
+        "查库与缺号：先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps 查缺号（补最小空号）。",
+        "命名规范：常规 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`）；系列 `{出处}  {系列名} {序号}.ext`（如 最终幻想  蜂巢旅馆潜入 1/2/3；各部角色不同逐部写 explicit characters 不入文件名，改基名后回写 characters）；多版本同号加 ` ({版本序号})`。",
+        "入库防呆：files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时禁急入库；默认 asset.ingest(mode='local'，≤100项，支持 dryRun) 一并传 directory/source/characters/tags/authorIds/newAuthorNames，跨机才兜底 upload。",
+        "错误自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按返回 nextAction（或 suggestedLibraries）处置；未识别作者关联「其他搁置」。"
       ]
     },
     "cos_pack_ingest": {
@@ -162,13 +160,11 @@
         "SHIGUANG_BOT_ROOT"
       ],
       "rules": [
-        "松耦合边界：拾光 TG 机器人保持独立进程与独立 MCP（shiguang-bot），目录仅经 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT 抽象。",
-        "双流支持：兼容「机器人直接下载的完整作品组」与「大文件经手动中转目录配对机器人元数据」的混合入库流。",
-        "下载完整性闸门：入库前必须等下载器释放文件句柄、大小与 mtime 稳定，并用 ffmpeg 全量解码零错误；禁止仅凭文件大小或 ffprobe 元数据判定完整，截断/半截文件一律不入库并重下。",
-        "多版本按已下载数量命名：不等待未下载的版本；实际下载并校验通过 2 个及以上版本时，用同编号加 (1)/(2)…；只下载 1 个版本时按普通单版本命名，不带版本序号。",
-        "先入库后清理红线：必须先经 Go asset.ingest 实际入库并拿到真实 assetId（含回读核对），绝不允许入库前预删机器人记录。",
-        "唯一清理路径：入库确认后复用外部 shiguang-bot 的 bot_archive_group（移出待传区可恢复）或 bot_purge_groups（先备份 SQLite+dry-run+pending guard+force 四件套），绝不在绮梦侧另造第二套 purge 路径。",
-        "外部机器人源码、Token、具体私人组名与本机绝对路径严禁进入仓库、规则或日志。"
+        "松耦合边界：目录仅经 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT 抽象；兼容机器人直下与大文件手动中转混合流。",
+        "完整性硬门禁：files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时等待下载结束；入库前须确认句柄释放、大小/mtime 稳定且 ffmpeg 全片解码零错；asset.ingest 与 Go 服务端按 SOURCE_BUSY / INCOMPLETE_MEDIA 拦截并返回 nextAction，半截文件绝禁入库。",
+        "多版本按已下载数命名：不等待未下载版本；实下校验通过 ≥2 个版本同编号加 (1)/(2)，仅 1 个按单版本命名不加序号。",
+        "先入库后清理红线：必须先经 asset.ingest 实际入库拿真实 assetId 回读确认，才可调外部 shiguang-bot 的 bot_archive_group 或 bot_purge_groups（先备份 SQLite+dry-run+pending guard+force 四件套），半截失败绝禁触发清理。",
+        "隐私红线：外部机器人源码、Token、私人组名与本机绝对路径严禁进入仓库、规则或日志。"
       ]
     },
     "phone_inbox": {
@@ -433,9 +429,14 @@
     "INVALID_INPUT": "参数或 Schema 校验失败，按 message/details 修正后重试。",
     "CONFIGURATION_ERROR": "缺少 QIMENG_* 环境变量或可选依赖，按提示在本机配置；绝不回显密钥或真实路径。",
     "PERMISSION_DENIED": "执行端未授予对应权限，检查 QIMENG_AI_GRANTED_PERMISSIONS。",
-    "FORBIDDEN_SCOPE": "服务端 AI 客户端 scope 未覆盖该操作，需管理员在服务端补授。",
+    "FORBIDDEN_SCOPE": "当前 AI 凭据缺少该操作权限或该端点仅限管理员会话；请停止重试并告知用户。",
     "CONFIRM_REQUIRED": "高危写操作（移回收站/合并重复/合并作者）未传 confirm=true；先向用户展示 preview 获确认后再传 confirm=true。",
-    "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库 allowedMediaTypes；按返回的 detectedMediaType 与 suggestedLibraries 切换目标库。",
+    "SOURCE_BUSY": "源文件正在写入中或尚未释放；请等待几秒待下载完成后重试，严禁跳过检查或改名强行入库。",
+    "INCOMPLETE_MEDIA": "媒体文件不完整或容器被截断（如半截视频缺 moov 原子或残图）；禁止入库，请等待重新下载完整后重试，且绝不可触发外部机器人清理。",
+    "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库白名单；请直接改用 details.suggestedLibraries 中的合法目标库重试。",
+    "DUPLICATE_ASSET": "库内已存在同内容 SHA-256 资产；若确认跳过请改用 duplicatePolicy='skip'，或先向用户核对 details.duplicates。",
+    "TARGET_EXISTS": "目标路径已存在不同内容文件；请先调用 asset.sequence_gaps 查询空号换新编号，严禁覆盖。",
+    "FILE_REF_STALE": "源文件自上次浏览后已变动（可能刚下载完成）；请重新调用 files.browse 获取最新 fileRef 再入库。",
     "CONFLICT": "目标文件/revision/状态冲突；重新读取现状后决定，不静默覆盖。",
     "TWITTER_ACCESS_BLOCKED": "X/Twitter CDN 返回 401/403/429，抓取已中止且断点未推进；检查 Cookie 或稍后重试。"
   },
@@ -445,7 +446,7 @@
       "title": "两层漏斗标准流程",
       "steps": [
         "1. 根据用户意图调用 guide(scene) 仅加载单场景中文清单（≤2KB）。",
-        "2. 动态调用 library.manage(action='list') / health.check(includeEnv=true) 核对库与脱敏环境。",
+        "2. 动态调用 library.manage(action='list') / health.check(includeEnv=true，按需附 includeDiagnostics/includeServerLogs/includeClientLogs) 核对库与运行状态。",
         "3. 普通写先 dryRun=true 预演再一步直执行；高危写展示 preview 获确认后带 confirm=true 执行。"
       ]
     },
@@ -529,10 +530,10 @@
     ],
     "rules": [
       "同机/同分区默认 mode='local' 走批量本机入库（≤100项/批），支持一次携带初始元数据（directory/source/characters/tags/authorIds/newAuthorNames/duplicatePolicy）。",
-      "COS 套图快路径可直接传 folder（+ 可选 storageId/recursive）安全展开目录内媒体文件，无需调用方手拼路径数组。",
+      "COS 套图快路径可直接传 folder（+ 可选 storageId/recursive）安全展开目录内媒体文件；本地前置跳过/拦截临时后缀与 0 字节文件（INCOMPLETE_MEDIA / skippedIncomplete）。",
       "COS 库（kind=cos 或 authorAttach=false）强制拦截 authorIds/newAuthorNames/source/characters/characterEntries。",
       "源路径必须落在 QIMENG_AI_STORAGES 与服务端 QIMENG_INGEST_LOCAL_ROOTS 根内、不得位于已注册媒体库根内、拒绝符号链接与 .. 越界。",
-      "遇 LIBRARY_MEDIA_TYPE_DISALLOWED 完整保留 detectedMediaType/allowedMediaTypes/suggestedLibraries，不吞错；非同机/小文件兜底用 mode='upload'。"
+      "失败项 items[].nextAction 与 HTTP 错误自动附 Just-in-Time 自愈提示（SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET 等）；非同机/小文件兜底用 mode='upload'。"
     ]
   },
   "localFiles": {
@@ -544,7 +545,7 @@
       "QIMENG_AI_STORAGE_ROOTS"
     ],
     "rules": [
-      "files.browse(action='storages') 枚举已授权逻辑存储根，action='search' 有界搜索未入库文件并返回不透明 fileRef 与相对路径，不回显物理绝对路径。",
+      "files.browse(action='storages') 枚举已授权逻辑存储根，action='search' 有界搜索未入库文件并返回不透明 fileRef、ageSeconds、likelyIncomplete/incompleteReason 与本页 incompleteCount/warning，不回显物理绝对路径。",
       "仅用于未入库文件发现，不替代已入库资产的 asset.query/asset.organize。"
     ]
   },

@@ -523,9 +523,15 @@ class FilesContractTest(unittest.TestCase):
             self.assertTrue(first["truncated"])
             self.assertIsNotNone(first["nextCursor"])
             self.assertNotIn(str(self.root), json.dumps(first, ensure_ascii=False))
+            self.assertEqual(2, first["incompleteCount"])
+            self.assertIn("warning", first)
             for item in first["files"]:
                 self.assertEqual({"fileRef", "name", "storageId", "relativePath",
-                                  "mediaType", "size", "modifiedAt"}, set(item))
+                                  "mediaType", "size", "modifiedAt", "ageSeconds",
+                                  "likelyIncomplete", "incompleteReason"}, set(item))
+                self.assertTrue(item["likelyIncomplete"])
+                self.assertIsInstance(item["ageSeconds"], int)
+                self.assertGreaterEqual(item["ageSeconds"], 0)
                 self.assertTrue(item["fileRef"])
                 self.assertFalse(item["relativePath"].startswith("/"))
                 self.assertNotIn(":", item["relativePath"])

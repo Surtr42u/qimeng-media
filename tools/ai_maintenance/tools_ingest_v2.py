@@ -69,6 +69,32 @@ def _storage_roots(ctx: ToolContext) -> dict[str, Path]:
     return roots
 
 
+def _incomplete_reasons(file_name: str, size_bytes: int) -> list[str]:
+    reasons: list[str] = []
+    if media_types.is_incomplete_temp_name(file_name):
+        reasons.append("未完成下载临时后缀")
+    if size_bytes == 0:
+        reasons.append("0 字节空文件")
+    return reasons
+
+
+def _assert_complete_local_file(file_name: str, size_bytes: int, label: str, *, storage_id: str = "") -> None:
+    reasons = _incomplete_reasons(file_name, size_bytes)
+    if not reasons:
+        return
+    details: dict = {
+        "fileName": file_name,
+        "sizeBytes": size_bytes,
+        "reason": "；".join(reasons),
+    }
+    if storage_id:
+        details["storageId"] = storage_id
+    raise errors.incomplete_media(
+        f"{label} 疑似未完成或空文件（{'；'.join(reasons)}），禁止入库",
+        details=details,
+    )
+
+
 def _validate_local_file(raw_path: str, roots: dict[str, Path], libraries: dict[str, dict], label: str) -> dict:
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise errors.invalid_input(f"{label} 必须是非空路径字符串")
@@ -108,11 +134,13 @@ def _validate_local_file(raw_path: str, roots: dict[str, Path], libraries: dict[
                     f"{label} 位于已注册媒体库 {lib.get('id')} 根内，请改用 asset.organize",
                     {"libraryId": lib.get("id")},
                 )
+    size_bytes = int(info.st_size)
+    _assert_complete_local_file(candidate.name, size_bytes, label, storage_id=storage_id)
     return {
         "sourcePath": str(candidate),
         "fileName": candidate.name,
         "storageId": storage_id,
-        "sizeBytes": int(info.st_size),
+        "sizeBytes": size_bytes,
     }
 
 
@@ -160,8 +188,8 @@ def _resolve_folder(folder: str, storage_id: str | None, roots: dict[str, Path])
     return candidate, root, sid
 
 
-def _expand_folder_media(folder_path: Path, root: Path, *, recursive: bool) -> tuple[list[Path], int]:
-    """安全展开目录内常规媒体文件（跳过隐藏/符号链接/非媒体），按相对路径稳定排序。"""
+def _expand_folder_media(folder_path: Path, root: Path, *, recursive: bool) -> tuple[list[Path], int, list[dict]]:
+    """安全展开目录内常规媒体文件（跳过隐藏/符号链接/非媒体/未完成或0字节文件），按相对路径稳定排序。"""
     try:
         info = os.lstat(folder_path)
     except OSError:
@@ -172,6 +200,7 @@ def _expand_folder_media(folder_path: Path, root: Path, *, recursive: bool) -> t
         raise errors.invalid_input("folder 必须是目录")
 
     found: list[Path] = []
+    skipped_incomplete: list[dict] = []
 
     def walk(current: Path, depth: int) -> None:
         try:
@@ -186,15 +215,32 @@ def _expand_folder_media(folder_path: Path, root: Path, *, recursive: bool) -> t
                 continue
             if entry.is_file(follow_symlinks=False):
                 ext = entry_path.suffix.lower()
-                if ext in media_types.MEDIA_EXTENSIONS:
-                    found.append(entry_path)
+                is_temp = media_types.is_incomplete_temp_name(entry.name)
+                if not is_temp and ext not in media_types.MEDIA_EXTENSIONS:
+                    continue
+                try:
+                    file_stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                size_bytes = int(file_stat.st_size)
+                reasons = _incomplete_reasons(entry.name, size_bytes)
+                if reasons:
+                    skipped_incomplete.append({
+                        "relativePath": entry_path.relative_to(folder_path).as_posix(),
+                        "name": entry.name,
+                        "sizeBytes": size_bytes,
+                        "reason": "；".join(reasons),
+                        "hint": "疑似未完成或空文件，已自动跳过；请等待下载完整后重试，严禁触发外部清理。",
+                    })
+                    continue
+                found.append(entry_path)
             elif recursive and depth < MAX_FOLDER_DEPTH and entry.is_dir(follow_symlinks=False):
                 pathguard.assert_no_link_segments(entry_path, root, kind="folder")
                 walk(entry_path, depth + 1)
 
     walk(folder_path, 0)
     total = len(found)
-    return found[:MAX_BATCH_ITEMS], total
+    return found[:MAX_BATCH_ITEMS], total, skipped_incomplete
 
 
 def _assert_cos_guard(library: dict, defaults: dict, items: list[dict]) -> None:
@@ -238,15 +284,21 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
 
     raw_items: list[dict] = []
     truncated_from = 0
+    skipped_incomplete: list[dict] = []
 
     if payload.get("folder"):
         folder_path, root, _sid = _resolve_folder(
             payload["folder"], payload.get("storageId"), roots
         )
-        expanded, total_found = _expand_folder_media(
+        expanded, total_found, skipped_incomplete = _expand_folder_media(
             folder_path, root, recursive=bool(payload.get("recursive"))
         )
         if not expanded:
+            if skipped_incomplete:
+                raise errors.incomplete_media(
+                    "folder 内仅发现未完成或空文件，已全部跳过，禁止入库",
+                    details={"skippedIncomplete": skipped_incomplete},
+                )
             raise errors.invalid_input("folder 内未找到可入库的媒体文件")
         if total_found > MAX_BATCH_ITEMS:
             truncated_from = total_found
@@ -309,6 +361,11 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
         if truncated_from:
             res["folderTruncated"] = True
             res["folderTotalMedia"] = truncated_from
+        if skipped_incomplete:
+            res["skippedIncomplete"] = skipped_incomplete
+            res["warning"] = (
+                f"已自动跳过 {len(skipped_incomplete)} 个未完成或空文件，请勿强行入库或触发外部清理。"
+            )
         return res
 
     body: dict = {"items": batch_items}
@@ -339,13 +396,19 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
     if truncated_from:
         result["folderTruncated"] = True
         result["folderTotalMedia"] = truncated_from
-    return result
+    if skipped_incomplete:
+        result["skippedIncomplete"] = skipped_incomplete
+        result["warning"] = (
+            f"已自动跳过 {len(skipped_incomplete)} 个未完成或空文件，请勿强行入库或触发外部清理。"
+        )
+    return errors.enrich_result_next_actions(result)
 
 
 def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
     """HTTP 流式上传兜底（仅非同机/小文件，完整透传服务端白名单拒绝与 suggestedLibraries）。"""
     path = fileref.resolve_input(payload.get("path"), payload.get("fileRef"), env=ctx.env)
     info = path.stat()
+    _assert_complete_local_file(path.name, int(info.st_size), "源文件")
     file_name = payload.get("fileName") or path.name
     if not isinstance(file_name, str) or file_name != os.path.basename(file_name) \
             or any(c in file_name for c in ("/", "\\", "\ufffd")):

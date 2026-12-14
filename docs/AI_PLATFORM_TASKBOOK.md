@@ -5,10 +5,10 @@
 
 - **唯一权威关联**：协议见 [`api/openapi.yaml`](../api/openapi.yaml)，架构决策见 [`ADR-0056`](adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](adr/0057-AI客户端凭据与细粒度权限模型.md)，工具实现与配置清单见 [`tools/ai_maintenance/README.md`](../tools/ai_maintenance/README.md)，分发见 [`AI_PLATFORM_DISTRIBUTION.md`](AI_PLATFORM_DISTRIBUTION.md)，在途演进见 [`REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md)。
 
-## 现行平台基线（Phase 5 `3.0.0 / 4.0.0 / 2026-12-06.1`）
+## 现行平台基线（Phase 5 `3.0.0 / 4.0.0 / 2026-12-14.1`）
 
-1. **两层漏斗与 19 个高内聚工具**：`tools/ai_maintenance/` 仅用 Python 3.13 标准库，将工具面收口为 19 个工具（`system`/`media`/`author`/`research` 四域）与 **11 场景隔离 `guide(scene)`**（单次响应 ≤2,048 B UTF-8）；`rules.json` 为唯一手写规则源，严禁硬编码库 UUID、本机绝对路径、私人账号或 Cookie（仓外路径统一走 `QIMENG_*` / `SHIGUANG_BOT_ROOT` 环境变量抽象）。
-2. **Go 硬兜底 + 受控写入**：所有业务写操作一律经 Go `/api/v1` 与 `aiauth` scope 校验（禁止直写 SQLite/TXT）。普通写工具一步直执行并支持 `dryRun=true`；高危写（`asset.trash` / `duplicate.manage(merge)` / `author.upsert(merge)`）强制 `confirm=true`；同机入库走 `POST /libraries/{id}/ingest-local/batch`（库级 `allowed_media_types` 魔数拦截 + `suggestedLibraries`），命名与缺号自省走 `GET /assets/sequence-gaps` 与 `POST /assets/batch-organize`（`D-19` 保持 `<库根父目录>` 同级 `5  字幕` 等目录拓扑）。
+1. **两层漏斗与 19 个高内聚工具**：`tools/ai_maintenance/` 仅用 Python 3.13 标准库，将工具面收口为 19 个工具（`system`/`media`/`author`/`research` 四域）与 **11 场景隔离 `guide(scene)`**（单次响应 ≤2,048 B UTF-8）；`health.check` 可选按需挂载系统诊断（`includeDiagnostics`）、服务端日志（`includeServerLogs`）与客户端日志（`includeClientLogs`，老服务端 404/403/5xx 优雅降级为 `available=false`，兼容别名 `system.diagnose`/`system.logs`/`client.logs`）；`rules.json` 为唯一手写规则源，严禁硬编码库 UUID、本机绝对路径、私人账号或 Cookie（仓外路径统一走 `QIMENG_*` / `SHIGUANG_BOT_ROOT` 环境变量抽象）。
+2. **Go 硬兜底 + 受控写入与防呆自愈**：所有业务写操作一律经 Go `/api/v1` 与 `aiauth` scope 校验（禁止直写 SQLite/TXT）。普通写工具一步直执行并支持 `dryRun=true`；高危写（`asset.trash` / `duplicate.manage(merge)` / `author.upsert(merge)`）强制 `confirm=true`；`files.browse(search)` 主动标注 `ageSeconds`/`likelyIncomplete`/`incompleteReason` 与页级 `incompleteCount`/`warning`，`asset.ingest` 本地快路径前置拦截/跳过临时后缀与 0 字节文件（`INCOMPLETE_MEDIA` / `skippedIncomplete`），全工具错误与批量失败项统一附 Just-in-Time `nextAction` 自愈引导；同机入库走 `POST /libraries/{id}/ingest-local/batch`（库级 `allowed_media_types` 魔数拦截 + `suggestedLibraries`），命名与缺号自省走 `GET /assets/sequence-gaps` 与 `POST /assets/batch-organize`（`D-19` 保持 `<库根父目录>` 同级 `5  字幕` 等目录拓扑）。
 3. **作品编号与组图命名（原 `§6.6`）**：沿用「`作品名 作品编号 (页码)`」约定（一组多图共占一个作品编号、页码独立、补图追加页码、缺页不重排）；纯函数解析以 Go [`server/internal/filing/workname.go`](../server/internal/filing/workname.go) 与 [`docs/domain/files.md`](domain/files.md) 为准。
 4. **研究、产物与可信恢复**：`research.work` 保持纯只读零业务写入；`fileRef`/`artifactRef` 绑定授权根与 HMAC/TTL 且不暴露物理绝对路径；未决写入核销与预算续期仅走可信执行端 CLI `admin task status/list/reconcile/renew`。
 
@@ -62,7 +62,7 @@ X/Twitter COS 归档是特例：按账号增量抓取、暂存筛图、断点/�
 - **单一清理入口**：不在绮梦 MCP 侧另造第二套 purge 路径；统一由 `guide("external_tg_inbox")` 约束工作流与顺序，支持机器人直接下载组及大文件手动中转混合流。
 - **隐私与解耦**：外部机器人源码、Token、具体私人组名与本机绝对路径绝不写入绮梦仓库，统一经 `QIMENG_TG_INBOX_DIR` / `QIMENG_TG_STAGING_DIR` / `SHIGUANG_BOT_ROOT` 环境变量抽象。
 
-> **落地状态**：已由 Phase 5（`P5-4`）正式实现：`rules.json` 与 `guide("external_tg_inbox")` 已收敛上述先入库拿 `assetId` 再复用外部 `shiguang-bot` `bot_archive_group` / `bot_purge_groups` 四件套的唯一清理语义，并在 `env_paths.py` 与 `INSTALL_TEMPLATE.md` 完成三个环境变量的脱敏声明与自检接线。2026-12-13 增补「源文件完整性闸门」与「多版本按已下载数量命名」两条导游规则（rulepack 2026-12-13.2）。
+> **落地状态**：已由 Phase 5（`P5-4`）正式实现并随 `2026-12-14.1` 规则包完善：`rules.json` 与 `guide("external_tg_inbox")` 收敛先入库拿 `assetId` 再复用外部 `shiguang-bot` `bot_archive_group` / `bot_purge_groups` 四件套的唯一清理语义，并在 `env_paths.py` 与 `INSTALL_TEMPLATE.md` 完成三个环境变量的脱敏声明与自检接线；当前已前置对齐 `files.browse` `likelyIncomplete` 标注、`asset.ingest` 本地临时后缀/0 字节拦截（`INCOMPLETE_MEDIA`/`skippedIncomplete`）以及 `SOURCE_BUSY`/`INCOMPLETE_MEDIA` Just-in-Time `nextAction` 提示（禁用半截文件触发外部清理）。
 
 ## 21. 新作者头像离线缓存写入缺口（2026-12-06）
 
