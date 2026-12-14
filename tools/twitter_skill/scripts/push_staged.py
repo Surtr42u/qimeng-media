@@ -1,4 +1,4 @@
-"""Commit reviewed media with durable filenames and resumable phone delivery."""
+"""Commit reviewed media into the computer library with durable filenames."""
 import argparse
 from pathlib import Path
 
@@ -6,12 +6,11 @@ from archive_common import (LEDGER, SOURCE, STAGING, atomic_json, atomic_text, c
                             copy_new, date_value, inside, load_json, media_files, now,
                             read_stage, sha256, unique_path, update_progress, write_description)
 from archiver import DEFAULT_STAGE_DIR
-from sync_phone import DEFAULT_PHONE_BASE, find_adb, sync_author_to_phone
 
 DEFAULT_REGISTRY_PATH = Path(__file__).resolve().parent.parent / 'targets_registry.json'
 
 
-def _commit_author(author_stage, target, registry, names, sync_phone_device, serial):
+def _commit_author(author_stage, target, registry, names):
     local = Path(target['local_dir']).resolve()
     subfolder = target.get('media_subfolder')
     destination_dir = inside(local, subfolder) if subfolder else local
@@ -124,24 +123,7 @@ def _commit_author(author_stage, target, registry, names, sync_phone_device, ser
         if field in state:
             target[field] = state[field]
     phone_ok = True
-    if sync_phone_device and committed:
-        adb = find_adb()
-        if not adb:
-            phone_ok = False
-            print('电脑入库已保存；未找到 ADB，待审文件与推送状态保留。')
-        else:
-            transfer = list(set(committed)) + [local / LEDGER, local / SOURCE, local / '图片说明与对应推文.txt']
-            try:
-                phone_ok = sync_author_to_phone(
-                    adb, str(local), phone_base=registry.get('default_phone_base', DEFAULT_PHONE_BASE),
-                    files_subset=transfer, serial=serial,
-                    phone_rel_path=target.get('phone_rel_path') or target['name'])
-                if not phone_ok:
-                    raise RuntimeError('Phone synchronization did not acknowledge success')
-            except Exception as exc:
-                phone_ok = False
-                print(f'电脑入库已保存；手机待重试：{exc}')
-    meta['phone_status'] = 'synced' if phone_ok and sync_phone_device else ('not_requested' if not sync_phone_device else 'pending')
+    meta['phone_status'] = 'not_supported'
     atomic_json(meta_path, meta)
     # Only acknowledged files are removed. Failures/pending downloads retain their manifest.
     if phone_ok:
@@ -167,7 +149,7 @@ def _commit_author(author_stage, target, registry, names, sync_phone_device, ser
 
 
 def push_staged_content(stage_dir=DEFAULT_STAGE_DIR, registry_path=DEFAULT_REGISTRY_PATH,
-                        sync_phone_device=True, names=None, serial=None):
+                        names=None):
     stage = Path(stage_dir).resolve()
     if not stage.is_dir():
         print(f'待审目录不存在：{stage}')
@@ -183,7 +165,7 @@ def push_staged_content(stage_dir=DEFAULT_STAGE_DIR, registry_path=DEFAULT_REGIS
             successful = False
             continue
         try:
-            result = _commit_author(author_stage, target, registry, mapping, sync_phone_device, serial)
+            result = _commit_author(author_stage, target, registry, mapping)
             successful = result and successful
             registry['updated_at'] = now()
             atomic_json(registry_path, registry)
@@ -195,16 +177,13 @@ def push_staged_content(stage_dir=DEFAULT_STAGE_DIR, registry_path=DEFAULT_REGIS
 
 
 def main():
-    parser = argparse.ArgumentParser(description='审核后入电脑库并推送手机；失败可原命令重试')
+    parser = argparse.ArgumentParser(description='审核后入电脑库；失败可原命令重试')
     parser.add_argument('--stage-dir', default=str(DEFAULT_STAGE_DIR))
     parser.add_argument('--registry', default=str(DEFAULT_REGISTRY_PATH))
     parser.add_argument('--names', help='可选 JSON：媒体键到经确认的文件名映射；脚本不做视觉识别')
-    parser.add_argument('--no-phone', action='store_true')
-    parser.add_argument('--serial')
     args = parser.parse_args()
     try:
-        return 0 if push_staged_content(args.stage_dir, args.registry, not args.no_phone,
-                                       args.names, args.serial) else 1
+        return 0 if push_staged_content(args.stage_dir, args.registry, args.names) else 1
     except Exception as exc:
         print(f'入库中止：{exc}')
         return 1

@@ -168,6 +168,8 @@ SCENE_CARDS: dict[str, dict] = {
         "rules": [
             "松耦合对接：目录只读 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT。",
             "支持机器人直下完整组与大文件手动中转混合流（结合中转文件与元数据入库）。",
+            "下载完整性闸门：入库前确认句柄释放、大小/mtime 稳定，ffmpeg 全量解码零错误；截断文件不入库。",
+            "多版本按已下载数量命名：不等待未下载版本；下载多个用同编号 (1)/(2)，只下载一个则不带版本序号。",
             "防重复红线：必须先入库成功并拿到真实 assetId，才由外部机器人 bot_purge_groups 清理，禁入库前预删。",
             "绝不把外部机器人源码、Token 或本机绝对路径写入仓库或日志。",
         ],

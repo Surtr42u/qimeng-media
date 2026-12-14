@@ -11,9 +11,9 @@ python scripts/batch_archiver.py --stage --target "博主名"
 python scripts/push_staged.py
 ~~~
 
-默认先暂存，不改正式库。入库仅电脑使用 --no-phone；手机失败可重跑原命令。角色正则只提供命名建议，经确认的命名可通过 --names 提交。
+默认先暂存，不改正式库。入库只写电脑库，失败可重跑原命令。角色正则只提供命名建议，经确认的命名可通过 --names 提交。
 
-反向同步默认只预览，--apply 把移除项放入电脑隔离区；手机回收站默认保留。旧图整合保留字节不同的原件，不根据相似哈希断定作者删图。
+旧图整合保留字节不同的原件，不根据相似哈希断定作者删图。手机同步与反向同步已移除。
 
 ~~~powershell
 python -m unittest discover -s tests -v

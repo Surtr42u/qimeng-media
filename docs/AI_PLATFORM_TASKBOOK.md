@@ -56,11 +56,13 @@ X/Twitter COS 归档是特例：按账号增量抓取、暂存筛图、断点/�
 ### 20.3 收敛与重构红线
 
 - **先入库后清理**：必须先经绮梦 Go `asset.ingest` 实际入库并拿到真实 `assetId`（含回读确认），才可触发外部机器人清理，严禁入库前预删。
+- **源文件完整性闸门（2026-12-13 增补）**：TG 下载文件入库前必须确认下载器已释放文件句柄、大小/mtime 稳定，并用 `ffmpeg -v error -i <file> -f null -` 全量解码零错误；禁止仅凭文件大小或 ffprobe 元数据判定完整，截断/半截文件一律不入库并重下。
+- **多版本按已下载数量命名（2026-12-13 增补）**：不等待未下载的版本；实际下载并校验通过 2 个及以上版本时，按同编号 `(1)/(2)` 命名；只下载 1 个版本时按普通单版本命名，不带版本序号。
 - **`bot_archive_group` vs `bot_purge_groups` 分离**：`bot_archive_group` 保持“移出待传区（可恢复）”语义；`bot_purge_groups` 是不可恢复硬删除，必须保留“先备份 + dry-run + pending guard + force”四件套。
 - **单一清理入口**：不在绮梦 MCP 侧另造第二套 purge 路径；统一由 `guide("external_tg_inbox")` 约束工作流与顺序，支持机器人直接下载组及大文件手动中转混合流。
 - **隐私与解耦**：外部机器人源码、Token、具体私人组名与本机绝对路径绝不写入绮梦仓库，统一经 `QIMENG_TG_INBOX_DIR` / `QIMENG_TG_STAGING_DIR` / `SHIGUANG_BOT_ROOT` 环境变量抽象。
 
-> **落地状态**：已由 Phase 5（`P5-4`）正式实现：`rules.json` 与 `guide("external_tg_inbox")` 已收敛上述先入库拿 `assetId` 再复用外部 `shiguang-bot` `bot_archive_group` / `bot_purge_groups` 四件套的唯一清理语义，并在 `env_paths.py` 与 `INSTALL_TEMPLATE.md` 完成三个环境变量的脱敏声明与自检接线。
+> **落地状态**：已由 Phase 5（`P5-4`）正式实现：`rules.json` 与 `guide("external_tg_inbox")` 已收敛上述先入库拿 `assetId` 再复用外部 `shiguang-bot` `bot_archive_group` / `bot_purge_groups` 四件套的唯一清理语义，并在 `env_paths.py` 与 `INSTALL_TEMPLATE.md` 完成三个环境变量的脱敏声明与自检接线。2026-12-13 增补「源文件完整性闸门」与「多版本按已下载数量命名」两条导游规则（rulepack 2026-12-13.2）。
 
 ## 21. 新作者头像离线缓存写入缺口（2026-12-06）
 
