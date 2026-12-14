@@ -1,7 +1,7 @@
 # ARCHITECTURE - 架构总纲
 
 > 本文维护当前系统结构与模块边界。协议、安全、领域分别由各自规范负责；不以本文覆盖其语义。技术选型的"为什么"见 `docs/adr/`，业务规则见 `docs/DOMAIN_RULES.md`。
-> 维护日期：2026-10-26。变更经过见 CHANGELOG 与 git 历史。
+> 维护日期：2026-12-14。变更经过见 CHANGELOG 与 git 历史。
 
 ## 阅读范围
 
@@ -89,7 +89,7 @@
 | Web | React + Vite + TypeScript + shadcn/ui + Tailwind + TanStack Query；CSS/原生 View Transition 动效（ADR-0031） | AI 语料最大；组件生态解决 UI 美观；动效生态成熟 |
 | Android | Kotlin + Jetpack Compose + Coil 3 + Media3 | 用户 Kotlin 经验延续；Coil/ExoPlayer 原生支持 HTTP 直链 |
 | 客户端 SDK | openapi-generator（TS: @hey-api；Kotlin: 生成器） | 协议改动三端自动同步（adr/0001） |
-| 部署 | Docker 镜像（linux/amd64 已交付；arm64 按需储备）+ deploy/ 三件套 | 复用服务端实现；迁移需核对库根、权限与配置，目标硬件另行验收（`deploy/README.md`） |
+| 部署 | Docker 镜像（`deploy/` 三件套，支持 `build-nas.yml` 导出 `linux/amd64` 与 `linux/arm64` 候选包） | 复用服务端实现；迁移需核对库根、权限与配置，目标硬件另行验收（`deploy/README.md`） |
 
 ## 4. 三层 UI 解耦（需求 #2 的落地）
 
@@ -104,18 +104,18 @@
 | 包 | 职责 | 禁止 |
 |---|---|---|
 | `httpapi` | 请求校验、鉴权、调编排服务、序列化 | 业务规则 |
-| `mediawrite` | 上传、本机直入库（`ingest-local`）、移动/改名与回收站/恢复/到期清扫、共用入库、实时上传策略、完成凭据同事务提交、存储诊断、库变更事件及单 worker 的脏位合并指标刷新（main 启停/关库前收齐）；生产在 main 显式装配并与 HTTP 共用修订号服务 | HTTP/SDK 类型、领域公式、第二份业务数据 |
+| `mediawrite` | 上传、本机直入库（`ingest-local`）、移动/改名与回收站/恢复/到期清扫、共用入库、实时上传策略、完成凭据同事务提交、资产标签整体替换事务（`ReplaceAssetTags`）、同 `library.kind` 重复体检合并与相似聚类装配、存储诊断、库变更事件及单 worker 的脏位合并指标刷新（main 启停/关库前收齐）；生产在 main 显式装配并与 HTTP 共用修订号服务 | HTTP/SDK 类型、领域公式、第二份业务数据 |
 | `authorimport` | 作者 TXT 导入/重导保护/移除/统一重建事务；片段存取复用 authorattach | HTTP/SDK 类型、修改解析与匹配算法 |
 | `scanner` | 全量/增量扫描、变更检测、移动合并、动态监听生命周期及后台全扫跨库限并发；配置/成本边界见 server README | 直接写库（经 store） |
 | `thumbnail` | 缩略图生成队列（256 表示预算、服务级关闭收齐续生、有界工作池、前台优先准入/同任务提升、懒生成、策略 `v5` 单档 `1024px` WebP 85 + 4 KiB 容器魔数探测，缺失 libwebp 降级 mjpeg q2） | 无界接纳；后台Submit阻塞业务请求（前台图片请求可限时等待自身生成） |
 | `thumbnailwarmup` | 开机/库变更/周期回填（低并发 `warmup_concurrency=2`）、缺失图片尺寸的有界测量与版本条件写入、`EstimateOrphans`/`ReconcileOrphans` 全量孤儿缓存对账清理，游标批读与版本缓存覆盖进度；接入 `bgbudget` P1 前台活跃窗退避；HTTP 仅通知及协议映射 | 媒体出口授权、原件变化发现、无界候选/缺图清单 |
 | `bgbudget` | 进程内后台 I/O 三级让路调度器与流式读限速（Phase 4 D-08）：P0 前台无锁原子记录、P1 缩略图预热 5s 活跃窗降并发 1 + 步进退避、P2 存量 SHA-256 与感知哈希补算限速及扫描/缩略图/10s 前台活跃让路 | HTTP/业务包反向依赖（仅依赖标准库与外部只读探针闭包） |
 | `hashbackfill` | P2 存量资产 SHA-256 后台单并发限速补算 Worker（游标 ≤256/页、`os.Root` 拒符号链接/非普通文件、写回前版本复核与 SQL 条件更新、停机 Wait 收敛） | HTTP 依赖、并发扇出、绕过 `bgbudget` 让路或覆盖已有哈希 |
-| `perceptualhash` | 纯 Go 缩略图感知哈希（dHash64/pHash64，WebP/JPEG/PNG `DecodeConfig` 像素上限保护）与有界防链式漂移视觉相似聚类（鸽笼多索引 MIH + 锚点星型聚类，Phase 6 D-13） | HTTP/DB 依赖、调用 ffmpeg、触碰原件或自动删除 |
+| `perceptualhash` | 纯 Go 缩略图感知哈希（dHash64/pHash64，WebP/JPEG/PNG `DecodeConfig` 像素上限保护）与有界防链式漂移视觉相似聚类（鸽笼多索引 MIH + 锚点星型聚类，Phase 6 D-13）；`purity_test.go` AST 锁定仅依赖纯内存/图像标准库与 `golang.org/x/image/webp` | HTTP/DB/`os`/`os/exec`/`net` 依赖、调用 ffmpeg、触碰原件或自动删除 |
 | `phashbackfill` | P2 感知哈希后台单并发补算 Worker：仅经 `os.Root(dataDir/thumbs)` 只读打开 Phase 2 `1024px` 缩略图补算 `asset_perceptual_hashes`（256 游标、防抖唤醒、15m 兜底、停机 Wait 收敛） | HTTP 依赖、读取媒体原件、启动 ffmpeg 或绕过 `bgbudget` 让路 |
 | `search` | FTS5 索引维护与查询 | — |
 | `recommend` | 推荐/排行算法 | **任何 IO**（纯函数，输入输出领域结构体） |
-| `recommendfeed` | 推荐输入装载、启动多 seed 复用本轮输入及 seed 无关准备并独立评分、有限不同键准入/服务级计算生命周期、可取消等待、限容量短期 ID 顺序快照及当前页资格/元数据装载 | HTTP/协议对象、写入业务数据、修改评分公式 |
+| `recommendfeed` | 推荐输入装载、启动多 seed 复用本轮输入及 seed 无关准备并独立评分、有限不同键准入/服务级计算生命周期、可取消等待、限容量短期 ID 顺序快照、当前页资格/元数据装载及每日展示计数批量事务记账（`RecordDailyShown`） | HTTP/协议对象、修改评分公式、改写资产或用户行为事实 |
 | `discovery` | 独立混合发现的纯选择与只读候选/摘要编排；HTTP仅签名序列化，双端不评分 | HTTP/SDK对象、写入展示或行为数据、修改周期排行公式 |
 | `ranking` | 只读排行榜热度键装载、调用 recommend 选页、按页装配元数据/累计计数；httpapi 仅适配协议 | 写入业务数据、HTTP 依赖、复制热度公式 |
 | `stats` | 统计聚合、趋势分桶、同轴维度补零与总量守恒 | **任何 IO** |
@@ -126,8 +126,8 @@
 | `creatorprofile` | 独立公开档案、revision保护、待审候选、安全公开来源读取与有界维护；main装配并取消收齐，作者改名事务迁移，0021删除资料、0022推进独立版本墓碑，v2恢复关闭维护 | TXT/作者核心身份、HTTP/SDK依赖、按同名合并或自动覆盖人工资料 |
 | `authoredit` | 作者编辑类用例的事务宿主（2026-10-24 Q1 事务下沉）：词表预填、作者来源区替换/并入、作者建/改名/删除、资产作者整体替换六个用例，单事务内组合 authorattach 原语并在 Commit 成功后刷新镜像；哨兵仅新增资产不存在/不支持库类型两个，其余原样透传 authorattach 身份 | HTTP/SDK 依赖、协议校验（留 httpapi）、重复刷新镜像或新增库事件/修订号变化 |
 | `filing` | 上传、移动、重命名、回收站 | 绕过路径安全校验 |
-| `store` | sqlc 生成代码、migrations 与只读装载策略（推荐输入的计划选择/标签装载） | SQL 字符串拼接、领域评分、HTTP 依赖 |
-| `eventstats` | 事件日统计持写锁事务重建，单资产恢复与全量管理重建共用；调用 stats 纯函数与 store | HTTP 依赖、事务外读真相再替换 |
+| `store` | sqlc 生成代码、migrations、`natsort` 自然序 SQL 函数（`qimeng_natural_sort_key`）与只读装载策略（推荐输入的计划选择/标签装载） | SQL 字符串拼接、领域评分、HTTP 依赖 |
+| `eventstats` | 单条浏览/播放事件写入编排（`RecordViewEvent`：跨库目标解析与 ADR-0037 重映射、open/play 日去重、幂等落库、`asset_daily_stats` 累加与外键 787 `unmatched` 提交）及事件日统计持写锁事务重建，单资产恢复与全量管理重建共用；调用 stats 纯函数与 store | HTTP 依赖、事务外读真相再替换 |
 | `events` | 进程内事件总线、SSE | 模块间直接函数调用（跨模块通知走事件） |
 | `auth` | token 签发/校验、签名直链 | — |
 | `sysmon` | 系统指标采集 | — |
@@ -142,7 +142,7 @@
 ### 5.1 模块边界强制与防漂移（ADR-0010 / ADR-0009 / ADR-0011 / ADR-0019）
 
 **编排下沉（ADR-0019）**：多步业务编排（上传落盘入库、移动先文件后库行、统计事件重建等）必须放在专职编排包（如 `mediawrite`、`authoredit`、`authorimport` 等等价 app 层，不要求固定 `orchestration` 目录），`httpapi` 禁止业务编排，只保留鉴权、参数校验、序列化与对编排入口的一次调用。既有厚 handler 增量迁移；新增多步流一律不得在 httpapi 落地。不引入编排框架，`cmd/qimeng` 仍为唯一组合根。
-**当前迁移状态（2026-11-30，Phase 1 瘦身更新）**：以等价业务包落实编排层，不要求固定 orchestration 目录。authorattach/eventstats 已承载相应业务；authoredit 已承接作者编辑类六用例的事务宿主（词表预填/来源区/作者建改删/资产作者替换，2026-10-24 Q1 批，author_edit.go/authors_manage.go 不再持事务，AST 门禁防回流）；mediawrite 已迁入上传、本机直入库、回收站删除/恢复/物理清理及到期清扫，httpapi/upload(s)/trash(_sweeper).go 只保留协议与生命周期适配。恢复分为文件落点/意图复核、原身份/日统计同事务提交、提交后通知；修订号与 HTTP 共享唯一服务。authorimport 承接 TXT 导入/保护/移除/重建事务。移动/改名已迁入 mediawrite，HTTP filing.go 只作存在性/JSON 校验及错误映射；业务在库锁内复核身份/路径/根，文件先行、库行失败无覆盖回滚，提交后才富化与通知。缩略图回填和覆盖统计已迁入 thumbnailwarmup，HTTP 只映射生命周期、通知和进度响应；业务复用扫描元数据及有界资产/库/全量范围待办和游标查询，内部事件范围不进入 SSE 载荷；全量兜底独立计时，局部结果不发布全库覆盖，thumbnail 负责实际生成时的原件校验。原 `deviceapply`/`portablebackup`/`localsync`/`syncchannel` 四包已随 Phase 1 `P1-2` 退役删除，`maintenance` 队列已于 Phase 5 `P5-3a` 按 `D-02` 正式拆除（历史迁移 `0023` 按 ADR-0011 保留）。其他存量 handler（engagement/tags 单对读写）按触碰继续收敛，不据此宣称全部 HTTP 编排已清空。
+**当前迁移与边界收口状态（2026-12-14，Phase 7 收口）**：以等价业务包落实编排层，不要求固定 orchestration 目录。Phase 7（`P7-1`）已清空 `httpapi` 包中残余的最后 3 处事务所有权——`engagement.go`（单条浏览事件写入）下沉至 `eventstats`、`tags.go`（资产标签整体替换）下沉至 `mediawrite`、`recommendations.go`（推荐每日展示计数批量记账）下沉至 `recommendfeed`，`httpapi` 全包已实现零 `Begin`/`BeginTx`/`WithTx`（由 `internal/architecture/author_tx_boundaries_test.go` 遍历 `httpapi` 全部非测试 `.go` 文件以 AST 门禁锁定防回流）。`authoredit` / `authorimport` / `mediawrite` / `thumbnailwarmup` / `ranking` / `discovery` / `statsread` 等现有清晰包界按裁决 `D-14` 务实保留（避免强合 `authoredit` 与 `scanner` 造成循环依赖或无意义大范围搬移噪音）；原 `deviceapply` / `portablebackup` / `localsync` / `syncchannel` 已随 Phase 1 `P1-2` 退役删除，`maintenance` 队列已于 Phase 5 `P5-3a` 按 `D-02` 拆除（历史迁移 `0023` 按 ADR-0011 保留）。
 
 边界不是口头约定，是**三层机器强制**（决策见 ADR-0010）：
 
@@ -152,7 +152,7 @@
    - 业务包与 sysmon **禁止反向依赖 `httpapi`**，唯一例外 `cmd/qimeng`（main 组合根，依赖注入只在 main 发生）。
 3. **golangci-lint 门禁**：11 个 linter 进 CI server job 与本机 `make lint`，违规即失败（见 §10）。
 
-额外边界回归：`internal/architecture` 用 Go AST 检查四个纯算法包的全部非测试源码（包括其他平台文件），只允许明确列出的内存算法/文本/时间标准包，禁止经第三方或其他业务包绕入 IO；Web 的 `tests/architecture.test.ts` 使用 TypeScript AST 检查 pages/components，禁止运行时 SDK 导入与直接请求，允许 SDK 纯类型及组件懒加载。两者分别随 Go/Web 测试进 CI；只证明列出的直接依赖约束，不是完整形式化纯度证明。
+额外边界回归：`internal/architecture` 用 Go AST 检查四个纯算法包（`recommend`/`stats`/`authoring`/`sourcematcher`）及 `perceptualhash` 的全部非测试源码（包括其他平台文件），纯算法包仅允许明确列出的内存算法/文本/时间标准包，`perceptualhash` 仅允许纯内存/图像标准库与 `golang.org/x/image/webp`（禁止 `os`/`os/exec`/`net`/`database/sql` 及其他业务包），防止经第三方或其他业务包绕入 IO；`author_tx_boundaries_test.go` 同时遍历 `httpapi` 全包非测试源码锁定零 `Begin`/`BeginTx`/`WithTx` 事务调用。Web 的 `tests/architecture.test.ts` 使用 TypeScript AST 检查 pages/components，禁止运行时 SDK 导入与直接请求，允许 SDK 纯类型及组件懒加载。两者分别随 Go/Web 测试进 CI；只证明列出的直接依赖约束，不是完整形式化纯度证明。
 
 防漂移配套纪律：
 
@@ -180,7 +180,7 @@
 旧项目单进程零拷贝（直查库、直读文件，优化靠本地 IO）；本项目跨网络，**优化靠缓存设计与减少往返**：
 
 - 列表永远服务端分页（cursor 式），客户端永不持有全库。查询先定页再装配，只投影实际消费字段；无额外筛选的日期页复用 mtime 索引，白名单之外回退完整筛选。首屏日期桶与总数合并扫描，未知日期不漏总数（ADR-0043；[性能范围](domain/filtering.md#查询执行策略与性能边界)）。不为本次提速新增缓存/失效链或索引。
-- 统计热榜先按资产汇总事件再展开作者/标签关联；推荐默认宽流保留顺序聚合，显式媒体/COS 流按规模选择候选事件/标签读取或宽查询，全部合格候选仍送纯函数评分。计划选择在 store，推荐顺序缓存及分页装载在 recommendfeed，展示计数仍由 httpapi 收尾；代价与基准见 [统计](domain/statistics.md#热榜查询策略与性能边界)、[推荐](domain/recommendation.md#16-输入装载策略与性能边界)（ADR-0044）。
+- 统计热榜先按资产汇总事件再展开作者/标签关联；推荐默认宽流保留顺序聚合，显式媒体/COS 流按规模选择候选事件/标签读取或宽查询，全部合格候选仍送纯函数评分。计划选择在 store，推荐顺序缓存、分页装载及每日展示计数批量事务记账均在 recommendfeed；代价与基准见 [统计](domain/statistics.md#热榜查询策略与性能边界)、[推荐](domain/recommendation.md#16-输入装载策略与性能边界)（ADR-0044）。
 - 排行由 ranking 编排：总榜装载累计热度键，周期榜装载窗口日统计/点赞键，完整合格候选送 recommend.RankTop；仅读返回页的元数据和累计卡片计数，摘要再校验存在/启用库/非 COS。并发变更允许短页，无跨查询快照承诺。见 [排行执行策略](domain/recommendation.md#排行执行策略与性能边界)。
 - 缩略图：服务端预生成 + 标准 HTTP 缓存头（ETag/Cache-Control immutable），客户端 URL 直取
 - 原图：直链 + HTTP Range（视频拖动无缝）。**查看永远发原件，不做任何按需缩放**（用户明确要求：点开就是原汁原味，超大图也全量传原图——2026-08-22 确认）
@@ -204,7 +204,7 @@
 - **生产期**：真 NAS 上 Docker 部署，compose 卷：`/media`（媒体库，可写但受控）、`/data`（数据库+缩略图+回收站，服务端私有）
 - **远程**：Tailscale 隧道，服务端零改动（adr/0006）
 
-构建/扫描的 Go 补丁版本统一读取 server/go.mod（当前 1.27.4）；golangci-lint 固定 v2.15.0，使用同一 Go 从源码构建，避免旧预编译工具无法读取新补丁导出格式。依赖 PR 仍须通过文档影响检查、构建和安全扫描，不按机器人身份豁免。
+构建/扫描的 Go 补丁版本统一读取 server/go.mod（当前 1.27.5）；golangci-lint 固定 v2.15.0，使用同一 Go 从源码构建，避免旧预编译工具无法读取新补丁导出格式。依赖 PR 仍须通过文档影响检查、构建和安全扫描，不按机器人身份豁免。
 
 ## 10. 工程基础设施
 
@@ -219,7 +219,13 @@
   6. `android`：复用 sdk-chain 生成的 android/sdk → temurin 21 + gradle wrapper 缓存 → assembleDebug + Debug 单测 + core:model:test + Debug/Release Lint；Release 出包同样以单测/Lint 成功作为候选包上传前提
   7. `desktop`：Tauri 2 壳 cargo test + build（windows runner + rust-cache，debug 链不出安装包；第四端门禁，ADR-0020，2026-10-03 补）
 - **安全与文档流水线**：安全行为用例仍随 server 的 go test 运行；`security.yml` 另做 govulncheck、Web/desktop npm audit、桌面/补丁测试 Cargo audit、glib 上游源码核验及 Linux release 原版/修复版迭代器回归，以及 PR dependency-review（high 起阻断），`docs.yml` 检查链接/ADR/归档/入口/Actions 固定与权限、PR 专题同步。配置已落地不等于本地/远端扫描全绿；当前结果见 HANDOVER。所有外部 Actions 固定完整 SHA，顶层 contents: read，checkout 不保留写凭据。
-- **镜像构建**：`make docker-build` 构建 amd64 镜像（debian-slim + ffmpeg + 静态二进制 + SPA，deploy/Dockerfile），2026-09-22 fnOS 虚拟机彩排记录保留；当前无 NAS 硬件，未来设备另行验收；CI 暂无镜像 job，基础镜像已固定清单 digest，arm64/当前镜像实际构建和 CI 镜像产出仍待验收
+- **手动多端云端出包流水线（仅按需触发，不增加日常 PR CI 耗时）**：
+  - [`.github/workflows/build-pc.yml`](../.github/workflows/build-pc.yml)：Windows `amd64` 服务端（`qimeng-server.exe`）+ `web-dist/` + `release-manifest.json`（artifact `pc-windows-amd64`，7 天保留）。
+  - [`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml)：手动 `workflow_dispatch` 输出纯客户端轻量 Release APK（`app-release-apk`），以 `testDebugUnitTest` + `:core:model:test` + `lintRelease` 为上传阻断门禁。
+  - [`.github/workflows/build-nas.yml`](../.github/workflows/build-nas.yml)：手动 `workflow_dispatch`（可选 `all` / `amd64` / `arm64`，默认 `all`），在 `ubuntu-latest` 重建 Go/Web 接口层与构建后静态交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=<arch>`），装配 `web-dist/`、`deploy/{Dockerfile,config-docker.yaml,docker-compose.yml,docker-compose.hardened.yml}` 与 `release-manifest.json`（`arm64` 经 `qemu-user-static` 仿真核验 `-version`），输出 `nas-linux-amd64` / `nas-linux-arm64`（7 天保留）。
+  - [`.github/workflows/build-desktop.yml`](../.github/workflows/build-desktop.yml)：手动 `workflow_dispatch`，在 `windows-latest` 先跑阻断门禁 `cargo test --locked`（`desktop/src-tauri`），再运行 `npm ci` + `npx tauri build --bundles nsis` 输出 Windows 桌面壳 NSIS 候选安装包 `desktop-windows-x64`（7 天保留，不含自动更新器，规避中文 `productName` 的 WiX `LGHT0311` 代码页问题）。
+  - 以上流水线产物**仅为候选产物**，正式部署/使用前须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁，并在对应 PC/真机/Windows 桌面/目标 NAS 硬件完成实机验收。
+- **镜像构建**：`make docker-build` 构建 amd64 镜像（debian-slim + ffmpeg + 静态二进制 + SPA，deploy/Dockerfile），2026-09-22 fnOS 虚拟机彩排记录保留；`build-nas.yml` 已提供 `linux/amd64` 与 `linux/arm64` 候选静态包与部署清单导出，但当前无 NAS 硬件，未来设备须另行镜像构建与实机验收；基础镜像已固定清单 digest
 - **依赖更新**：按用户最新要求恢复 Dependabot 每周版本升级及自动安全升级 PR；每个更新配置（生态 + 目录）最多 1 个常规待处理 PR，只自动提出候选，人工审阅且当前 head 完整门禁通过后才合并，不启用自动合并。漏洞告警和安全 CI 保留，规则见 SECURITY。glib 最小上游补丁及退役边界见 ADR-0047；扫描配置与未修复漏洞不混记为验收通过。
 - **Makefile 一键命令**：`make docs-check / sdk / lint / server-run / server-test / web-dev / web-test / docker-build`（lint = redocly + golangci-lint + TS 三连）
 - **版本策略**：API `/api/v1` 前缀；镜像 tag 当前手动（qimeng-media:1.0），semver 规则随 CI 镜像 job 一并落定

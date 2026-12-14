@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 )
@@ -97,11 +98,7 @@ func (s *Server) DeleteApiV1TagsTagId(w http.ResponseWriter, r *http.Request, ta
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// PutApiV1AssetsAssetIdTags 替换资产标签集合。
-//
-// 事务语义：先清空后批量挂载，中途失败整体回滚——绝不允许"清空成功、
-// 挂载一半失败"把标签集合删残。tagIds 引用不存在的标签 → 400（挂载
-// 前逐个校验，失败信息指明具体 ID，前端能定位是哪个选择项过期了）。
+// PutApiV1AssetsAssetIdTags 替换资产标签集合（薄适配：校验与事务替换在 mediawrite.ReplaceAssetTags）。
 func (s *Server) PutApiV1AssetsAssetIdTags(w http.ResponseWriter, r *http.Request, assetID gen.AssetId) {
 	var req struct {
 		TagIds []string `json:"tagIds"`
@@ -109,70 +106,16 @@ func (s *Server) PutApiV1AssetsAssetIdTags(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if _, err := s.q.GetAsset(r.Context(), assetID.String()); errors.Is(err, sql.ErrNoRows) {
-		writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")
-		return
-	} else if err != nil {
-		s.internalErr(w, "查询资产", err)
-		return
-	}
-	// 去重：重复 ID 挂载两次被复合主键拒绝，提前收敛幂等。
-	seen := make(map[string]struct{}, len(req.TagIds))
-	ids := make([]string, 0, len(req.TagIds))
-	for _, id := range req.TagIds {
-		if id == "" {
-			continue
+	if err := s.writes.ReplaceAssetTags(r.Context(), assetID.String(), req.TagIds); err != nil {
+		var tagNotFound *mediawrite.TagNotFoundError
+		switch {
+		case errors.Is(err, mediawrite.ErrAssetNotFound):
+			writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")
+		case errors.As(err, &tagNotFound):
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "标签不存在: "+tagNotFound.TagID)
+		default:
+			s.internalErr(w, "替换资产标签", err)
 		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	for _, id := range ids {
-		if _, err := s.q.GetTag(r.Context(), id); errors.Is(err, sql.ErrNoRows) {
-			writeErr(w, http.StatusBadRequest, codeInvalidParam, "标签不存在: "+id)
-			return
-		} else if err != nil {
-			s.internalErr(w, "查询标签", err)
-			return
-		}
-	}
-	tx, err := s.conn.BeginTx(r.Context(), nil)
-	if err != nil {
-		s.internalErr(w, "开启事务", err)
-		return
-	}
-	defer func() { s.rollbackTx(r.Context(), "替换资产标签", tx) }()
-	qtx := s.q.WithTx(tx)
-	if err := qtx.DeleteAssetTags(r.Context(), assetID.String()); err != nil {
-		s.internalErr(w, "清空资产标签", err)
-		return
-	}
-	for _, id := range ids {
-		if err := qtx.AddAssetTag(r.Context(), db.AddAssetTagParams{
-			AssetID: assetID.String(), TagID: id,
-			// 关联时间 = 本次替换时刻（LEGACY_REQUIREMENTS §A：详情页标签
-			// 按"最近添加置顶"；替换式 PUT 重插每行，重添加即置顶）。
-			CreatedAt: store.FormatTimestamp(s.now()),
-			// 溯源章（ADR-0032）：客户端端点写入；web/app 共用端点统一盖
-			// client，服务端不做 UA 猜测。
-			Origin: store.OriginClient,
-		}); err != nil {
-			s.internalErr(w, "挂载资产标签", err)
-			return
-		}
-	}
-	// 标签组改动时间随动（§10）：与清空/挂载同事务，时间与内容原子一致。
-	if err := qtx.TouchAssetTagSet(r.Context(), db.TouchAssetTagSetParams{
-		AssetID:         assetID.String(),
-		TagSetUpdatedAt: store.FormatTimestamp(s.now()),
-	}); err != nil {
-		s.internalErr(w, "更新标签组改动时间", err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		s.internalErr(w, "提交标签替换", err)
 		return
 	}
 	s.publishLibraryChanged()

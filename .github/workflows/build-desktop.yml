@@ -1,0 +1,43 @@
+name: 云端出包（Windows 桌面壳 Tauri 2）
+
+# 手动候选出包（workflow_dispatch，不增加日常 PR CI 耗时）：
+# 仅为候选产物，不包含自动更新器；正式使用须核对同一 commit SHA 的完整 CI/安全/文档门禁，并在 Windows 实机验收。
+# Rust 单测（cargo test --locked）必须先通过，失败直接阻断后续构建与上传。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-windows:
+    name: Windows x64 桌面壳安装包（Tauri 2）
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: "desktop/src-tauri" }
+      # 阻断门禁：必须保持默认 success 条件且不得设置 continue-on-error。
+      - name: 运行桌面壳单测（cargo test --locked）
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+      - name: 安装桌面壳 CLI 锁定依赖
+        working-directory: desktop
+        run: npm ci
+      - name: 构建 Windows 桌面壳候选安装包（显式仅构建 Unicode NSIS，规避中文 productName 在默认 en-US WiX MSI 下的 LGHT0311 代码页报错）
+        working-directory: desktop
+        run: npx tauri build --bundles nsis
+      - name: 上传 Windows 桌面壳候选包（不含自动更新器，须核对同 SHA 完整门禁并在 Windows 实机验收）
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows-x64
+          path: desktop/src-tauri/target/release/bundle/nsis/
+          retention-days: 7

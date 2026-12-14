@@ -12,7 +12,6 @@ import (
 	"qimeng-media/server/internal/recommend"
 	"qimeng-media/server/internal/recommendfeed"
 	"qimeng-media/server/internal/store"
-	"qimeng-media/server/internal/store/db"
 )
 
 // GetApiV1Recommendations 推荐流：十维自适应加权评分 + 同分桶打散 +
@@ -55,7 +54,7 @@ func (s *Server) GetApiV1Recommendations(w http.ResponseWriter, r *http.Request,
 		s.internalErr(w, "推荐流计算失败", err)
 		return
 	}
-	s.recordDailyShownBatch(r.Context(), ids, day)
+	recommendfeed.RecordDailyShown(r.Context(), s.conn, s.q, s.logger, ids, day)
 	writeNextOffset(w, next)
 	writeJSON(w, http.StatusOK, body)
 }
@@ -144,32 +143,4 @@ func recommendPrefsFingerprint(w *recommend.Weights) string {
 		return ""
 	}
 	return string(b)
-}
-
-// recordDailyShownBatch 当日展示计数批量回写：每个返回项 +1 的语义与旧逐条
-// 写一致，但失败粒度不同并已接受（2026-09-18 性能批）：旧逐条写部分失败时
-// 已写的行保留；本实现单事务内任一条失败即整批回滚（warn 不阻塞响应）。
-// 计数是缓存性质可丢弃重建（0001 表注释），整批回滚的下一次请求即重算补齐。
-// 收进单事务的动机：SQLite 每个隐式事务一次落盘提交，200 条逐条写在手机
-// 存储（ADR-0015 单机形态）上是可观测的耗时。
-func (s *Server) recordDailyShownBatch(ctx context.Context, assetIDs []string, day string) {
-	if len(assetIDs) == 0 {
-		return
-	}
-	tx, err := s.conn.BeginTx(ctx, nil)
-	if err != nil {
-		s.logger.Warn("展示计数事务开启失败（忽略，可丢弃重建）", "err", err)
-		return
-	}
-	qtx := s.q.WithTx(tx)
-	for _, id := range assetIDs {
-		if err := qtx.IncrementDailyShown(ctx, db.IncrementDailyShownParams{AssetID: id, Day: day}); err != nil {
-			s.logger.Warn("推荐展示计数写入失败（忽略，可丢弃重建）", "err", err, "asset_id", id)
-			s.rollbackTx(ctx, "推荐展示计数", tx)
-			return
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		s.logger.Warn("展示计数事务提交失败（忽略，可丢弃重建）", "err", err)
-	}
 }
