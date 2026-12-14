@@ -379,12 +379,19 @@ class McpServer:
             if getattr(payload, "operation_may_have_completed", False):
                 failure["operationMayHaveCompleted"] = True
                 failure["recovery"] = "按原操作ID回读，勿换ID或盲目重试。"
+            else:
+                next_action = getattr(payload, "next_action", "") or ""
+                if next_action:
+                    failure["nextAction"] = next_action
+                else:
+                    errors.attach_next_action(failure)
             return _result_response(request_id, _error_result(failure))
         if kind == "error":
             _log("tool failure: " + name + " " + type(payload).__name__)
             return _result_response(request_id, _tool_error_result(
                 errors.internal_error("工具调用内部错误")))
         spec, result = payload
+        result = errors.enrich_result_next_actions(result)
         result = self._scope_discovery_result(spec.id, result)
         self._publish_discovered(spec.id, result)
         is_error = isinstance(result, dict) and result.get("status") in ("partial", "failed")

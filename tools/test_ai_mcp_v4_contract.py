@@ -1,4 +1,4 @@
-"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-13.2）MCP 契约与 §19/§20/§21 核心单测。
+"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-14.1）MCP 契约与 §19/§20/§21/OBS 核心单测。
 
 覆盖：
 - 精确 19 工具清单、tools/list 体积与估算 token ≤ 4,500、零 unavailable 噪音、严格版本锁；
@@ -43,7 +43,9 @@ from ai_maintenance import (
     rulepack,
     schema,
     tools_author_v2,
+    tools_core,
     tools_duplicates,
+    tools_files,
     tools_ingest_v2,
     tools_organize,
     tools_query,
@@ -127,8 +129,8 @@ class V4ContractAndBudgetTests(unittest.TestCase):
     def test_exact_19_tools_versions_and_zero_unavailable_noise(self):
         self.assertEqual("3.0.0", versions.PLATFORM_VERSION)
         self.assertEqual("4.0.0", versions.TOOL_CONTRACT_VERSION)
-        self.assertEqual("2026-12-13.2", versions.RULES_VERSION)
-        self.assertEqual("2026-12-13.2", versions.RULEPACK_VERSION)
+        self.assertEqual("2026-12-14.1", versions.RULES_VERSION)
+        self.assertEqual("2026-12-14.1", versions.RULEPACK_VERSION)
         self.assertEqual(list(EXPECTED_19_TOOLS), registry.tool_ids())
         self.assertEqual(19, len(registry.TOOLS))
         for retired in (
@@ -160,7 +162,7 @@ class V4ContractAndBudgetTests(unittest.TestCase):
         rules = rulepack.load_rules(RULES)
         self.assertEqual("3.0.0", rules["platform"]["platformVersion"])
         self.assertEqual("4.0.0", rules["platform"]["toolContractVersion"])
-        self.assertEqual("2026-12-13.2", rules["rulepackVersion"])
+        self.assertEqual("2026-12-14.1", rules["rulepackVersion"])
         self.assertEqual([], rulepack.consistency_problems(rules))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -235,7 +237,7 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B: {len(raw)}")
             self.assertFalse(card.get("truncated", False), f"{scene} unexpectedly truncated")
             self.assertEqual(scene, card["scene"])
-            self.assertEqual("2026-12-13.2", card["rulesVersion"])
+            self.assertEqual("2026-12-14.1", card["rulesVersion"])
 
     def test_scene_aliases_and_unknown_scene(self):
         cases = (
@@ -271,8 +273,24 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
         joined = "\n".join(card["rules"])
         self.assertIn("bot_archive_group", joined)
         self.assertIn("bot_purge_groups", joined)
+        self.assertIn("likelyIncomplete", joined)
+        self.assertIn("SOURCE_BUSY", joined)
+        self.assertIn("INCOMPLETE_MEDIA", joined)
         # 绝不自造 tg purge MCP 工具
         self.assertFalse(any("purge" in tool_id for tool_id in registry.tool_ids()))
+
+        overview = guides.render_guide("overview", rules=rules)
+        overview_joined = "\n".join(overview["rules"])
+        self.assertIn("includeDiagnostics=true", overview_joined)
+        self.assertIn("includeServerLogs=true", overview_joined)
+        self.assertIn("includeClientLogs=true", overview_joined)
+
+        regular = guides.render_guide("regular_ingest", rules=rules)
+        regular_joined = "\n".join(regular["rules"])
+        self.assertIn("likelyIncomplete", regular_joined)
+        self.assertIn("SOURCE_BUSY", regular_joined)
+        self.assertIn("INCOMPLETE_MEDIA", regular_joined)
+        self.assertIn("nextAction", regular_joined)
 
     def test_duplicates_guide_documents_admin_session_boundary(self):
         rules = rulepack.load_rules(RULES)
@@ -1323,6 +1341,545 @@ class DuplicateSimilarReviewTests(unittest.TestCase):
         self.assertTrue(unconfirmed_merge["isError"])
         self.assertEqual("CONFIRM_REQUIRED", unconfirmed_merge["structuredContent"]["error"])
         self.assertIn("preview", unconfirmed_merge["structuredContent"]["details"])
+
+
+class ObsHealthDiagnosticsTests(unittest.TestCase):
+    """OBS-3/OBS-4：health.check 可选诊断/日志接入、优雅降级与别名路由。"""
+
+    def test_default_health_check_keeps_legacy_contract_and_openapi_supported(self):
+        from ai_maintenance import openapi as openapi_mod
+        document, _ = openapi_mod.parse_file(OPENAPI)
+        self.assertEqual("supported", registry.tool_status(registry.get("health.check"), document)["status"])
+
+        client = _StubClient(
+            get_map={
+                "/api/v1/healthz": {"status": "alive"},
+                "/api/v1/system/hash-backfill": {"pendingAssets": 0},
+            }
+        )
+        res = tools_core.health_check(ToolContext(client=client, rules={}, env={}), {})
+        self.assertEqual("/api/v1/healthz", res["probe"])
+        self.assertNotIn("diagnostics", res)
+        self.assertNotIn("serverLogs", res)
+        self.assertNotIn("clientLogs", res)
+        self.assertEqual([("GET", "/api/v1/healthz", {}), ("GET", "/api/v1/system/hash-backfill", {})], client.calls)
+
+    def test_diagnostics_server_logs_and_client_logs_forwarding_and_aliases(self):
+        client = _StubClient(
+            get_map={
+                "/api/v1/healthz": {"status": "alive"},
+                "/api/v1/system/hash-backfill": {"pendingAssets": 0},
+                "/api/v1/system/diagnostics": {"goroutines": 42, "heapAllocBytes": 102400},
+                "/api/v1/system/logs": {"items": [{"level": "warn", "msg": "slow"}], "totalMatched": 1},
+                "/api/v1/client-logs": {"items": [{"level": "error", "category": "player", "message": "stall"}]},
+            }
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+        res = tools_core.health_check(
+            ctx,
+            {
+                "includeDiagnostics": True,
+                "includeServerLogs": True,
+                "includeClientLogs": True,
+                "logLevel": "warn",
+                "since": "2026-12-14T00:00:00Z",
+                "q": "timeout",
+                "logLimit": 120,
+                "sinceTs": 1700000000000,
+                "page": "/detail/1",
+                "deviceModel": "Pixel 9",
+                "category": "player",
+            },
+        )
+        self.assertEqual(42, res["diagnostics"]["goroutines"])
+        self.assertEqual(1, res["serverLogs"]["totalMatched"])
+        self.assertEqual("player", res["clientLogs"]["items"][0]["category"])
+
+        calls_by_path = {path: query for _m, path, query in client.calls}
+        self.assertEqual({}, calls_by_path["/api/v1/system/diagnostics"])
+        self.assertEqual(
+            {"limit": 120, "level": "warn", "since": "2026-12-14T00:00:00Z", "q": "timeout"},
+            calls_by_path["/api/v1/system/logs"],
+        )
+        self.assertEqual(
+            {
+                "limit": 120,
+                "level": "warn",
+                "sinceTs": 1700000000000,
+                "page": "/detail/1",
+                "deviceModel": "Pixel 9",
+                "category": "player",
+            },
+            calls_by_path["/api/v1/client-logs"],
+        )
+
+        # 默认 logLimit=50；client-logs 拒绝 logLevel='debug'
+        client2 = _StubClient(
+            get_map={
+                "/api/v1/healthz": {"status": "alive"},
+                "/api/v1/system/logs": {"items": []},
+            }
+        )
+        tools_core.health_check(
+            ToolContext(client=client2, rules={}, env={}),
+            {"includeBackfill": False, "includeServerLogs": True, "logLevel": "debug"},
+        )
+        self.assertEqual({"limit": 50, "level": "debug"}, client2.calls[1][2])
+        with self.assertRaises(errors.ToolError) as caught:
+            tools_core.health_check(
+                ToolContext(client=client2, rules={}, env={}),
+                {"includeClientLogs": True, "logLevel": "debug"},
+            )
+        self.assertEqual("INVALID_INPUT", caught.exception.code)
+        with self.assertRaises(errors.ToolError):
+            tools_core.health_check(ToolContext(client=client2, rules={}, env={}), {"logLimit": 201})
+
+        # 兼容别名映射（不膨胀 tools/list 的 19 工具面）
+        self.assertEqual(19, len(registry.TOOLS))
+        self.assertEqual(("health.check", {"includeDiagnostics": True}), registry.resolve_alias("system.diagnose"))
+        self.assertEqual(("health.check", {"includeServerLogs": True, "logLimit": 25}), registry.resolve_alias("system.logs", {"logLimit": 25}))
+        self.assertEqual(("health.check", {"includeClientLogs": True}), registry.resolve_alias("client.logs"))
+
+    def test_old_server_404_403_5xx_gracefully_degrades_without_failing_health_check(self):
+        def raise_status(status: int, code: str):
+            def _fn(_path, _query):
+                raise http_client.HTTPStatusError(status, {"code": code, "message": f"http {status}"})
+            return _fn
+
+        client = _StubClient(
+            get_map={
+                "/api/v1/healthz": {"status": "alive"},
+                "/api/v1/system/hash-backfill": raise_status(404, "NOT_FOUND"),
+                "/api/v1/system/diagnostics": raise_status(404, "NOT_FOUND"),
+                "/api/v1/system/logs": raise_status(403, "FORBIDDEN_SCOPE"),
+                "/api/v1/client-logs": raise_status(503, "UNAVAILABLE"),
+            }
+        )
+        res = tools_core.health_check(
+            ToolContext(client=client, rules={}, env={}),
+            {"includeDiagnostics": True, "includeServerLogs": True, "includeClientLogs": True},
+        )
+        self.assertEqual({"status": "alive"}, res["service"])
+        for key, expected_status in (("hashBackfill", 404), ("diagnostics", 404), ("serverLogs", 403), ("clientLogs", 503)):
+            self.assertFalse(res[key]["available"], key)
+            self.assertEqual(expected_status, res[key]["status"], key)
+            self.assertIn("code", res[key]["error"], key)
+
+        # 通过真实 HTTP + McpServer 验证 isError=False 与 alias 执行
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_GET(self):
+                parsed = urlparse.urlsplit(self.path)
+                if parsed.path == "/api/v1/healthz":
+                    raw = b'{"status":"alive"}'
+                    code = 200
+                else:
+                    raw = b'{"code":"NOT_FOUND","message":"not deployed"}'
+                    code = 404
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv, base_url = _start_loopback_stub(Handler)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        env = {"QIMENG_API_BASE": base_url, "QIMENG_API_TOKEN": "unit-loopback-bearer-001", "QIMENG_AI_MCP_DISCOVERY": "full"}
+        server = _make_mcp_server(env)
+        resp = _call_mcp_tool(
+            server,
+            "health.check",
+            {"includeDiagnostics": True, "includeServerLogs": True, "includeClientLogs": True},
+        )
+        self.assertFalse(resp["isError"], resp)
+        body = resp["structuredContent"]["result"]
+        self.assertFalse(body["diagnostics"]["available"])
+        self.assertEqual(404, body["diagnostics"]["status"])
+        self.assertFalse(body["serverLogs"]["available"])
+        self.assertFalse(body["clientLogs"]["available"])
+
+        _spec, alias_res = execution.execute_tool("system.diagnose", {}, env=env)
+        self.assertFalse(alias_res["diagnostics"]["available"])
+
+
+class FilesBrowseIncompleteAndIngestGuardTests(unittest.TestCase):
+    """files.browse 半截/写入中标注与 asset.ingest 本地快路径前置拦截。"""
+
+    def test_files_browse_marks_zero_byte_temp_suffix_and_recent_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ready = root / "settled.jpg"
+            ready.write_bytes(JPEG_BYTES)
+            old_ts = time.time() - 120
+            os.utime(ready, (old_ts, old_ts))
+
+            zero = root / "empty.jpg"
+            zero.write_bytes(b"")
+            os.utime(zero, (old_ts, old_ts))
+
+            fresh = root / "writing.jpg"
+            fresh.write_bytes(JPEG_BYTES)
+
+            temp_files = (
+                "a.mp4.part",
+                "b.tmp",
+                "c.CRDOWNLOAD",
+                "d.tdl",
+                "e.downloading",
+                "f.aria2",
+                "g.Partial",
+            )
+            for fname in temp_files:
+                p = root / fname
+                p.write_bytes(JPEG_BYTES)
+                os.utime(p, (old_ts, old_ts))
+
+            env = {"QIMENG_AI_STORAGES": f"inbox={root}"}
+            ctx = ToolContext(client=None, rules={}, env=env)
+            res = tools_files.files_browse(ctx, {"action": "search", "storageId": "inbox", "limit": 50})
+            self.assertEqual(10, res["count"])
+            self.assertEqual(9, res["incompleteCount"])
+            self.assertIn("warning", res)
+            self.assertIn("9 个", res["warning"])
+
+            by_name = {item["name"]: item for item in res["files"]}
+            self.assertFalse(by_name["settled.jpg"]["likelyIncomplete"])
+            self.assertGreaterEqual(by_name["settled.jpg"]["ageSeconds"], 100)
+            self.assertNotIn("incompleteReason", by_name["settled.jpg"])
+
+            self.assertTrue(by_name["empty.jpg"]["likelyIncomplete"])
+            self.assertIn("0 字节空文件", by_name["empty.jpg"]["incompleteReason"])
+
+            self.assertTrue(by_name["writing.jpg"]["likelyIncomplete"])
+            self.assertLess(by_name["writing.jpg"]["ageSeconds"], 3)
+            self.assertIn("3 秒内刚被修改", by_name["writing.jpg"]["incompleteReason"])
+
+            for fname in temp_files:
+                self.assertTrue(by_name[fname]["likelyIncomplete"], fname)
+                self.assertIn("未完成下载临时后缀", by_name[fname]["incompleteReason"], fname)
+
+            # 仅搜索 settled.jpg 时 incompleteCount==0 且无 warning
+            clean = tools_files.files_browse(ctx, {"action": "search", "storageId": "inbox", "query": "settled"})
+            self.assertEqual(1, clean["count"])
+            self.assertEqual(0, clean["incompleteCount"])
+            self.assertNotIn("warning", clean)
+
+    def test_asset_ingest_guards_single_files_and_skips_incomplete_in_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage = root / "inbox"
+            pack = storage / "mix"
+            pack.mkdir(parents=True)
+            good1 = pack / "01.jpg"
+            good1.write_bytes(JPEG_BYTES)
+            zero_img = pack / "02.png"
+            zero_img.write_bytes(b"")
+            part_vid = pack / "03.mp4.PART"
+            part_vid.write_bytes(b"partial-bytes")
+            aria_file = pack / "04.mkv.aria2"
+            aria_file.write_bytes(b"ctrl")
+
+            only_bad = storage / "only_bad"
+            only_bad.mkdir()
+            (only_bad / "half.mp4.crdownload").write_bytes(b"x")
+            (only_bad / "zero.jpg").write_bytes(b"")
+
+            normal_lib = {
+                "id": "lib-normal",
+                "name": "Normal",
+                "kind": "normal",
+                "rootPath": str(root / "normal_lib"),
+                "allowedMediaTypes": ["image", "video"],
+                "capabilities": {"authorAttach": True},
+            }
+            posted_bodies = []
+
+            def fake_post(_path, body):
+                posted_bodies.append(body)
+                return {
+                    "total": len(body["items"]),
+                    "ingested": len(body["items"]),
+                    "failed": 0,
+                    "items": [{"status": "ingested", "assetId": "a-1"}],
+                }
+
+            client = _StubClient(
+                get_map={"/api/v1/libraries": [normal_lib]},
+                post_map={"/api/v1/libraries/lib-normal/ingest-local/batch": fake_post},
+            )
+            env = {"QIMENG_AI_STORAGES": f"inbox={storage}", "QIMENG_AI_READ_ROOTS": str(storage)}
+            ctx = ToolContext(client=client, rules={}, env=env)
+
+            # 1) 单文件 paths：0 字节与临时后缀均直接抛 INCOMPLETE_MEDIA + nextAction
+            for bad_path in (zero_img, part_vid, aria_file):
+                with self.assertRaises(errors.ToolError) as caught:
+                    tools_ingest_v2.asset_ingest(ctx, {"libraryId": "lib-normal", "paths": [str(bad_path)]})
+                self.assertEqual("INCOMPLETE_MEDIA", caught.exception.code)
+                self.assertTrue(caught.exception.mutation_rejected)
+                err_dict = caught.exception.to_dict()
+                self.assertEqual(errors.recovery_hint_for_code("INCOMPLETE_MEDIA"), err_dict["nextAction"])
+            self.assertEqual([], posted_bodies)
+
+            # 2) upload 单文件模式同样拦 0 字节
+            with self.assertRaises(errors.ToolError) as caught:
+                tools_ingest_v2.asset_ingest(ctx, {"libraryId": "lib-normal", "mode": "upload", "path": str(zero_img)})
+            self.assertEqual("INCOMPLETE_MEDIA", caught.exception.code)
+
+            # 3) folder dryRun 与实际执行均自动跳过未完成/0字节文件并在 skippedIncomplete 列出相对路径与提示
+            dry = tools_ingest_v2.asset_ingest(
+                ctx, {"libraryId": "lib-normal", "folder": "mix", "storageId": "inbox", "dryRun": True}
+            )
+            self.assertEqual("dry_run", dry["status"])
+            self.assertEqual(1, dry["count"])
+            self.assertEqual(["01.jpg"], [it["fileName"] for it in dry["items"]])
+            self.assertEqual({"02.png", "03.mp4.PART", "04.mkv.aria2"}, {it["relativePath"] for it in dry["skippedIncomplete"]})
+            self.assertTrue(all(it.get("hint") and it.get("reason") for it in dry["skippedIncomplete"]))
+            self.assertIn("warning", dry)
+            self.assertEqual([], posted_bodies)
+
+            applied = tools_ingest_v2.asset_ingest(
+                ctx, {"libraryId": "lib-normal", "folder": "mix", "storageId": "inbox"}
+            )
+            self.assertEqual("applied", applied["status"])
+            self.assertEqual(1, len(posted_bodies))
+            self.assertEqual(["01.jpg"], [it["fileName"] for it in posted_bodies[0]["items"]])
+            self.assertEqual(3, len(applied["skippedIncomplete"]))
+
+            # 4) 全为未完成文件的 folder 直接抛 INCOMPLETE_MEDIA + skippedIncomplete + nextAction
+            with self.assertRaises(errors.ToolError) as caught:
+                tools_ingest_v2.asset_ingest(
+                    ctx, {"libraryId": "lib-normal", "folder": "only_bad", "storageId": "inbox"}
+                )
+            self.assertEqual("INCOMPLETE_MEDIA", caught.exception.code)
+            self.assertEqual(2, len(caught.exception.details["skippedIncomplete"]))
+            self.assertIn("nextAction", caught.exception.to_dict())
+
+
+class NextActionRecoveryTests(unittest.TestCase):
+    """全工具报错与批量失败条目 Just-in-Time nextAction 自愈引导回归。"""
+
+    def test_recovery_hint_for_code_and_tool_error_injection(self):
+        expected_codes = (
+            "SOURCE_BUSY",
+            "INCOMPLETE_MEDIA",
+            "LIBRARY_MEDIA_TYPE_DISALLOWED",
+            "DUPLICATE_ASSET",
+            "TARGET_EXISTS",
+            "FILE_REF_STALE",
+            "FORBIDDEN_SCOPE",
+        )
+        for code in expected_codes:
+            hint = errors.recovery_hint_for_code(code)
+            self.assertTrue(hint, f"missing hint for {code}")
+            self.assertTrue(errors.recovery_hint_for_code(code.lower()))
+        self.assertEqual("", errors.recovery_hint_for_code("NO_SUCH_CODE"))
+        self.assertEqual("", errors.recovery_hint_for_code(None))
+
+        for exc in (
+            errors.source_busy(),
+            errors.incomplete_media(),
+            errors.target_exists(),
+            errors.file_ref_stale(),
+            errors.forbidden_scope("duplicate.manage"),
+        ):
+            payload = exc.to_dict()
+            self.assertEqual(errors.recovery_hint_for_code(exc.code), payload["nextAction"])
+
+        uncertain_exc = errors.target_exists()
+        uncertain_exc.operation_may_have_completed = True
+        self.assertNotIn("nextAction", uncertain_exc.to_dict())
+
+    def test_mcp_http_errors_and_ingest_batch_items_include_next_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "src"
+            src_dir.mkdir()
+            f1 = src_dir / "a.mp4"
+            f2 = src_dir / "b.jpg"
+            f1.write_bytes(b"fake-mp4-content")
+            f2.write_bytes(JPEG_BYTES)
+
+            lib_normal = {
+                "id": "lib-img",
+                "name": "ImageLib",
+                "kind": "normal",
+                "rootPath": str(root / "img_lib"),
+                "allowedMediaTypes": ["image"],
+                "capabilities": {"authorAttach": True},
+            }
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                mode = "batch_partial"
+
+                def log_message(self, *_args):
+                    return
+
+                def _send(self, status: int, body):
+                    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_GET(self):
+                    if self.path == "/api/v1/libraries":
+                        self._send(200, [lib_normal])
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_POST(self):
+                    parsed_path = urlparse.urlsplit(self.path).path
+                    if parsed_path == "/api/v1/duplicates/merge":
+                        self._send(403, {"code": "FORBIDDEN_SCOPE", "message": "admin only"})
+                        return
+                    if parsed_path == "/api/v1/assets/upload":
+                        self._send(
+                            400,
+                            {
+                                "code": "LIBRARY_MEDIA_TYPE_DISALLOWED",
+                                "message": "disallowed",
+                                "details": {
+                                    "detectedMediaType": "video",
+                                    "allowedMediaTypes": ["image"],
+                                    "suggestedLibraries": [{"id": "lib-vid", "name": "Videos"}],
+                                },
+                            },
+                        )
+                        return
+                    if parsed_path == "/api/v1/libraries/lib-img/ingest-local/batch":
+                        self._send(
+                            200,
+                            {
+                                "total": 5,
+                                "ingested": 0,
+                                "failed": 5,
+                                "items": [
+                                    {
+                                        "index": 0,
+                                        "fileName": "a.mp4",
+                                        "status": "failed",
+                                        "errorCode": "LIBRARY_MEDIA_TYPE_DISALLOWED",
+                                        "detectedMediaType": "video",
+                                        "suggestedLibraries": [{"id": "lib-vid"}],
+                                    },
+                                    {
+                                        "index": 1,
+                                        "fileName": "b.jpg",
+                                        "status": "failed",
+                                        "errorCode": "DUPLICATE_ASSET",
+                                        "duplicateMatches": [{"assetId": "existing-1"}],
+                                    },
+                                    {
+                                        "index": 2,
+                                        "fileName": "c.mp4",
+                                        "status": "failed",
+                                        "errorCode": "SOURCE_BUSY",
+                                    },
+                                    {
+                                        "index": 3,
+                                        "fileName": "d.mp4",
+                                        "status": "failed",
+                                        "errorCode": "INCOMPLETE_MEDIA",
+                                    },
+                                    {
+                                        "index": 4,
+                                        "fileName": "e.jpg",
+                                        "status": "failed",
+                                        "errorCode": "TARGET_EXISTS",
+                                    },
+                                ],
+                            },
+                        )
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+            srv, base_url = _start_loopback_stub(Handler)
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            env = {
+                "QIMENG_API_BASE": base_url,
+                "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+                "QIMENG_AI_STORAGES": f"src={src_dir}",
+                "QIMENG_AI_READ_ROOTS": str(src_dir),
+                "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+                "QIMENG_AI_MCP_DISCOVERY": "full",
+            }
+            server = _make_mcp_server(env)
+
+            # 1) HTTP 403 FORBIDDEN_SCOPE -> nextAction
+            forb = _call_mcp_tool(
+                server,
+                "duplicate.manage",
+                {"action": "merge", "keepAssetId": "a1", "mergeAssetIds": ["a2"], "confirm": True},
+            )
+            self.assertTrue(forb["isError"])
+            self.assertEqual("FORBIDDEN_SCOPE", forb["structuredContent"]["code"])
+            self.assertEqual(
+                errors.recovery_hint_for_code("FORBIDDEN_SCOPE"),
+                forb["structuredContent"]["nextAction"],
+            )
+
+            # 2) HTTP 400 LIBRARY_MEDIA_TYPE_DISALLOWED -> nextAction + suggestedLibraries preserved
+            disallowed = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {"libraryId": "lib-img", "mode": "upload", "path": str(f1)},
+            )
+            self.assertTrue(disallowed["isError"])
+            self.assertEqual("LIBRARY_MEDIA_TYPE_DISALLOWED", disallowed["structuredContent"]["code"])
+            self.assertEqual([{"id": "lib-vid", "name": "Videos"}], disallowed["structuredContent"]["suggestedLibraries"])
+            self.assertEqual(
+                errors.recovery_hint_for_code("LIBRARY_MEDIA_TYPE_DISALLOWED"),
+                disallowed["structuredContent"]["nextAction"],
+            )
+
+            # 3) asset.ingest batch items[].nextAction
+            batch = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {"libraryId": "lib-img", "mode": "local", "paths": [str(f1), str(f2)]},
+            )
+            self.assertTrue(batch["isError"])
+            items = batch["structuredContent"]["result"]["items"]
+            self.assertEqual(
+                errors.recovery_hint_for_code("LIBRARY_MEDIA_TYPE_DISALLOWED"),
+                items[0]["nextAction"],
+            )
+            self.assertEqual(
+                errors.recovery_hint_for_code("DUPLICATE_ASSET"),
+                items[1]["nextAction"],
+            )
+            self.assertEqual(
+                errors.recovery_hint_for_code("SOURCE_BUSY"),
+                items[2]["nextAction"],
+            )
+            self.assertEqual(
+                errors.recovery_hint_for_code("INCOMPLETE_MEDIA"),
+                items[3]["nextAction"],
+            )
+            self.assertEqual(
+                errors.recovery_hint_for_code("TARGET_EXISTS"),
+                items[4]["nextAction"],
+            )
+
+            # 4) fileRef 失效 -> FILE_REF_STALE + nextAction
+            ref_info = fileref.make_ref(f2, env=env)
+            f2.write_bytes(JPEG_BYTES + b"\x00\x01")
+            stale_resp = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {"libraryId": "lib-img", "mode": "upload", "fileRef": ref_info["fileRef"]},
+            )
+            self.assertTrue(stale_resp["isError"])
+            self.assertEqual("FILE_REF_STALE", stale_resp["structuredContent"]["error"])
+            self.assertEqual(
+                errors.recovery_hint_for_code("FILE_REF_STALE"),
+                stale_resp["structuredContent"]["nextAction"],
+            )
 
 
 if __name__ == "__main__":

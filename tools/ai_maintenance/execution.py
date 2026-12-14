@@ -331,7 +331,12 @@ def controlled_action(tool_id, payload, operation, *, env, config, side_effects=
                                          "status": getattr(exc, "status", None)}, uncertain=uncertain)
         if uncertain:
             exc.operation_may_have_completed = True
+        elif isinstance(exc, http_client.HTTPStatusError) and isinstance(exc.body, dict):
+            hint = errors.recovery_hint_for_code(exc.body.get("code"))
+            if hint:
+                exc.next_action = hint
         raise
+    result = errors.enrich_result_next_actions(result)
     try:
         config.budget.complete(request_key, result)
     except errors.ToolError as exc:
