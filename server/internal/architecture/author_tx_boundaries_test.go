@@ -1,19 +1,17 @@
 package architecture_test
 
-// author_tx_boundaries_test.go：Q1 事务下沉的 AST 回归门禁（任务书附录 E）。
-// 只锁定本轮已迁移的 author_edit.go / authors_manage.go 两个 handler：它们
-// 的多步事务必须由 authoredit 用例包持有，handler 内不得再出现
-// Begin/BeginTx/WithTx 调用（防止改动回流）。这不是 HTTP 纯度或业务正确性
-// 的完整证明——行为不变量由 authoredit 的事务行为测试与 httpapi 既有矩阵
-// 测试承担；authoredit 不依赖 HTTP/SDK 由 .golangci.yml 的 depguard 两条
-// 红线（gen-httpapi-only / no-httpapi-in-business，$all 否定式覆盖全部非
-// httpapi 包）强制，本测试不重复实现。不把其他存量 handler 列为豁免：
-// 本门禁只声明这两个文件的边界，其余文件的事务治理由各自任务另行推进。
+// author_tx_boundaries_test.go：httpapi 事务边界的 AST 回归门禁（ADR-0019 / P7-1）。
+// 最初锁定已迁移的 author_edit.go / authors_manage.go，现已随 P7-1 扩展至
+// server/internal/httpapi/ 全部非测试 .go 文件：所有多步事务必须下沉到专职
+// 编排包（authoredit / mediawrite / eventstats / recommendfeed 等），handler 内
+// 不得再出现 Begin/BeginTx/WithTx 调用，防止业务事务回流。
+// 业务包不反向依赖 HTTP/SDK 由 .golangci.yml 的 depguard 两条红线强制。
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,6 +60,33 @@ func TestMigratedAuthorHandlersDoNotOwnTransactions(t *testing.T) {
 			t.Errorf("%s: 作者事务应由 authoredit 用例持有，handler 内发现事务调用：%s",
 				name, strings.Join(violations, "；"))
 		}
+	}
+}
+
+// TestAllHTTPAPIHandlersDoNotOwnTransactions：遍历 server/internal/httpapi/
+// 全部非测试 .go 文件，强制零 Begin/BeginTx/WithTx 调用（ADR-0019 / P7-1）。
+func TestAllHTTPAPIHandlersDoNotOwnTransactions(t *testing.T) {
+	dir := filepath.Join("..", "httpapi")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("读取 %s 失败: %v", dir, err)
+	}
+	checked := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		checked++
+		path := filepath.Join(dir, name)
+		fset := token.NewFileSet()
+		if violations := txBoundaryViolations(t, fset, path, nil); len(violations) > 0 {
+			t.Errorf("%s: httpapi 禁止自行开启或持有事务（应下沉至业务编排包），发现调用：%s",
+				name, strings.Join(violations, "；"))
+		}
+	}
+	if checked == 0 {
+		t.Fatalf("%s 未扫描到任何生产 Go 文件", dir)
 	}
 }
 

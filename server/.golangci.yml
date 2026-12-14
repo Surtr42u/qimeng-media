@@ -104,12 +104,3 @@ linters:
           - errcheck
         path: _test\.go
         text: "Close` is not checked"
-      # 现状遗留（不改源码，排除留痕）：
-      - linters:
-          - unconvert
-        path: internal/httpapi/assets\.go
-        text: "unnecessary conversion" # assets.go:535 显式 UUID 转换冗余
-      - linters:
-          - unused
-        path: internal/filing/upload_test\.go
-        text: "pngHead" # 测试辅助变量未使用

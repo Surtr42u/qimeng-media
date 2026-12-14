@@ -163,10 +163,9 @@ func (s *Server) internalErr(w http.ResponseWriter, what string, err error) {
 // isSQLiteConstraint 报告 err 是否为 modernc SQLite 驱动返回的指定约束类
 // 错误：errors.As 到驱动官方错误类型 sqlite.Error 后按 Code()（SQLite
 // 结果码）判定，约束码直接引用驱动自带 C 常量表导出的 SQLITE_CONSTRAINT_*
-// （modernc.org/sqlite/lib），禁止手写魔数码。本 helper 是约束冲突判定的
-// 单一来源（libraries.go 的 UNIQUE / engagement.go 的 FOREIGN KEY 两处
-// 共用，2026-10 治理批把原 err.Error() 文本匹配收敛至此）——文本是驱动的
-// 展示层产物、随版本可变，错误码才是稳定契约。
+// （modernc.org/sqlite/lib），禁止手写魔数码。本 helper 是本包约束冲突
+// 判定的单一来源（libraries.go 的 UNIQUE 冲突判定）——文本是驱动的展示层
+// 产物、随版本可变，错误码才是稳定契约。
 func isSQLiteConstraint(err error, code int) bool {
 	var serr *sqlite.Error
 	return errors.As(err, &serr) && serr.Code() == code
@@ -181,8 +180,6 @@ const (
 	// "UNIQUE constraint failed"，旧文本匹配反而两者都兜得住）——未来对
 	// 主键表判 409 时须并判 1555；本仓现有判定点均为 TEXT UNIQUE 列，不受影响。
 	sqliteCodeConstraintUnique = sqlite3.SQLITE_CONSTRAINT_UNIQUE
-	// sqliteCodeConstraintForeignKey：外键约束失败（如事件累加撞已删资产）。
-	sqliteCodeConstraintForeignKey = sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
 )
 
 // notImplemented 机制（M1 未接线端点统一 501 + NOT_IMPLEMENTED）已随
