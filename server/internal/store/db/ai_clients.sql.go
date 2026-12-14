@@ -310,3 +310,20 @@ func (q *Queries) TouchAiClientLastUsed(ctx context.Context, arg TouchAiClientLa
 	_, err := q.db.ExecContext(ctx, touchAiClientLastUsed, arg.LastUsedAt, arg.ID)
 	return err
 }
+
+const updateAiClientScopes = `-- name: UpdateAiClientScopes :execrows
+UPDATE ai_clients SET scopes_json = ? WHERE id = ?
+`
+
+type UpdateAiClientScopesParams struct {
+	ScopesJson string
+	ID         string
+}
+
+func (q *Queries) UpdateAiClientScopes(ctx context.Context, arg UpdateAiClientScopesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateAiClientScopes, arg.ScopesJson, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
