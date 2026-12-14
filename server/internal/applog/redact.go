@@ -15,6 +15,8 @@ const (
 )
 
 var (
+	// 匹配 JSON 引号键名中的敏感字段（含转义引号字符串值及非字符串标量值，兼容 snake_case 与 camelCase）。
+	reJSONSecretKV = regexp.MustCompile(`(?i)("(?:authorization|proxy-authorization|cookie|set-cookie|access_?token|refresh_?token|auth_?token|api_?key|token|sig|signature|password|passwd|secret|x-qimeng-dev-secret|serial(?:number|_?no|_?num)?|device_?serial|android_?id|imei|meid)"\s*:\s*)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s,}\]\r\n]+)`)
 	// 匹配 Authorization / Cookie / Set-Cookie 头部及值（行内截止到换行或引号）。
 	reAuthHeader = regexp.MustCompile(`(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n;,]+)`)
 	// 匹配独立的 Bearer <token> 片段（含 JWT / hex / base64url）。
@@ -72,7 +74,8 @@ func RedactString(s string) string {
 	if s == "" {
 		return s
 	}
-	out := reAuthHeader.ReplaceAllString(s, "$1: "+redactedPlaceholder)
+	out := reJSONSecretKV.ReplaceAllString(s, `$1"`+redactedPlaceholder+`"`)
+	out = reAuthHeader.ReplaceAllString(out, "$1: "+redactedPlaceholder)
 	out = reBearerToken.ReplaceAllString(out, "Bearer "+redactedPlaceholder)
 	out = reSecretKV.ReplaceAllString(out, "$1$2"+redactedPlaceholder)
 	out = reWindowsUserPath.ReplaceAllString(out, redactedPathPlaceholder)

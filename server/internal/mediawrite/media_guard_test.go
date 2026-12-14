@@ -277,3 +277,102 @@ func TestDirectChunkedAndReplaceRejectTruncatedMedia(t *testing.T) {
 	}
 	assertNoUploadStaging(t, root)
 }
+
+func TestIngestLocalRenameFileBusyMapsToSourceBusy(t *testing.T) {
+	busyErr := platformFileBusyErr()
+	svc, libID, media, sources := ingestLocalFixture(t, func(_, _ string) error {
+		return &os.LinkError{Op: "rename", Old: "src", New: "dst", Err: busyErr}
+	})
+	svc.ingestStabilityFreshWindow = -1
+
+	src := filepath.Join(sources, "locked.png")
+	writePNG(t, src, 2)
+
+	_, err := svc.IngestLocal(context.Background(), IngestLocalRequest{
+		LibraryID: libID, SourcePath: src, FileName: "locked.png", Move: true,
+	})
+	if !errors.Is(err, filing.ErrSourceBusy) {
+		t.Fatalf("文件忙错误应映射为 filing.ErrSourceBusy，got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(media, "locked.png")); !os.IsNotExist(statErr) {
+		t.Fatalf("文件忙拒收后不应落入库内: err=%v", statErr)
+	}
+	if _, statErr := os.Stat(src); statErr != nil {
+		t.Fatalf("文件忙拒收后源文件应保留: %v", statErr)
+	}
+}
+
+func TestUploadAndReplaceVideoProbeGate(t *testing.T) {
+	svc, library, root, origPNG := uploadFixture(t)
+	ctx := context.Background()
+
+	// 合法极简 MKV（满足纯 Go EBML 头部校验，用于验证深度 videoProbe 介入）。
+	mkvBytes := append([]byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F}, bytes.Repeat([]byte{0x42}, 48)...)
+	probeCalls := 0
+	svc.videoProbe = func(_ context.Context, absPath string) error {
+		probeCalls++
+		if !filepath.IsAbs(absPath) {
+			t.Errorf("videoProbe 收到非绝对路径: %q", absPath)
+		}
+		return errors.New("mock ffprobe: 截断视频流")
+	}
+
+	// 1) 直传视频触发 videoProbe 失败 -> ErrIncompleteMedia，且不留暂存文件。
+	_, err := svc.DirectWithResult(ctx, DirectUpload{
+		LibraryID: library, Filename: "clip_direct.mkv",
+		ContentLength: int64(len(mkvBytes)), Body: bytes.NewReader(mkvBytes),
+	})
+	if !errors.Is(err, filing.ErrIncompleteMedia) {
+		t.Fatalf("直传视频 videoProbe 失败应返回 ErrIncompleteMedia, got %v", err)
+	}
+	assertNoUploadStaging(t, root)
+
+	// 2) 分片上传 complete 触发 videoProbe 失败 -> ErrIncompleteMedia，不落盘。
+	snap, err := svc.CreateUploadSession(ctx, SessionUpload{
+		LibraryID: library, Filename: "clip_chunked.mkv", Size: int64(len(mkvBytes)),
+	})
+	if err != nil {
+		t.Fatalf("CreateUploadSession 失败: %v", err)
+	}
+	if _, err := svc.uploads.Append(snap.ID, 0, bytes.NewReader(mkvBytes)); err != nil {
+		t.Fatalf("Append 失败: %v", err)
+	}
+	_, err = svc.CompleteUploadSessionWithResult(ctx, snap.ID, "")
+	if !errors.Is(err, filing.ErrIncompleteMedia) {
+		t.Fatalf("分片上传视频 videoProbe 失败应返回 ErrIncompleteMedia, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "clip_chunked.mkv")); !os.IsNotExist(statErr) {
+		t.Fatalf("videoProbe 拒收后分片视频不应落盘: err=%v", statErr)
+	}
+
+	// 3) 原件替换为视频触发 videoProbe 失败 -> ErrIncompleteMedia，旧原件与回收站不受影响。
+	// 图片上传不触发 videoProbe。
+	asset, err := svc.Direct(ctx, DirectUpload{
+		LibraryID: library, Filename: "keep.png",
+		ContentLength: int64(len(origPNG)), Body: bytes.NewReader(origPNG),
+	})
+	if err != nil {
+		t.Fatalf("预置图片资产失败: %v", err)
+	}
+	_, err = svc.ReplaceAssetContent(ctx, ReplaceAssetRequest{
+		AssetID:                asset.AssetID,
+		ExpectedContentVersion: 1,
+		Filename:               "keep.mkv",
+		ContentLength:          int64(len(mkvBytes)),
+		Body:                   bytes.NewReader(mkvBytes),
+	})
+	if !errors.Is(err, filing.ErrIncompleteMedia) {
+		t.Fatalf("替换视频 videoProbe 失败应返回 ErrIncompleteMedia, got %v", err)
+	}
+	if probeCalls != 3 {
+		t.Fatalf("预期直传/分片/替换共调用 3 次 videoProbe（图片不调用），got=%d", probeCalls)
+	}
+	gotDisk, err := os.ReadFile(filepath.Join(root, "keep.png"))
+	if err != nil || !bytes.Equal(gotDisk, origPNG) {
+		t.Fatalf("videoProbe 拒收替换后原件不应受损: err=%v", err)
+	}
+	if entries, err := svc.ListTrash(); err != nil || len(entries) != 0 {
+		t.Fatalf("videoProbe 拒收替换不应产生回收站条目: len=%d err=%v", len(entries), err)
+	}
+	assertNoUploadStaging(t, root)
+}

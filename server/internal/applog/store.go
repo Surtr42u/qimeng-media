@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,13 +31,15 @@ const (
 	// SlowRequestThreshold 是慢请求统计与日志记录的耗时门槛（1 秒）。
 	SlowRequestThreshold = time.Second
 
-	logFilePrefix    = "qimeng-"
-	logFileSuffix    = ".jsonl"
-	logDirPerm       = 0o755
-	logFilePerm      = 0o600
-	maxEventRingCap  = 2048
-	maxDiskScanLines = 20000
-	maxScannerLine   = 256 << 10 // 单行日志最大扫描缓冲（256 KiB）
+	logFilePrefix        = "qimeng-"
+	logFileSuffix        = ".jsonl"
+	logDirPerm           = 0o755
+	logFilePerm          = 0o600
+	maxEventRingCap      = 2048
+	maxDiskScanLines     = 20000
+	maxScannerLine       = 256 << 10 // 单行日志最大扫描缓冲（256 KiB）
+	rotateInitialBackoff = 5 * time.Second
+	rotateMaxBackoff     = 5 * time.Minute
 )
 
 // Options 配置结构化日志落盘与内存诊断存储。
@@ -92,17 +95,24 @@ type RotatingStore struct {
 	maxFiles       int
 	memoryCapacity int
 	now            func() time.Time
+	customClock    bool
 
-	mu          sync.Mutex
-	fileEnabled bool
-	activeDay   string
-	activeFile  *os.File
-	activeBytes int64
-	rotateSeq   int
+	mu               sync.Mutex
+	diskMu           sync.RWMutex // 隔离磁盘回读与轮转 Rename / 清理 Remove，避免 Windows 共享冲突
+	fileEnabled      bool
+	activeDay        string
+	activeFile       *os.File
+	activeBytes      int64
+	rotateSeq        int
+	renameFile       func(oldpath, newpath string) error
+	rotateRetryAfter time.Time
+	rotateBackoff    time.Duration
+	diskReadCount    atomic.Int64
 
-	ring     []Entry
-	ringHead int
-	ringSize int
+	ring        []Entry
+	ringHead    int
+	ringSize    int
+	ringWrapped bool
 
 	recentErrors []time.Time
 	recentSlow   []time.Time
@@ -133,6 +143,7 @@ func NewRotatingStore(opts Options) (*RotatingStore, error) {
 	if memCap <= 0 {
 		memCap = DefaultMemoryCapacity
 	}
+	customClock := opts.Now != nil
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -149,6 +160,8 @@ func NewRotatingStore(opts Options) (*RotatingStore, error) {
 		maxFiles:       maxFiles,
 		memoryCapacity: memCap,
 		now:            now,
+		customClock:    customClock,
+		renameFile:     os.Rename,
 		ring:           make([]Entry, memCap),
 	}
 	if dir != "" {
@@ -221,7 +234,7 @@ func (h *boundHandler) WithGroup(name string) slog.Handler {
 
 func (s *RotatingStore) handleRecord(r slog.Record, preset []slog.Attr, groups []string) error {
 	ts := r.Time
-	if ts.IsZero() {
+	if s.customClock || ts.IsZero() {
 		ts = s.now()
 	}
 	ts = ts.UTC()
@@ -323,6 +336,7 @@ func (s *RotatingStore) appendRingLocked(entry Entry) {
 	if s.ringSize == s.memoryCapacity {
 		s.ring[s.ringHead] = entry
 		s.ringHead = (s.ringHead + 1) % s.memoryCapacity
+		s.ringWrapped = true
 		return
 	}
 	s.ring[idx] = entry
@@ -332,14 +346,23 @@ func (s *RotatingStore) appendRingLocked(entry Entry) {
 func (s *RotatingStore) writeFileLocked(ts time.Time, line []byte) {
 	day := ts.Local().Format("20060102")
 	if s.activeFile == nil || s.activeDay != day {
-		if err := s.openDayFileLocked(day); err != nil {
+		s.rotateRetryAfter = time.Time{}
+		s.rotateBackoff = 0
+		if err := s.openActiveFileLocked(day); err != nil {
 			return
 		}
+		s.pruneOldFilesLocked()
 	}
 	if s.activeBytes > 0 && s.activeBytes+int64(len(line)) > s.maxFileBytes {
-		if err := s.rotateCurrentFileLocked(day, ts); err != nil {
-			return
+		now := s.now()
+		if s.rotateRetryAfter.IsZero() || !now.Before(s.rotateRetryAfter) {
+			if err := s.rotateCurrentFileLocked(day, ts); err != nil {
+				return
+			}
 		}
+	}
+	if s.activeFile == nil {
+		return
 	}
 	n, err := s.activeFile.Write(line)
 	if err == nil {
@@ -347,7 +370,7 @@ func (s *RotatingStore) writeFileLocked(ts time.Time, line []byte) {
 	}
 }
 
-func (s *RotatingStore) openDayFileLocked(day string) error {
+func (s *RotatingStore) openActiveFileLocked(day string) error {
 	if s.activeFile != nil {
 		_ = s.activeFile.Close()
 		s.activeFile = nil
@@ -365,11 +388,13 @@ func (s *RotatingStore) openDayFileLocked(day string) error {
 	s.activeFile = f
 	s.activeDay = day
 	s.activeBytes = size
-	s.pruneOldFilesLocked()
 	return nil
 }
 
 func (s *RotatingStore) rotateCurrentFileLocked(day string, ts time.Time) error {
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+
 	if s.activeFile != nil {
 		_ = s.activeFile.Close()
 		s.activeFile = nil
@@ -379,11 +404,40 @@ func (s *RotatingStore) rotateCurrentFileLocked(day string, ts time.Time) error 
 	s.rotateSeq++
 	archivedName := fmt.Sprintf("%s%s-%s-%03d%s", logFilePrefix, day, ts.Local().Format("150405"), s.rotateSeq, logFileSuffix)
 	dst := filepath.Join(s.logDir, archivedName)
-	_ = os.Rename(src, dst)
-	return s.openDayFileLocked(day)
+	renameFn := s.renameFile
+	if renameFn == nil {
+		renameFn = os.Rename
+	}
+	if err := renameFn(src, dst); err != nil {
+		// Windows 上若有外部进程或杀软占用导致 Rename 失败，启用指数退避冷却，
+		// 避免后续每写一行都重复 close/rename/open。
+		nextBackoff := s.rotateBackoff * 2
+		if nextBackoff <= 0 {
+			nextBackoff = rotateInitialBackoff
+		}
+		if nextBackoff > rotateMaxBackoff {
+			nextBackoff = rotateMaxBackoff
+		}
+		s.rotateBackoff = nextBackoff
+		s.rotateRetryAfter = s.now().Add(nextBackoff)
+	} else {
+		s.rotateBackoff = 0
+		s.rotateRetryAfter = time.Time{}
+	}
+	if err := s.openActiveFileLocked(day); err != nil {
+		return err
+	}
+	s.pruneOldFilesDiskLocked()
+	return nil
 }
 
 func (s *RotatingStore) pruneOldFilesLocked() {
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	s.pruneOldFilesDiskLocked()
+}
+
+func (s *RotatingStore) pruneOldFilesDiskLocked() {
 	if s.logDir == "" || s.maxFiles <= 0 {
 		return
 	}
@@ -391,9 +445,23 @@ func (s *RotatingStore) pruneOldFilesLocked() {
 	if len(files) <= s.maxFiles {
 		return
 	}
-	// listLogFiles 按修改时间/名称从旧到新排列，超出上限删除最旧文件。
-	for _, old := range files[:len(files)-s.maxFiles] {
-		_ = os.Remove(old.path)
+	activePath := ""
+	if s.activeDay != "" {
+		activePath = filepath.Join(s.logDir, logFilePrefix+s.activeDay+logFileSuffix)
+	}
+	// listLogFiles 按修改时间/名称从旧到新排列，超出上限删除最旧非活跃文件。
+	toRemove := len(files) - s.maxFiles
+	removed := 0
+	for _, old := range files {
+		if removed >= toRemove {
+			break
+		}
+		if activePath != "" && old.path == activePath {
+			continue
+		}
+		if err := os.Remove(old.path); err == nil {
+			removed++
+		}
 	}
 }
 

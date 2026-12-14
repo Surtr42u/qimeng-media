@@ -27,25 +27,73 @@ func (s *RotatingStore) Query(filter QueryFilter) QueryResult {
 	s.mu.Lock()
 	fileEnabled := s.fileEnabled
 	memEntries := s.snapshotRingLocked()
-	needDisk := fileEnabled && shouldReadDisk(memEntries, s.memoryCapacity, filter.Since)
-	if needDisk && s.activeFile != nil {
-		_ = s.activeFile.Sync()
-	}
+	ringWrapped := s.ringWrapped
 	logDir := s.logDir
 	s.mu.Unlock()
 
-	source := memEntries
-	if needDisk {
-		if diskEntries := readRecentDiskEntries(logDir); len(diskEntries) > 0 {
-			source = diskEntries
+	items, totalMatched := filterEntries(memEntries, levelFilter, filter.Since, filter.Until, queryLower, limit)
+	if !fileEnabled || !shouldReadDisk(memEntries, ringWrapped, filter.Since, filter.Until, totalMatched, limit) {
+		return QueryResult{
+			Items:              items,
+			TotalMatched:       totalMatched,
+			FileLoggingEnabled: fileEnabled,
 		}
 	}
 
+	s.diskReadCount.Add(1)
+	s.diskMu.RLock()
+	diskEntries := readRecentDiskEntries(logDir)
+	s.diskMu.RUnlock()
+
+	if len(diskEntries) > 0 {
+		merged := mergeDiskAndMemory(diskEntries, memEntries)
+		items, totalMatched = filterEntries(merged, levelFilter, filter.Since, filter.Until, queryLower, limit)
+	}
+	return QueryResult{
+		Items:              items,
+		TotalMatched:       totalMatched,
+		FileLoggingEnabled: fileEnabled,
+	}
+}
+
+func mergeDiskAndMemory(disk, mem []Entry) []Entry {
+	if len(disk) == 0 {
+		return mem
+	}
+	if len(mem) == 0 {
+		return disk
+	}
+	cutoff := mem[0].Time
+	memAtCutoff := 0
+	for memAtCutoff < len(mem) && mem[memAtCutoff].Time.Equal(cutoff) {
+		memAtCutoff++
+	}
+	var before []Entry
+	var atCutoff []Entry
+	for _, e := range disk {
+		if e.Time.Before(cutoff) {
+			before = append(before, e)
+		} else if e.Time.Equal(cutoff) {
+			atCutoff = append(atCutoff, e)
+		}
+	}
+	extraAtCutoff := 0
+	if len(atCutoff) > memAtCutoff {
+		extraAtCutoff = len(atCutoff) - memAtCutoff
+	}
+	merged := make([]Entry, 0, len(before)+extraAtCutoff+len(mem))
+	merged = append(merged, before...)
+	merged = append(merged, atCutoff[:extraAtCutoff]...)
+	merged = append(merged, mem...)
+	return merged
+}
+
+func filterEntries(source []Entry, levelFilter string, since, until *time.Time, queryLower string, limit int) ([]Entry, int) {
 	items := make([]Entry, 0, min(limit, len(source)))
 	totalMatched := 0
 	for i := len(source) - 1; i >= 0; i-- {
 		e := source[i]
-		if !matchEntry(e, levelFilter, filter.Since, filter.Until, queryLower) {
+		if !matchEntry(e, levelFilter, since, until, queryLower) {
 			continue
 		}
 		totalMatched++
@@ -53,11 +101,7 @@ func (s *RotatingStore) Query(filter QueryFilter) QueryResult {
 			items = append(items, sanitizeEntryForRead(e))
 		}
 	}
-	return QueryResult{
-		Items:              items,
-		TotalMatched:       totalMatched,
-		FileLoggingEnabled: fileEnabled,
-	}
+	return items, totalMatched
 }
 
 func (s *RotatingStore) snapshotRingLocked() []Entry {
@@ -68,14 +112,17 @@ func (s *RotatingStore) snapshotRingLocked() []Entry {
 	return out
 }
 
-func shouldReadDisk(mem []Entry, capacity int, since *time.Time) bool {
+func shouldReadDisk(mem []Entry, ringWrapped bool, since, until *time.Time, memMatched, limit int) bool {
 	if len(mem) == 0 {
 		return true
 	}
 	if since != nil && since.Before(mem[0].Time) {
 		return true
 	}
-	return len(mem) >= capacity
+	if until != nil && until.Before(mem[0].Time) {
+		return true
+	}
+	return ringWrapped && memMatched < limit
 }
 
 func readRecentDiskEntries(logDir string) []Entry {

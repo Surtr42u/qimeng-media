@@ -121,6 +121,9 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		if errors.Is(err, filing.ErrIncompleteMedia) {
 			return IngestLocalResult{}, err
 		}
+		if filing.IsFileBusyError(err) {
+			return IngestLocalResult{}, filing.ErrSourceBusy
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			return IngestLocalResult{}, ErrIngestSourceMissing
 		}
@@ -130,7 +133,7 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 		return IngestLocalResult{}, fail(InternalFailure, "校验源文件容器完整性", err)
 	}
 	if detectedCat == filing.MediaCategoryVideo && s.videoProbe != nil {
-		if err := s.videoProbe(ctx, src); err != nil {
+		if err := s.probeVideoComplete(ctx, src); err != nil {
 			return IngestLocalResult{}, err
 		}
 	}
@@ -243,6 +246,9 @@ func (s *Service) precheckIngestLocalDuplicates(
 	}
 	digest, err := filing.FileSHA256InRoot(readRoot, srcRel)
 	if err != nil {
+		if filing.IsFileBusyError(err) {
+			return filing.Digest{}, nil, IngestLocalResult{}, false, filing.ErrSourceBusy
+		}
 		return filing.Digest{}, nil, IngestLocalResult{}, false, fail(InternalFailure, "计算源文件摘要", err)
 	}
 	duplicates, err := s.findDuplicates(ctx, srcSize, digest.SHA256)
@@ -334,6 +340,8 @@ func (s *Service) placeIngestLocalFile(
 				return filing.Digest{}, false, fail(InternalFailure, "核对落位文件大小", statErr)
 			}
 			moved = true
+		} else if filing.IsFileBusyError(err) {
+			return filing.Digest{}, false, filing.ErrSourceBusy
 		} else if !filing.IsCrossDeviceError(err) {
 			return filing.Digest{}, false, fail(InternalFailure, "移动源文件", err)
 		}
@@ -353,6 +361,9 @@ func (s *Service) placeIngestLocalFile(
 		digest, err = filing.CopyFileVerifiedBetweenRoots(readRoot, srcRel, libRoot, stagingRelOS)
 		if err != nil {
 			s.cleanStaging(libRoot, stagingRelOS)()
+			if filing.IsFileBusyError(err) {
+				return filing.Digest{}, false, filing.ErrSourceBusy
+			}
 			if curInfo, statErr := readRoot.Lstat(srcRel); statErr == nil && curInfo.Size() != srcSize {
 				return filing.Digest{}, false, filing.ErrSourceBusy
 			}
@@ -476,6 +487,9 @@ func sniffIngestSourceInRoot(readRoot *os.Root, srcRel, name, fallbackMediaType 
 	}
 	if errors.Is(err, filing.ErrSourceNotRegular) {
 		return nil, "", "", ErrIngestSourceNotRegular
+	}
+	if filing.IsFileBusyError(err) {
+		return nil, "", "", filing.ErrSourceBusy
 	}
 	if err != nil {
 		return nil, "", "", fail(InternalFailure, "读取源文件信息", err)

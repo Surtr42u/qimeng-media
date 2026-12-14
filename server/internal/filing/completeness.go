@@ -29,9 +29,12 @@ const (
 	// jpegTailReadBytes / jpegTailScanBytes 控制跳过尾部 0x00 填充后回溯检查 JPEG EOI（FF D9）的有界窗口。
 	jpegTailReadBytes = 256
 	jpegTailScanBytes = 64
-	// gifTailReadBytes / gifTailScanBytes 控制跳过尾部 0x00 填充后回溯检查 GIF 结束符（0x3B）的有界窗口。
+	// jpegFallbackMaxScanBytes / maxJPEGSegments / jpegScanChunkBytes 限制 Motion Photo 等非尾 EOI JPEG 的有界分段回退扫描上限。
+	jpegFallbackMaxScanBytes int64 = 64 << 20
+	maxJPEGSegments                = 4096
+	jpegScanChunkBytes             = 32 << 10
+	// gifTailReadBytes 控制跳过尾部 0x00 填充后检查 GIF 结束符（0x3B）的有界窗口。
 	gifTailReadBytes = 64
-	gifTailScanBytes = 32
 	// gifMinBytes 为合法 GIF 最小字节数（6B 签名 + 7B 逻辑屏幕描述 + 1B 结束符）。
 	gifMinBytes = 14
 	// matroskaMinBytes 为 MKV/WebM 纯 Go 头部完整性校验的最小长度阈值（严格 > 32 字节）。
@@ -325,10 +328,154 @@ func validateJPEG(r io.ReaderAt, size int64) error {
 	if len(trimmed) > jpegTailScanBytes {
 		trimmed = trimmed[len(trimmed)-jpegTailScanBytes:]
 	}
-	if !bytes.Contains(trimmed, jpegEOI) {
-		return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 缺少 EOI 结束标记"}
+	if bytes.Contains(trimmed, jpegEOI) {
+		return nil
 	}
-	return nil
+	// Android/Pixel 等动态照片（Motion Photo）会在标准 JPEG EOI (FF D9) 后拼接 MP4/ISOBMFF 尾载荷，
+	// 尾 256B 快路径未命中时回退至有界 JPEG segment 步进 + SOS→EOI 扫描，避免误杀合法动态照片。
+	return validateJPEGFallback(r, size)
+}
+
+func validateJPEGFallback(r io.ReaderAt, size int64) error {
+	scanLimit := min(size, jpegFallbackMaxScanBytes)
+	offset := int64(2) // 已在 validateJPEG 入口验证 SOI (FF D8)
+	seenSOS := false
+	var (
+		hasPending    bool
+		pendingMarker byte
+		lenBuf        [2]byte
+		scanBuf       []byte
+	)
+
+	for segments := 0; segments < maxJPEGSegments; segments++ {
+		var marker byte
+		if hasPending {
+			marker = pendingMarker
+			hasPending = false
+		} else {
+			if offset >= scanLimit {
+				break
+			}
+			var ok bool
+			var err error
+			marker, offset, ok, err = readJPEGMarker(r, offset, scanLimit)
+			if err != nil {
+				return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 分段读取失败（文件被截断）"}
+			}
+			if !ok {
+				return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 缺少 EOI 结束标记"}
+			}
+		}
+
+		switch {
+		case marker == 0x00:
+			return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 标记结构非法"}
+		case marker == 0xD9: // EOI
+			if seenSOS {
+				return nil
+			}
+			return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 缺少图像扫描数据"}
+		case marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7):
+			// 无长度字段的独立标记（SOI/TEM/RST0..RST7）
+			continue
+		default:
+			if offset+2 > size {
+				return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 分段长度超出文件尾（文件被截断）"}
+			}
+			if err := readExactAt(r, lenBuf[:], offset); err != nil {
+				return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 分段读取失败（文件被截断）"}
+			}
+			segLen := int64(binary.BigEndian.Uint16(lenBuf[:]))
+			if segLen < 2 || offset+segLen > size {
+				return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 分段超出文件尾（文件被截断）"}
+			}
+			offset += segLen
+			if marker == 0xDA { // SOS
+				seenSOS = true
+				if scanBuf == nil {
+					scanBuf = make([]byte, jpegScanChunkBytes)
+				}
+				nextMarker, afterMarker, found, err := scanJPEGEntropy(r, offset, scanLimit, scanBuf)
+				if err != nil {
+					return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 扫描数据读取失败（文件被截断）"}
+				}
+				if !found {
+					return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 缺少 EOI 结束标记"}
+				}
+				if nextMarker == 0xD9 {
+					return nil
+				}
+				pendingMarker = nextMarker
+				hasPending = true
+				offset = afterMarker
+			}
+		}
+	}
+	return &IncompleteMediaError{Format: "JPEG", Reason: "JPEG 缺少 EOI 结束标记"}
+}
+
+func readJPEGMarker(r io.ReaderAt, start, limit int64) (byte, int64, bool, error) {
+	pos := start
+	var buf [64]byte
+	seenFF := false
+	for pos < limit {
+		n := min(int64(len(buf)), limit-pos)
+		chunk := buf[:n]
+		if err := readExactAt(r, chunk, pos); err != nil {
+			return 0, pos, false, err
+		}
+		for i, b := range chunk {
+			if !seenFF {
+				if b != 0xFF {
+					return 0, pos + int64(i), false, nil
+				}
+				seenFF = true
+				continue
+			}
+			if b == 0xFF {
+				continue
+			}
+			return b, pos + int64(i) + 1, true, nil
+		}
+		pos += n
+	}
+	return 0, pos, false, nil
+}
+
+func scanJPEGEntropy(r io.ReaderAt, start, limit int64, buf []byte) (byte, int64, bool, error) {
+	pos := start
+	inFF := false
+	for pos < limit {
+		chunkLen := min(int64(len(buf)), limit-pos)
+		chunk := buf[:chunkLen]
+		if err := readExactAt(r, chunk, pos); err != nil {
+			return 0, pos, false, err
+		}
+		i := 0
+		for i < len(chunk) {
+			if !inFF {
+				idx := bytes.IndexByte(chunk[i:], 0xFF)
+				if idx < 0 {
+					break
+				}
+				i += idx + 1
+				inFF = true
+				continue
+			}
+			b := chunk[i]
+			i++
+			if b == 0xFF {
+				continue
+			}
+			inFF = false
+			if b == 0x00 || (b >= 0xD0 && b <= 0xD7) {
+				continue
+			}
+			return b, pos + int64(i), true, nil
+		}
+		pos += chunkLen
+	}
+	return 0, pos, false, nil
 }
 
 func validateGIF(r io.ReaderAt, size int64) error {
@@ -346,10 +493,7 @@ func validateGIF(r io.ReaderAt, size int64) error {
 		return &IncompleteMediaError{Format: "GIF", Reason: "GIF 文件尾读取失败（文件被截断）"}
 	}
 	trimmed := bytes.TrimRight(tail, "\x00")
-	if len(trimmed) > gifTailScanBytes {
-		trimmed = trimmed[len(trimmed)-gifTailScanBytes:]
-	}
-	if bytes.IndexByte(trimmed, 0x3B) < 0 {
+	if len(trimmed) == 0 || trimmed[len(trimmed)-1] != 0x3B {
 		return &IncompleteMediaError{Format: "GIF", Reason: "GIF 缺少结束标记"}
 	}
 	return nil
@@ -421,6 +565,10 @@ func ProbeVideoContainerComplete(ctx context.Context, absPath string) error {
 // ProbeVideoContainerCompleteWithBin 允许组合根注入显式配置的 ffprobe 路径（空则回退 PATH 查找 "ffprobe"）。
 // 统一附加 `-protocol_whitelist file`（SECURITY 红线），无 shell 拼接。
 func ProbeVideoContainerCompleteWithBin(ctx context.Context, ffprobeBin, absPath string) error {
+	cleaned := strings.TrimSpace(absPath)
+	if cleaned == "" || strings.HasPrefix(cleaned, "-") || !filepath.IsAbs(cleaned) {
+		return &IncompleteMediaError{Format: "video", Reason: "视频探测路径必须为合法绝对路径"}
+	}
 	targetBin := strings.TrimSpace(ffprobeBin)
 	if targetBin == "" {
 		targetBin = "ffprobe"
@@ -444,7 +592,7 @@ func ProbeVideoContainerCompleteWithBin(ctx context.Context, ffprobeBin, absPath
 		"-show_entries", "format=duration",
 		"-show_entries", "stream=codec_type,duration",
 		"-of", "json",
-		absPath,
+		"-i", cleaned,
 	}
 	cmd := exec.CommandContext(probeCtx, resolvedBin, args...)
 	var stdout bytes.Buffer
