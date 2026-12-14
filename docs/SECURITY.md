@@ -81,13 +81,14 @@
 ## 本机直接入库（ingest-local，2026-11-28）
 
 - 源必须落在服务端独立配置的 `ingest_local.read_roots` / `QIMENG_INGEST_LOCAL_ROOTS`（空=默认 403 关闭，不读 AI 进程环境），复用 `PathWithinRoot` 与库根内 `os.Root` 建目录；继承 Bearer / AI scope 鉴权。
-- 三硬约束：① 源/目标均在授权根内；② 绝不静默覆盖（同内容 `already_present`、不同内容 409）；③ 不删库内资产。`move=true` 仅在扩展名+魔数、跨分区 SHA-256 复核与建索引全部成功后删源（删源失败报 `sourceKept=true`）。
+- 三硬约束：① 源/目标均在授权根内；② 绝不静默覆盖（同内容 `already_present`、不同内容 409）；③ 不删库内资产。`move=true` 仅在扩展名+魔数、容器完整性校验、跨分区 SHA-256 复核与建索引全部成功后删源（删源失败报 `sourceKept=true`）。
+- **防写入中抢跑与容器完整性硬门禁（`filing/completeness.go` + `mediawrite`）**：拒绝常见未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）；近 2s 内修改的源文件延迟 250ms 复核 `Lstat` 并在复制/rename 落位后核对大小，变化即回滚暂存并返回 `409 SOURCE_BUSY`；本机入库、直传、分片完成与无损替换均在落盘/转正前执行纯 Go 容器完整性校验（MP4/MOV 顶层 box 零越界且含 `moov`、AVIF 含 `meta`/零越界、WebP/AVI RIFF 长度、PNG `IEND`、JPEG `FF D9`、GIF `0x3B`、MKV/WebM EBML 头），本机入库视频另由生产装配的 `ffprobe`（带 `-protocol_whitelist file`、5s 超时，缺失则降级）校验有效音视频流与正时长，不完整一律拒收 `422 INCOMPLETE_MEDIA`。
 
 ---
 
 ## 上传安全与客户端归档
 
-- **四道校验与分片分布（ADR-0028）**：扩展名白名单（`jpg/jpeg/png/gif/webp/avif`、`mp4/mkv/webm/mov/m4v/avi`）+ 文件头魔数嗅探 + 声明大小/卷余量（直传每 8 MiB 复核）与暂存预算（配置见 [server/README](../server/README.md#上传与存储预算)，单文件业务上限已退役）+ 文件名清洗（显式改名另拒坏 UTF-8/`U+FFFD`）。分片创建做前置三道 + `upload.autoAccept` 门禁，分片落 `DataDir/uploads-tmp/*.part`（24h 过期清扫，绝不入库面），`complete` 做整文件魔数终检（失败保留可重试，同卷优先硬链接，7 天完成凭据不级联删除防复活）。上传挂靠参数已退役（ADR-0024），作者编辑全部由服务端构造 TXT 行防注入。
+- **四道校验、完整性硬门禁与分片分布（ADR-0028）**：扩展名白名单（`jpg/jpeg/png/gif/webp/avif`、`mp4/mkv/webm/mov/m4v/avi`）+ 文件头魔数嗅探 + 声明大小/卷余量（直传每 8 MiB 复核）与暂存预算（配置见 [server/README](../server/README.md#上传与存储预算)，单文件业务上限已退役）+ 文件名清洗（显式改名另拒坏 UTF-8/`U+FFFD`）+ 落盘前纯 Go 容器完整性校验（截断/空件返 `422 INCOMPLETE_MEDIA`）。分片创建做前置三道 + `upload.autoAccept` 门禁，分片落 `DataDir/uploads-tmp/*.part`（24h 过期清扫，绝不入库面），`complete` 做整文件魔数与容器完整性终检（失败保留可重试，同卷优先硬链接，7 天完成凭据不级联删除防复活）。上传挂靠参数已退役（ADR-0024），作者编辑全部由服务端构造 TXT 行防注入。
 - **`ffmpeg/ffprobe` 协议白名单**：缩略图/抽帧/探测统一带 `-protocol_whitelist file`，阻断恶意媒体经 HLS/concat 触发 SSRF 或读本机文件。
 - **Android 持久上传与归档释放**：入队固化目标 `baseUrl`（关重定向，切服拒发未发请求）；归档库目录须为归档根真实直接子目录，同卷无覆盖 `File.renameTo`、跨卷 `.part` 受控复制（禁用会抛 `SecurityException` 的 `Files.getFileStore` 与自动删源的 `Files.move`，ADR-0038）；仅传向非回环服务端且收到有效资产确认后，经逐段拒链接 + `size/mtime` 复核方删除手机归档副本（变化/失败保留不重传，不宣称原子 compare-delete）；本地时间校正边界见 [server/README](../server/README.md#本地上传时间校正)。
 

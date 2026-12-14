@@ -249,6 +249,20 @@ func (s *Service) CommitStagedReplace(ctx context.Context, staged *StagedReplace
 	if err := s.checkLibraryAllowedMediaType(ctx, lib, detectedCat); err != nil {
 		return ReplaceAssetResult{}, err
 	}
+	if fileMediaType, ok := filing.SniffMagic(staged.head); ok {
+		libRoot, rerr := os.OpenRoot(staged.rootPath)
+		if rerr != nil {
+			return ReplaceAssetResult{}, fail(InternalFailure, "打开媒体库根校验替换文件", rerr)
+		}
+		cerr := filing.ValidateFileCompletenessInRoot(libRoot, filepath.FromSlash(staged.stagingRel), fileMediaType)
+		filing.CloseRoot(libRoot)
+		if cerr != nil {
+			if errors.Is(cerr, filing.ErrIncompleteMedia) {
+				return ReplaceAssetResult{}, cerr
+			}
+			return ReplaceAssetResult{}, fail(InternalFailure, "校验替换文件容器完整性", cerr)
+		}
+	}
 	targetRel := path.Join(staged.dir, targetName)
 	if !filing.PathWithinRoot(staged.rootPath, filepath.Join(staged.rootPath, filepath.FromSlash(targetRel))) {
 		return ReplaceAssetResult{}, ErrTargetEscape

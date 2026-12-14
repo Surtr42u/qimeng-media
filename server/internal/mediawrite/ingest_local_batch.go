@@ -477,6 +477,14 @@ func classifyIngestItemError(err error) (string, string) {
 		return "CONFLICT", "目标已存在且内容不同"
 	case errors.Is(err, ErrTargetEscape):
 		return "PATH_ESCAPE", "目标路径不合法"
+	case errors.Is(err, filing.ErrSourceBusy):
+		return "SOURCE_BUSY", "源文件正在写入中或尚未释放，请等待下载完成后重试"
+	case errors.Is(err, filing.ErrIncompleteMedia):
+		var inc *filing.IncompleteMediaError
+		if errors.As(err, &inc) && inc.Reason != "" {
+			return "INCOMPLETE_MEDIA", fmt.Sprintf("媒体文件不完整或已截断：%s；请等待下载完成后重试", inc.Reason)
+		}
+		return "INCOMPLETE_MEDIA", "媒体文件不完整或已截断；请等待下载完成后重试"
 	case errors.Is(err, filing.ErrUploadExtension):
 		return "INVALID_EXTENSION", "扩展名不在白名单"
 	case errors.Is(err, filing.ErrUploadMimeMismatch):

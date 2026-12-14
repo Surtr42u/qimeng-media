@@ -11,6 +11,7 @@ import (
 	sqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
+	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/mediawrite"
 )
@@ -85,6 +86,9 @@ const (
 	codeIdempotencyConflict            = "IDEMPOTENCY_CONFLICT"
 	// Phase 5 D-18：库级允许媒体类型白名单拦截错误码。
 	codeLibraryMediaTypeDisallowed = "LIBRARY_MEDIA_TYPE_DISALLOWED"
+	// 防写入中抢跑与媒体容器完整性硬门禁：
+	codeSourceBusy      = "SOURCE_BUSY"
+	codeIncompleteMedia = "INCOMPLETE_MEDIA"
 )
 
 // contentTypeJSON 全部 JSON 响应的 Content-Type 唯一取值（charset 显式
@@ -114,6 +118,15 @@ func writeErrWithDetails(w http.ResponseWriter, status int, code, message string
 		"message": message,
 		"details": details,
 	})
+}
+
+// incompleteMediaMessage 从结构化 IncompleteMediaError 装配人类可读中文提示，不含内部路径或底层错误。
+func incompleteMediaMessage(err error) string {
+	var inc *filing.IncompleteMediaError
+	if errors.As(err, &inc) && inc.Reason != "" {
+		return fmt.Sprintf("媒体文件不完整或已截断：%s；请等待下载完成后重试", inc.Reason)
+	}
+	return "媒体文件不完整或已截断；请等待下载完成后重试"
 }
 
 // writeLibraryMediaTypeDisallowed 输出库级媒体类型白名单拦截 400 响应及建议目标库列表（Phase 5 D-18）。

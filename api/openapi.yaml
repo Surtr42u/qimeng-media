@@ -150,7 +150,10 @@ paths:
         ② 绝不覆盖已存在文件——目标存在且 size+SHA256 一致返回 already_present（源不动），
         内容不同返回 409；③ 本通道不删除库内资产（删除仍只走回收站端点）。
         移动语义：同分区 rename（原子零拷贝）；跨分区复制 → 长度+SHA256 复核 → 建索引
-        成功后才删源；move=false 只复制、源保留。任何失败都不丢源文件。
+        成功后才删源；move=false 只复制保源。任何失败都不丢源文件。
+        完整性与防抢跑硬门禁：拒绝未完成下载临时后缀（.part/.tmp/.crdownload/.tdl/.downloading/.aria2/.partial），
+        对近 2s 内修改的源文件做写入稳定性复核（写入中返回 409 SOURCE_BUSY），并在落盘前校验容器结构完整性
+        （纯 Go 校验 MP4/MOV/AVIF/WebP/PNG/JPEG/GIF/AVI/MKV/WebM，视频另由可选 ffprobe 兜底；截断返回 422 INCOMPLETE_MEDIA）。
       parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
       requestBody:
         required: true
@@ -163,7 +166,8 @@ paths:
         "400": { description: '请求参数不合法，或命中库级媒体类型白名单拒绝（LIBRARY_MEDIA_TYPE_DISALLOWED，details 附 detectedMediaType/allowedMediaTypes/suggestedLibraries）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "403": { description: '未配置读根，或 sourcePath 不在任何授权读根内', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: '目标已存在且内容不同（CONFLICT），或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: '目标已存在且内容不同（CONFLICT）、源文件正在写入中或尚未稳定（SOURCE_BUSY），或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { description: '媒体文件不完整、已截断或源文件名带未完成下载临时后缀（INCOMPLETE_MEDIA）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
   /api/v1/libraries/{libraryId}/ingest-local/batch:
     post:
@@ -171,7 +175,7 @@ paths:
       description: |
         在单次 HTTP 往返内顺序执行最多 100 项本机直接入库，并允许在入库成功后同批绑定
         初始出处/角色（`source_origin='explicit'`）、标签与常规作者（COS 库禁止绑定常规作者）。
-        单条触发 `LIBRARY_MEDIA_TYPE_DISALLOWED`、目标冲突或重复拒绝时不中断整批，逐项返回状态、
+        单条触发 `LIBRARY_MEDIA_TYPE_DISALLOWED`、`SOURCE_BUSY`、`INCOMPLETE_MEDIA`、目标冲突或重复拒绝时不中断整批，逐项返回状态、
         错误码与目标库建议列表（`suggestedLibraries`）。未撞大小同分区移动继续走 Phase 4 D-09
         零读盘 `rename` 快路径。
       parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
@@ -656,6 +660,7 @@ paths:
         "413": { description: 超过大小上限 }
         "409": { description: '任务参数冲突（UPLOAD_ID_CONFLICT）或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "410": { $ref: "#/components/responses/UploadedAssetGone" }
+        "422": { description: '上传的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   # ---------- 断点续传上传（tus 1.0 核心语义极简子集，ADR-0028） ----------
@@ -755,6 +760,7 @@ paths:
         "404": { description: 会话不存在/已过期，或会话所属库已被删除, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: 'duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "410": { $ref: "#/components/responses/UploadedAssetGone" }
+        "422": { description: '拼装后的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA，会话保留可修正重试）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   /api/v1/assets/{assetId}/replace:
@@ -787,6 +793,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: '乐观锁版本冲突（CONTENT_VERSION_CONFLICT）或新目标路径已被占用（TARGET_EXISTS / CONFLICT）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { description: '替换的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA，旧原件不动）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   /api/v1/duplicates:
@@ -2063,7 +2070,7 @@ components:
       type: object
       required: [code, message]
       properties:
-        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/...） }
+        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/SOURCE_BUSY/INCOMPLETE_MEDIA/...） }
         message: { type: string, description: 人类可读信息（不含内部路径） }
         details:
           type: object

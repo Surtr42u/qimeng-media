@@ -183,6 +183,9 @@ func (s *Server) writeUploadServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, uploadsess.ErrNotComplete):
 		writeErr(w, http.StatusBadRequest, codeInvalidParam, "分片未传完（offset 未达 size）")
 		return
+	case errors.Is(err, filing.ErrIncompleteMedia):
+		writeErr(w, http.StatusUnprocessableEntity, codeIncompleteMedia, incompleteMediaMessage(err))
+		return
 	case errors.Is(err, filing.ErrUploadTooLarge), errors.Is(err, filing.ErrUploadExtension), errors.Is(err, filing.ErrUploadMimeMismatch), errors.Is(err, filing.ErrUploadFilename):
 		writeUploadValidationError(w, err)
 		return

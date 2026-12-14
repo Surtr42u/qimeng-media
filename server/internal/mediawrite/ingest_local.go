@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -92,6 +93,11 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 	if err != nil {
 		return IngestLocalResult{}, err
 	}
+	if filing.HasPartialDownloadSuffix(filepath.Base(src)) {
+		return IngestLocalResult{}, &filing.IncompleteMediaError{
+			Reason: "源文件名带未完成下载临时后缀",
+		}
+	}
 	if err := s.validateIngestInitialMetadata(ctx, lib, req.InitialMetadata); err != nil {
 		return IngestLocalResult{}, err
 	}
@@ -101,12 +107,32 @@ func (s *Service) IngestLocal(ctx context.Context, req IngestLocalRequest) (Inge
 	}
 	defer filing.CloseRoot(readRoot)
 
-	srcInfo, detectedCat, err := sniffIngestSourceInRoot(readRoot, srcRel, name, mediaType)
+	if err := s.checkIngestSourceStability(ctx, readRoot, srcRel); err != nil {
+		return IngestLocalResult{}, err
+	}
+	srcInfo, detectedCat, detectedMediaType, err := sniffIngestSourceInRoot(readRoot, srcRel, name, mediaType)
 	if err != nil {
 		return IngestLocalResult{}, err
 	}
 	if err := s.checkLibraryAllowedMediaType(ctx, lib, detectedCat); err != nil {
 		return IngestLocalResult{}, err
+	}
+	if err := filing.ValidateFileCompletenessInRoot(readRoot, srcRel, detectedMediaType); err != nil {
+		if errors.Is(err, filing.ErrIncompleteMedia) {
+			return IngestLocalResult{}, err
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return IngestLocalResult{}, ErrIngestSourceMissing
+		}
+		if errors.Is(err, filing.ErrSourceNotRegular) {
+			return IngestLocalResult{}, ErrIngestSourceNotRegular
+		}
+		return IngestLocalResult{}, fail(InternalFailure, "校验源文件容器完整性", err)
+	}
+	if detectedCat == filing.MediaCategoryVideo && s.videoProbe != nil {
+		if err := s.videoProbe(ctx, src); err != nil {
+			return IngestLocalResult{}, err
+		}
 	}
 
 	rel := name
@@ -297,6 +323,16 @@ func (s *Service) placeIngestLocalFile(
 		// 撞大小时 preDigest 已由预检算出，此处直接复用不二次读盘）；
 		// 跨分区（EXDEV）走下面的双 os.Root 暂存复制+复核+转正分支。
 		if err := s.ingestRename(srcAbs, targetAbs); err == nil {
+			placedInfo, statErr := libRoot.Lstat(targetRelOS)
+			if statErr != nil || placedInfo.Size() != srcSize {
+				if rbErr := s.ingestRename(targetAbs, srcAbs); rbErr != nil {
+					s.logger.Error("本机入库 rename 后大小漂移且回滚源文件失败", "target", targetRelOS, "expectedSize", srcSize, "statErr", statErr, "rollbackErr", rbErr)
+				}
+				if statErr == nil {
+					return filing.Digest{}, false, filing.ErrSourceBusy
+				}
+				return filing.Digest{}, false, fail(InternalFailure, "核对落位文件大小", statErr)
+			}
 			moved = true
 		} else if !filing.IsCrossDeviceError(err) {
 			return filing.Digest{}, false, fail(InternalFailure, "移动源文件", err)
@@ -317,7 +353,22 @@ func (s *Service) placeIngestLocalFile(
 		digest, err = filing.CopyFileVerifiedBetweenRoots(readRoot, srcRel, libRoot, stagingRelOS)
 		if err != nil {
 			s.cleanStaging(libRoot, stagingRelOS)()
+			if curInfo, statErr := readRoot.Lstat(srcRel); statErr == nil && curInfo.Size() != srcSize {
+				return filing.Digest{}, false, filing.ErrSourceBusy
+			}
 			return filing.Digest{}, false, fail(InternalFailure, "复制源文件", err)
+		}
+		stagingInfo, statErr := libRoot.Lstat(stagingRelOS)
+		if statErr != nil || digest.Size != srcSize || stagingInfo.Size() != srcSize {
+			s.cleanStaging(libRoot, stagingRelOS)()
+			if statErr == nil {
+				return filing.Digest{}, false, filing.ErrSourceBusy
+			}
+			return filing.Digest{}, false, fail(InternalFailure, "核对暂存文件大小", statErr)
+		}
+		if curSrc, curErr := readRoot.Lstat(srcRel); curErr == nil && curSrc.Size() != srcSize {
+			s.cleanStaging(libRoot, stagingRelOS)()
+			return filing.Digest{}, false, filing.ErrSourceBusy
 		}
 		if err := filing.WithLibraryGate(lib.ID, func() error {
 			return filing.RenameInRoot(libRoot, stagingRelOS, targetRelOS)
@@ -375,27 +426,72 @@ func (s *Service) ingestLocalExisting(
 	}, nil
 }
 
-// sniffIngestSourceInRoot 经读根 os.Root 校验普通文件并读取文件头做扩展名↔魔数比对，
-// 同时返回按文件头魔数判定的大类（供库级 allowed_media_types 门禁使用）。
-func sniffIngestSourceInRoot(readRoot *os.Root, srcRel, name, fallbackMediaType string) (os.FileInfo, string, error) {
-	head, info, err := filing.SniffHeadInRoot(readRoot, srcRel, filing.RecommendedHeadBytes)
+// checkIngestSourceStability 防写入中抢跑：若源文件最近在 freshWindow 内被修改，
+// 短暂等待 probeDelay 后复核 Lstat，若 Size/ModTime/inode 变化即判 ErrSourceBusy。
+func (s *Service) checkIngestSourceStability(ctx context.Context, readRoot *os.Root, srcRel string) error {
+	first, err := readRoot.Lstat(srcRel)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", ErrIngestSourceMissing
-	}
-	if errors.Is(err, filing.ErrSourceNotRegular) {
-		return nil, "", ErrIngestSourceNotRegular
+		return ErrIngestSourceMissing
 	}
 	if err != nil {
-		return nil, "", fail(InternalFailure, "读取源文件信息", err)
+		return fail(InternalFailure, "读取源文件状态", err)
+	}
+	if first.Mode()&os.ModeSymlink != 0 || !first.Mode().IsRegular() {
+		return ErrIngestSourceNotRegular
+	}
+	if s.ingestStabilityFreshWindow <= 0 || s.now().Sub(first.ModTime()) >= s.ingestStabilityFreshWindow {
+		return nil
+	}
+	if s.ingestStabilityProbeDelay > 0 {
+		timer := time.NewTimer(s.ingestStabilityProbeDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fail(InternalFailure, "等待源文件写入稳定", ctx.Err())
+		case <-timer.C:
+		}
+	}
+	second, err := readRoot.Lstat(srcRel)
+	if errors.Is(err, os.ErrNotExist) {
+		return filing.ErrSourceBusy
+	}
+	if err != nil {
+		return fail(InternalFailure, "复核源文件写入稳定性", err)
+	}
+	if second.Mode()&os.ModeSymlink != 0 || !second.Mode().IsRegular() {
+		return ErrIngestSourceNotRegular
+	}
+	if second.Size() != first.Size() || !second.ModTime().Equal(first.ModTime()) || !os.SameFile(first, second) {
+		return filing.ErrSourceBusy
+	}
+	return nil
+}
+
+// sniffIngestSourceInRoot 经读根 os.Root 校验普通文件并读取文件头做扩展名↔魔数比对，
+// 同时返回按文件头魔数判定的大类（供库级 allowed_media_types 门禁使用）与规范 MIME 类型。
+func sniffIngestSourceInRoot(readRoot *os.Root, srcRel, name, fallbackMediaType string) (os.FileInfo, string, filing.MediaType, error) {
+	head, info, err := filing.SniffHeadInRoot(readRoot, srcRel, filing.RecommendedHeadBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", "", ErrIngestSourceMissing
+	}
+	if errors.Is(err, filing.ErrSourceNotRegular) {
+		return nil, "", "", ErrIngestSourceNotRegular
+	}
+	if err != nil {
+		return nil, "", "", fail(InternalFailure, "读取源文件信息", err)
+	}
+	if info.Size() <= 0 {
+		return nil, "", "", &filing.IncompleteMediaError{Reason: "文件为空（0 字节）"}
 	}
 	if err := filing.ValidateUpload(name, info.Size(), math.MaxInt64, head); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	detected := fallbackMediaType
 	if cat, ok := filing.SniffMediaCategory(head); ok {
 		detected = cat
 	}
-	return info, detected, nil
+	sniffedMT, _ := filing.SniffMagic(head)
+	return info, detected, sniffedMT, nil
 }
 
 // resolveWithinAnyRoot 判定绝对路径是否落在任一授权读根内，并返回命中的读根与相对路径。

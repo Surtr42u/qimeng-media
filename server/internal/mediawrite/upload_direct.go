@@ -114,6 +114,15 @@ func (s *Service) direct(ctx context.Context, input DirectUpload, receipt *db.Sa
 	if err != nil {
 		return UploadResult{}, fail(InternalFailure, "读取上传暂存大小", err)
 	}
+	if fileMediaType, ok := filing.MediaTypeForFilename(name); ok {
+		if err := filing.ValidateFileCompletenessInRoot(root, tmpRel, fileMediaType); err != nil {
+			sysmon.Default.IncUpload(sysmon.UploadFail)
+			if errors.Is(err, filing.ErrIncompleteMedia) {
+				return UploadResult{}, err
+			}
+			return UploadResult{}, fail(InternalFailure, "校验上传文件容器完整性", err)
+		}
+	}
 	duplicates, skipRes, skipped, err := s.checkUploadDuplicates(ctx, tmpInfo.Size(), contentSHA256, input.DuplicatePolicy)
 	if err != nil || skipped {
 		return skipRes, err
