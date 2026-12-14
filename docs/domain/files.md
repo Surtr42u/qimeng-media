@@ -59,7 +59,7 @@
 
 ### 文件操作与恢复
 
-- **上传**：扩展名白名单（图 `jpg/jpeg/png/gif/webp/avif`；视 `mp4/mkv/webm/mov/m4v/avi`）+ 魔数嗅探；**不设单文件业务大小上限**，保留存储余量与分片全局资源预算（见 [server/README](../../server/README.md#上传与存储预算)）；原样落盘**永不转码**；目标同名自动改名 `基名 (2).ext`；`media_type` 与扫描器同口径（gif/动态 WebP 归 `animated_image`）。
+- **上传与写入完整性门禁**：扩展名白名单（图 `jpg/jpeg/png/gif/webp/avif`；视 `mp4/mkv/webm/mov/m4v/avi`）+ 魔数嗅探 + 纯 Go 容器完整性校验（`filing.ValidateMediaCompleteness`，校验 MP4/MOV/AVIF 顶层 box 与 `moov`/`meta`、WebP/AVI RIFF 长度、PNG `IEND`、JPEG `EOI`、GIF `0x3B`、MKV/WebM EBML 头；截断或空件拒收 `422 INCOMPLETE_MEDIA`）；`ingest-local` 另拒未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）、对近 2s 修改文件做 250ms 稳定性复核及落位大小一致性回滚（写入中拒收 `409 SOURCE_BUSY`），视频由生产装配的 `ffprobe` 兜底复核有效流与正时长。**不设单文件业务大小上限**，保留存储余量与分片全局资源预算（见 [server/README](../../server/README.md#上传与存储预算)）；原样落盘**永不转码**；目标同名自动改名 `基名 (2).ext`；`media_type` 与扫描器同口径（gif/动态 WebP 归 `animated_image`）。
 - **移动/重命名**：经 `mediawrite` 编排，保留 `asset_id` 与全部关联；目标已存在返回 409 不覆盖；COS 库按新首段目录重算作者映射，normal 库按新名重算出处/角色并在**同一事务**内将作者 TXT 作品行替换为新文件名（删除/回收站物理删除亦同事务清理 TXT 行，移入回收站不改 TXT）。SQL 失败先根内回滚，原路径出现外部新件时不覆盖也不删已搬动原件，保留两者报错供核对（不承诺掉电原子性）。
 - **删除与回收站**：删除一律先移独立回收站目录；物理删除仅回收站显式操作或到期自动清扫。默认保留 30 天（`filing.DefaultTrashRetentionDays` = `config.DefaultTrashRetentionDays`，`trash.retention_days`/`QIMENG_TRASH_RETENTION_DAYS` 覆盖；`<1` 永不判过期），每 `trash.sweep_interval`（默认 1h）由 `filing.TrashExpired` 巡检并联动清理缩略图。
 - **恢复语义与异常收敛（ADR-0039/0040）**：恢复保持原 `asset_id`、保留 `view_events` 并在同写事务内重建该资产 `asset_daily_stats`（全量重建亦在持写锁事务内执行，防覆盖并发增量）；**标签/收藏/点赞绑定不随恢复还原**（FK 级联清理，已知限制）；原位占用自动改名 `基名 (2).ext`。恢复前持久化目标/`size`/`mtime` 意图，提交成功才清 meta；失败保留意图与已搬回原件供同 `trashId` 重试，扫描不得抢注新 ID、到期清扫跳过未完成意图；手动清空可移除恢复依据。

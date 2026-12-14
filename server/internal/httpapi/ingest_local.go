@@ -271,6 +271,12 @@ func (s *Server) writeIngestLocalError(w http.ResponseWriter, partial mediawrite
 	case errors.Is(err, mediawrite.ErrTargetEscape):
 		writeErr(w, http.StatusBadRequest, codePathEscape, "目标路径不合法")
 		return
+	case errors.Is(err, filing.ErrSourceBusy):
+		writeErr(w, http.StatusConflict, codeSourceBusy, "源文件正在写入中或尚未释放，请等待下载完成后重试")
+		return
+	case errors.Is(err, filing.ErrIncompleteMedia):
+		writeErr(w, http.StatusUnprocessableEntity, codeIncompleteMedia, incompleteMediaMessage(err))
+		return
 	case errors.Is(err, filing.ErrUploadTooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, codeUploadTooLarge, "文件超过大小上限")
 		return

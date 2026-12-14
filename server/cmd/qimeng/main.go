@@ -34,6 +34,7 @@ import (
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
 	"qimeng-media/server/internal/events"
+	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi"
 	"qimeng-media/server/internal/landiscovery"
@@ -293,7 +294,10 @@ func main() {
 	})
 	writeService := mediawrite.New(mediawrite.Options{Conn: conn, Queries: queries, Bus: bus,
 		Config: cfg, Thumbs: thumbs, Logger: logger, Now: time.Now, Enrich: scan.EnrichAsset,
-		Revision: revisionService, AttachAuthors: authorEditService.ReplaceAssetAuthors})
+		Revision: revisionService, AttachAuthors: authorEditService.ReplaceAssetAuthors,
+		VideoProbe: func(ctx context.Context, absPath string) error {
+			return filing.ProbeVideoContainerCompleteWithBin(ctx, cfg.Thumbnail.FFprobePath, absPath)
+		}})
 	// 启动崩溃意图恢复（Phase 4 D-10）：在扫描器与 HTTP 服务启动前同步收敛残留 in-flight
 	// file_intents，常态为空表零开销；失败记告警并保留原件，不阻断服务启动。
 	if report, err := writeService.RecoverFileIntents(context.Background()); err != nil {
