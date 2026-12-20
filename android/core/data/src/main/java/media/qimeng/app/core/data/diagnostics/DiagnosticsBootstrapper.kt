@@ -60,22 +60,6 @@ class DiagnosticsBootstrapper private constructor(
         marker = Unit,
     )
 
-    /** 供单测自定义全部可选组件的内部构造。 */
-    internal constructor(
-        recorder: ClientLogRecorder,
-        watchdog: MainThreadWatchdog,
-        bundleManager: DiagnosticBundleManager?,
-        timelineBuffer: DiagnosticTimelineBuffer?,
-        networkDiagnosticInterceptor: NetworkDiagnosticInterceptor?,
-    ) : this(
-        recorder = recorder,
-        watchdog = watchdog,
-        bundleManager = bundleManager,
-        timelineBuffer = timelineBuffer,
-        networkDiagnosticInterceptor = networkDiagnosticInterceptor,
-        marker = Unit,
-    )
-
     fun onAppCreate() {
         networkDiagnosticInterceptor?.attachListener(::onNetworkDiagnosticEvent)
         installCrashHandler()
