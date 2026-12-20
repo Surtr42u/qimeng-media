@@ -158,21 +158,13 @@ export function canGoForwardInApp(): boolean {
   return sharedStack.index < sharedStack.keys.length - 1
 }
 
-/**
- * 执行统一返回：
- * 1) 若存在打开的弹层/查看器，只关闭最顶层弹层不退页；
- * 2) 首页为终点，不继续后退；
- * 3) 有壳内前序历史时走真 navigate(-1)；
- * 4) 无历史时 replace 回显式逻辑父路由，不压入重复历史也不退站外。
- */
-export function performAppBack({
+function backWithoutOverlay({
   navigate,
   pathname,
   search = '',
   state,
   fallbackPath,
 }: BackRequest): boolean {
-  if (dismissTopOverlay()) return true
   if (pathname === HOME_PATH) return false
   if (canGoBackInApp()) {
     void navigate(-1)
@@ -181,6 +173,29 @@ export function performAppBack({
   const target = fallbackPath ?? resolveLogicalParentPath(pathname, search, state)
   void navigate(target, { replace: true })
   return true
+}
+
+/**
+ * 执行统一返回：
+ * 1) 若存在打开的弹层/多选态，只关闭最顶层不退页；
+ * 2) 首页为终点，不继续后退；
+ * 3) 有壳内前序历史时走真 navigate(-1)；
+ * 4) 无历史时 replace 回显式逻辑父路由，不压入重复历史也不退站外。
+ */
+export function performAppBack(req: BackRequest): boolean {
+  if (dismissTopOverlay()) return true
+  return backWithoutOverlay(req)
+}
+
+/**
+ * 全局 Escape 键处理策略（供 AppShell 调用）：
+ * 1) 优先消费最顶层弹层/多选态（即使处于 busy 锁定也返回 true 拦截穿透）；
+ * 2) 未消费时仅在详情叠加层（isAssetDetailPath）退回底衬，普通页面不触发退页。
+ */
+export function handleAppEscape(req: BackRequest): boolean {
+  if (dismissTopOverlay()) return true
+  if (!isAssetDetailPath(req.pathname)) return false
+  return backWithoutOverlay(req)
 }
 
 /** 执行统一前进：存在弹层时忽略以免穿透，否则仅在壳内已知前进历史存在时 navigate(1)。 */

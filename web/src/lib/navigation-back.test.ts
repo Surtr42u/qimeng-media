@@ -3,6 +3,7 @@ import {
   advanceHistoryStack,
   canGoBackInApp,
   canGoForwardInApp,
+  handleAppEscape,
   performAppBack,
   performAppForward,
   resetNavigationHistory,
@@ -119,5 +120,62 @@ describe('navigation-back 统一历史与返回调度（BL-NAV-1）', () => {
     navigate.mockClear()
     expect(performAppBack({ navigate, pathname: HOME_PATH })).toBe(false)
     expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('handleAppEscape 优先消费弹层/多选态（含 busy 锁定），且不重复调用拒绝型处理器', () => {
+    resetNavigationHistory('k0')
+    syncNavigationHistory('k1', 'PUSH')
+    const navigate = createNavigateMock()
+
+    const busyOverlay = vi.fn(() => true)
+    const unregisterBusy = registerDismissHandler(busyOverlay)
+    try {
+      expect(handleAppEscape({ navigate, pathname: '/app/maintenance/files' })).toBe(true)
+      expect(busyOverlay).toHaveBeenCalledTimes(1)
+      expect(navigate).not.toHaveBeenCalled()
+
+      expect(handleAppEscape({ navigate, pathname: assetDetail('a1') })).toBe(true)
+      expect(busyOverlay).toHaveBeenCalledTimes(2)
+      expect(navigate).not.toHaveBeenCalled()
+    } finally {
+      unregisterBusy()
+    }
+
+    const declined = vi.fn(() => false)
+    const unregisterDeclined = registerDismissHandler(declined)
+    try {
+      expect(handleAppEscape({ navigate, pathname: assetDetail('a1'), state: { backdrop: MAINTENANCE_DUPLICATES_PATH } })).toBe(true)
+      expect(declined).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith(-1)
+    } finally {
+      unregisterDeclined()
+    }
+  })
+
+  it('handleAppEscape 仅在详情叠加层无弹层时退回底衬，普通页面不触发离页后退', () => {
+    resetNavigationHistory('k0')
+    syncNavigationHistory('k1', 'PUSH')
+    const navigate = createNavigateMock()
+
+    // 普通页面按 Esc：即使有壳内历史也不退页
+    expect(handleAppEscape({ navigate, pathname: '/app/albums' })).toBe(false)
+    expect(handleAppEscape({ navigate, pathname: MAINTENANCE_FILES_PATH })).toBe(false)
+    expect(handleAppEscape({ navigate, pathname: MAINTENANCE_DUPLICATES_PATH })).toBe(false)
+    expect(handleAppEscape({ navigate, pathname: '/app/asset/a1/edit' })).toBe(false)
+    expect(navigate).not.toHaveBeenCalled()
+
+    // 侧键 / Alt+← 契约（performAppBack）仍可在普通页面退回上一页
+    expect(performAppBack({ navigate, pathname: MAINTENANCE_FILES_PATH })).toBe(true)
+    expect(navigate).toHaveBeenCalledWith(-1)
+
+    // 详情叠加层按 Esc：有历史走 navigate(-1)，无历史 replace 回底衬
+    navigate.mockClear()
+    expect(handleAppEscape({ navigate, pathname: assetDetail('a1'), state: { backdrop: MAINTENANCE_DUPLICATES_PATH } })).toBe(true)
+    expect(navigate).toHaveBeenCalledWith(-1)
+
+    navigate.mockClear()
+    resetNavigationHistory('direct-detail')
+    expect(handleAppEscape({ navigate, pathname: assetDetail('a1'), state: { backdrop: MAINTENANCE_DUPLICATES_PATH } })).toBe(true)
+    expect(navigate).toHaveBeenCalledWith(MAINTENANCE_DUPLICATES_PATH, { replace: true })
   })
 })

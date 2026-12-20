@@ -25,9 +25,11 @@ fun interface NetworkDiagnosticListener {
 
 /**
  * OkHttp 轻量网络诊断拦截器（`BL-DIAG-1`）：
- * - 记录耗时超过 [DEFAULT_SLOW_REQUEST_THRESHOLD_MS] 的慢请求、`5xx` 服务端错误与非取消 `IOException`；
+ * - 记录耗时超过 [DEFAULT_SLOW_REQUEST_THRESHOLD_MS] 的普通接口慢请求、`5xx` 服务端错误与非取消 `IOException`；
  * - 严格跳过 `/api/v1/client-logs` 与 `/api/v1/diagnostics/bundles` 诊断上报端点自身，
  *   防止上报失败触发递归打包风暴；
+ * - 对长传输/流式端点（上传、分片会话、备份/导出、SSE 事件流、媒体直链）豁免慢请求判定，
+ *   仅保留 `5xx` 与非取消 `IOException` 上报，避免正常大文件传输误触 `NETWORK_ERROR` 诊断包；
  * - 仅读取 `request.method`、`request.url.encodedPath`（剥离 query）、`response.code` 与单调耗时，
  *   绝不触碰 Header 或请求/响应体。
  */
@@ -80,7 +82,8 @@ class NetworkDiagnosticInterceptor internal constructor(
         }
 
         val elapsedMs = elapsedMillis(startedAtNs)
-        if (response.code >= HTTP_SERVER_ERROR_MIN || elapsedMs > slowThresholdMs) {
+        val isSlow = !isLongTransferPath(encodedPath) && elapsedMs > slowThresholdMs
+        if (response.code >= HTTP_SERVER_ERROR_MIN || isSlow) {
             emitSafely(
                 activeListener,
                 NetworkDiagnosticSample(
@@ -111,6 +114,12 @@ class NetworkDiagnosticInterceptor internal constructor(
         private const val NANOS_PER_MILLI = 1_000_000L
         private const val CLIENT_LOGS_PATH = "/api/v1/client-logs"
         private const val DIAGNOSTIC_BUNDLES_PATH = "/api/v1/diagnostics/bundles"
+        private const val UPLOAD_DIRECT_PATH = "/api/v1/assets/upload"
+        private const val UPLOAD_SESSIONS_PREFIX = "/api/v1/uploads/"
+        private const val EXPORT_PREFIX = "/api/v1/export/"
+        private const val SSE_EVENTS_PATH = "/api/v1/events"
+        private const val BACKUPS_PREFIX = "/api/v1/backups/"
+        private const val MEDIA_PREFIX = "/media/"
 
         /**
          * 跳过诊断上报端点自身（含可选反向代理路径前缀与子路径），严防上报异常引发递归风暴。
@@ -122,6 +131,22 @@ class NetworkDiagnosticInterceptor internal constructor(
                 normalized == DIAGNOSTIC_BUNDLES_PATH ||
                 normalized.endsWith(DIAGNOSTIC_BUNDLES_PATH) ||
                 normalized.contains("$DIAGNOSTIC_BUNDLES_PATH/")
+        }
+
+        /**
+         * 识别长传输/流式端点（含可选反向代理路径前缀）：豁免 5s 慢请求判定，
+         * 保留 `5xx` 与非取消 `IOException` 上报，且不误伤 `/api/v1/events/view` 等普通快接口。
+         */
+        internal fun isLongTransferPath(encodedPath: String): Boolean {
+            val normalized = encodedPath.trimEnd('/')
+            return normalized == UPLOAD_DIRECT_PATH ||
+                normalized.endsWith(UPLOAD_DIRECT_PATH) ||
+                encodedPath.contains(UPLOAD_SESSIONS_PREFIX) ||
+                encodedPath.contains(EXPORT_PREFIX) ||
+                normalized == SSE_EVENTS_PATH ||
+                normalized.endsWith(SSE_EVENTS_PATH) ||
+                encodedPath.contains(BACKUPS_PREFIX) ||
+                encodedPath.contains(MEDIA_PREFIX)
         }
     }
 }

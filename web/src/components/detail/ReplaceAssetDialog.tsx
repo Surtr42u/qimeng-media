@@ -4,8 +4,11 @@ import { Dialog } from 'radix-ui'
 import { toast } from 'sonner'
 import type { AssetDetail } from '@/api/generated'
 import { useRefreshAssetDetail, useReplaceAssetContent } from '@/hooks/use-file-ops'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
 import { batchFailureReason } from '@/lib/batch'
+import { blockWindowMaximize } from '@/lib/desktop-window'
 import { formatBytes } from '@/lib/format'
+import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 
 /**
  * 替换文件时若所选文件扩展名与原件不同，自动以原文件名主干拼新扩展名预填，
@@ -48,6 +51,12 @@ export function ReplaceAssetDialog({ open, asset, onClose }: ReplaceAssetDialogP
   const currentFileName = asset.fileName ?? ''
   const expectedVersion = asset.contentVersion ?? 1
   const busy = replaceMutation.isPending || refreshing
+
+  useOverlayDismiss(open, () => {
+    blockWindowMaximize()
+    if (!busy) onClose()
+    return true
+  })
 
   const onPickFile = (e: ChangeEvent<HTMLInputElement>): void => {
     const picked = e.target.files?.[0] ?? null
@@ -118,7 +127,14 @@ export function ReplaceAssetDialog({ open, asset, onClose }: ReplaceAssetDialogP
     <Dialog.Root open onOpenChange={(next) => { if (!next && !busy) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="detail-dialog-overlay" />
-        <Dialog.Content className="detail-dialog move-dialog">
+        <Dialog.Content
+          className="detail-dialog move-dialog"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissTopOverlay()
+          }}
+        >
           <Dialog.Title className="detail-dialog-title">替换原件</Dialog.Title>
           <Dialog.Description className="detail-dialog-desc">
             当前原件：{currentFileName || '未命名'}（版本 v{expectedVersion}）。旧原件将移入回收站，保留浏览/收藏/标签/作者。

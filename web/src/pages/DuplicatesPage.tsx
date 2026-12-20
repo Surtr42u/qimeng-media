@@ -386,13 +386,16 @@ export default function DuplicatesPage() {
         </div>
       )}
 
-      <DuplicateCompareDialog
-        open={compareState !== null}
-        title={compareState?.title ?? '并排对比'}
-        items={compareState?.items ?? []}
-        fetchDetail={compareState?.fetchDetail ?? false}
-        onClose={() => setCompareState(null)}
-      />
+      {compareState !== null && (
+        <DuplicateCompareDialog
+          key={compareState.items.map((item) => item.assetId).join('|')}
+          open
+          title={compareState.title}
+          items={compareState.items}
+          fetchDetail={compareState.fetchDetail}
+          onClose={() => setCompareState(null)}
+        />
+      )}
 
       <ConfirmDialog
         open={pendingMerge !== null}

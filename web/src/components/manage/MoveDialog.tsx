@@ -6,7 +6,10 @@ import { DirTreeNodes } from '@/components/manage/DirTree'
 import { LoadingHint } from '@/components/ui/loading-hint'
 import { useDirTree } from '@/hooks/use-libraries'
 import { useMoveAsset } from '@/hooks/use-file-ops'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
+import { blockWindowMaximize } from '@/lib/desktop-window'
 import { dirLabel } from '@/lib/format'
+import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 
 /**
  * 移动/重命名弹窗（B-1 抽共享组件）：一个端点两用——POST /assets/{id}/move
@@ -41,6 +44,13 @@ export function MoveDialog({
   const [name, setName] = useState(currentName)
   const { data: tree, isFetching } = useDirTree(libraryId, open)
   const moveAsset = useMoveAsset()
+  const busy = moveAsset.isPending
+
+  useOverlayDismiss(open, () => {
+    blockWindowMaximize()
+    if (!busy) onClose()
+    return true
+  })
 
   // 批量模式：只选目标目录（逐条 POST move / 失败汇总由调用方的批量执行器负责）
   const isBatch = batch !== undefined
@@ -81,10 +91,17 @@ export function MoveDialog({
   if (!open) return null
 
   return (
-    <Dialog.Root open onOpenChange={(next) => !next && onClose()}>
+    <Dialog.Root open onOpenChange={(next) => { if (!next && !busy) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="detail-dialog-overlay" />
-        <Dialog.Content className="detail-dialog move-dialog">
+        <Dialog.Content
+          className="detail-dialog move-dialog"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissTopOverlay()
+          }}
+        >
           <Dialog.Title className="detail-dialog-title">
             {isBatch ? `批量移动 ${batch.count} 个文件` : '整理文件'}
           </Dialog.Title>
