@@ -274,6 +274,9 @@ func (s *Server) writeIngestLocalError(w http.ResponseWriter, partial mediawrite
 	case errors.Is(err, filing.ErrSourceBusy):
 		writeErr(w, http.StatusConflict, codeSourceBusy, "源文件正在写入中或尚未释放，请等待下载完成后重试")
 		return
+	case errors.Is(err, filing.ErrVideoProbeTimeout):
+		writeErr(w, http.StatusServiceUnavailable, codeVideoProbeTimeout, videoProbeTimeoutMessage)
+		return
 	case errors.Is(err, filing.ErrIncompleteMedia):
 		writeErr(w, http.StatusUnprocessableEntity, codeIncompleteMedia, incompleteMediaMessage(err))
 		return

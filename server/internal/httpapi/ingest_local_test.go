@@ -195,4 +195,24 @@ func TestMediaGuardHTTPErrorCodes(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), codeSourceBusy) {
 		t.Fatalf("ErrSourceBusy HTTP 映射异常: status=%d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// 7) ErrVideoProbeTimeout → 503 VIDEO_PROBE_TIMEOUT（ingest-local / upload / replace 均一致，且不误报 INCOMPLETE_MEDIA）。
+	timeoutErr := &filing.VideoProbeTimeoutError{Attempts: 2, Reason: "timeout"}
+	for _, tc := range []struct {
+		name  string
+		write func(*httptest.ResponseRecorder)
+	}{
+		{"ingest-local", func(r *httptest.ResponseRecorder) {
+			env.s.writeIngestLocalError(r, mediawrite.IngestLocalResult{}, timeoutErr)
+		}},
+		{"upload", func(r *httptest.ResponseRecorder) { env.s.writeUploadServiceError(r, timeoutErr) }},
+		{"replace", func(r *httptest.ResponseRecorder) { env.s.writeReplaceError(r, timeoutErr) }},
+	} {
+		wRec := httptest.NewRecorder()
+		tc.write(wRec)
+		body := wRec.Body.String()
+		if wRec.Code != http.StatusServiceUnavailable || !strings.Contains(body, codeVideoProbeTimeout) || !strings.Contains(body, "勿删除或重新下载") {
+			t.Fatalf("%s ErrVideoProbeTimeout HTTP 映射异常: status=%d body=%s", tc.name, wRec.Code, body)
+		}
+	}
 }

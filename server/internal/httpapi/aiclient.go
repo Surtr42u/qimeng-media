@@ -155,17 +155,23 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 	// config/system-status 含宿主机挂载路径与运维敏感面。
 	case path == "/metrics" || path == "/api/v1/config" || path == "/api/v1/system/status":
 		return "", "", false
-	// 已脱敏客户端日志、服务端结构化日志、运行内核诊断（零宿主机路径）及
-	// 存量 SHA-256/感知哈希补算进度与视觉相似只读体检均向 AI read scope 开放（OBS-3/OBS-4）。
+	// 已脱敏客户端日志、自动诊断包只读查阅、服务端结构化日志、运行内核诊断（零宿主机路径）及
+	// 存量 SHA-256/感知哈希补算进度、视觉相似与重复忽略只读查阅均向 AI read scope 开放（OBS-3/OBS-4/BL-DUP-3/BL-DIAG-1）。
 	case (path == "/api/v1/client-logs" ||
+		path == "/api/v1/diagnostics/bundles" ||
+		strings.HasPrefix(path, "/api/v1/diagnostics/bundles/") ||
 		path == "/api/v1/system/logs" ||
 		path == "/api/v1/system/diagnostics" ||
 		path == "/api/v1/system/hash-backfill" ||
 		path == "/api/v1/system/phash-backfill" ||
-		path == "/api/v1/duplicates/similar") && read:
+		path == "/api/v1/duplicates/similar" ||
+		path == "/api/v1/duplicates/ignores") && read:
 		return aiauth.ScopeRead, "read", true
-	// POST /api/v1/client-logs 仅面向客户端上报，不向 AI 写路径开放。
-	case path == "/api/v1/client-logs":
+	// POST /api/v1/client-logs、POST /api/v1/diagnostics/bundles 与 POST/DELETE /api/v1/duplicates/ignores 均不向 AI 写路径开放。
+	case path == "/api/v1/client-logs" ||
+		path == "/api/v1/diagnostics/bundles" ||
+		strings.HasPrefix(path, "/api/v1/diagnostics/bundles/") ||
+		path == "/api/v1/duplicates/ignores":
 		return "", "", false
 	case strings.HasPrefix(path, "/api/v1/backups"):
 		return aiauth.ScopeBackupExport, "backup.export", true

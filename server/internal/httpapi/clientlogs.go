@@ -86,8 +86,21 @@ func newClientLogLimiter(perMinute, burst, maxKeys int) *clientLogLimiter {
 	if maxKeys <= 0 {
 		maxKeys = clientLogsLimiterMaxKeys
 	}
+	return newTokenBucketLimiter(float64(perMinute)/60.0, burst, maxKeys)
+}
+
+func newTokenBucketLimiter(ratePerSec float64, burst, maxKeys int) *clientLogLimiter {
+	if ratePerSec <= 0 {
+		ratePerSec = 1.0 / 60.0
+	}
+	if burst <= 0 {
+		burst = 1
+	}
+	if maxKeys <= 0 {
+		maxKeys = clientLogsLimiterMaxKeys
+	}
 	return &clientLogLimiter{
-		ratePerSec: float64(perMinute) / 60.0,
+		ratePerSec: ratePerSec,
 		burst:      float64(burst),
 		maxKeys:    maxKeys,
 		buckets:    make(map[string]*clientLogBucket),

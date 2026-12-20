@@ -12,13 +12,13 @@
 | 领域纯函数（零 IO） | `recommend`、`stats`、`sourcematcher`、`authoring`（AST 纯函数门禁与 `perceptualhash` 纯度白名单均在 `internal/architecture/`） |
 | 持久化与迁移 | `internal/store/`（sqlc 生成代码、查询装载、`searchtoken` 全文谓词与 `natsort` 自然序 SQL 函数）、`migrations/`（ADR-0011 只增不改） |
 | 扫描与目录监听 | `internal/scanner/`（全量/增量扫描、`reconcile.go` 移动/哈希保身份、可选 `bgbudget` 前台让路、动态监听、ADR-0004/0039） |
-| 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/恢复/无损替换/重复合并/相似聚类装配/批量整理/资产标签整体替换事务） |
+| 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图/容器完整性校验与 `ffprobe` 15s 超时重试）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/恢复/无损替换/重复合并与成对忽略/相似聚类装配/批量整理/资产标签整体替换事务） |
 | 上传会话与字幕 | `internal/uploadsess/`（分片暂存与预算）、`internal/subtitle/`（「`5  字幕`」sidecar 解析与转 VTT） |
 | 缩略图与预热 | `internal/thumbnail/`（`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测）、`internal/thumbnailwarmup/`（回填/尺寸补算/孤儿对账） |
 | 后台让路与哈希补算 | `internal/bgbudget/`（P0/P1/P2 让路与限速）、`internal/hashbackfill/`（SHA-256 补算）、`internal/perceptualhash/` & `internal/phashbackfill/`（Phase 6 dHash/pHash；`perceptualhash` 受 AST 纯度白名单约束） |
 | 推荐/排行/统计装载 | `internal/recommendfeed/`（含每日展示计数批量事务）、`internal/ranking/`、`internal/statsread/`、`internal/eventstats/`（单条浏览事件写入编排与日统计重建）、`internal/discovery/` |
 | 作者体系与公开档案 | `internal/authorattach/`（TXT 片段/镜像）、`internal/authoredit/`（六用例单事务）、`internal/authorimport/`（TXT 导入重建）、`internal/creatorprofile/`（公开档案/离线头像） |
-| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/applog/`（脱敏+轮转落盘+查询）、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
+| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/applog/`（脱敏+轮转落盘+查询）、`internal/diagbundle/`（自动诊断包 `os.Root` 磁盘轮转存储）、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
 
 ---
 

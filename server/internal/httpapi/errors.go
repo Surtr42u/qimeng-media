@@ -87,9 +87,12 @@ const (
 	// Phase 5 D-18：库级允许媒体类型白名单拦截错误码。
 	codeLibraryMediaTypeDisallowed = "LIBRARY_MEDIA_TYPE_DISALLOWED"
 	// 防写入中抢跑与媒体容器完整性硬门禁：
-	codeSourceBusy      = "SOURCE_BUSY"
-	codeIncompleteMedia = "INCOMPLETE_MEDIA"
+	codeSourceBusy        = "SOURCE_BUSY"
+	codeIncompleteMedia   = "INCOMPLETE_MEDIA"
+	codeVideoProbeTimeout = "VIDEO_PROBE_TIMEOUT"
 )
+
+const videoProbeTimeoutMessage = "视频容器探测超时（磁盘或系统繁忙，文件本身未必损坏，请稍后重试，勿删除或重新下载）"
 
 // contentTypeJSON 全部 JSON 响应的 Content-Type 唯一取值（charset 显式
 // 声明 UTF-8；探针/鉴权等手写响应与 writeJSON 统一走它，包内第二处

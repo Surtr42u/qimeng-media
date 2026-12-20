@@ -153,6 +153,120 @@ func (s *Server) MergeDuplicateAssets(w http.ResponseWriter, r *http.Request, pa
 	writeJSON(w, http.StatusOK, mergeDuplicatesResultToGen(res))
 }
 
+// ListDuplicateIgnores 分页返回当前仍有效的重复/相似成对忽略记录（只读，AI read scope 可访问）。
+func (s *Server) ListDuplicateIgnores(w http.ResponseWriter, r *http.Request, params gen.ListDuplicateIgnoresParams) {
+	s.touchForeground()
+	limit := defaultDuplicatesLimit
+	if params.Limit != nil {
+		limit = *params.Limit
+	}
+	if limit < 1 || limit > maxDuplicatesLimit {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "limit 须在 1–200 之间")
+		return
+	}
+	offset := 0
+	if params.Offset != nil {
+		offset = *params.Offset
+	}
+	if offset < 0 {
+		writeErr(w, http.StatusBadRequest, codeInvalidParam, "offset 不能为负")
+		return
+	}
+	filter := mediawrite.DuplicateIgnoreListFilter{
+		Limit:  limit,
+		Offset: offset,
+	}
+	if params.Scope != nil {
+		filter.Scope = strings.TrimSpace(string(*params.Scope))
+	}
+
+	res, err := s.writes.ListDuplicateIgnores(r.Context(), filter)
+	if err != nil {
+		s.writeDuplicateError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.duplicateIgnoreListToGen(res))
+}
+
+// CreateDuplicateIgnores 批量创建或刷新规范有序资产对忽略记录（仅管理员会话；AI 默认 403）。
+func (s *Server) CreateDuplicateIgnores(w http.ResponseWriter, r *http.Request) {
+	var req gen.DuplicateIgnoreCreateRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	in := mediawrite.CreateDuplicateIgnoresRequest{
+		Scope: strings.TrimSpace(string(req.Scope)),
+	}
+	if req.AssetIds != nil {
+		in.AssetIDs = *req.AssetIds
+	}
+	if req.Pairs != nil {
+		in.Pairs = make([]mediawrite.DuplicateIgnorePairInput, 0, len(*req.Pairs))
+		for _, p := range *req.Pairs {
+			in.Pairs = append(in.Pairs, mediawrite.DuplicateIgnorePairInput{
+				AssetIDA: p.AssetIdA,
+				AssetIDB: p.AssetIdB,
+			})
+		}
+	}
+
+	res, err := s.writes.CreateDuplicateIgnores(r.Context(), in)
+	if err != nil {
+		s.writeDuplicateError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gen.DuplicateIgnoreCreateResponse{
+		Scope:            gen.DuplicateIgnoreScope(res.Scope),
+		CreatedOrUpdated: res.CreatedOrUpdated,
+	})
+}
+
+// DeleteDuplicateIgnore 幂等撤销单条重复/相似成对忽略记录（仅管理员会话；AI 默认 403）。
+func (s *Server) DeleteDuplicateIgnore(w http.ResponseWriter, r *http.Request, params gen.DeleteDuplicateIgnoreParams) {
+	if err := s.writes.DeleteDuplicateIgnore(
+		r.Context(),
+		strings.TrimSpace(string(params.Scope)),
+		params.AssetIdA,
+		params.AssetIdB,
+	); err != nil {
+		s.writeDuplicateError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) duplicateIgnoreListToGen(src mediawrite.DuplicateIgnoreListResult) gen.DuplicateIgnoreList {
+	items := make([]gen.DuplicateIgnoreItem, 0, len(src.Items))
+	for _, it := range src.Items {
+		items = append(items, gen.DuplicateIgnoreItem{
+			Scope:     gen.DuplicateIgnoreScope(it.Scope),
+			CreatedAt: it.CreatedAt,
+			AssetA:    s.duplicateIgnoreAssetToGen(it.AssetA),
+			AssetB:    s.duplicateIgnoreAssetToGen(it.AssetB),
+		})
+	}
+	return gen.DuplicateIgnoreList{
+		Total: src.Total,
+		Items: items,
+	}
+}
+
+func (s *Server) duplicateIgnoreAssetToGen(it mediawrite.DuplicateIgnoreAssetSummary) gen.DuplicateIgnoreAssetSummary {
+	thumb := s.thumbURL(it.AssetID, canonicalThumbQuerySize, s.thumbs.RepresentationVersion(it.SizeBytes, it.Mtime))
+	return gen.DuplicateIgnoreAssetSummary{
+		AssetId:        it.AssetID,
+		LibraryId:      it.LibraryID,
+		LibraryName:    it.LibraryName,
+		LibraryKind:    gen.DuplicateLibraryKind(it.LibraryKind),
+		RelPath:        it.RelPath,
+		FileName:       it.FileName,
+		MediaType:      gen.MediaType(it.MediaType),
+		SizeBytes:      it.SizeBytes,
+		ContentVersion: it.ContentVersion,
+		ThumbUrl:       thumb,
+	}
+}
+
 func duplicateGroupListToGen(src mediawrite.DuplicateGroupList) gen.DuplicateGroupList {
 	groups := make([]gen.DuplicateGroup, 0, len(src.Groups))
 	for _, g := range src.Groups {

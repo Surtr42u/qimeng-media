@@ -24,6 +24,7 @@ import (
 	"qimeng-media/server/internal/buildinfo"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
+	"qimeng-media/server/internal/diagbundle"
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/hashbackfill"
 	"qimeng-media/server/internal/httpapi/gen"
@@ -107,6 +108,8 @@ type Deps struct {
 	Logger *slog.Logger
 	// LogStore 结构化日志落盘与内存诊断存储（OBS-4）；nil 时 /system/logs 返回空列表且不计慢请求。
 	LogStore *applog.RotatingStore
+	// DiagBundles 客户端自动诊断包独立磁盘轮转存储（BL-DIAG-1）；nil 时 New 按 DataDir 自动构造或降级内存。
+	DiagBundles *diagbundle.Store
 	// Version 服务版本（SSE hello 帧回显）。
 	Version string
 	// Attach 上传挂靠编排服务（authorattach.Service，ADR-0019）；nil 时
@@ -164,12 +167,14 @@ type Server struct {
 	logger    *slog.Logger
 	logStore  *applog.RotatingStore
 
-	authState       *authState
-	authLimit       *authLimiter
-	clientLogsMu    sync.Mutex
-	clientLogsLimit *clientLogLimiter
-	sse             *events.Handler
-	scanStates      *scanStateMap // 库扫描态（内存跟踪；库表无此列，scanner 接线后回写）
+	authState        *authState
+	authLimit        *authLimiter
+	clientLogsMu     sync.Mutex
+	clientLogsLimit  *clientLogLimiter
+	diagBundles      *diagbundle.Store
+	diagBundlesLimit *clientLogLimiter
+	sse              *events.Handler
+	scanStates       *scanStateMap // 库扫描态（内存跟踪；库表无此列，scanner 接线后回写）
 	// recommendCache 推荐流响应缓存（recommend_cache.go，2026-09-18 性能批）。
 	recommendCache *recommendCache
 	// dirs 目录树缓存（dirs_cache.go，审计 R3 2026-09-20 性能批）。
@@ -270,31 +275,48 @@ func New(deps Deps) (*Server, error) {
 		rev = libraryrevision.NewService(deps.Queries, logger, now)
 	}
 	s := &Server{
-		conn:            deps.Conn,
-		q:               deps.Queries,
-		bus:             deps.Bus,
-		cfg:             deps.Cfg,
-		thumbs:          deps.Thumbs,
-		scanner:         sc,
-		sysStatus:       deps.SysStatus,
-		backup:          deps.Backup,
-		metrics:         deps.Metrics,
-		secret:          deps.MediaSecret,
-		ttl:             ttl,
-		now:             now,
-		logger:          logger,
-		logStore:        deps.LogStore,
-		attach:          attach,
-		mirror:          mirror,
-		authorEdit:      authorEdit,
-		rev:             rev,
-		authState:       newAuthState(),
-		authLimit:       newAuthLimiter(authRateLimitMax, authRateLimitWindow),
-		clientLogsLimit: newClientLogLimiter(clientLogsRatePerMinute, clientLogsRateBurst, clientLogsLimiterMaxKeys),
-		scanStates:      newScanStateMap(),
-		recommendCache:  newRecommendCache(),
-		dirs:            newDirsCache(now),
-		startedAt:       now(),
+		conn:             deps.Conn,
+		q:                deps.Queries,
+		bus:              deps.Bus,
+		cfg:              deps.Cfg,
+		thumbs:           deps.Thumbs,
+		scanner:          sc,
+		sysStatus:        deps.SysStatus,
+		backup:           deps.Backup,
+		metrics:          deps.Metrics,
+		secret:           deps.MediaSecret,
+		ttl:              ttl,
+		now:              now,
+		logger:           logger,
+		logStore:         deps.LogStore,
+		attach:           attach,
+		mirror:           mirror,
+		authorEdit:       authorEdit,
+		rev:              rev,
+		authState:        newAuthState(),
+		authLimit:        newAuthLimiter(authRateLimitMax, authRateLimitWindow),
+		clientLogsLimit:  newClientLogLimiter(clientLogsRatePerMinute, clientLogsRateBurst, clientLogsLimiterMaxKeys),
+		diagBundles:      deps.DiagBundles,
+		diagBundlesLimit: newTokenBucketLimiter(float64(diagBundlesRatePerHour)/3600.0, diagBundlesRateBurst, diagBundlesLimiterMaxKeys),
+		scanStates:       newScanStateMap(),
+		recommendCache:   newRecommendCache(),
+		dirs:             newDirsCache(now),
+		startedAt:        now(),
+	}
+	if s.diagBundles == nil {
+		bundleDir := ""
+		if strings.TrimSpace(deps.Cfg.DataDir) != "" {
+			bundleDir = filepath.Join(deps.Cfg.DataDir, filepath.FromSlash(diagbundle.DirRelPath))
+		}
+		bundleStore, bErr := diagbundle.NewStore(diagbundle.Options{
+			Dir: bundleDir,
+			Now: now,
+		})
+		if bErr != nil {
+			logger.Warn("初始化自动诊断包目录存储失败，降级为内存存储", "err", bErr)
+			bundleStore, _ = diagbundle.NewStore(diagbundle.Options{Now: now})
+		}
+		s.diagBundles = bundleStore
 	}
 	s.writes = deps.Writes
 	s.creatorProfiles = deps.CreatorProfiles
