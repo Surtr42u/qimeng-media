@@ -11,8 +11,8 @@ Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强�
 
 | 领域 | 工具（19 个） | 职责摘要 |
 |---|---|---|
-| `system`（3） | `guide`、`read_ref`、`health.check` | 11 场景隔离作战清单（≤2,048 B UTF-8）、`resultRef`/`artifactRef` 有界续读、`healthz`/`readyz` 及可选系统诊断（`includeDiagnostics`）、服务端日志（`includeServerLogs`）与客户端日志（`includeClientLogs`，404/403/5xx 优雅降级；MCP `logLimit` 默认 `50` / 最大 `200`，低于服务端上限 `1000`/`500`，且 `includeClientLogs=true` 时拒绝 `logLevel="debug"`；CLI/内部兼容别名 `system.diagnose`/`system.logs`/`client.logs`） |
-| `media`（11） | `library.manage`、`asset.query`、`asset.detail`、`asset.update`、`asset.ingest`、`asset.organize`、`asset.sequence_gaps`、`asset.trash`、`duplicate.manage`、`files.browse`、`twitter.archive` | 库管理与白名单、资产查询（含 `cosOnly`/`includeCos`/收件箱）、详情与字幕/改标签/出处角色标注、入库（默认 `mode="local"` 整批 ≤100 项，支持 `folder` 展开、COS 门禁及临时后缀/0 字节前置拦截 `INCOMPLETE_MEDIA` 与 `skippedIncomplete`，Go 侧需 `library.write`；可选 `mode="upload"` 为单文件纯上传，Go 侧需 `asset.upload`，**当前静默忽略 `source`/`characters`/`characterEntries`/`tags`/`authorIds`/`newAuthorNames` 并跳过批量/COS 守卫**，见 `REFACTOR_RUNBOOK` §8 `BL-MCP-2`）、批量整理/改名/缺号自省、回收站、重复资产管理（`list` 同指纹体检、`similar` / 别名 `duplicate.similar` 只读视觉相似候选审阅且 `read` 放行无需 `confirm`、`merge` 同指纹合并；遵循 `D-13` 严禁自动删重或跨 SHA-256 合并）、本地授权文件 `fileRef` 发现（`action='search'` 自动标注 `ageSeconds` / `likelyIncomplete` / `incompleteReason` 与 `incompleteCount` / `warning`）、原生 X/Twitter COS 归档 |
+| `system`（3） | `guide`、`read_ref`、`health.check` | 11 场景隔离作战清单（≤2,048 B UTF-8）、`resultRef`/`artifactRef` 有界续读、`healthz`/`readyz`、本机入库自检（`localIngestReady` + 脱敏 `localIngestWarnings`，默认 `includeEnv=true` 轻量探测 `/api/v1/system/diagnostics` 且失败优雅降级）及可选系统诊断（`includeDiagnostics`）、服务端日志（`includeServerLogs`）、客户端日志（`includeClientLogs`）与自动诊断包只读查阅（`includeDiagnosticBundles`/`diagnosticBundleId`/`trigger`，404/403/5xx 优雅降级；MCP `logLimit` 默认 `50` / 最大 `200`，且 `includeClientLogs=true` 时拒绝 `logLevel="debug"`；CLI/内部兼容别名 `system.diagnose`/`system.logs`/`client.logs`） |
+| `media`（11） | `library.manage`、`asset.query`、`asset.detail`、`asset.update`、`asset.ingest`、`asset.organize`、`asset.sequence_gaps`、`asset.trash`、`duplicate.manage`、`files.browse`、`twitter.archive` | 库管理与白名单、资产查询（含 `cosOnly`/`includeCos`/收件箱）、详情与字幕/改标签/出处角色标注、入库（默认 `mode="local"` 整批 ≤100 项，支持 `folder` 展开、COS 门禁及临时后缀/0 字节前置拦截 `INCOMPLETE_MEDIA` 与 `skippedIncomplete`，Go 侧需 `library.write`；可选 `mode="upload"` 支持单文件与批量 ≤100 项兜底，Go 侧需 `asset.upload`，上传后自动串联 `asset.update` 写入 `source`/`characters`/`characterEntries`/`tags`/`authorIds`/`newAuthorNames` 并回读校验，串联元数据需 `asset.write`、新建标签需 `tag.write`，上传成功但元数据失败返 `status="partial"` 与指向 `asset.update` 的 `nextAction`）、批量整理/改名/缺号自省（`asset.sequence_gaps` 支持 `compact=true` 省略 `items` 省 token）、回收站、重复资产管理（`list` 同指纹体检、`similar` / 别名 `duplicate.similar` 只读视觉相似候选审阅且 `read` 放行无需 `confirm`、`merge` 同指纹合并；遵循 `D-13` 严禁自动删重或跨 SHA-256 合并）、本地授权文件 `fileRef` 发现（`action='search'` 自动标注 `ageSeconds` / `likelyIncomplete` / `incompleteReason` 与 `incompleteCount` / `warning`）、原生 X/Twitter COS 归档 |
 | `author`（3） | `author.query`、`author.upsert`、`author.avatar.update` | 作者/X handle 检索（COS 只读 `profile.xProfile`）、建档/改名/档案更新/合并、离线头像缓存写入（魔数 ≤2 MiB + 乐观锁） |
 | `research`（2） | `research.work`、`research.tool` | 单图/视频只读作品研究（零业务写入、候选恒 unconfirmed）、底层研究/抽帧原语适配 |
 
@@ -23,7 +23,7 @@ Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强�
 
 | 模块组 | 文件 | 职责 |
 |---|---|---|
-| 规则与版本 | `rules.json`、`versions.py`、`rulepack.py`、`guides.py`、`env_paths.py` | 唯一手写规则源（`2026-12-14.1`）、分离版本常量、11 场景 `guide(scene)` 与 `QIMENG_*` 环境变量脱敏声明 |
+| 规则与版本 | `rules.json`、`versions.py`、`rulepack.py`、`guides.py`、`env_paths.py` | 唯一手写规则源（`2026-12-20.1`）、分离版本常量、11 场景 `guide(scene)` 与 `QIMENG_*` 环境变量脱敏声明 |
 | 协议与执行 | `openapi.py`、`registry.py`、`execution.py`、`plans.py`、`client.py`、`validation.py` | OpenAPI 分块解析与逐工具能力核对、注册表/权限/确认/预算统一 dispatch、唯一安全 HTTP 客户端 |
 | 业务处理器 | `tools_library.py`、`tools_ingest_v2.py`、`tools_organize.py`、`tools_duplicates.py`、`tools_author_v2.py`、`tools_query.py`、`tools_author.py`、`tools_asset.py`、`tools_files.py`、`tools_trash.py`、`tools_research.py`、`tools_research_work.py`、`twitter_engine.py`、`tools_twitter.py` | 19 个工具处理器、原生 `twitter.archive` 引擎（零 ADB、仅入电脑 COS 库，抓取依赖惰性导入）与兼容层 |
 | 媒体与安全原语 | `media_naming.py`、`media_scan.py`、`media_primitives.py`、`pathguard.py`、`safefile.py`、`fileref.py`、`artifact_ref.py` | 组图编号纯规划引擎、只读内容扫描/抽帧/拼图、读写根与链接/TOCTOU 防护、`fileRef`/`artifactRef` |
@@ -66,7 +66,7 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 | `QIMENG_AI_STORAGES` / `QIMENG_AI_READ_ROOTS` / `QIMENG_AI_WRITE_ROOTS` / `QIMENG_AI_MEDIA_ROOTS` | 逻辑存储（`storageId=绝对路径`，兼作读授权）与严格分离的本地读写/扫描授权根；拒绝 `..`、符号链接/junction 与仓库源码树 |
 | `QIMENG_AI_STATE_DIR` / `QIMENG_AI_TASK_ID` / `QIMENG_AI_AUTHORIZATION_FILE` | 私有状态根（存 `resultRef`/`artifactRef`/预算账本）、跨 CLI/MCP 共享预算 ID 与可选可信任务授权文件 |
 | `QIMENG_AI_MAX_CALLS` / `QIMENG_AI_MAX_SECONDS` / `QIMENG_AI_MAX_UNCHANGED` / `QIMENG_AI_OUTPUT_BUDGET_BYTES` | 会话预算（默认 `100` / `900s` / `3`）与展示结果上限（默认 `12288 B`，超限返 `resultRef` 经 `read_ref` 续读） |
-| `QIMENG_AI_MCP_DISCOVERY` / `QIMENG_AI_MCP_DOMAINS` / `QIMENG_AI_MCP_TIMEOUT` | MCP 发现模式（默认 `full` 兼容不刷新宿主）、领域过滤白名单（注：`mcp_server.py` 发现元工具过滤常量/注释仍保留历史 `platform.*`/`files.storages` 名称，并存现行 `guide`/`read_ref`/`files.browse`/`health.check`）与调用硬超时 |
+| `QIMENG_AI_MCP_DISCOVERY` / `QIMENG_AI_MCP_DOMAINS` / `QIMENG_AI_MCP_TIMEOUT` | MCP 发现模式（默认 `full` 兼容不刷新宿主）、领域过滤白名单（始终保留只读发现元工具 `guide`/`read_ref`/`files.browse`/`health.check`，不扩大执行权限）与调用硬超时 |
 | `QIMENG_TWITTER_*` / `QIMENG_TG_*` / `SHIGUANG_BOT_ROOT` / `QIMENG_AV_LIBRARY_DIR` | 原生 `twitter.archive`（`COOKIES_FILE`/`REGISTRY_FILE`/`STAGE_DIR`）、外部拾光 TG 机器人松耦合对接（`INBOX_DIR`/`STAGING_DIR`/`SHIGUANG_BOT_ROOT`）与未建库 AV 目录（未建库前严禁扫描） |
 
 ## 5. `fileRef`、`artifactRef` 与安全边界
@@ -74,7 +74,7 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 - **`fileRef`**（`files.browse` 生成）：自描述编码 `storageId + relativePath + size + mtime`，不暴露物理绝对路径；源文件变更返回 `FILE_REF_STALE`，不绕过 `QIMENG_AI_WRITE_ROOTS`。
 - **`artifactRef`**（`research.work`/`research.tool` 发布）：`a1_<32hex>`，复用 `QIMENG_AI_STATE_DIR` 的 HMAC/TTL（24h）与实例+凭据+版本绑定；经 `read_ref` 分页读取文本（≤12 KiB/页）或图片（≤2 MiB，MCP 返标准 `image` content 块）；**不是**文件写或计划执行授权。
 - **业务与安全红线**：
-  - 所有已入库资产写操作必须走 Go `/api/v1`（禁止直写 SQLite/TXT）；同机大文件入库走 `asset.ingest(mode='local')`（复用 Go `ingest-local/batch` 同盘毫秒 `rename` + 魔数拦截，服务端需配 `QIMENG_INGEST_LOCAL_ROOTS`、Go scope 为 **`library.write`**），跨设备/外网走 `asset.ingest(mode='upload')` 单文件流式上传（Go scope 为 **`asset.upload`**，当前静默忽略附带元数据字段）；
+  - 所有已入库资产写操作必须走 Go `/api/v1`（禁止直写 SQLite/TXT）；同机大文件入库走 `asset.ingest(mode='local')`（复用 Go `ingest-local/batch` 同盘毫秒 `rename` + 魔数拦截，服务端需配 `QIMENG_INGEST_LOCAL_ROOTS`、Go scope 为 **`library.write`**），`localIngestReady=false` 或跨设备/外网兜底走 `asset.ingest(mode='upload')`（支持单/批量 ≤100 项，Go scope 为 **`asset.upload`**，自动串联 `asset.update` 写元数据并回读校验，串联需 **`asset.write`**、建新标签需 **`tag.write`**，半成功返 `status="partial"` 严禁重复上传）；
   - token 只读环境、全程脱敏、子进程研究脚本剥离 `QIMENG_API_*` 且 `shell=False`；
   - 副作用执行前落未决预留，中断后由可信端 `admin task reconcile` 只读 GET 回读核销，不自动重放写请求；`8420` 真库严禁测试写入。
 
@@ -107,10 +107,10 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 |---|---|---|
 | `platformVersion` (`3.0.0`) | 工具包发行版本 | 新增/修复工具；不单独使计划失效 |
 | `toolContractVersion` (`4.0.0`) | 工具 ID/Schema/错误契约 | 变化后旧计划拒绝（`PLAN_VERSION_MISMATCH`） |
-| `rulepackVersion` (`2026-12-14.1`) | `rules.json` 规则版本 | 规则变化后旧计划须重建 |
+| `rulepackVersion` (`2026-12-20.1`) | `rules.json` 规则版本 | 规则变化后旧计划须重建 |
 | `openapiSha256` | OpenAPI 字节指纹 | 仅来源追踪；工具按各自声明端点/字段独立核对兼容性 |
 
-- **Just-in-Time `nextAction` 自愈引导**：`errors.py`（`recovery_hint_for_code`）与 `execution.py`/`mcp_server.py`/`tools_ingest_v2.py` 统一为 `SOURCE_BUSY`、`INCOMPLETE_MEDIA`、`LIBRARY_MEDIA_TYPE_DISALLOWED`、`DUPLICATE_ASSET`、`TARGET_EXISTS`、`CONFLICT`、`FILE_REF_STALE`、`FORBIDDEN_SCOPE` 注入可执行的中文 `nextAction`（含 `asset.ingest` 批量结果的 `items[].nextAction`）。
+- **Just-in-Time `nextAction` 自愈引导**：`errors.py`（`recovery_hint_for_code`）与 `execution.py`/`mcp_server.py`/`tools_ingest_v2.py` 统一为 `SOURCE_BUSY`、`INCOMPLETE_MEDIA`、`VIDEO_PROBE_TIMEOUT`（HTTP 503 探测超时可重试，勿误判截断或重下）、`LIBRARY_MEDIA_TYPE_DISALLOWED`、`DUPLICATE_ASSET`、`TARGET_EXISTS`、`CONFLICT`、`FILE_REF_STALE`、`FORBIDDEN_SCOPE` 注入可执行的中文 `nextAction`（含 `asset.ingest` 批量结果的 `items[].nextAction` 与 `mode="upload"` 元数据半成功指引）。
 
 - **测试入口**（全用合成数据与 `127.0.0.1` stub，含 `test_ai_mcp_v4_contract.py` 对 `duplicate.manage(action='similar')` 只读审阅回归；实际门禁以云端 `docs.yml` 与 `ai-api-pilot.yml` 为准）：
   - `python -m unittest discover -s tools -p 'test_ai_*.py'`

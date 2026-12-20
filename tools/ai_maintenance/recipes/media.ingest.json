@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "media.ingest",
-  "version": "2.0.0",
-  "title": "常规媒体正式入库（默认本机批量，可选 HTTP 上传）",
-  "whenToUse": "把已命名的常规媒体批量本机入库（或非同机单文件 HTTP 上传），一次写入出处/角色/标签/作者并按服务端白名单校验。",
+  "version": "3.0.0",
+  "title": "常规媒体正式入库（默认本机批量，可选 HTTP 单/批量上传并串联元数据）",
+  "whenToUse": "把已命名的常规媒体批量本机入库（Go 校验 library.write），或在 localIngestReady=false / 非同机时走 HTTP 上传兜底（Go 校验 asset.upload，自动串联 asset.update 写元数据；串联需 asset.write，新建标签需 tag.write）。",
   "targets": ["pc", "nas"],
   "requires": ["api"],
   "permissions": ["read", "asset.upload"],
@@ -12,13 +12,17 @@
     "properties": {
       "libraryId": {"type": "string", "description": "目标常规库 ID（先 library.manage list 获取）"},
       "mode": {"type": "string", "enum": ["local", "upload"], "default": "local"},
-      "paths": {"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "mode=local 源文件绝对路径列表"},
+      "paths": {"type": "array", "maxItems": 100, "items": {"type": "string"}, "description": "源文件绝对路径列表（local 与 upload 均支持 ≤100 项）"},
       "path": {"type": "string", "description": "mode=upload 单个源文件路径"},
+      "folder": {"type": "string", "description": "待展开目录路径（local 与 upload 均支持）"},
+      "storageId": {"type": "string", "description": "搭配 folder 使用的逻辑存储 ID"},
       "fileName": {"type": "string", "description": "正式命名：{出处}  {角色} {作品编号}.ext"},
       "directory": {"type": "string", "description": "库内相对目录"},
-      "source": {"type": "string", "description": "显式出处"},
-      "characters": {"type": "array", "items": {"type": "string"}, "description": "显式角色列表"},
-      "authorIds": {"type": "array", "items": {"type": "string"}, "description": "常规作者 ID 列表"}
+      "source": {"type": "string", "description": "显式出处（mode=upload 自动串联 asset.update）"},
+      "characters": {"type": "array", "items": {"type": "string"}, "description": "显式角色列表（mode=upload 自动串联 asset.update）"},
+      "tags": {"type": "array", "items": {"type": "string"}, "description": "可选标签名列表（mode=upload 自动解析/建标签并串联 asset.update）"},
+      "authorIds": {"type": "array", "items": {"type": "string"}, "description": "常规作者 ID 列表（mode=upload 自动串联 asset.update）"},
+      "newAuthorNames": {"type": "array", "items": {"type": "string"}, "description": "按名新建/复用的常规作者名列表（mode=upload 自动串联 asset.update）"}
     },
     "required": ["libraryId"]
   },
@@ -26,17 +30,21 @@
     {
       "id": "dryRun",
       "tool": "asset.ingest",
-      "note": "预检源路径、目标库 allowedMediaTypes 与元数据",
+      "note": "预检源路径、COS 门禁、目标库 allowedMediaTypes 与将写入/串联的元数据",
       "input": {
         "libraryId": "$inputs.libraryId",
         "mode": "$inputs.mode",
         "paths": "$inputs.paths",
         "path": "$inputs.path",
+        "folder": "$inputs.folder",
+        "storageId": "$inputs.storageId",
         "fileName": "$inputs.fileName",
         "directory": "$inputs.directory",
         "source": "$inputs.source",
         "characters": "$inputs.characters",
+        "tags": "$inputs.tags",
         "authorIds": "$inputs.authorIds",
+        "newAuthorNames": "$inputs.newAuthorNames",
         "dryRun": true
       }
     },
@@ -48,21 +56,29 @@
     {
       "id": "ingest",
       "tool": "asset.ingest",
-      "note": "一步执行入库并写入初始元数据",
+      "note": "一步执行入库并写入初始元数据（upload 模式自动串联 asset.update 并回读，半成功返 status=partial 禁重传）",
       "input": {
         "libraryId": "$inputs.libraryId",
         "mode": "$inputs.mode",
         "paths": "$inputs.paths",
         "path": "$inputs.path",
+        "folder": "$inputs.folder",
+        "storageId": "$inputs.storageId",
         "fileName": "$inputs.fileName",
         "directory": "$inputs.directory",
         "source": "$inputs.source",
         "characters": "$inputs.characters",
+        "tags": "$inputs.tags",
         "authorIds": "$inputs.authorIds",
+        "newAuthorNames": "$inputs.newAuthorNames",
         "dryRun": false
       }
     }
   ],
   "artifacts": ["入库预检", "入库结果"],
-  "readback": ["核对返回 assetId 与 relPath；若遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 切库重试"]
+  "readback": [
+    "核对返回 assetId 与 relPath；遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 切库重试",
+    "遇 VIDEO_PROBE_TIMEOUT（HTTP 503）属探测超时可重试，严禁误判损坏或重下",
+    "upload 模式若返 status=partial 且 uploadSucceeded=true/metadataApplied=false，严禁重复上传，按 nextAction 调 asset.update(assetId=...) 补写"
+  ]
 }

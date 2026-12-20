@@ -50,6 +50,11 @@ def asset_sequence_gaps(ctx: ToolContext, payload: dict) -> dict:
     limit = payload.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= MAX_GAPS_LIMIT:
         raise errors.invalid_input(f"limit 必须在 1..{MAX_GAPS_LIMIT}")
+    compact = payload.get("compact", False)
+    if compact is None:
+        compact = False
+    elif not isinstance(compact, bool):
+        raise errors.invalid_input("compact 必须是布尔值")
     query: dict = {
         "libraryId": library_id.strip(),
         "source": payload.get("source"),
@@ -61,7 +66,20 @@ def asset_sequence_gaps(ctx: ToolContext, payload: dict) -> dict:
     data = ctx.client.get("/api/v1/assets/sequence-gaps", query)
     if not isinstance(data, dict):
         raise errors.internal_error("sequence-gaps 响应不是对象")
-    return data
+    if not compact:
+        return data
+    out: dict = {}
+    for key in ("libraryId", "libraryName", "directory", "prefix", "existing", "gaps", "gapsTruncated", "next"):
+        if key in data:
+            out[key] = data[key]
+    out.setdefault("libraryId", library_id.strip())
+    if "directory" not in out and payload.get("directory") is not None:
+        out["directory"] = payload.get("directory")
+    if "total" in data:
+        out["total"] = data["total"]
+    elif "totalScanned" in data:
+        out["total"] = data["totalScanned"]
+    return out
 
 
 def _normalize_organize_items(payload: dict) -> list[dict]:

@@ -20,7 +20,7 @@ PLATFORM_VERSION = "3.0.0"
 TOOL_CONTRACT_VERSION = "4.0.0"
 
 # 领域规则包与导游清单版本（与规则源 rules.json 同步）。
-RULES_VERSION = "2026-12-14.1"
+RULES_VERSION = "2026-12-20.1"
 RULEPACK_VERSION = RULES_VERSION
 
 # 规则包（rules.json 与生成物）的 Schema 版本。
@@ -28,10 +28,6 @@ RULEPACK_SCHEMA_VERSION = 2
 
 # 计划结构版本（兼容保留，普通写已改为一步直执行 + dryRun）。
 PLAN_VERSION = "1.0"
-
-# 过渡兼容：P5-4b 更新 rules.json 前允许规则包保留上一版 platform 声明。
-COMPATIBLE_RULE_PLATFORM_VERSIONS = frozenset({"2.0.0", PLATFORM_VERSION})
-COMPATIBLE_RULE_CONTRACT_VERSIONS = frozenset({"3.0.0", TOOL_CONTRACT_VERSION})
 
 
 def version_info() -> dict:
