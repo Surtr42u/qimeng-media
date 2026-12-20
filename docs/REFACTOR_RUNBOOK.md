@@ -68,11 +68,11 @@
 | 字段 | 当前值 |
 |---|---|
 | **当前阶段** | **Phase 1–7 与 PR #88–#90 均已合入 `master@bbc0eb50`（schema `0029`，主干 CI 全绿）；当前正在 `feat/backlog-20261220` 以 Swarm 并行推进 §8 仓内全部需求（`BL-MCP-1/2/3/5/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 §8.7 清理）** |
-| **当前活跃分支 / PR** | `feat/backlog-20261220`（已合入 Wave 1 `mcp-ops`/`go-core` + `BL-PORT-1` + 云端 `codegen` [`50601050380`](https://github.com/Surtr42u/qimeng-media/actions/runs/50601050380) + Wave 2 `web-desktop`/`android-dev`，进入独立只读审查与云端 CI 验收；主工作区既有 3 个未跟踪文件保持原位不动） |
-| **最近一次 `master` 基线** | **`bbc0eb50`**（PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 主干 CI/出包均已全绿；本轮分支 schema **`0030`**） |
-| **当前活跃子代理** | Wave 3 独立只读审查 `verifier`（`Neon 高`） |
-| **当前已占用的最新 Migration** | `0030_duplicate_ignores`（本轮 `feat/backlog-20261220` 新增；历史 `0001`–`0029` 零改动；下一可用编号：**`0031`**） |
-| **下一跳动作 / 换班接手点** | 盯齐 PR 云端四工作流（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）全绿与 `verifier` 0 缺陷清零 → 回写最终 SHA 与 CI Run URL → 请示合入 `master` 并出包装机验收 |
+| **当前活跃分支 / PR** | [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（`feat/backlog-20261220`，已验证代码 SHA **`f7110e07`**，schema **`0030`**，`ci` 7/7 ✓、`docs` 2/2 ✓、`ai-api-pilot` 1/1 ✓、`security` 6/7 仅既有上游 `vite 8.3.4`、`verifier` 0 缺陷；全绿待用户批准合入 `master`；主工作区既有 3 个未跟踪文件保持原位不动） |
+| **最近一次 `master` 基线** | **`bbc0eb50`**（PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 主干 CI/出包均已全绿；PR #92 分支 schema **`0030`**） |
+| **当前活跃子代理** | 无（本轮全部 Swarm Worker 与 `verifier` 已核验落盘并安全退役） |
+| **当前已占用的最新 Migration** | `0030_duplicate_ignores`（随 PR #92 新增；历史 `0001`–`0029` 零改动；下一可用编号：**`0031`**） |
+| **下一跳动作 / 换班接手点** | 等待用户批准合入 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92) 至 `master` → 合入后按需触发云端 `build-pc` / `build-apk` / `build-desktop` 出包并装机 8420 PC、真机 `NX721J` 与桌面壳回归验收 → 借助 `BL-DIAG-1` 自动诊断包推进 `OBS-2` 视频卡死真机取证（仓外 `shiguang-bot` 仓库按需另行处理 `BL-MCP-4`/`bot_recent_groups`） |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -265,7 +265,7 @@
 
 > **定位与现状对齐**：本节汇总 2026-12-19 用户实测反馈（基于 `master@bbc0eb50` 核查源码，PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 已合入），**专门先把“实际痛点、代码根因、用户拍板口径与未定选型”写清楚，避免后续 AI 误解需求或描述漂移**。除非下方标注「已拍板」，其余技术方案均标为「待选型」，需在正式派发编码前确认。
 >
-> **状态**：仓内全部待办（`BL-MCP-1/2/3/5(本仓)/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1`、§8.7 全部 6 项及 2026-12-20 用户追加的 **`BL-PORT-1` 端口占用/保留段自动切换空闲随机端口**）已在 `feat/backlog-20261220` 实现完毕（schema **`0030`**），当前状态 **`REVIEW / CI_PENDING`**（待独立只读审查与云端 CI 全绿后合入）；仓外 `shiguang-bot` 仓库项（`BL-MCP-4`、`bot_recent_groups`）不在本仓范围。
+> **状态**：仓内全部待办（`BL-MCP-1/2/3/5(本仓)/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1`、§8.7 全部 6 项及 **`BL-PORT-1` 端口占用/保留段自动切换空闲随机端口**）已在 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（`feat/backlog-20261220`，schema **`0030`**，已验证代码 SHA **`f7110e07`**）全部实现并通过独立只读审查（`0 P0 / 0 P1 / 0 P2 / 0 P3`）及云端验证：`codegen` [`50601050380`](https://github.com/Surtr42u/qimeng-media/actions/runs/50601050380) ✓、`ci` [`50606218777`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218777) 7/7 ✓、`docs` [`50606218815`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218815) 2/2 ✓、`ai-api-pilot` [`50606218712`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218712) 1/1 ✓、`security` [`50606218714`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218714) 6/7（唯一失败为未触碰的上游 `vite 8.3.4` 既有告警），待用户批准合入 `master`；仓外 `shiguang-bot` 仓库项（`BL-MCP-4`、`bot_recent_groups`）不在本仓范围。
 
 ### 8.1 总览表（按域归属）
 

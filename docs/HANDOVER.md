@@ -20,7 +20,7 @@
   - **原图无遮挡直出与 10 MB 原图 4 处底层瓶颈**：按用户最新拍板彻底移除 `OriginalLoadingOverlay` 加载圈及未用字符串且不恢复缩略图垫底（加载期保持干净舞台底色、原图就绪直接 1:1 上屏）；`OriginalFileStore` 升级 `256 KiB` 流读与默认零回调、`OriginalImageLoaderPipeline` 补 `memoryCacheKey(stableKey)` / `HARDWARE_BITMAP` 跳过冗余文件头探测 / `TILED_ORIGINAL` 首帧不阻塞亮度采样、`TiledOriginalImageController.open` 并行建索引与解底图、`DetailPreloadPolicy` 放宽至 `16 MiB` / `64 MiB` 像素。
 - **当前接手清单与工作区提醒**：
   1. **主工作区保护**：`server/console-buffer-20261207.txt` 为未跟踪现场缓冲文件，操作时**严禁 `git add -A` 或覆盖**；
-  2. **下一步**：正在 `feat/backlog-20261220` 分支并行推进 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md) §8 仓内全部需求（`BL-MCP-1/2/3/5/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 §8.7 清理）；云端 CI 验收并合入后统一出包装机 8420 PC 与真机 `NX721J`，再结合 `BL-DIAG-1` 推进 `OBS-2` 取证。
+  2. **下一步**：[PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（`feat/backlog-20261220`，schema `0030`，已验证代码头 `f7110e07`）已完成 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md) §8 仓内全部待办与 `BL-PORT-1` 端口自动回退，经独立只读终审清零（`0 P0–P3`）并取得云端 `ci` 7/7 ✓、`docs` 2/2 ✓、`ai-api-pilot` 1/1 ✓（`security` 6/7 仅既有上游 `vite 8.3.4`）；待用户批准合入 `master` 后统一云端出包并装机 8420 PC、真机 `NX721J` 与桌面壳回归，再借助 `BL-DIAG-1` 自动诊断包推进 `OBS-2` 取证。
 
 ## 1. 当前使用形态
 
