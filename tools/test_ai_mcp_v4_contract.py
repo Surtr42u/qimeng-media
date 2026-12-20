@@ -1,4 +1,4 @@
-"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-14.1）MCP 契约与 §19/§20/§21/OBS 核心单测。
+"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-20.1）MCP 契约与 §19/§20/§21/OBS/BL-MCP 核心单测。
 
 覆盖：
 - 精确 19 工具清单、tools/list 体积与估算 token ≤ 4,500、零 unavailable 噪音、严格版本锁；
@@ -129,8 +129,8 @@ class V4ContractAndBudgetTests(unittest.TestCase):
     def test_exact_19_tools_versions_and_zero_unavailable_noise(self):
         self.assertEqual("3.0.0", versions.PLATFORM_VERSION)
         self.assertEqual("4.0.0", versions.TOOL_CONTRACT_VERSION)
-        self.assertEqual("2026-12-14.1", versions.RULES_VERSION)
-        self.assertEqual("2026-12-14.1", versions.RULEPACK_VERSION)
+        self.assertEqual("2026-12-20.1", versions.RULES_VERSION)
+        self.assertEqual("2026-12-20.1", versions.RULEPACK_VERSION)
         self.assertEqual(list(EXPECTED_19_TOOLS), registry.tool_ids())
         self.assertEqual(19, len(registry.TOOLS))
         for retired in (
@@ -162,7 +162,7 @@ class V4ContractAndBudgetTests(unittest.TestCase):
         rules = rulepack.load_rules(RULES)
         self.assertEqual("3.0.0", rules["platform"]["platformVersion"])
         self.assertEqual("4.0.0", rules["platform"]["toolContractVersion"])
-        self.assertEqual("2026-12-14.1", rules["rulepackVersion"])
+        self.assertEqual("2026-12-20.1", rules["rulepackVersion"])
         self.assertEqual([], rulepack.consistency_problems(rules))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,7 +237,7 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B: {len(raw)}")
             self.assertFalse(card.get("truncated", False), f"{scene} unexpectedly truncated")
             self.assertEqual(scene, card["scene"])
-            self.assertEqual("2026-12-14.1", card["rulesVersion"])
+            self.assertEqual("2026-12-20.1", card["rulesVersion"])
 
     def test_scene_aliases_and_unknown_scene(self):
         cases = (
@@ -276,8 +276,23 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
         self.assertIn("likelyIncomplete", joined)
         self.assertIn("SOURCE_BUSY", joined)
         self.assertIn("INCOMPLETE_MEDIA", joined)
+        self.assertIn("VIDEO_PROBE_TIMEOUT", joined)
+        self.assertIn("localIngestReady", joined)
+        self.assertIn("mode='upload'", joined)
+        self.assertIn("guide('av_library')", joined)
         # 绝不自造 tg purge MCP 工具
         self.assertFalse(any("purge" in tool_id for tool_id in registry.tool_ids()))
+
+        # guides.py 内置兜底卡片也同步包含 AV 分流与 upload 回退，且严格 ≤ 2048 B
+        fallback_tg = guides.render_guide("external_tg_inbox", rules={})
+        fb_raw = json.dumps(fallback_tg, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.assertLessEqual(len(fb_raw), guides.MAX_GUIDE_BYTES)
+        self.assertFalse(fallback_tg.get("truncated", False))
+        fb_joined = "\n".join(fallback_tg["rules"])
+        self.assertIn("localIngestReady", fb_joined)
+        self.assertIn("mode='upload'", fb_joined)
+        self.assertIn("guide('av_library')", fb_joined)
+        self.assertIn("VIDEO_PROBE_TIMEOUT", fb_joined)
 
         overview = guides.render_guide("overview", rules=rules)
         overview_joined = "\n".join(overview["rules"])
@@ -1355,6 +1370,7 @@ class ObsHealthDiagnosticsTests(unittest.TestCase):
             get_map={
                 "/api/v1/healthz": {"status": "alive"},
                 "/api/v1/system/hash-backfill": {"pendingAssets": 0},
+                "/api/v1/system/diagnostics": {"localIngestReady": False, "localIngestRootCount": 0},
             }
         )
         res = tools_core.health_check(ToolContext(client=client, rules={}, env={}), {})
@@ -1362,7 +1378,18 @@ class ObsHealthDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("diagnostics", res)
         self.assertNotIn("serverLogs", res)
         self.assertNotIn("clientLogs", res)
-        self.assertEqual([("GET", "/api/v1/healthz", {}), ("GET", "/api/v1/system/hash-backfill", {})], client.calls)
+        self.assertNotIn("diagnosticBundles", res)
+        self.assertNotIn("diagnosticBundle", res)
+        self.assertFalse(res["localIngestReady"])
+        self.assertTrue(res["localIngestWarnings"])
+        self.assertEqual(
+            [
+                ("GET", "/api/v1/healthz", {}),
+                ("GET", "/api/v1/system/hash-backfill", {}),
+                ("GET", "/api/v1/system/diagnostics", {}),
+            ],
+            client.calls,
+        )
 
     def test_diagnostics_server_logs_and_client_logs_forwarding_and_aliases(self):
         client = _StubClient(
@@ -1422,7 +1449,7 @@ class ObsHealthDiagnosticsTests(unittest.TestCase):
         )
         tools_core.health_check(
             ToolContext(client=client2, rules={}, env={}),
-            {"includeBackfill": False, "includeServerLogs": True, "logLevel": "debug"},
+            {"includeBackfill": False, "includeEnv": False, "includeServerLogs": True, "logLevel": "debug"},
         )
         self.assertEqual({"limit": 50, "level": "debug"}, client2.calls[1][2])
         with self.assertRaises(errors.ToolError) as caught:
@@ -1665,6 +1692,7 @@ class NextActionRecoveryTests(unittest.TestCase):
         expected_codes = (
             "SOURCE_BUSY",
             "INCOMPLETE_MEDIA",
+            "VIDEO_PROBE_TIMEOUT",
             "LIBRARY_MEDIA_TYPE_DISALLOWED",
             "DUPLICATE_ASSET",
             "TARGET_EXISTS",
@@ -1892,6 +1920,594 @@ class NextActionRecoveryTests(unittest.TestCase):
                 errors.recovery_hint_for_code("FILE_REF_STALE"),
                 stale_resp["structuredContent"]["nextAction"],
             )
+
+
+class Wave1BMcpBacklogAndCleanupTests(unittest.TestCase):
+    """覆盖 BL-MCP-1/2/3/5/6、BL-DIAG-1 只读诊断包及 §8.7 3 项清理回归。"""
+
+    def test_bl_mcp_1_local_ingest_ready_matrix_and_redaction(self):
+        path_marker = "secret-local-root-marker"
+        with tempfile.TemporaryDirectory(prefix=path_marker + "-") as tmp:
+            storage = Path(tmp) / "inbox"
+            storage.mkdir()
+            env_with_storage = {env_paths.ENV_AI_STORAGES: f"inbox={storage}"}
+
+            # 1) 服务端 ready=true + 本机已配置 -> True, 无警告
+            diag_calls = []
+
+            def diag_ok(_p, _q):
+                diag_calls.append(1)
+                return {"localIngestReady": True, "localIngestRootCount": 2}
+
+            client_ok = _StubClient(
+                get_map={
+                    "/api/v1/healthz": {"status": "alive"},
+                    "/api/v1/system/diagnostics": diag_ok,
+                }
+            )
+            res_ok = tools_core.health_check(
+                ToolContext(client=client_ok, rules={}, env=env_with_storage),
+                {"includeBackfill": False},
+            )
+            self.assertTrue(res_ok["localIngestReady"])
+            self.assertEqual([], res_ok["localIngestWarnings"])
+            self.assertNotIn("diagnostics", res_ok)
+            self.assertEqual(1, len(diag_calls))
+            self.assertNotIn(path_marker, json.dumps(res_ok, ensure_ascii=False))
+
+            # 1b) includeDiagnostics=True 时只探测一次 /api/v1/system/diagnostics
+            res_both = tools_core.health_check(
+                ToolContext(client=client_ok, rules={}, env=env_with_storage),
+                {"includeBackfill": False, "includeDiagnostics": True},
+            )
+            self.assertTrue(res_both["localIngestReady"])
+            self.assertEqual(2, res_both["diagnostics"]["localIngestRootCount"])
+            self.assertEqual(2, len(diag_calls))
+
+            # 2) 服务端 localIngestReady=false -> False + 提示 QIMENG_INGEST_LOCAL_ROOTS 与 mode='upload'
+            client_srv_false = _StubClient(
+                get_map={
+                    "/api/v1/healthz": {"status": "alive"},
+                    "/api/v1/system/diagnostics": {"localIngestReady": False, "localIngestRootCount": 0},
+                }
+            )
+            res_srv_false = tools_core.health_check(
+                ToolContext(client=client_srv_false, rules={}, env=env_with_storage),
+                {"includeBackfill": False},
+            )
+            self.assertFalse(res_srv_false["localIngestReady"])
+            joined = "\n".join(res_srv_false["localIngestWarnings"])
+            self.assertIn("QIMENG_INGEST_LOCAL_ROOTS", joined)
+            self.assertIn("mode='upload'", joined)
+            self.assertNotIn(path_marker, json.dumps(res_srv_false, ensure_ascii=False))
+
+            # 3) 服务端 ready=true 但本机缺 QIMENG_AI_STORAGES -> False + 脱敏提示
+            res_cli_missing = tools_core.health_check(
+                ToolContext(client=client_ok, rules={}, env={}),
+                {"includeBackfill": False},
+            )
+            self.assertFalse(res_cli_missing["localIngestReady"])
+            cli_joined = "\n".join(res_cli_missing["localIngestWarnings"])
+            self.assertIn("QIMENG_AI_STORAGES", cli_joined)
+            self.assertIn("mode='upload'", cli_joined)
+
+            # 4) 老服务端无 localIngestReady 字段或 404/网络错误 -> 优雅降级并附提示
+            client_old_fields = _StubClient(
+                get_map={
+                    "/api/v1/healthz": {"status": "alive"},
+                    "/api/v1/system/diagnostics": {"goroutines": 10},
+                }
+            )
+            res_old = tools_core.health_check(
+                ToolContext(client=client_old_fields, rules={}, env=env_with_storage),
+                {"includeBackfill": False},
+            )
+            self.assertTrue(res_old["localIngestReady"])
+            self.assertIn("localIngestReady", "\n".join(res_old["localIngestWarnings"]))
+
+            def raise_404(_p, _q):
+                raise http_client.HTTPStatusError(404, {"code": "NOT_FOUND"})
+
+            client_404 = _StubClient(
+                get_map={
+                    "/api/v1/healthz": {"status": "alive"},
+                    "/api/v1/system/diagnostics": raise_404,
+                }
+            )
+            res_404 = tools_core.health_check(
+                ToolContext(client=client_404, rules={}, env={}),
+                {"includeBackfill": False},
+            )
+            self.assertFalse(res_404["localIngestReady"])
+            self.assertTrue(any("老版本服务端" in w for w in res_404["localIngestWarnings"]))
+
+            def raise_net(_p, _q):
+                raise http_client.NetworkError("timeout")
+
+            client_net = _StubClient(
+                get_map={
+                    "/api/v1/healthz": {"status": "alive"},
+                    "/api/v1/system/diagnostics": raise_net,
+                }
+            )
+            res_net = tools_core.health_check(
+                ToolContext(client=client_net, rules={}, env=env_with_storage),
+                {"includeBackfill": False},
+            )
+            self.assertTrue(res_net["localIngestReady"])
+            self.assertTrue(any("老版本服务端" in w for w in res_net["localIngestWarnings"]))
+
+    def test_bl_mcp_2_upload_single_metadata_chain_partial_and_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            pack = src / "pack"
+            pack.mkdir(parents=True)
+            f1 = pack / "01.jpg"
+            f2 = pack / "02.png"
+            f_zero = pack / "03.jpg"
+            f1.write_bytes(JPEG_BYTES)
+            f2.write_bytes(PNG_BYTES)
+            f_zero.write_bytes(b"")
+
+            normal_lib = {
+                "id": "lib-normal",
+                "name": "Normal",
+                "kind": "normal",
+                "rootPath": str(root / "normal_lib"),
+                "allowedMediaTypes": ["image", "video"],
+                "capabilities": {"authorAttach": True},
+            }
+            cos_lib = {
+                "id": "lib-cos",
+                "name": "COS",
+                "kind": "cos",
+                "rootPath": str(root / "cos_lib"),
+                "allowedMediaTypes": ["image"],
+                "capabilities": {"authorAttach": False},
+            }
+            state = {
+                "upload_count": 0,
+                "uploads": [],
+                "assets": {},
+                "tags": [{"id": "tag-existing", "name": "既有标签"}],
+                "created_tags": [],
+                "fail_authors_for": set(),
+                "fail_upload_names": set(),
+            }
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *_args):
+                    return
+
+                def _send(self, status: int, body):
+                    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_GET(self):
+                    path = urlparse.urlsplit(self.path).path
+                    if path == "/api/v1/libraries":
+                        self._send(200, [normal_lib, cos_lib])
+                        return
+                    if path == "/api/v1/tags":
+                        self._send(200, state["tags"])
+                        return
+                    if path == "/api/v1/authors":
+                        self._send(200, [{"id": "au-1", "displayName": "作者甲", "type": "regular"}])
+                        return
+                    if path.startswith("/api/v1/assets/"):
+                        aid = path.rsplit("/", 1)[-1]
+                        asset = state["assets"].get(aid)
+                        if asset is None:
+                            self._send(404, {"code": "NOT_FOUND"})
+                            return
+                        self._send(200, asset)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_POST(self):
+                    parsed = urlparse.urlsplit(self.path)
+                    length = int(self.headers.get("Content-Length") or "0")
+                    raw = self.rfile.read(length) if length > 0 else b""
+                    if parsed.path == "/api/v1/assets/upload":
+                        qs = urlparse.parse_qs(parsed.query)
+                        fname = qs.get("filename", [""])[0]
+                        if fname in state["fail_upload_names"]:
+                            self._send(503, {"code": "VIDEO_PROBE_TIMEOUT", "message": "probe timeout"})
+                            return
+                        state["upload_count"] += 1
+                        aid = f"asset-{state['upload_count']}"
+                        state["uploads"].append({"id": aid, "fileName": fname, "dir": qs.get("dir", [""])[0]})
+                        asset = {
+                            "id": aid,
+                            "libraryId": qs.get("libraryId", [""])[0],
+                            "fileName": fname,
+                            "source": None,
+                            "sourceOrigin": "inferred",
+                            "characters": [],
+                            "characterEntries": [],
+                            "tags": [],
+                            "authors": [],
+                        }
+                        state["assets"][aid] = asset
+                        self._send(201, asset)
+                        return
+                    if parsed.path == "/api/v1/tags":
+                        body = json.loads(raw.decode("utf-8"))
+                        tid = f"tag-new-{len(state['created_tags']) + 1}"
+                        state["created_tags"].append(body["name"])
+                        entry = {"id": tid, "name": body["name"]}
+                        state["tags"].append(entry)
+                        self._send(201, entry)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_PUT(self):
+                    path = urlparse.urlsplit(self.path).path
+                    length = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    parts = path.split("/")
+                    aid = parts[4]
+                    sub = parts[5]
+                    asset = state["assets"][aid]
+                    if sub == "source-characters":
+                        asset["source"] = body.get("source")
+                        asset["sourceOrigin"] = "explicit"
+                        asset["characters"] = body.get("characters") or []
+                        asset["characterEntries"] = body.get("characterEntries") or []
+                        self._send(200, asset)
+                        return
+                    if sub == "tags":
+                        asset["tags"] = [{"id": tid, "name": tid} for tid in body.get("tagIds", [])]
+                        self._send(204, {})
+                        return
+                    if sub == "authors":
+                        if aid in state["fail_authors_for"]:
+                            self._send(403, {"code": "FORBIDDEN_SCOPE", "message": "missing asset.write"})
+                            return
+                        asset["authors"] = [{"id": x, "displayName": x} for x in body.get("authorIds", [])]
+                        self._send(200, asset)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+            srv, base_url = _start_loopback_stub(Handler)
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            env = {
+                "QIMENG_API_BASE": base_url,
+                "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+                "QIMENG_AI_STORAGES": f"src={src}",
+                "QIMENG_AI_READ_ROOTS": str(src),
+                "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+                "QIMENG_AI_MCP_DISCOVERY": "full",
+            }
+            server = _make_mcp_server(env)
+
+            # 1) 单文件无元数据：保持既有向后兼容字段
+            plain = _call_mcp_tool(server, "asset.ingest", {"libraryId": "lib-normal", "mode": "upload", "path": str(f1)})
+            self.assertFalse(plain["isError"], plain)
+            plain_res = plain["structuredContent"]["result"]
+            self.assertEqual("upload", plain_res["mode"])
+            self.assertEqual("applied", plain_res["status"])
+            self.assertIn("uploadId", plain_res)
+            self.assertIn("asset", plain_res)
+            self.assertNotIn("metadata", plain_res)
+            self.assertNotIn("uploadSucceeded", plain_res)
+
+            # 2) 单文件 dryRun 预览元数据且零上传
+            before_uploads = state["upload_count"]
+            dry = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {
+                    "libraryId": "lib-normal",
+                    "mode": "upload",
+                    "path": str(f1),
+                    "source": "作品A",
+                    "characters": ["角色1"],
+                    "tags": ["既有标签", "新标签"],
+                    "authorIds": ["au-1"],
+                    "dryRun": True,
+                },
+            )
+            self.assertFalse(dry["isError"], dry)
+            dry_res = dry["structuredContent"]["result"]
+            self.assertEqual("dry_run", dry_res["status"])
+            self.assertEqual(["既有标签", "新标签"], dry_res["metadataToApply"]["tags"])
+            self.assertEqual(before_uploads, state["upload_count"])
+
+            # 3) COS 门禁在 upload 前拦截
+            cos_blocked = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {"libraryId": "lib-cos", "mode": "upload", "path": str(f1), "authorIds": ["au-1"]},
+            )
+            self.assertTrue(cos_blocked["isError"])
+            self.assertEqual("INVALID_INPUT", cos_blocked["structuredContent"]["error"])
+            self.assertEqual(before_uploads, state["upload_count"])
+
+            # 4) 单文件 upload + 全套元数据串联成功并回读
+            chained = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {
+                    "libraryId": "lib-normal",
+                    "mode": "upload",
+                    "path": str(f1),
+                    "directory": "子目录",
+                    "source": "作品A",
+                    "characters": ["角色1"],
+                    "tags": ["既有标签", "新标签"],
+                    "authorIds": ["au-1"],
+                },
+            )
+            self.assertFalse(chained["isError"], chained)
+            chained_res = chained["structuredContent"]["result"]
+            self.assertEqual("applied", chained_res["status"])
+            self.assertTrue(chained_res["uploadSucceeded"])
+            self.assertTrue(chained_res["metadataApplied"])
+            self.assertEqual(["新标签"], state["created_tags"])
+            self.assertEqual("作品A", chained_res["metadata"]["readback"]["source"])
+            self.assertEqual(["角色1"], chained_res["metadata"]["readback"]["characters"])
+            self.assertEqual(["au-1"], [a["id"] for a in chained_res["metadata"]["readback"]["authors"]])
+            self.assertEqual(2, len(chained_res["metadata"]["readback"]["tags"]))
+
+            # 5) 单文件上传成功但元数据写入失败 -> status=partial + isError=True + nextAction 指回 asset.update
+            next_aid = f"asset-{state['upload_count'] + 1}"
+            state["fail_authors_for"].add(next_aid)
+            partial = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {
+                    "libraryId": "lib-normal",
+                    "mode": "upload",
+                    "path": str(f2),
+                    "source": "作品B",
+                    "authorIds": ["au-1"],
+                },
+            )
+            self.assertTrue(partial["isError"])
+            partial_res = partial["structuredContent"]["result"]
+            self.assertEqual("partial", partial_res["status"])
+            self.assertTrue(partial_res["uploadSucceeded"])
+            self.assertEqual(next_aid, partial_res["assetId"])
+            self.assertFalse(partial_res["metadataApplied"])
+            self.assertEqual("FORBIDDEN_SCOPE", partial_res["metadataError"]["code"])
+            self.assertIn(f"asset.update(assetId='{next_aid}'", partial_res["nextAction"])
+            self.assertIn("严禁重复上传", partial_res["nextAction"])
+
+            # 6) 批量 folder 展开 dryRun 跳过 0 字节文件
+            dry_batch = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {
+                    "libraryId": "lib-normal",
+                    "mode": "upload",
+                    "folder": "pack",
+                    "storageId": "src",
+                    "defaults": {"source": "批量作品", "tags": ["新标签"]},
+                    "dryRun": True,
+                },
+            )
+            self.assertFalse(dry_batch["isError"], dry_batch)
+            dry_b = dry_batch["structuredContent"]["result"]
+            self.assertEqual(2, dry_b["count"])
+            self.assertEqual(1, len(dry_b["skippedIncomplete"]))
+
+            # 7) 批量 items 混合：1 成功（复用已建标签缓存）+ 1 上传 503 VIDEO_PROBE_TIMEOUT
+            state["fail_upload_names"].add("slow.png")
+            batch_res = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {
+                    "libraryId": "lib-normal",
+                    "mode": "upload",
+                    "defaults": {"tags": ["新标签"]},
+                    "items": [
+                        {"path": str(f1), "fileName": "ok.jpg", "source": "系列"},
+                        {"path": str(f2), "fileName": "slow.png"},
+                    ],
+                },
+            )
+            self.assertTrue(batch_res["isError"])
+            br = batch_res["structuredContent"]["result"]
+            self.assertEqual("partial", br["status"])
+            self.assertEqual(2, br["total"])
+            self.assertEqual(1, br["ingested"])
+            self.assertEqual(1, br["failed"])
+            self.assertEqual(0, br["metadataFailed"])
+            self.assertEqual(["新标签"], state["created_tags"])
+            self.assertTrue(br["items"][0]["metadataApplied"])
+            self.assertEqual("VIDEO_PROBE_TIMEOUT", br["items"][1]["errorCode"])
+            self.assertEqual(
+                errors.recovery_hint_for_code("VIDEO_PROBE_TIMEOUT"),
+                br["items"][1]["nextAction"],
+            )
+
+            # 8) >100 项在上传前被拒绝
+            with self.assertRaises(errors.ToolError) as caught:
+                tools_ingest_v2.asset_ingest(
+                    ToolContext(client=_StubClient(get_map={"/api/v1/libraries": [normal_lib]}), rules={}, env=env),
+                    {"libraryId": "lib-normal", "mode": "upload", "paths": [str(f1)] * 101},
+                )
+            self.assertEqual("INVALID_INPUT", caught.exception.code)
+
+    def test_bl_mcp_3_video_probe_timeout_hint_and_rules_sync(self):
+        hint = errors.recovery_hint_for_code("VIDEO_PROBE_TIMEOUT")
+        self.assertIn("503", hint)
+        self.assertIn("重试", hint)
+        self.assertIn("严禁误判", hint)
+        rules = rulepack.load_rules(RULES)
+        self.assertEqual(hint, rules["errors"]["VIDEO_PROBE_TIMEOUT"])
+        ingest_codes = {item["code"]: item["nextAction"] for item in registry.get("asset.ingest").error_codes}
+        self.assertEqual(hint, ingest_codes["VIDEO_PROBE_TIMEOUT"])
+        enriched = errors.enrich_result_next_actions(
+            {"status": "partial", "items": [{"status": "failed", "errorCode": "VIDEO_PROBE_TIMEOUT"}]}
+        )
+        self.assertEqual(hint, enriched["items"][0]["nextAction"])
+
+    def test_bl_mcp_5_sequence_gaps_compact_mode(self):
+        full_payload = {
+            "libraryId": "lib-1",
+            "libraryName": "合成库",
+            "directory": "作品A",
+            "prefix": "作品A 角色",
+            "existing": [1, 3],
+            "gaps": [2],
+            "gapsTruncated": False,
+            "next": 4,
+            "totalScanned": 2,
+            "items": [{"assetId": f"a-{i}", "relPath": f"作品A/{i}.jpg"} for i in range(25)],
+        }
+        client = _StubClient(get_map={"/api/v1/assets/sequence-gaps": full_payload})
+        ctx = ToolContext(client=client, rules={}, env={})
+
+        default_res = tools_organize.asset_sequence_gaps(ctx, {"libraryId": "lib-1"})
+        self.assertIn("items", default_res)
+        self.assertEqual(25, len(default_res["items"]))
+
+        compact_res = tools_organize.asset_sequence_gaps(ctx, {"libraryId": "lib-1", "compact": True})
+        self.assertNotIn("items", compact_res)
+        self.assertEqual("lib-1", compact_res["libraryId"])
+        self.assertEqual("作品A", compact_res["directory"])
+        self.assertEqual("作品A 角色", compact_res["prefix"])
+        self.assertEqual([1, 3], compact_res["existing"])
+        self.assertEqual([2], compact_res["gaps"])
+        self.assertEqual(4, compact_res["next"])
+        self.assertEqual(2, compact_res["total"])
+        self.assertEqual("合成库", compact_res["libraryName"])
+
+        with self.assertRaises(errors.ToolError) as caught:
+            tools_organize.asset_sequence_gaps(ctx, {"libraryId": "lib-1", "compact": "true"})
+        self.assertEqual("INVALID_INPUT", caught.exception.code)
+        self.assertEqual([], schema.validate({"libraryId": "lib-1", "compact": True}, registry.get("asset.sequence_gaps").input_schema))
+
+    def test_bl_diag_1_diagnostic_bundles_readonly_and_degradation(self):
+        client = _StubClient(
+            get_map={
+                "/api/v1/healthz": {"status": "alive"},
+                "/api/v1/system/diagnostics": {"localIngestReady": False},
+                "/api/v1/diagnostics/bundles": {"items": [{"bundleId": "b-001", "trigger": "jank"}]},
+                "/api/v1/diagnostics/bundles/b-001": {"bundleId": "b-001", "timeline": [{"ev": "frame_drop"}]},
+            }
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+        res = tools_core.health_check(
+            ctx,
+            {
+                "includeBackfill": False,
+                "includeDiagnosticBundles": True,
+                "diagnosticBundleId": "b-001",
+                "trigger": "jank",
+                "deviceModel": "Pixel 9",
+                "sinceTs": 1700000000000,
+                "logLimit": 15,
+            },
+        )
+        self.assertEqual("b-001", res["diagnosticBundles"]["items"][0]["bundleId"])
+        self.assertEqual("frame_drop", res["diagnosticBundle"]["timeline"][0]["ev"])
+        calls_by_path = {path: q for _m, path, q in client.calls}
+        self.assertEqual(
+            {"limit": 15, "trigger": "jank", "deviceModel": "Pixel 9", "sinceTs": 1700000000000},
+            calls_by_path["/api/v1/diagnostics/bundles"],
+        )
+
+        # logLimit > 100 时对 /api/v1/diagnostics/bundles 自动封顶为 100（对齐 Go 契约）
+        capped = tools_core.health_check(
+            ctx,
+            {"includeBackfill": False, "includeDiagnosticBundles": True, "logLimit": 150},
+        )
+        self.assertEqual("b-001", capped["diagnosticBundles"]["items"][0]["bundleId"])
+        self.assertEqual(
+            {"limit": 100},
+            client.calls[-1][2],
+        )
+
+        # 非法 bundleId 拒绝（严格对齐 Go ^[A-Za-z0-9_-]{1,64}$，防路径穿越/点号/超长/查询注入），零 HTTP 调用
+        empty_client = _StubClient()
+        for bad_id in ("../secret", "a/b", "id?x=1", "has space", ".dot", "a.b", "x" * 65):
+            with self.assertRaises(errors.ToolError) as caught:
+                tools_core.health_check(
+                    ToolContext(client=empty_client, rules={}, env={}),
+                    {"diagnosticBundleId": bad_id},
+                )
+            self.assertEqual("INVALID_INPUT", caught.exception.code)
+        self.assertEqual([], empty_client.calls)
+
+        # 老服务端 404 优雅降级
+        def raise_404(_p, _q):
+            raise http_client.HTTPStatusError(404, {"code": "NOT_FOUND"})
+
+        old_client = _StubClient(
+            get_map={
+                "/api/v1/healthz": {"status": "alive"},
+                "/api/v1/system/diagnostics": raise_404,
+                "/api/v1/diagnostics/bundles": raise_404,
+                "/api/v1/diagnostics/bundles/b-404": raise_404,
+            }
+        )
+        degraded = tools_core.health_check(
+            ToolContext(client=old_client, rules={}, env={}),
+            {"includeBackfill": False, "includeDiagnosticBundles": True, "diagnosticBundleId": "b-404"},
+        )
+        self.assertFalse(degraded["diagnosticBundles"]["available"])
+        self.assertFalse(degraded["diagnosticBundle"]["available"])
+
+    def test_section_8_7_rules_guides_mcp_server_and_versions_cleanup(self):
+        rules = rulepack.load_rules(RULES)
+        self.assertEqual("3.0.0", rules["toolCatalog"]["version"])
+
+        expected_required = [
+            "revision", "nickname", "biography", "avatarUrl", "homepageUrl",
+            "evidenceUrls", "status", "autoRefresh", "feedUrl", "trackUpdates",
+        ]
+        self.assertEqual(expected_required, rules["fields"]["authorProfile"]["requiredForPut"])
+        self.assertIn("remark", rules["fields"]["authorProfile"]["editableFields"])
+
+        pack = rulepack.build_rulepack(openapi_path=OPENAPI, rules_path=RULES)
+        self.assertEqual("supported", pack["fields"]["authorProfile"]["capabilityStatus"])
+
+        by_id = {entry["id"]: entry for entry in rules["toolCatalog"]["tools"]}
+        self.assertEqual(
+            {"list": "read", "trash": "asset.delete", "restore": "trash.restore"},
+            by_id["asset.trash"]["actionPermissions"],
+        )
+        self.assertEqual(
+            {"list": "read", "similar": "read", "merge": "asset.write"},
+            by_id["duplicate.manage"]["actionPermissions"],
+        )
+        self.assertIn("library.write", rules["permissions"]["toolPermissions"]["asset.upload"])
+        self.assertIn("asset.upload", rules["permissions"]["toolPermissions"]["asset.upload"])
+        self.assertIn("ingest-local/batch", rules["permissions"]["toolPermissions"]["library.write"])
+
+        # 全部 11 场景 rules.json 与 guides.py tools 列表 0 漂移
+        for scene in guides.SCENES:
+            self.assertEqual(
+                rules["sceneGuides"][scene]["tools"],
+                guides.SCENE_CARDS[scene]["tools"],
+                f"scene {scene} tools drift",
+            )
+
+        # mcp_server.py 已清理退役 DISCOVERY_META_PREFIX
+        self.assertFalse(hasattr(mcp_server, "DISCOVERY_META_PREFIX"))
+        self.assertEqual(
+            frozenset({"guide", "read_ref", "files.browse", "health.check"}),
+            mcp_server.DISCOVERY_META_TOOLS,
+        )
+
+        # versions.py 已清理 P5-4b 旧兼容集合
+        self.assertFalse(hasattr(versions, "COMPATIBLE_RULE_PLATFORM_VERSIONS"))
+        self.assertFalse(hasattr(versions, "COMPATIBLE_RULE_CONTRACT_VERSIONS"))
+
+        # recipes/media.ingest.json 已更新为 3.0.0 并暴露 upload 批量与串联元数据字段
+        recipe = recipes.get_recipe("media.ingest", {})
+        self.assertEqual("3.0.0", recipe["version"])
+        for prop in ("paths", "folder", "tags", "newAuthorNames"):
+            self.assertIn(prop, recipe["inputs"]["properties"])
 
 
 if __name__ == "__main__":

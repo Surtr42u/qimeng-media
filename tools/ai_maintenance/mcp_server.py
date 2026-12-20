@@ -20,9 +20,8 @@
 
 默认full提供稳定完整工具清单；显式lazy时从发现工具开始，context/describe/recipe
 成功后发布相关工具。lazy要求宿主刷新列表；实际 token/费用仍须
-宿主遥测，不能由 JSON 字节推算。领域过滤时始终保留安全发现元工具
-（全部 `platform.*` 与 `files.storages`），`tools/list` 与 `tools/call` 使用同一可见
-集合，不扩大任何执行权限。
+宿主遥测，不能由 JSON 字节推算。领域过滤时始终保留安全发现元工具（`guide`、`read_ref`、`files.browse`、`health.check`），
+`tools/list` 与 `tools/call` 使用同一可见集合，不扩大任何执行权限。
 """
 from __future__ import annotations
 
@@ -53,9 +52,8 @@ DEFAULT_CALL_TIMEOUT_SECONDS = 120.0
 HANDLER_COMPLETION_GRACE_SECONDS = 25.0
 CANCEL_REQUEST_METHOD = "notifications/cancelled"
 INITIALIZED_NOTIFICATION = "notifications/initialized"
-# 领域过滤下始终保留的安全发现元工具（只读、纯本地）：不因领域白名单隐藏，
-# 否则客户端无法发现/读取上下文与规则；它们不扩大执行权限。
-DISCOVERY_META_PREFIX = "platform."
+# 领域过滤下始终保留的安全发现元工具（只读、纯发现）：不因领域白名单隐藏，
+# 否则客户端无法读取导游、续读引用、浏览授权存储根或做健康自检；它们不扩大执行权限。
 DISCOVERY_META_TOOLS = frozenset({"guide", "read_ref", "files.browse", "health.check"})
 
 PARSE_ERROR = -32700
@@ -97,8 +95,8 @@ def _tool_descriptor(spec: registry.ToolSpec, document, *,
 
 
 def _is_discovery_meta_tool(tool_id: str) -> bool:
-    """安全发现元工具：platform.* 元工具与 files.storages（只读、纯本地）。"""
-    return tool_id.startswith(DISCOVERY_META_PREFIX) or tool_id in DISCOVERY_META_TOOLS
+    """安全发现元工具：guide / read_ref / files.browse / health.check（只读发现，不扩权）。"""
+    return tool_id in DISCOVERY_META_TOOLS
 
 
 class McpServer:
@@ -209,8 +207,8 @@ class McpServer:
     def _allowed_tools(self) -> list:
         """QIMENG_AI_MCP_DOMAINS 只暴露相关领域，减少 tools/list 与误调用面。
 
-        安全发现元工具（全部 platform.* 与 files.storages）始终可见：它们只读、
-        纯本地，不扩大执行权限；tools/list 与 tools/call 共用本方法。
+        安全发现元工具（guide / read_ref / files.browse / health.check）始终可见：
+        它们仅用于只读发现与自检，不扩大执行权限；tools/list 与 tools/call 共用本方法。
         """
         raw = str(self.env.get("QIMENG_AI_MCP_DOMAINS", "")).strip()
         if not raw:

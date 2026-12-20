@@ -672,6 +672,15 @@ def consistency_problems(rules: dict, document=None) -> list[dict]:
                     add("TOOLCATALOG_PERMISSION_MISMATCH", path,
                         {"tool": tool_id, "declared": entry.get("permission"),
                          "registered": spec.permission})
+                action_perms = entry.get("actionPermissions")
+                if action_perms is not None:
+                    expected_actions = {
+                        act: policy[0] for act, policy in (spec.action_policies or {}).items()
+                    }
+                    if not isinstance(action_perms, dict) or action_perms != expected_actions:
+                        add("TOOLCATALOG_ACTION_PERMISSIONS_MISMATCH", path,
+                            {"tool": tool_id, "declared": action_perms,
+                             "registered": expected_actions})
         domains = catalog.get("domains")
         known_domains = {item["id"] for item in registry.DOMAINS}
         if isinstance(domains, list):
