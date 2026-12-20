@@ -356,7 +356,7 @@ func TestAssembleSimilarGroupVanishedAnchorFiltering(t *testing.T) {
 	if _, ok := assembleSimilarGroup(grpDrop, metaByID, map[string]store.DuplicateItemRow{
 		favID:  makeRow(favID, true),
 		peerID: makeRow(peerID, false),
-	}, 4, 4); ok {
+	}, 4, 4, nil); ok {
 		t.Fatalf("原锚点消失且剩余成员超阈值后不足 2 项，应返回 ok=false")
 	}
 
@@ -369,7 +369,7 @@ func TestAssembleSimilarGroupVanishedAnchorFiltering(t *testing.T) {
 		favID:   makeRow(favID, true),
 		peerID:  makeRow(peerID, false),
 		closeID: makeRow(closeID, false),
-	}, 4, 4)
+	}, 4, 4, nil)
 	if !ok || got.RecommendedKeepAssetID != favID || len(got.Items) != 2 || got.MaxDhashDistance != 1 {
 		t.Fatalf("原锚点消失后应保留合规子集 {fav, close}: ok=%v got=%+v", ok, got)
 	}

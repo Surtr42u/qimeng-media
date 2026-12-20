@@ -429,10 +429,7 @@ export default function VideoPlayer({
             if (isOpen) return
             closeOpenMenu()
             // 齿轮设置面板与自定义菜单互斥（两者都从控制条向上展开）
-            if (art.setting?.show) {
-        art.setting.show = false
-        event.stopPropagation()
-      }
+            if (art.setting?.show) art.setting.show = false
             if (handle) openMenu = handle
             setOpenState(true)
             // 面板打开期间停表，避免控制条把面板一起收起

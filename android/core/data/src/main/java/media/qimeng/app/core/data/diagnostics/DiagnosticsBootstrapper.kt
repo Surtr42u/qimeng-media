@@ -20,12 +20,13 @@ import media.qimeng.app.core.network.NetworkDiagnosticSample
  *   `ON_STOP` 暂停 [MainThreadWatchdog] 防止退后台误报与唤醒耗电。
  */
 @Singleton
-class DiagnosticsBootstrapper internal constructor(
+class DiagnosticsBootstrapper private constructor(
     private val recorder: ClientLogRecorder,
     private val watchdog: MainThreadWatchdog,
     private val bundleManager: DiagnosticBundleManager?,
     private val timelineBuffer: DiagnosticTimelineBuffer?,
     private val networkDiagnosticInterceptor: NetworkDiagnosticInterceptor?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) : DefaultLifecycleObserver {
 
     @Inject
@@ -41,6 +42,7 @@ class DiagnosticsBootstrapper internal constructor(
         bundleManager = bundleManager,
         timelineBuffer = timelineBuffer,
         networkDiagnosticInterceptor = networkDiagnosticInterceptor,
+        marker = Unit,
     )
 
     /** 兼容仅需崩溃/补传的轻量测试构造。 */
@@ -55,6 +57,23 @@ class DiagnosticsBootstrapper internal constructor(
         bundleManager = null,
         timelineBuffer = null,
         networkDiagnosticInterceptor = null,
+        marker = Unit,
+    )
+
+    /** 供单测自定义全部可选组件的内部构造。 */
+    internal constructor(
+        recorder: ClientLogRecorder,
+        watchdog: MainThreadWatchdog,
+        bundleManager: DiagnosticBundleManager?,
+        timelineBuffer: DiagnosticTimelineBuffer?,
+        networkDiagnosticInterceptor: NetworkDiagnosticInterceptor?,
+    ) : this(
+        recorder = recorder,
+        watchdog = watchdog,
+        bundleManager = bundleManager,
+        timelineBuffer = timelineBuffer,
+        networkDiagnosticInterceptor = networkDiagnosticInterceptor,
+        marker = Unit,
     )
 
     fun onAppCreate() {
