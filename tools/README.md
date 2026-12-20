@@ -13,7 +13,7 @@
 | `tools/check_glib_patch.py` | 桌面端 `desktop/vendor/glib` 补丁来源与哈希校验 | 见 [desktop/vendor/README.md](../desktop/vendor/README.md) |
 | `tools/audit_library.py` | 历史数据与 SQLite 只读对账（`mode=ro`，支持可选旧 v2 备份对照） | [历史数据只读对账](#历史数据只读对账) |
 | `tools/import_creator_profiles.py` | 作者公开档案受控填充兼容入口（转发 `ai_maintenance/profile_import.py`） | [作者公开档案受控填充](#作者公开档案受控填充) |
-| `tools/ensure-listen-port.ps1` | Windows 启服前 `8420`/`winnat` 保留段预检（必需 `pwsh` 7.1+） | 见 [server/README](../server/README.md#windows-启动端口预检) |
+| `tools/ensure-listen-port.ps1` | Windows 启服前 `8420`/`winnat` 保留段预检与可选 `-AutoFallback` 空闲端口回退（必需 `pwsh` 7.1+） | 见 [server/README](../server/README.md#windows-启动端口预检) |
 | `tools/release_manifest.py` / `cold_backup.py` | 发布版本清单校验 / 停服冷备与恢复辅助 | 见 [docs/RESTORE.md](../docs/RESTORE.md#ai-升级与回退执行清单) |
 | `tools/migrate_backup_layout.py` | 旧三代维护目录只读核对与 `--apply` 复制升两代布局（永不删除旧文件） | 见 [authors API](../docs/api/authors.md#作者总表镜像的两代分代目录2026-11-07) |
 | `tools/discover_lan.py` | 局域网 UDP 18421 发现调试客户端（不发 token） | 见 [server/README](../server/README.md#局域网发现) |

@@ -15,7 +15,9 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 65535)]
-    [int]$Port = 8420
+    [int]$Port = 8420,
+    [switch]$AutoFallback,
+    [string]$PortFile = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -226,6 +228,45 @@ function Write-ReservedRangeFailure {
     Write-PortAlternatives
 }
 
+function Write-SelectedPortFile {
+    param([string]$PortFile, [int]$SelectedPort)
+
+    if ([string]::IsNullOrWhiteSpace($PortFile)) { return }
+    Set-Content -LiteralPath $PortFile -Value ([string]$SelectedPort) -NoNewline -Encoding utf8NoBOM
+}
+
+function Select-FallbackPort {
+    param(
+        [object[]]$ExcludedRanges = @(),
+        [int]$MinPort = 18422,
+        [int]$MaxPort = 48420,
+        [int[]]$ReservedPorts = @(18421),
+        [int]$MaxAttempts = 64,
+        [scriptblock]$GetListeners = { param([int]$Candidate) @(Get-PortListeners -Port $Candidate) },
+        [scriptblock]$ProbePort = { param([int]$Candidate) Invoke-PortProbe -Port $Candidate },
+        [scriptblock]$NextRandom = { param([int]$Min, [int]$Max) Get-Random -Minimum $Min -Maximum ($Max + 1) }
+    )
+
+    if ($MinPort -lt 1 -or $MaxPort -gt 65535 -or $MinPort -gt $MaxPort -or $MaxAttempts -lt 1) {
+        return $null
+    }
+    $tried = [System.Collections.Generic.HashSet[int]]::new()
+    for ($i = 0; $i -lt $MaxAttempts; $i++) {
+        $candidate = [int](& $NextRandom $MinPort $MaxPort)
+        if ($candidate -lt 1 -or $candidate -gt 65535) { continue }
+        if ($tried.Contains($candidate)) { continue }
+        [void]$tried.Add($candidate)
+        if ($ReservedPorts -contains $candidate) { continue }
+        if (@(Get-ReservedRangesForPort -Ranges $ExcludedRanges -Port $candidate).Count -gt 0) { continue }
+        if (@(& $GetListeners $candidate).Count -gt 0) { continue }
+        $probe = & $ProbePort $candidate
+        if ($null -ne $probe -and $probe.Status -eq 'Listening') {
+            return $candidate
+        }
+    }
+    return $null
+}
+
 # 被测试脚本点源时只注册函数。
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -251,6 +292,19 @@ Write-Host ('[preflight] 检查监听端口 {0}（来源：{1}）...' -f $Port, 
 # 绑定测试会漏掉正在运行的 Go 服务，也会短暂干扰已有服务。
 $existingListeners = @(Get-PortListeners -Port $Port)
 if ($existingListeners.Count -gt 0) {
+    if ($AutoFallback) {
+        Write-Host ('[WARN] 首选端口 {0} 已被其他进程占用，自动切换空闲随机端口（不会结束任何进程）。' -f $Port)
+        Write-PortOwners $existingListeners
+        $ranges = @(Get-ExcludedTcpPortRanges -Lines @(Get-ExcludedTcpRangeLines))
+        $fallbackPort = Select-FallbackPort -ExcludedRanges $ranges
+        if ($null -ne $fallbackPort) {
+            Write-Host ('[OK] 已自动选择空闲随机端口 {0}（原首选端口 {1} 被占用）。' -f $fallbackPort, $Port)
+            Write-SelectedPortFile -PortFile $PortFile -SelectedPort $fallbackPort
+            exit 0
+        }
+        Write-Host '[ERROR] 未能在 18422..48420 内找到可用空闲端口；后端不会启动。'
+        exit 4
+    }
     Write-Host ('[ERROR] 端口 {0} 已被占用；后端不会启动。' -f $Port)
     Write-PortOwners $existingListeners
     Write-Host '        本脚本不会结束任何进程。请停止该程序，或改用其他端口：'
@@ -261,7 +315,28 @@ if ($existingListeners.Count -gt 0) {
 $probe = Invoke-PortProbe -Port $Port
 if ($probe.Status -eq 'Listening') {
     Write-Host ('[OK] 端口 {0} 可用（0.0.0.0 绑定测试通过）。' -f $Port)
+    Write-SelectedPortFile -PortFile $PortFile -SelectedPort $Port
     exit 0
+}
+
+if ($AutoFallback) {
+    $reason = if ($probe.Status -eq 'AddressAlreadyInUse') {
+        '已被占用'
+    } elseif ($probe.Status -eq 'AccessDenied') {
+        '位于 Windows TCP 保留段或权限受限（WSAEACCES，不停止 winnat）'
+    } else {
+        ('绑定失败：' + $probe.Message)
+    }
+    Write-Host ('[WARN] 首选端口 {0} {1}，自动切换空闲随机端口...' -f $Port, $reason)
+    $ranges = @(Get-ExcludedTcpPortRanges -Lines @(Get-ExcludedTcpRangeLines))
+    $fallbackPort = Select-FallbackPort -ExcludedRanges $ranges
+    if ($null -ne $fallbackPort) {
+        Write-Host ('[OK] 已自动选择空闲随机端口 {0}（原首选端口 {1} 不可用，无需停 winnat）。' -f $fallbackPort, $Port)
+        Write-SelectedPortFile -PortFile $PortFile -SelectedPort $fallbackPort
+        exit 0
+    }
+    Write-Host '[ERROR] 未能在 18422..48420 内找到可用空闲端口；后端不会启动。'
+    exit 4
 }
 
 if ($probe.Status -eq 'AddressAlreadyInUse') {
@@ -353,6 +428,7 @@ if ($releaseProbe.Status -eq 'Listening') {
     }
     Write-Host ('[OK] 已临时停止 winnat 并释放端口 {0}。' -f $Port)
     Write-Host '     如使用 WSL/Docker，请稍后执行: Start-Service winnat'
+    Write-SelectedPortFile -PortFile $PortFile -SelectedPort $Port
     exit 0
 }
 

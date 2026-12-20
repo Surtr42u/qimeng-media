@@ -42,6 +42,7 @@
 | 本机入库 | `ingest_local.read_roots` | `QIMENG_INGEST_LOCAL_ROOTS` | 空=默认关闭（独立于 AI 端 `QIMENG_AI_READ_ROOTS`，见 [files API](../docs/api/files.md#入库通道选型与本机直接入库2026-11-28)、[SECURITY](../docs/SECURITY.md#本机直接入库ingest-local2026-11-28)） |
 | 研究网关 | `research.enabled` / `sidecar_endpoint` / `sidecar_token` / `provider_proxy` / `evidence_dir` / 预算 | `QIMENG_RESEARCH_*`（不继承系统 `HTTP_PROXY`） | 默认关闭；`sidecar` 仅 loopback；`provider_proxy` 空=直连+公网校验，非空仅 `http/https/socks5/socks5h` 且 fail-closed 脱敏 `userinfo`（见 [research API](../docs/api/research.md)、[SECURITY](../docs/SECURITY.md#研究-provider-网关出站与显式代理边界adr-00532026-11-30)）；预算 Lens `20/h, 100/d`、Provider `20/m` |
 | 日志落盘 | `log_dir` / `log_level` | `QIMENG_LOG_DIR` / `QIMENG_LOG_LEVEL` | 默认 `<DataDir>/logs`（`_server-common.cmd` 设 `server/logs`，`off` 禁用落盘）；单文件 10 MiB 轮转、最多保留 7 份（≤70 MiB）；默认 `info` |
+| 端口自动回退 | `port_auto_fallback` | `QIMENG_PORT_AUTO_FALLBACK` | 默认 `false`（Docker/NAS/CI/单测保持确定性）；开启后遇 `EADDRINUSE`/`EACCES`（含 Windows `10048`/`10013`）在同一 host 绑定 OS 随机空闲端口（避开 `18421`）并写 `<DataDir>/runtime-endpoint.json` |
 | 时区 | `time_zone` | `QIMENG_TIMEZONE` | 空=宿主本地时区；非法 IANA 时区拒启 |
 
 ---
@@ -76,16 +77,19 @@
 
 ## Windows 启动端口预检
 
-Hyper-V/WSL2/Docker 的 `winnat` 会动态预留含 `8420` 的 TCP 端口段导致 `WSAEACCES`。`_server-common.cmd` 启服前调用 `tools/ensure-listen-port.ps1`（需 PowerShell 7.1+ `pwsh`，不回退 5.1），检查 `QIMENG_LISTEN`（默认 8420）：
+Hyper-V/WSL2/Docker 的 `winnat` 会动态预留含 `8420` 的 TCP 端口段导致 `WSAEACCES`。`_server-common.cmd` 启服前优先探测 `<DataDir>/runtime-endpoint.json` 或首选端口的 `/readyz`（复用已在运行的健康后端，防同库双实例），未运行时以 `-AutoFallback -PortFile <temp>` 调用 `tools/ensure-listen-port.ps1`（需 PowerShell 7.1+ `pwsh`，不回退 5.1）并向服务端注入 `QIMENG_PORT_AUTO_FALLBACK=1`：
 
-| 退出码 | 含义 | 启动器行为 |
+- **自动回退模式（`-AutoFallback`，PC 启动器默认）**：首选端口可用则直接沿用；若被占用或命中 `winnat` 保留段，**不杀进程、不停止 `winnat`**，自动在 `18422..48420` 抽样选择避开 `18421` 与保留段的空闲端口写入 `-PortFile` 并退出 `0`；服务端监听成功后同步把真实地址传给局域网 UDP 发现（`18421`），原子落盘 `<DataDir>/runtime-endpoint.json`（优雅关闭仅在 `pid` 匹配时清理），`desktop` 模式下非 `8420` 时向桌面壳透传 `--server-url http://127.0.0.1:<port>`。
+- **严格预检模式（不传 `-AutoFallback`，保留全部原有退出码）**：检查 `QIMENG_LISTEN`（默认 8420）：
+
+| 退出码 | 含义 | 严格模式行为 |
 |---|---|---|
 | `0` | 端口可用，或无 WSL/Docker/Hyper-V 负载时已临时停 `winnat` 释放 | 继续启动 |
 | `2` | 命中保留段且检测到活跃 WSL/Docker/Hyper-V | 不自动停服，打印手动命令并阻止启动 |
 | `3` | 已被其他进程占用 | 打印 PID/进程名并阻止启动 |
-| `4` | 释放失败或缺少 `pwsh` | 打印保留段与 `QIMENG_LISTEN` 备选并阻止启动 |
+| `4` | 释放失败、回退耗尽或缺少 `pwsh` | 打印保留段与 `QIMENG_LISTEN` 备选并阻止启动 |
 
-排查：`netsh interface ipv4 show excludedportrange protocol=tcp` / `Get-Service winnat`；也可用 `QIMENG_LISTEN=:18420` 避开保留段。
+排查：`netsh interface ipv4 show excludedportrange protocol=tcp` / `Get-Service winnat`；也可用 `QIMENG_LISTEN=:18420` 显式指定端口。
 
 ---
 
