@@ -33,7 +33,7 @@
 
 ### 显式文件意图恢复、双 `os.Root` 跨根与仅大小写改名保护（Phase 4 D-10）
 
-- **单真相源边界**：`file_intents` 只记进行中写入（`upload_publish`/`move`/`replace`/`ingest_local`），资产写事务内同事务 `DELETE`（常态空表）；7 天去重归 `upload_receipts`，回收站恢复归 `TrashMeta.RestorePath`，互不重叠。
+- **单真相源边界**：`file_intents` 只记进行中写入（`upload_publish`/`move`/`replace`/`dedup_merge`/`ingest_local`），资产写事务内同事务 `DELETE`（常态空表）；7 天去重归 `upload_receipts`，回收站恢复归 `TrashMeta.RestorePath`，互不重叠。
 - **启动崩溃恢复（`mediawrite.RecoverFileIntents`）**：在扫描与 HTTP 监听启动前同步收敛残留意图（持库锁 + `os.Root`）：
   1. 目标已落盘且 DB 已有行 → 清残留暂存并删意图；
   2. `upload_publish` 暂存残留且目标未落盘 → 清暂存并删意图；若目标已落盘未入库则保原件不删；
@@ -56,10 +56,11 @@
 - **库表落位（`0029_asset_perceptual_hash`）**：独立表 `asset_perceptual_hashes(asset_id PK CASCADE, thumb_rel_path, dhash64, phash64, algo_version='v1', computed_at)` 与 `idx_asset_phash_algo_asset(algo_version, asset_id)`，不改 `assets` 表；`thumb_rel_path` 与 `thumbnail.Generator.StoredRelPath` 同源，文件变更或缩略图升级自动过期重算。
 - **零原件重解码、纯 Go 补算（`perceptualhash` + `phashbackfill`）**：P2 单并发（接入 `bgbudget` 让路、限速、256 游标、防抖唤醒、15m 兜底、停机 `Wait`），仅通过 `os.OpenRoot(<dataDir>/thumbs)` 只读打开 `1024px` 缩略图（先 `DecodeConfig` 校 ≤4096×4096，拒链接/非普通文件），计算 `dHash64`（9×8 Rec.601 面积下采样水平梯度）与 `pHash64`（32×32→8×8 正交 DCT-II，直流 bit 63=0，63 交流位取中位数阈值）。绝不读原件、不启 `ffmpeg`；缺缩略图跳过计入 `missingThumbAssets`；写回前原子核对库启用态与 `size_bytes`/`mtime`/`updated_at`。
 - **有界防漂移聚类（`ClusterSimilar`）**：单次上限 `50,000` 候选（超出置 `truncated=true`），鸽笼多索引分桶（MIH）在 `0..20` 全阈值档位与暴力扫描 100% 精确召回，按保留优先级全序做锚点星型聚类（单组上限 `50`）。默认 `includeExact=false` 排除同 SHA-256 精确组；`recommendedKeepAssetId` 确定性次序：**分辨率 `width*height` → `sizeBytes` → 收藏 → 点赞 → 标签 → 浏览播放 → 停留时长 → `assetId`**；字幕摘要遵循 `<父>/5  字幕/<库名>/...`（D-19）。绝不自动删原件，不放宽合并的同 SHA-256 校验。
+- **成对允许/忽略与版本自动失效（BL-DUP-3，Migration `0030`）**：独立表 `duplicate_ignores(asset_id_a, asset_id_b, scope, content_version_a, content_version_b, created_at)` 以 `PRIMARY KEY (asset_id_a, asset_id_b, scope)`、`CHECK (asset_id_a < asset_id_b)` 与 `ON DELETE CASCADE` 成对持久化同指纹（`exact`）及相似图（`similar`）人工允许记录；仅影响体检列表展示，绝不修改或删除任何真实资产。当任一资产无损替换递增 `content_version` 时忽略记录自动失效并重新提示；组内新增第 3 份未忽略重复时仍正常成组呈现，避免粗粒度整组隐藏漏检。
 
 ### 文件操作与恢复
 
-- **上传与写入完整性门禁**：扩展名白名单（图 `jpg/jpeg/png/gif/webp/avif`；视 `mp4/mkv/webm/mov/m4v/avi`）+ 魔数嗅探 + 纯 Go 容器完整性校验（`filing.ValidateMediaCompleteness`，校验 MP4/MOV/AVIF 顶层 box 与 `moov`/`meta`、WebP/AVI RIFF 长度、PNG `IEND`、JPEG `EOI`、GIF `0x3B`、MKV/WebM EBML 头；截断或空件拒收 `422 INCOMPLETE_MEDIA`）；`ingest-local` 另拒未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）、对近 2s 修改文件做 250ms 稳定性复核及落位大小一致性回滚（写入中拒收 `409 SOURCE_BUSY`），视频由生产装配的 `ffprobe` 兜底复核有效流与正时长。**不设单文件业务大小上限**，保留存储余量与分片全局资源预算（见 [server/README](../../server/README.md#上传与存储预算)）；原样落盘**永不转码**；目标同名自动改名 `基名 (2).ext`；`media_type` 与扫描器同口径（gif/动态 WebP 归 `animated_image`）。
+- **上传与写入完整性门禁**：扩展名白名单（图 `jpg/jpeg/png/gif/webp/avif`；视 `mp4/mkv/webm/mov/m4v/avi`）+ 魔数嗅探 + 纯 Go 容器完整性校验（`filing.ValidateMediaCompleteness`，校验 MP4/MOV/AVIF 顶层 box 与 `moov`/`meta`、WebP/AVI RIFF 长度、PNG `IEND`、JPEG `EOI`、GIF `0x3B`、MKV/WebM EBML 头；截断或空件拒收 `422 INCOMPLETE_MEDIA`）；`ingest-local` 另拒未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）、对近 2s 修改文件做 250ms 稳定性复核及落位大小一致性回滚（写入中拒收 `409 SOURCE_BUSY`），视频由生产装配的 `ffprobe`（15s 超时 + 超时短退避 250ms 重试 1 次）兜底复核有效流与正时长，探测超时独立返回可重试 `503 VIDEO_PROBE_TIMEOUT`（不误报为文件截断）。**不设单文件业务大小上限**，保留存储余量与分片全局资源预算（见 [server/README](../../server/README.md#上传与存储预算)）；原样落盘**永不转码**；目标同名自动改名 `基名 (2).ext`；`media_type` 与扫描器同口径（gif/动态 WebP 归 `animated_image`）。
 - **移动/重命名**：经 `mediawrite` 编排，保留 `asset_id` 与全部关联；目标已存在返回 409 不覆盖；COS 库按新首段目录重算作者映射，normal 库按新名重算出处/角色并在**同一事务**内将作者 TXT 作品行替换为新文件名（删除/回收站物理删除亦同事务清理 TXT 行，移入回收站不改 TXT）。SQL 失败先根内回滚，原路径出现外部新件时不覆盖也不删已搬动原件，保留两者报错供核对（不承诺掉电原子性）。
 - **删除与回收站**：删除一律先移独立回收站目录；物理删除仅回收站显式操作或到期自动清扫。默认保留 30 天（`filing.DefaultTrashRetentionDays` = `config.DefaultTrashRetentionDays`，`trash.retention_days`/`QIMENG_TRASH_RETENTION_DAYS` 覆盖；`<1` 永不判过期），每 `trash.sweep_interval`（默认 1h）由 `filing.TrashExpired` 巡检并联动清理缩略图。
 - **恢复语义与异常收敛（ADR-0039/0040）**：恢复保持原 `asset_id`、保留 `view_events` 并在同写事务内重建该资产 `asset_daily_stats`（全量重建亦在持写锁事务内执行，防覆盖并发增量）；**标签/收藏/点赞绑定不随恢复还原**（FK 级联清理，已知限制）；原位占用自动改名 `基名 (2).ext`。恢复前持久化目标/`size`/`mtime` 意图，提交成功才清 meta；失败保留意图与已搬回原件供同 `trashId` 重试，扫描不得抢注新 ID、到期清扫跳过未完成意图；手动清空可移除恢复依据。

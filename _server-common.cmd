@@ -13,8 +13,9 @@ rem               banner (timestamp + LAN URLs) is appended to
 rem               server\console.log, then server output appends
 rem               there too (background use).
 rem   desktop   = desktop shell: ensure the backend is running
-rem               (start headless if port 8420 is dead), wait for
-rem               it, then launch the Tauri shell exe.
+rem               (auto-detect runtime-endpoint.json or start headless
+rem               with automatic free-port fallback), wait for it,
+rem               then launch the Tauri shell exe.
 rem
 rem File name and all text below stay ASCII on purpose (legacy
 rem codepage safety - Chinese echoes garble under native codepage;
@@ -42,6 +43,7 @@ rem would silently fall back to the embedded M1 page. Absolute here keeps
 rem every launcher mode on the installed web build.
 set QIMENG_WEB_STATIC_DIR=%~dp0web\dist
 set DESKTOP_EXE=%~dp0desktop\src-tauri\target\release\qimeng-media-desktop.exe
+set QIMENG_ACTIVE_PORT=8420
 
 if /i "%~1"=="nobrowser" goto nobrowser
 if /i "%~1"=="desktop" goto desktop
@@ -49,10 +51,42 @@ if /i "%~1"=="desktop" goto desktop
 rem ---------------- console mode (manual browser) ----------------
 title Qimeng Media Server
 
+rem No browser auto-open in any mode: the operator opens the URL manually.
+call :ensure_binary
+if errorlevel 1 pause
+if errorlevel 1 exit /b 1
+call :detect_running_backend
+if not errorlevel 1 (
+    echo ================================================================
+    echo   Qimeng Media Server is ALREADY RUNNING ^(port !QIMENG_ACTIVE_PORT!^)
+    echo ================================================================
+    echo.
+    echo  [INFO] Existing backend detected on port !QIMENG_ACTIVE_PORT!.
+    echo  [INFO] No second process was started against qimeng-data.
+    echo.
+    echo  -------- Ready-to-copy addresses --------
+    echo    This PC : http://127.0.0.1:!QIMENG_ACTIVE_PORT!
+    for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do (
+        set ip=%%a
+        set ip=!ip: =!
+        echo    LAN     : http://!ip!:!QIMENG_ACTIVE_PORT!
+    )
+    echo  -----------------------------------------
+    echo.
+    pause
+    exit /b 0
+)
+call :ensure_listen_port
+if errorlevel 1 exit /b !errorlevel!
+
 echo ================================================================
-echo   Qimeng Media Server (port 8420)
+echo   Qimeng Media Server (port !QIMENG_ACTIVE_PORT!)
 echo ================================================================
 echo.
+if not "!QIMENG_ACTIVE_PORT!"=="8420" (
+    echo  [INFO] Default port 8420 was unavailable; switched to free port !QIMENG_ACTIVE_PORT!.
+    echo.
+)
 echo  Starting the installed cloud-built backend (please wait
 echo  until you see the JSON log line with "HTTP" below)
 echo.
@@ -60,11 +94,11 @@ echo  The web UI will NOT open automatically. Open the address
 echo  below manually when the server is ready.
 echo.
 echo  -------- Ready-to-copy addresses --------
-echo    This PC : http://127.0.0.1:8420
+echo    This PC : http://127.0.0.1:!QIMENG_ACTIVE_PORT!
 for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do (
     set ip=%%a
     set ip=!ip: =!
-    echo    LAN     : http://!ip!:8420
+    echo    LAN     : http://!ip!:!QIMENG_ACTIVE_PORT!
 )
 echo  -----------------------------------------
 echo.
@@ -77,12 +111,6 @@ echo  To stop the server: close this window (or press Ctrl+C)
 echo ================================================================
 echo.
 
-rem No browser auto-open in any mode: the operator opens the URL manually.
-call :ensure_binary
-if errorlevel 1 pause
-if errorlevel 1 exit /b 1
-call :ensure_listen_port
-if errorlevel 1 exit /b !errorlevel!
 qimeng-server.exe
 pause
 exit /b 0
@@ -90,20 +118,20 @@ exit /b 0
 rem ---------------- nobrowser mode (headless backend) -----------------
 :nobrowser
 title Qimeng Backend
-set "QIMENG_BACKEND_READY_URL=http://127.0.0.1:8420/readyz"
 call :ensure_binary
 if errorlevel 1 exit /b 1
 rem Repeated shortcut clicks must reuse the healthy backend, not start a
 rem second process against the same data directory and listening port.
-rem /readyz is the root probe alias documented in api/openapi.yaml.
-powershell -NoProfile -Command "try { $r=Invoke-WebRequest -UseBasicParsing $env:QIMENG_BACKEND_READY_URL -TimeoutSec 2; if($r.StatusCode -eq 200){exit 0} } catch {}; exit 1"
+rem Probes runtime-endpoint.json first, then preferred port /readyz.
+call :detect_running_backend
 if not errorlevel 1 (
+    set "QIMENG_BACKEND_READY_URL=http://127.0.0.1:!QIMENG_ACTIVE_PORT!/readyz"
     echo [headless] backend already running; no second process started.
     goto backend_monitor
 )
 call :ensure_listen_port
 if errorlevel 1 exit /b !errorlevel!
-echo [start] qimeng-server.exe - keep this console open for backend output.
+echo [start] qimeng-server.exe on port !QIMENG_ACTIVE_PORT! - keep this console open for backend output.
 call :log_banner
 qimeng-server.exe
 set "BACKEND_EXIT_CODE=%errorlevel%"
@@ -116,14 +144,14 @@ exit /b %BACKEND_EXIT_CODE%
 :backend_monitor
 rem An already-running backend may have no console of its own. Keep this
 rem plain console visible and show readiness without restarting the server.
-echo [status] This console monitors the existing backend.
+echo [status] This console monitors the existing backend on port !QIMENG_ACTIVE_PORT!.
 echo [status] Closing this monitor does not stop the existing backend.
 powershell -NoProfile -Command "$pollSeconds=3; $previous=''; while($true){ $state='NOT READY'; try { if((Invoke-WebRequest -UseBasicParsing $env:QIMENG_BACKEND_READY_URL -TimeoutSec 2).StatusCode -eq 200){$state='RUNNING'} } catch {}; if($state -ne $previous){Write-Host ('[backend] '+$state); $previous=$state}; Start-Sleep -Seconds $pollSeconds }"
 exit /b 0
 
 rem ---------------- desktop mode (Tauri shell) ----------------
 :desktop
-netstat -ano | findstr ":8420" | findstr "LISTENING" >nul 2>&1
+call :detect_running_backend
 if errorlevel 1 (
     echo [desktop] backend not running - starting headless backend...
     call :ensure_binary
@@ -135,17 +163,18 @@ if errorlevel 1 (
     if errorlevel 1 exit /b !errorlevel!
     call :log_banner
     start "qimeng-server" /min cmd /c "qimeng-server.exe >> console.log 2>&1"
-    rem Wait (up to ~60s) until the backend answers, so the shell
-    rem never opens onto a dead port.
-    powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 120;$i++){try{$c=New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1',8420); $c.Close(); $ok=$true; break}catch{Start-Sleep -m 500}}; if($ok){exit 0}else{exit 1}"
+    rem Wait (up to ~60s) until the backend answers, checking both the
+    rem selected port and runtime-endpoint.json in case Go auto-fallback
+    rem switched ports during a bind race.
+    call :wait_desktop_backend
     if errorlevel 1 (
         echo [ERROR] backend did not come up within 60s - see server\console.log
         pause
         exit /b 1
     )
-    echo [desktop] backend is up.
+    echo [desktop] backend is up on port !QIMENG_ACTIVE_PORT!.
 ) else (
-    echo [desktop] backend already running on port 8420.
+    echo [desktop] backend already running on port !QIMENG_ACTIVE_PORT!.
 )
 if not exist "%DESKTOP_EXE%" (
     echo [ERROR] desktop shell not built yet. Build it once with:
@@ -156,7 +185,11 @@ if not exist "%DESKTOP_EXE%" (
     pause
     exit /b 1
 )
-start "" "%DESKTOP_EXE%"
+if not "!QIMENG_ACTIVE_PORT!"=="8420" (
+    start "" "%DESKTOP_EXE%" --server-url "http://127.0.0.1:!QIMENG_ACTIVE_PORT!"
+) else (
+    start "" "%DESKTOP_EXE%"
+)
 exit /b 0
 
 rem ---------------- shared helpers ----------------
@@ -169,9 +202,32 @@ echo.
 echo [ERROR] Cloud-built backend is missing. Ask AI to deploy the PC bundle.
 exit /b 1
 
+rem Probe <DataDir>\runtime-endpoint.json first, then preferred port (from
+rem QIMENG_LISTEN or default 8420) via /readyz. Exits 0 and sets
+rem QIMENG_ACTIVE_PORT when a healthy Qimeng backend is already running.
+:detect_running_backend
+set "DETECTED_PORT="
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$ports=New-Object System.Collections.Generic.List[int]; $ep=Join-Path $env:QIMENG_DATA_DIR 'runtime-endpoint.json'; if(Test-Path -LiteralPath $ep){ try{ $j=ConvertFrom-Json (Get-Content -LiteralPath $ep -Raw); $p=[int]$j.port; if($p -ge 1 -and $p -le 65535){ $ports.Add($p) } }catch{} }; $pref=8420; $lv=$env:QIMENG_LISTEN; if(-not [string]::IsNullOrWhiteSpace($lv)){ $lv=$lv.Trim(); if($lv -match '^(\d{1,5})$' -or $lv -match ':(\d{1,5})$'){ $cand=[int]$Matches[1]; if($cand -ge 1 -and $cand -le 65535){ $pref=$cand } } }; if(-not $ports.Contains($pref)){ $ports.Add($pref) }; foreach($p in $ports){ try{ $r=Invoke-WebRequest -UseBasicParsing ('http://127.0.0.1:'+$p+'/readyz') -TimeoutSec 2; if($r.StatusCode -eq 200){ Write-Output $p; exit 0 } }catch{} }; exit 1"`) do set "DETECTED_PORT=%%p"
+if defined DETECTED_PORT (
+    set "QIMENG_ACTIVE_PORT=!DETECTED_PORT!"
+    exit /b 0
+)
+exit /b 1
+
+rem Wait up to 60s for the newly started desktop backend and capture the
+rem final port from runtime-endpoint.json or active port /readyz probe.
+:wait_desktop_backend
+set "READY_PORT="
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$ep=Join-Path $env:QIMENG_DATA_DIR 'runtime-endpoint.json'; $basePort=[int]$env:QIMENG_ACTIVE_PORT; for($i=0;$i -lt 120;$i++){ $cands=New-Object System.Collections.Generic.List[int]; if(Test-Path -LiteralPath $ep){ try{ $j=ConvertFrom-Json (Get-Content -LiteralPath $ep -Raw); $p=[int]$j.port; if($p -ge 1 -and $p -le 65535){ $cands.Add($p) } }catch{} }; if(-not $cands.Contains($basePort)){ $cands.Add($basePort) }; foreach($p in $cands){ try{ $r=Invoke-WebRequest -UseBasicParsing ('http://127.0.0.1:'+$p+'/readyz') -TimeoutSec 2; if($r.StatusCode -eq 200){ Write-Output $p; exit 0 } }catch{} }; Start-Sleep -Milliseconds 500 }; exit 1"`) do set "READY_PORT=%%p"
+if defined READY_PORT (
+    set "QIMENG_ACTIVE_PORT=!READY_PORT!"
+    exit /b 0
+)
+exit /b 1
+
 rem Windows NAT driver (winnat) can reserve port 8420 (WSAEACCES). Run the
-rem preflight before starting a NEW server process. QIMENG_LISTEN is inherited
-rem unchanged; when it is set, the script checks the port inside it.
+rem preflight with -AutoFallback before starting a NEW server process so an
+rem occupied or reserved port automatically switches to a free random port.
 rem PowerShell 7.1+ (pwsh) is required deliberately - no 5.1 fallback.
 :ensure_listen_port
 where pwsh.exe >nul 2>nul
@@ -184,9 +240,12 @@ if errorlevel 1 (
     pause
     exit /b 4
 )
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\ensure-listen-port.ps1"
+set "PORT_FILE=%TEMP%\qimeng-port-%RANDOM%-%RANDOM%.txt"
+if exist "!PORT_FILE!" del /f /q "!PORT_FILE!" >nul 2>&1
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\ensure-listen-port.ps1" -AutoFallback -PortFile "!PORT_FILE!"
 set "PREFLIGHT_EXIT=!errorlevel!"
 if not "!PREFLIGHT_EXIT!"=="0" (
+    if exist "!PORT_FILE!" del /f /q "!PORT_FILE!" >nul 2>&1
     echo.
     echo [ERROR] Listen-port preflight failed ^(exit !PREFLIGHT_EXIT!^).
     echo [ERROR] Backend was NOT started. Read the message above.
@@ -194,6 +253,13 @@ if not "!PREFLIGHT_EXIT!"=="0" (
     pause
     exit /b !PREFLIGHT_EXIT!
 )
+if exist "!PORT_FILE!" (
+    set /p QIMENG_ACTIVE_PORT=<"!PORT_FILE!"
+    del /f /q "!PORT_FILE!" >nul 2>&1
+)
+set "QIMENG_PORT_AUTO_FALLBACK=1"
+rem Preserve any custom host prefix in QIMENG_LISTEN (e.g. 127.0.0.1:8420 -> 127.0.0.1:<active>).
+for /f "usebackq delims=" %%l in (`powershell -NoProfile -Command "$p=$env:QIMENG_ACTIVE_PORT.Trim(); $lv=$env:QIMENG_LISTEN; if([string]::IsNullOrWhiteSpace($lv)){ Write-Output (':'+$p) } elseif($lv.Trim() -match '^(.*):(\d{1,5})$'){ Write-Output ($Matches[1]+':'+$p) } else { Write-Output (':'+$p) }"`) do set "QIMENG_LISTEN=%%l"
 exit /b 0
 
 rem log_banner appends a start banner (timestamp + ready-to-copy URLs)
@@ -201,12 +267,12 @@ rem to server\console.log so the headless backend "outputs" the LAN
 rem addresses somewhere a human can find them (2026-10-04 user request).
 :log_banner
 >> console.log echo ========================================================
->> console.log echo   [%date% %time%] Qimeng backend starting (headless)
->> console.log echo   This PC : http://127.0.0.1:8420
+>> console.log echo   [%date% %time%] Qimeng backend starting (headless, port !QIMENG_ACTIVE_PORT!)
+>> console.log echo   This PC : http://127.0.0.1:!QIMENG_ACTIVE_PORT!
 for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do (
     set ip=%%a
     set ip=!ip: =!
-    >> console.log echo   LAN     : http://!ip!:8420
+    >> console.log echo   LAN     : http://!ip!:!QIMENG_ACTIVE_PORT!
 )
 >> console.log echo   (172.x / 192.168.56.x = virtual adapters, usually unusable)
 >> console.log echo ========================================================

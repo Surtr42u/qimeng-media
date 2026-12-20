@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { LoadingHint } from '@/components/ui/loading-hint'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
 import { blockWindowMaximize, isEditableTarget } from '@/lib/desktop-window'
 
 export interface FullscreenTransitionProps {
@@ -31,15 +32,17 @@ export function FullscreenTransition({
     closeBtnRef.current?.focus({ preventScroll: true })
   }, [])
 
+  // BL-NAV-1：Esc 与桌面壳返回键统一走 LIFO 关闭栈
+  useOverlayDismiss(true, () => {
+    blockWindowMaximize()
+    onClose()
+    return true
+  })
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return
       if (e.altKey || e.ctrlKey || e.metaKey) return
-      if (e.key === 'Escape') {
-        blockWindowMaximize()
-        onClose()
-        return
-      }
       if (!e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'PageUp') && onPrev) {
         e.preventDefault()
         onPrev()
@@ -52,7 +55,7 @@ export function FullscreenTransition({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, onPrev, onNext])
+  }, [onPrev, onNext])
 
   return createPortal(
     <div

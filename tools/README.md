@@ -13,7 +13,7 @@
 | `tools/check_glib_patch.py` | 桌面端 `desktop/vendor/glib` 补丁来源与哈希校验 | 见 [desktop/vendor/README.md](../desktop/vendor/README.md) |
 | `tools/audit_library.py` | 历史数据与 SQLite 只读对账（`mode=ro`，支持可选旧 v2 备份对照） | [历史数据只读对账](#历史数据只读对账) |
 | `tools/import_creator_profiles.py` | 作者公开档案受控填充兼容入口（转发 `ai_maintenance/profile_import.py`） | [作者公开档案受控填充](#作者公开档案受控填充) |
-| `tools/ensure-listen-port.ps1` | Windows 启服前 `8420`/`winnat` 保留段预检（必需 `pwsh` 7.1+） | 见 [server/README](../server/README.md#windows-启动端口预检) |
+| `tools/ensure-listen-port.ps1` | Windows 启服前 `8420`/`winnat` 保留段预检与可选 `-AutoFallback` 空闲端口回退（必需 `pwsh` 7.1+） | 见 [server/README](../server/README.md#windows-启动端口预检) |
 | `tools/release_manifest.py` / `cold_backup.py` | 发布版本清单校验 / 停服冷备与恢复辅助 | 见 [docs/RESTORE.md](../docs/RESTORE.md#ai-升级与回退执行清单) |
 | `tools/migrate_backup_layout.py` | 旧三代维护目录只读核对与 `--apply` 复制升两代布局（永不删除旧文件） | 见 [authors API](../docs/api/authors.md#作者总表镜像的两代分代目录2026-11-07) |
 | `tools/discover_lan.py` | 局域网 UDP 18421 发现调试客户端（不发 token） | 见 [server/README](../server/README.md#局域网发现) |
@@ -25,7 +25,7 @@
 
 ## AI 工具平台与研究指引
 
-- **现行入口（`3.0.0 / 4.0.0 / 2026-12-14.1`）**：优先用 `guide(scene)` 按场景加载 ≤2 KB 作战清单或 `qai task <recipe>` 取精简任务卡（6 配方：`author.discover`/`work.research`/`author.profile`/`media.ingest`/`pack.ingest`/`media.batch`），详细配置、19 工具、诊断/未完成识别与 `nextAction` 自愈边界（含 `SOURCE_BUSY`/`INCOMPLETE_MEDIA`/`CONFLICT`）见 [工具说明](ai_maintenance/README.md#4-环境变量与凭据配置) 与 [工具说明「本机入库与安全边界」](ai_maintenance/README.md#5-filerefartifactref-与安全边界)，分发见 [AI_PLATFORM_DISTRIBUTION.md](../docs/AI_PLATFORM_DISTRIBUTION.md)。
+- **现行入口（`3.0.0 / 4.0.0 / 2026-12-20.1`）**：优先用 `guide(scene)` 按场景加载 ≤2 KB 作战清单或 `qai task <recipe>` 取精简任务卡（6 配方：`author.discover`/`work.research`/`author.profile`/`media.ingest`/`pack.ingest`/`media.batch`），详细配置、19 工具、本机入库自检/诊断包查阅、upload 批量串联元数据、`sequence_gaps(compact=true)` 与 `nextAction` 自愈边界（含 `SOURCE_BUSY`/`INCOMPLETE_MEDIA`/`VIDEO_PROBE_TIMEOUT`/`CONFLICT`）见 [工具说明](ai_maintenance/README.md#4-环境变量与凭据配置) 与 [工具说明「本机入库与安全边界」](ai_maintenance/README.md#5-filerefartifactref-与安全边界)，分发见 [AI_PLATFORM_DISTRIBUTION.md](../docs/AI_PLATFORM_DISTRIBUTION.md)。
 - **命名与研究规范**：组图命名纯规划引擎位于 [ai_maintenance/media_naming.py](ai_maintenance/media_naming.py)（半角圆括号 `(1)..(n)`、补最小空号，常规未识别作者归 `其他搁置`）；识图与作者核实方法学见 [IMAGE_RESEARCH.md](IMAGE_RESEARCH.md)、[AUTHOR_RESEARCH.md](AUTHOR_RESEARCH.md) 与 [MEDIA_RESEARCH_IMPORT.md](MEDIA_RESEARCH_IMPORT.md)。
 
 ---

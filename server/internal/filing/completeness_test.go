@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func makeBox(boxType string, payload []byte) []byte {
@@ -367,5 +368,90 @@ func TestProbeVideoContainerCompleteIntegration(t *testing.T) {
 	}
 	if err := ProbeVideoContainerComplete(context.Background(), truncPath); !errors.Is(err, ErrIncompleteMedia) {
 		t.Fatalf("半截视频应被 ffprobe 拒绝并返回 ErrIncompleteMedia, got %v", err)
+	}
+}
+
+func TestProbeVideoTimeoutRetryAndDistinctError(t *testing.T) {
+	origLookPath := ffprobeLookPath
+	origRunner := ffprobeCommandRunner
+	origTimeout := probeTimeoutOverride
+	origBackoff := probeRetryBackoffOverride
+	t.Cleanup(func() {
+		ffprobeLookPath = origLookPath
+		ffprobeCommandRunner = origRunner
+		probeTimeoutOverride = origTimeout
+		probeRetryBackoffOverride = origBackoff
+	})
+
+	ffprobeLookPath = func(file string) (string, error) { return "/mock/ffprobe", nil }
+	probeTimeoutOverride = 50 * time.Millisecond
+	probeRetryBackoffOverride = 10 * time.Millisecond
+
+	absTarget := filepath.Join(t.TempDir(), "clip.mp4")
+
+	// 1) 首次超时 + 短退避重试成功 -> 返回 nil 且共调用 2 次。
+	attempts := 0
+	ffprobeCommandRunner = func(ctx context.Context, _ string, _ []string) ([]byte, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return []byte(`{"streams":[{"codec_type":"video"}],"format":{"duration":"8.5"}}`), nil
+	}
+	if err := ProbeVideoContainerCompleteWithBin(context.Background(), "", absTarget); err != nil {
+		t.Fatalf("首次超时重试成功应返回 nil, got %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("重试成功应调用 2 次, got %d", attempts)
+	}
+
+	// 2) 连续两次超时 -> 返回 *VideoProbeTimeoutError（匹配 ErrVideoProbeTimeout 且绝不匹配 ErrIncompleteMedia）。
+	attempts = 0
+	ffprobeCommandRunner = func(_ context.Context, _ string, _ []string) ([]byte, error) {
+		attempts++
+		return nil, context.DeadlineExceeded
+	}
+	err := ProbeVideoContainerCompleteWithBin(context.Background(), "", absTarget)
+	if !errors.Is(err, ErrVideoProbeTimeout) {
+		t.Fatalf("连续超时应返回 ErrVideoProbeTimeout, got %v", err)
+	}
+	if errors.Is(err, ErrIncompleteMedia) {
+		t.Fatalf("VideoProbeTimeoutError 绝不能 Unwrap 到 ErrIncompleteMedia, got %v", err)
+	}
+	var timeoutErr *VideoProbeTimeoutError
+	if !errors.As(err, &timeoutErr) || timeoutErr.Attempts != videoProbeMaxAttempts {
+		t.Fatalf("期望 *VideoProbeTimeoutError(Attempts=%d), got %#v", videoProbeMaxAttempts, err)
+	}
+	if attempts != videoProbeMaxAttempts {
+		t.Fatalf("连续超时应尝试 %d 次, got %d", videoProbeMaxAttempts, attempts)
+	}
+
+	// 3) 非超时探测失败（真实容器损坏）-> 不重试，直接返回 ErrIncompleteMedia 且不匹配 ErrVideoProbeTimeout。
+	attempts = 0
+	ffprobeCommandRunner = func(_ context.Context, _ string, _ []string) ([]byte, error) {
+		attempts++
+		return nil, errors.New("exit status 1")
+	}
+	err = ProbeVideoContainerCompleteWithBin(context.Background(), "", absTarget)
+	if !errors.Is(err, ErrIncompleteMedia) || errors.Is(err, ErrVideoProbeTimeout) {
+		t.Fatalf("非超时失败应返回 ErrIncompleteMedia 而非 ErrVideoProbeTimeout, got %v", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("非超时失败不应重试, got %d 次", attempts)
+	}
+
+	// 4) 退避期间父 ctx 取消 -> 立即返回 context.Canceled。
+	probeRetryBackoffOverride = 5 * time.Second
+	parentCtx, cancel := context.WithCancel(context.Background())
+	ffprobeCommandRunner = func(_ context.Context, _ string, _ []string) ([]byte, error) {
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			cancel()
+		}()
+		return nil, context.DeadlineExceeded
+	}
+	err = ProbeVideoContainerCompleteWithBin(parentCtx, "", absTarget)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("父 ctx 取消应返回 context.Canceled, got %v", err)
 	}
 }

@@ -3,8 +3,8 @@
  * 所属库/路径/统计/外挂字幕信息，以及主保留单选与同库类型副本勾选。
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
-import { ExternalLink, Film, Heart, Image as ImageIcon, Subtitles } from 'lucide-react'
+import { Link, useLocation } from 'react-router'
+import { CheckCheck, ExternalLink, Film, Heart, Image as ImageIcon, Subtitles } from 'lucide-react'
 import type { DuplicateGroup, DuplicateGroupItem } from '@/api/generated'
 import { useAssetDetail } from '@/hooks/use-assets'
 import {
@@ -16,7 +16,7 @@ import {
   isCrossKindItem,
 } from '@/lib/duplicates'
 import { formatBytes, formatCount } from '@/lib/format'
-import { assetDetail } from '@/lib/route-keys'
+import { assetDetailWithSearch, type OverlayDetailState } from '@/lib/route-keys'
 
 function DuplicateAssetThumb({ item }: { item: DuplicateGroupItem }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -69,22 +69,29 @@ export function DuplicateAssetRow({
   keepAssetId,
   checkedForMerge,
   busy,
+  ignoreBusy = false,
+  navState,
   onSelectKeep,
   onToggleMerge,
+  onAllowPair,
 }: {
   group: DuplicateGroup
   item: DuplicateGroupItem
   keepAssetId: string | null
   checkedForMerge: boolean
   busy: boolean
+  ignoreBusy?: boolean
+  navState?: OverlayDetailState
   onSelectKeep: (assetId: string) => void
   onToggleMerge: (assetId: string) => void
+  onAllowPair?: () => void
 }) {
+  const { search } = useLocation()
   const isKeep = keepAssetId === item.assetId
   const canKeep = canSelectAsKeep(group, item)
   const crossKindIsolated = !isKeep && isCrossKindItem(group, keepAssetId, item)
   const mergeDisabled = busy || !group.mergeable || isKeep || crossKindIsolated
-  const detailPath = assetDetail(item.assetId)
+  const detailPath = assetDetailWithSearch(item.assetId, search)
 
   return (
     <div className={`dup-item${isKeep ? ' dup-item--keep' : ''}${crossKindIsolated ? ' dup-item--isolated' : ''}`}>
@@ -119,13 +126,13 @@ export function DuplicateAssetRow({
         </label>
       </div>
 
-      <Link className="dup-thumb-link" to={detailPath} title={`查看「${item.fileName}」详情`}>
+      <Link className="dup-thumb-link" to={detailPath} state={navState} title={`查看「${item.fileName}」详情`}>
         <DuplicateAssetThumb item={item} />
       </Link>
 
       <div className="dup-item-body">
         <div className="dup-item-head">
-          <Link className="dup-item-title" to={detailPath} title={item.fileName}>
+          <Link className="dup-item-title" to={detailPath} state={navState} title={item.fileName}>
             {item.fileName}
             <ExternalLink aria-hidden="true" />
           </Link>
@@ -157,14 +164,28 @@ export function DuplicateAssetRow({
           {item.browseSeconds > 0 && <span>停留 {formatBrowseDuration(item.browseSeconds)}</span>}
         </div>
 
-        <div className="dup-item-subtitles">
-          <span className="dup-sub-label">
-            <Subtitles aria-hidden="true" />
-            {item.subtitleCount > 0 ? `外挂字幕 ${item.subtitleCount} 轨` : '无外挂字幕'}
-          </span>
-          {item.subtitleLanguages.map((lang, idx) => (
-            <span className="dup-meta-chip" key={`${lang}-${idx}`}>{lang}</span>
-          ))}
+        <div className="dup-similar-bottom">
+          <div className="dup-item-subtitles">
+            <span className="dup-sub-label">
+              <Subtitles aria-hidden="true" />
+              {item.subtitleCount > 0 ? `外挂字幕 ${item.subtitleCount} 轨` : '无外挂字幕'}
+            </span>
+            {item.subtitleLanguages.map((lang, idx) => (
+              <span className="dup-meta-chip" key={`${lang}-${idx}`}>{lang}</span>
+            ))}
+          </div>
+          {onAllowPair && (
+            <button
+              className="pill dup-inline-action"
+              type="button"
+              disabled={busy || ignoreBusy}
+              title="仅忽略此文件与主项之间的重复命中"
+              onClick={onAllowPair}
+            >
+              <CheckCheck aria-hidden="true" />
+              仅允许此对
+            </button>
+          )}
         </div>
       </div>
     </div>

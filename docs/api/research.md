@@ -3,7 +3,7 @@
 > [API 目录与全局约定](../GUIDE_API.md)。字段/路径/schema 以 [OpenAPI](../../api/openapi.yaml) 为准；本页解释用法、限额与边界。决策见 [ADR-0053](../adr/0053-研究流水线API集成.md)。
 > **代码落点**：`server/internal/httpapi/research.go`、`server/internal/research/`（`client.go` / `sidecar.go` / `service.go`）。
 
-研究流水线面向"作者/作品核验与反查"：服务端原生纯 HTTP provider 网关 + PC 本地 Lens sidecar 代理。**默认关闭**（`research.enabled=false`），嵌入式/Android 单机形态同样默认关闭且不新增任何监听面——三个端点都挂在既有服务端上。
+研究流水线面向"作者/作品核验与反查"：服务端原生纯 HTTP provider 网关 + PC 本地 Lens sidecar 代理。**默认关闭**（`research.enabled=false`）；原 Android 嵌入式单机形态已于 Phase 1 退役，现行仅由 PC/NAS 独立 Go 服务端承载，三个端点都挂在既有服务端上且不新增任何监听面。
 
 ## 能力边界（先看这里）
 
@@ -133,7 +133,7 @@ sidecar 实现与部署细节见 [tools/research_sidecar/README.md](../../tools/
 
 ```yaml
 research:
-  enabled: false            # 默认关闭；嵌入式/Android 形态保持关闭
+  enabled: false            # 默认关闭（Android 已收口为纯客户端，无嵌入式服务端）
   sidecar_endpoint: ""      # 仅 http://127.0.0.1:<port> 或 http://[::1]:<port>
   sidecar_token: ""         # 只从 env 或被忽略的 *.local 配置读取，禁止入库
   provider_proxy: ""        # 可选显式代理（http/https/socks5/socks5h://host:port）；空 = 直连 + 公网 IP 校验
@@ -253,11 +253,11 @@ Lens 与 provider 互不替代：Lens 失败不影响 provider，provider 失败
 - **出口**：只走内建安全 HTTP 客户端——仅 https、provider 域名白名单、禁重定向与环境代理、超时 20s、响应上限 2MiB。默认直连并在拨号前校验公网地址；显式配置 `provider_proxy`（如本机 FlClash 混合端口 `http://127.0.0.1:7890` 或宿主机代理）时仅经该代理远端解析目标域名并转发，代理不可达或 CONNECT 失败严格 fail-closed 返回 `PROXY_UNAVAILABLE`（绝不静默直连），日志与错误统一脱敏 `userinfo`；不提供任意 URL 抓取面，也不影响 Lens sidecar 链路。详见 [SECURITY](../SECURITY.md#研究-provider-网关出站与显式代理边界adr-00532026-11-30)。
 - **sidecar 凭据**：token 只经环境变量或被忽略的 `*.local` 配置注入；错误响应不回显 token、sidecar 响应正文不转发。
 - **部署方式**：PC 上另行运行 Lens sidecar（headless 浏览器 + 单实例串行），配置 `sidecar_endpoint` 与 `QIMENG_RESEARCH_SIDECAR_TOKEN`，再设 `research.enabled=true`；若本机启用 TUN fake-IP（`198.18.0.0/15`）需显式配置 `QIMENG_RESEARCH_PROVIDER_PROXY` 指向本机代理端口；服务端不启动/托管 sidecar。
-- **嵌入式/Android**：默认关闭；打开只会带来出网与 CPU 开销，不新增监听面，但移动网络下的平台访问与 sidecar 依赖不保证。
+- **Android 形态说明**：原嵌入式单机服务端已于 Phase 1 退役；Android 现为纯客户端，不承载本网关或 sidecar。
 
 ## 已知限制（实际验收状态）
 
-- 796d813f 已安装 PC/手机；2026-11-07 真实实例试验跑通 `context` 与 `/lens`（13s、frame SHA 一致、links 空）。2026-11-30 已在源码补齐 `provider_proxy` 显式代理出口与本地 stub HTTP CONNECT/SOCKS5 fail-closed 单测，以解决本机 TUN fake-IP（`198.18.x.x`）触发 `ADDRESS_BLOCKED` 的问题；真实平台查询与真实 429/503/504 仍待部署后验收。默认关闭，日常启动不自动启用研究。
+- **历史验收记录（非当前发版状态）**：`796d813f` 曾安装 PC/手机并于 2026-11-07 真实实例试验跑通 `context` 与 `/lens`（13s、frame SHA 一致、links 空）；2026-11-30 曾在源码补齐 `provider_proxy` 显式代理出口与本地 stub HTTP CONNECT/SOCKS5 fail-closed 单测，以解决本机 TUN fake-IP（`198.18.x.x`）触发 `ADDRESS_BLOCKED` 的问题。上述为历史验收留痕；真实平台查询与真实 429/503/504 仍待部署后验收，默认关闭且日常启动不自动启用研究。
 - Bing 依赖 HTML 结构（`b_algo`），平台改版会导致 `provider_unavailable`；yande.re/e621/wayback 同为第三方公开接口，可用性不受本项目控制。
 - Lens 单实例串行、单帧耗时 17–18s（实测 25–40s/帧），批量反查需按预算排队；`links` 为空是已确认缺陷，不能靠重试修复。
 - 研究证据落盘目录随 `dataDir`（Docker 部署注意卷内空间与备份策略）。

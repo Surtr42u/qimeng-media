@@ -162,6 +162,15 @@ type DeviceApplyTask struct {
 	VerificationJson sql.NullString
 }
 
+type DuplicateIgnore struct {
+	AssetIDA        string
+	AssetIDB        string
+	Scope           string
+	ContentVersionA int64
+	ContentVersionB int64
+	CreatedAt       string
+}
+
 type Favorite struct {
 	AssetID   string
 	CreatedAt string

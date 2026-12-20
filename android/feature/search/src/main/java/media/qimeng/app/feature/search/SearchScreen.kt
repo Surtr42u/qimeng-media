@@ -29,7 +29,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -103,6 +105,15 @@ fun SearchScreen(
         if (!initialQuery.isNullOrBlank()) viewModel.submitFromDeepLink(initialQuery)
     }
 
+    // 空白入口态直焦弹键盘（BL-AND-1）：用 rememberSaveable 锁定「本次进入仅自动聚焦一次」，
+    // 防止从详情页返回结果态或携词深链进入时误弹键盘遮挡结果。
+    var hasAutoFocusedOnEntry by rememberSaveable(initialQuery) { mutableStateOf(false) }
+    val autoFocusOnEntry = shouldAutoFocusSearchEntry(
+        initialQuery = initialQuery,
+        phase = state.phase,
+        hasAutoFocused = hasAutoFocusedOnEntry,
+    )
+
     // 返回族同链：左上箭头与系统返回走同一分发（旧版 searchBack.setOnClickListener { handleBack() }）。
     // 修复E 三分支（2026-09-14 用户反馈「标签深链搜索页返回多一层」）：
     // ① EMPTY 相位 → onBack()（原语义不变）；
@@ -130,6 +141,8 @@ fun SearchScreen(
         SearchTopBar(
             query = state.query,
             phase = state.phase,
+            autoFocusOnEntry = autoFocusOnEntry,
+            onAutoFocusDispatched = { hasAutoFocusedOnEntry = true },
             onQueryChange = viewModel::onQueryChange,
             onSubmit = { viewModel.submit(state.query) },
             onBackClick = handleBackAction,
@@ -173,6 +186,8 @@ fun SearchScreen(
 private fun SearchTopBar(
     query: String,
     phase: SearchPhase,
+    autoFocusOnEntry: Boolean,
+    onAutoFocusDispatched: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onBackClick: () -> Unit,
@@ -180,6 +195,7 @@ private fun SearchTopBar(
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    var isFieldLaidOut by remember { mutableStateOf(false) }
     var textFieldValue by remember {
         mutableStateOf(
             TextFieldValue(
@@ -193,6 +209,18 @@ private fun SearchTopBar(
             current = textFieldValue,
             externalQuery = query,
         )
+    }
+    LaunchedEffect(autoFocusOnEntry, isFieldLaidOut) {
+        if (!autoFocusOnEntry || !isFieldLaidOut) return@LaunchedEffect
+        // 等待首个布局挂接后的下一帧再请求焦点，规避真机首帧 FocusTarget 未挂接导致的失效或异常
+        withFrameNanos { }
+        onAutoFocusDispatched()
+        try {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        } catch (_: IllegalStateException) {
+            // 未完成挂接时静默跳过，避免影响页面正常进入
+        }
     }
 
     var fieldBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -224,7 +252,10 @@ private fun SearchTopBar(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .onGloballyPositioned { fieldBoxCoords = it }
+                .onGloballyPositioned { coords ->
+                    fieldBoxCoords = coords
+                    if (coords.isAttached) isFieldLaidOut = true
+                }
                 .interceptResultFieldTap(
                     enabled = phase == SearchPhase.RESULT,
                     shouldBypass = { pos -> currentIsTapOnClear.value(pos) },
@@ -509,6 +540,17 @@ private fun SearchFilterOptions(
         )
     }
 }
+
+/**
+ * 判断本次进入搜索页是否应自动聚焦输入框并拉起软键盘（`BL-AND-1`）：
+ * - 仅在无非空携词参数、处于空白入口态（[SearchPhase.EMPTY]）且本次进入尚未执行过自动聚焦时返回 `true`；
+ * - 标签/外部深链直达、从详情返回结果态或已完成过一次自动聚焦时均返回 `false`，避免遮挡结果。
+ */
+internal fun shouldAutoFocusSearchEntry(
+    initialQuery: String?,
+    phase: SearchPhase,
+    hasAutoFocused: Boolean,
+): Boolean = initialQuery.isNullOrBlank() && phase == SearchPhase.EMPTY && !hasAutoFocused
 
 /**
  * 同步外部 [externalQuery] 到搜索框 [TextFieldValue]（P3-2b）：

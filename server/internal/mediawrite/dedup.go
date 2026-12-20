@@ -1,8 +1,10 @@
 package mediawrite
 
 import (
+	"cmp"
 	"context"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"qimeng-media/server/internal/scanner"
@@ -60,21 +62,120 @@ type DuplicateGroupList struct {
 }
 
 // ListDuplicateGroups 列出启用库内按非空 content_sha256 分组的重复资产（每组 ≥ 2 条），
-// 为视频资产补齐外挂字幕数量与语言列表，并计算 crossKind / mergeable 标记（Phase 4 D-11）。
+// 为视频资产补齐外挂字幕数量与语言列表，并计算 crossKind / mergeable 标记（Phase 4 D-11）；
+// 同时按 BL-DUP-3 有效成对忽略记录剪枝已忽略边并重算 totalGroups 与 reclaimableBytes。
 func (s *Service) ListDuplicateGroups(ctx context.Context, filter DuplicateGroupFilter) (DuplicateGroupList, error) {
 	if filter.Kind != "" && filter.Kind != scanner.LibraryKindNormal && filter.Kind != scanner.LibraryKindCos {
 		return DuplicateGroupList{}, fail(InvalidMergeInput, "kind 仅支持 normal 或 cos", nil)
 	}
-	page, err := store.ListDuplicateGroups(ctx, s.conn, store.DuplicateGroupFilter{
-		LibraryID: filter.LibraryID,
-		Kind:      filter.Kind,
-		Limit:     filter.Limit,
-		Offset:    filter.Offset,
-	})
+	if filter.Limit <= 0 {
+		filter.Limit = 50
+	}
+	if filter.Offset < 0 {
+		filter.Offset = 0
+	}
+
+	ignoredPairs, err := store.ListActiveDuplicateIgnorePairs(ctx, s.conn, store.DuplicateIgnoreScopeExact)
+	if err != nil {
+		return DuplicateGroupList{}, fail(InternalFailure, "加载同指纹重复忽略集合", err)
+	}
+
+	var page store.DuplicateGroupPage
+	if len(ignoredPairs) == 0 {
+		page, err = store.ListDuplicateGroups(ctx, s.conn, store.DuplicateGroupFilter{
+			LibraryID: filter.LibraryID,
+			Kind:      filter.Kind,
+			Limit:     filter.Limit,
+			Offset:    filter.Offset,
+		})
+	} else {
+		page, err = s.listDuplicateGroupsWithIgnores(ctx, filter, ignoredPairs)
+	}
 	if err != nil {
 		return DuplicateGroupList{}, fail(InternalFailure, "查询同指纹重复分组", err)
 	}
 
+	return buildDuplicateGroupListResponse(page), nil
+}
+
+func (s *Service) listDuplicateGroupsWithIgnores(
+	ctx context.Context,
+	filter DuplicateGroupFilter,
+	ignored map[store.DuplicateIgnorePair]struct{},
+) (store.DuplicateGroupPage, error) {
+	candidates, err := store.ListAllExactDuplicateCandidates(ctx, s.conn)
+	if err != nil {
+		return store.DuplicateGroupPage{}, err
+	}
+
+	var validGroups []prunedExactDuplicateGroup
+	for start := 0; start < len(candidates); {
+		sha := candidates[start].ContentSHA256
+		end := start + 1
+		for end < len(candidates) && candidates[end].ContentSHA256 == sha {
+			end++
+		}
+		if pruned, ok := pruneExactDuplicateGroup(sha, candidates[start:end], ignored, filter); ok {
+			validGroups = append(validGroups, pruned)
+		}
+		start = end
+	}
+	if len(validGroups) == 0 {
+		return store.DuplicateGroupPage{}, nil
+	}
+
+	slices.SortFunc(validGroups, func(a, b prunedExactDuplicateGroup) int {
+		if c := cmp.Compare(b.reclaimableBytes, a.reclaimableBytes); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.contentSHA256, b.contentSHA256)
+	})
+
+	var totalReclaimable int64
+	for _, g := range validGroups {
+		totalReclaimable += g.reclaimableBytes
+	}
+	page := store.DuplicateGroupPage{
+		TotalGroups:      len(validGroups),
+		ReclaimableBytes: totalReclaimable,
+	}
+	if filter.Offset >= len(validGroups) {
+		return page, nil
+	}
+	sliceEnd := min(filter.Offset+filter.Limit, len(validGroups))
+	pageGroups := validGroups[filter.Offset:sliceEnd]
+
+	pageIDs := make([]string, 0, len(pageGroups)*2)
+	for _, g := range pageGroups {
+		pageIDs = append(pageIDs, g.assetIDs...)
+	}
+	hydrated, err := store.ListDuplicateItemsByIDs(ctx, s.conn, pageIDs)
+	if err != nil {
+		return store.DuplicateGroupPage{}, err
+	}
+
+	page.Groups = make([]store.DuplicateGroupRow, 0, len(pageGroups))
+	for _, g := range pageGroups {
+		items := make([]store.DuplicateItemRow, 0, len(g.assetIDs))
+		for _, id := range g.assetIDs {
+			if row, ok := hydrated[id]; ok {
+				items = append(items, row)
+			}
+		}
+		if len(items) < 2 {
+			continue
+		}
+		page.Groups = append(page.Groups, store.DuplicateGroupRow{
+			ContentSHA256:    g.contentSHA256,
+			SizeBytes:        g.sizeBytes,
+			ReclaimableBytes: g.reclaimableBytes,
+			Items:            items,
+		})
+	}
+	return page, nil
+}
+
+func buildDuplicateGroupListResponse(page store.DuplicateGroupPage) DuplicateGroupList {
 	out := DuplicateGroupList{
 		TotalGroups:      page.TotalGroups,
 		ReclaimableBytes: page.ReclaimableBytes,
@@ -140,5 +241,5 @@ func (s *Service) ListDuplicateGroups(ctx context.Context, filter DuplicateGroup
 			Items:            items,
 		})
 	}
-	return out, nil
+	return out
 }

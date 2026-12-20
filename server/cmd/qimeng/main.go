@@ -33,6 +33,7 @@ import (
 	"qimeng-media/server/internal/buildinfo"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
+	"qimeng-media/server/internal/diagbundle"
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/hashbackfill"
@@ -351,6 +352,14 @@ func main() {
 			"lensPerDay", cfg.Research.LensPerDay,
 			"providerPerMinute", cfg.Research.ProviderPerMinute)
 	}
+	diagBundleStore, diagErr := diagbundle.NewStore(diagbundle.Options{
+		Dir: filepath.Join(cfg.DataDir, filepath.FromSlash(diagbundle.DirRelPath)),
+		Now: time.Now,
+	})
+	if diagErr != nil {
+		logger.Warn("初始化自动诊断包目录存储失败，降级为内存存储", "error", diagErr)
+		diagBundleStore, _ = diagbundle.NewStore(diagbundle.Options{Now: time.Now})
+	}
 	apiSrv, err := httpapi.New(httpapi.Deps{
 		CreatorProfiles: creatorProfiles,
 		Revision:        revisionService, Writes: writeService, TXT: txtService,
@@ -367,6 +376,7 @@ func main() {
 		TokenTTL:    cfg.TokenTTL,
 		Logger:      logger,
 		LogStore:    logStore,
+		DiagBundles: diagBundleStore,
 		Version:     version,
 		// 上传挂靠编排 + 作者总表镜像 + 作者编辑用例（ADR-0019：DI 在
 		// main；三服务无额外外部依赖，缺省实例即生产实现，这里显式装配是
@@ -406,8 +416,25 @@ func main() {
 
 	handler := apiSrv.Handler()
 
+	// 先原子绑定 HTTP 监听端口（支持按需自动回退至空闲随机端口），拿到真实监听地址后
+	// 再启动局域网 UDP 发现（使 Android 自动发现广播真实端口）并写 runtime-endpoint.json。
+	ln, actualListen, fellBack, listenErr := listenWithFallback(cfg.Listen, cfg.PortAutoFallback)
+	if listenErr != nil {
+		logger.Error("绑定 HTTP 监听地址失败", "listen", cfg.Listen, "autoFallback", cfg.PortAutoFallback, "error", listenErr)
+		os.Exit(1)
+	}
+	actualPort := extractPort(actualListen)
+	if fellBack {
+		logger.Warn("首选监听端口不可用，已自动切换至空闲端口",
+			"fallbackFrom", cfg.Listen, "listen", actualListen, "port", actualPort)
+	}
+	ep := buildRuntimeEndpoint(os.Getpid(), actualPort, actualListen, time.Now())
+	if epErr := writeRuntimeEndpoint(cfg.DataDir, ep); epErr != nil {
+		logger.Warn("写入运行时端点文件失败（不影响服务监听）", "file", runtimeEndpointFile, "error", epErr)
+	}
+
 	srv := &http.Server{
-		Addr:    cfg.Listen,
+		Addr:    actualListen,
 		Handler: handler,
 		// 读超时只限 header：媒体直链依赖长连接与大响应体，
 		// 不能设全局 ReadTimeout/WriteTimeout 一刀切掐掉大文件传输。
@@ -422,7 +449,7 @@ func main() {
 	creatorDone := make(chan struct{})
 	safego.Go(logger, "作者公开资料维护", func() { defer close(creatorDone); creatorProfiles.Run(ctx) })
 	defer stop()
-	closeDiscovery, discoveryErr := landiscovery.Start(cfg.Listen, logger)
+	closeDiscovery, discoveryErr := landiscovery.Start(actualListen, logger)
 	if discoveryErr != nil {
 		logger.Warn("局域网发现不可用，仍可手动填写地址", "error", discoveryErr)
 	} else {
@@ -464,15 +491,22 @@ func main() {
 	// errCh 把 goroutine 里的监听错误传回主流程——不允许 err 悄悄丢失。
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("HTTP 服务启动", "listen", cfg.Listen)
+		if fellBack {
+			logger.Info("HTTP 服务启动", "listen", actualListen, "port", actualPort, "fallbackFrom", cfg.Listen)
+		} else {
+			logger.Info("HTTP 服务启动", "listen", actualListen, "port", actualPort)
+		}
 		// http.ErrServerClosed 是 Shutdown 的正常返回，不算故障。
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("HTTP 服务异常退出: %w", err)
 		}
 	}()
 
 	select {
 	case err := <-errCh:
+		if rmErr := removeRuntimeEndpointIfOwner(cfg.DataDir, os.Getpid()); rmErr != nil {
+			logger.Warn("清理运行时端点文件失败", "error", rmErr)
+		}
 		logger.Error("服务启动失败", "error", err)
 		os.Exit(1)
 	case <-ctx.Done():
@@ -516,6 +550,9 @@ func main() {
 	apiSrv.CloseUploadSessions()
 	bus.Close()
 	writeService.CloseLibraryMetrics()
+	if rmErr := removeRuntimeEndpointIfOwner(cfg.DataDir, os.Getpid()); rmErr != nil {
+		logger.Warn("清理运行时端点文件失败", "error", rmErr)
+	}
 	if err := conn.Close(); err != nil {
 		logger.Error("关闭数据库失败", "error", err)
 	}

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-12-14.1",
-  "rulepackVersion": "2026-12-14.1",
+  "rulesVersion": "2026-12-20.1",
+  "rulepackVersion": "2026-12-20.1",
   "platform": {
     "platformVersion": "3.0.0",
     "toolContractVersion": "4.0.0",
@@ -80,10 +80,10 @@
         "QIMENG_AI_STORAGES"
       ],
       "rules": [
-        "查库与缺号：先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps 查缺号（补最小空号）。",
-        "命名规范：常规 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`）；系列 `{出处}  {系列名} {序号}.ext`（如 最终幻想  蜂巢旅馆潜入 1/2/3；各部角色不同逐部写 explicit characters 不入文件名，改基名后回写 characters）；多版本同号加 ` ({版本序号})`。",
-        "入库防呆：files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时禁急入库；默认 asset.ingest(mode='local'，≤100项，支持 dryRun) 一并传 directory/source/characters/tags/authorIds/newAuthorNames，跨机才兜底 upload。",
-        "错误自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按返回 nextAction（或 suggestedLibraries）处置；未识别作者关联「其他搁置」。"
+        "查库与缺号：先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号补最小空号。",
+        "命名规范：常规 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`）；系列 `{出处}  {系列名} {序号}.ext`（各部角色不同逐部写 explicit characters 并改基名后回写）；多版本同号加 ` ({版本序号})`。",
+        "入库防呆：files.browse 标 likelyIncomplete=true 时禁急入库；默认 asset.ingest(mode='local'，≤100项，Go 需 library.write)；localIngestReady=false 或跨机兜底 mode='upload'（支持批量≤100及串联 asset.update 写元数据，Go 需 asset.upload）。",
+        "错误自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / VIDEO_PROBE_TIMEOUT / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按返回 nextAction 处置（超时可重试勿误删重下）；未识别作者关联「其他搁置」。"
       ]
     },
     "cos_pack_ingest": {
@@ -160,11 +160,11 @@
         "SHIGUANG_BOT_ROOT"
       ],
       "rules": [
-        "松耦合边界：目录仅经 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT 抽象；兼容机器人直下与大文件手动中转混合流。",
-        "完整性硬门禁：files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时等待下载结束；入库前须确认句柄释放、大小/mtime 稳定且 ffmpeg 全片解码零错；asset.ingest 与 Go 服务端按 SOURCE_BUSY / INCOMPLETE_MEDIA 拦截并返回 nextAction，半截文件绝禁入库。",
-        "多版本按已下载数命名：不等待未下载版本；实下校验通过 ≥2 个版本同编号加 (1)/(2)，仅 1 个按单版本命名不加序号。",
-        "先入库后清理红线：必须先经 asset.ingest 实际入库拿真实 assetId 回读确认，才可调外部 shiguang-bot 的 bot_archive_group 或 bot_purge_groups（先备份 SQLite+dry-run+pending guard+force 四件套），半截失败绝禁触发清理。",
-        "隐私红线：外部机器人源码、Token、私人组名与本机绝对路径严禁进入仓库、规则或日志。"
+        "松耦合与回退：目录仅读 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT；health.check 显示 localIngestReady=false 或未配本地收件箱变量时，直接回退 asset.ingest(mode='upload')。",
+        "AV 分流：按来源或番号特征属于未建库独立 AV 目录的视频，严禁混入常规媒体库，应转看 guide('av_library')。",
+        "完整性硬门禁：files.browse 标 likelyIncomplete=true 时等下载完并确认大小/mtime 稳定及 ffmpeg 全解码零错；asset.ingest 按 SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT 返回 nextAction（超时可重试勿误删重下）。",
+        "多版本命名：实下校验通过 ≥2 版同编号加 (1)/(2)，仅 1 版按单版本命名。",
+        "先入库后清理：须先 asset.ingest 拿真实 assetId 回读确认，再调外部 bot_archive_group / bot_purge_groups 四件套（半截失败禁清理）；严禁源码/Token/私人组名/本机绝对路径入库。"
       ]
     },
     "phone_inbox": {
@@ -357,14 +357,29 @@
     "authorProfile": {
       "endpoint": "GET/PUT /api/v1/authors/{authorId}/profile",
       "putRequestSchema": "CreatorProfileWrite",
-      "requiredForPut": [],
-      "editableFields": [
+      "requiredForPut": [
+        "revision",
         "nickname",
         "biography",
         "avatarUrl",
         "homepageUrl",
         "evidenceUrls",
         "status",
+        "autoRefresh",
+        "feedUrl",
+        "trackUpdates"
+      ],
+      "editableFields": [
+        "nickname",
+        "biography",
+        "remark",
+        "avatarUrl",
+        "homepageUrl",
+        "evidenceUrls",
+        "status",
+        "autoRefresh",
+        "feedUrl",
+        "trackUpdates",
         "xProfile",
         "patreonProfile",
         "pixivProfile",
@@ -433,6 +448,7 @@
     "CONFIRM_REQUIRED": "高危写操作（移回收站/合并重复/合并作者）未传 confirm=true；先向用户展示 preview 获确认后再传 confirm=true。",
     "SOURCE_BUSY": "源文件正在写入中或尚未释放；请等待几秒待下载完成后重试，严禁跳过检查或改名强行入库。",
     "INCOMPLETE_MEDIA": "媒体文件不完整或容器被截断（如半截视频缺 moov 原子或残图）；禁止入库，请等待重新下载完整后重试，且绝不可触发外部机器人清理。",
+    "VIDEO_PROBE_TIMEOUT": "磁盘或 CPU 繁忙导致服务端视频容器探测超时（HTTP 503），文件未必损坏；请直接稍后重试，严禁误判为截断、删除源文件或重新下载。",
     "LIBRARY_MEDIA_TYPE_DISALLOWED": "文件真实魔数类型不符合目标库白名单；请直接改用 details.suggestedLibraries 中的合法目标库重试。",
     "DUPLICATE_ASSET": "库内已存在同内容 SHA-256 资产；若确认跳过请改用 duplicatePolicy='skip'，或先向用户核对 details.duplicates。",
     "TARGET_EXISTS": "目标路径已存在不同内容文件；请先调用 asset.sequence_gaps 查询空号换新编号，严禁覆盖。",
@@ -487,8 +503,8 @@
       "author.profile.write": "作者写入：新建常规作者、更新档案/来源区或离线头像缓存（支持 dryRun）。",
       "author.cleanup": "作者清理：常规作者改名（支持 dryRun）与原子合并（不可撤销，需 confirm=true）。",
       "asset.write": "资产写入：更新标签/显式出处角色/常规作者（支持 dryRun）与同指纹重复合并（需 confirm=true）。",
-      "asset.upload": "媒体入库：批量本机直接入库（asset.ingest / twitter.archive push）或 HTTP 上传（支持 dryRun）。",
-      "library.write": "媒体库写入：更新库级 allowedMediaTypes 白名单或触发库扫描。",
+      "asset.upload": "媒体入库：HTTP 流式上传兜底（asset.ingest mode='upload'，Go 侧校验 asset.upload；串联元数据另需 asset.write，新建标签另需 tag.write）。注：mode='local' 与 twitter.archive push 走 ingest-local/batch，Go 侧实际校验 library.write。",
+      "library.write": "媒体库写入：更新库级 allowedMediaTypes 白名单、触发库扫描或批量本机直接入库（ingest-local/batch，Go 侧实际校验 library.write）。",
       "asset.delete": "移入回收站：删除资产一律先移回收站（需 confirm=true），不提供永久删除。",
       "trash.restore": "回收站恢复：从回收站恢复条目。",
       "media.organize": "媒体整理：批量移动/改名/缺号顺延补位与外挂字幕随迁（支持 dryRun）。",
@@ -613,7 +629,7 @@
     "subtitles": "遵循 D-19 放 `<库根父目录>/5  字幕/<库名>/<视频名>.<lang>.ass`（UTF-8，ASS Title 与视频主干一致）；自带硬字幕作品不重复生成。"
   },
   "toolCatalog": {
-    "version": "2.0.0",
+    "version": "3.0.0",
     "domains": [
       {
         "id": "system",
@@ -651,7 +667,13 @@
       {
         "id": "library.manage",
         "domain": "media",
-        "permission": "read"
+        "permission": "read",
+        "actionPermissions": {
+          "list": "read",
+          "audit": "read",
+          "set_policy": "library.write",
+          "scan": "library.write"
+        }
       },
       {
         "id": "asset.query",
@@ -671,7 +693,8 @@
       {
         "id": "asset.ingest",
         "domain": "media",
-        "permission": "asset.upload"
+        "permission": "asset.upload",
+        "note": "mode='local' 走 ingest-local/batch（Go 校验 library.write）；mode='upload' 走 HTTP 上传（Go 校验 asset.upload，串联元数据另需 asset.write，新建标签另需 tag.write）"
       },
       {
         "id": "asset.organize",
@@ -686,12 +709,24 @@
       {
         "id": "asset.trash",
         "domain": "media",
-        "permission": "read"
+        "permission": "read",
+        "actionPermissions": {
+          "list": "read",
+          "trash": "asset.delete",
+          "restore": "trash.restore"
+        },
+        "note": "默认读动作 list 为 read；移入回收站 trash 需 asset.delete+confirm=true；恢复 restore 需 trash.restore"
       },
       {
         "id": "duplicate.manage",
         "domain": "media",
-        "permission": "read"
+        "permission": "read",
+        "actionPermissions": {
+          "list": "read",
+          "similar": "read",
+          "merge": "asset.write"
+        },
+        "note": "list/similar 为 read；同指纹合并 merge 需 asset.write+confirm=true 且仅限管理员会话（AI 凭据 403）"
       },
       {
         "id": "author.query",
@@ -701,7 +736,14 @@
       {
         "id": "author.upsert",
         "domain": "author",
-        "permission": "author.profile.write"
+        "permission": "author.profile.write",
+        "actionPermissions": {
+          "create": "author.profile.write",
+          "profile": "author.profile.write",
+          "sources": "author.profile.write",
+          "rename": "author.cleanup",
+          "merge": "author.cleanup"
+        }
       },
       {
         "id": "author.avatar.update",
@@ -721,12 +763,30 @@
       {
         "id": "research.tool",
         "domain": "research",
-        "permission": "research"
+        "permission": "research",
+        "actionPermissions": {
+          "context": "research",
+          "provider": "research",
+          "lens": "research",
+          "media_probe": "research",
+          "image_pipeline": "research",
+          "image_search": "research",
+          "author_probe": "research",
+          "avatar_fetch": "research"
+        }
       },
       {
         "id": "twitter.archive",
         "domain": "media",
-        "permission": "read"
+        "permission": "read",
+        "actionPermissions": {
+          "status": "read",
+          "fetch": "local.files.write",
+          "review": "read",
+          "push": "asset.upload",
+          "reject": "local.files.write"
+        },
+        "note": "push 底层调用 Go ingest-local/batch（Go 实际校验 library.write）"
       }
     ]
   },

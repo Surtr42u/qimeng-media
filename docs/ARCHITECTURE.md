@@ -124,12 +124,15 @@
 | `authoring` | 作者 TXT 三格式解析、作者-文件匹配规则、authorId 生成 | **任何 IO**（纯函数） |
 | `authorattach` | 作者挂靠编辑与本地镜像编排（上传挂靠参数已随 ADR-0024 退役；ADR-0023/0024，ADR-0019 首个新流程落地）：TXT 片段存取单一来源 + 挂靠写入与资产作者/来源编辑编排（编辑走 edit.go，在调用方事务内）+ 重导入保护元数据 + 本地总表镜像及合成主表（尽力而为原子写）；依赖 store/authoring/creatorprofile的已保存链接读取，被 httpapi、mediawrite、authoredit 调用 | 绕过调用方事务自行提交；片段本体之外的第二真相存储 |
 | `creatorprofile` | 独立公开档案、revision保护、待审候选、安全公开来源读取与有界维护；main装配并取消收齐，作者改名事务迁移，0021删除资料、0022推进独立版本墓碑，v2恢复关闭维护 | TXT/作者核心身份、HTTP/SDK依赖、按同名合并或自动覆盖人工资料 |
+| `research` | 媒体研究流水线：固定 7 站纯 HTTP provider 网关（显式 `provider_proxy` fail-closed，默认关闭）、本机 loopback Lens sidecar 代理与研究证据落盘 | 任意 URL 抓取、读取系统环境代理、静默直连降级或替代人工核验结论 |
 | `authoredit` | 作者编辑类用例的事务宿主（2026-10-24 Q1 事务下沉）：词表预填、作者来源区替换/并入、作者建/改名/删除、资产作者整体替换六个用例，单事务内组合 authorattach 原语并在 Commit 成功后刷新镜像；哨兵仅新增资产不存在/不支持库类型两个，其余原样透传 authorattach 身份 | HTTP/SDK 依赖、协议校验（留 httpapi）、重复刷新镜像或新增库事件/修订号变化 |
 | `filing` | 上传、移动、重命名、回收站 | 绕过路径安全校验 |
+| `subtitle` | 外挂字幕 sidecar（「`5  字幕`」镜像目录）路径推导、目录枚举、语言/格式归并、UTF-8 归一与 WebVTT 转换（单文件上限 8 MiB） | HTTP/DB 依赖、把字幕目录纳入媒体库索引或提供入库入口 |
 | `store` | sqlc 生成代码、migrations、`natsort` 自然序 SQL 函数（`qimeng_natural_sort_key`）与只读装载策略（推荐输入的计划选择/标签装载） | SQL 字符串拼接、领域评分、HTTP 依赖 |
 | `eventstats` | 单条浏览/播放事件写入编排（`RecordViewEvent`：跨库目标解析与 ADR-0037 重映射、open/play 日去重、幂等落库、`asset_daily_stats` 累加与外键 787 `unmatched` 提交）及事件日统计持写锁事务重建，单资产恢复与全量管理重建共用；调用 stats 纯函数与 store | HTTP 依赖、事务外读真相再替换 |
 | `events` | 进程内事件总线、SSE | 模块间直接函数调用（跨模块通知走事件） |
 | `auth` | token 签发/校验、签名直链 | — |
+| `aiauth` | 独立 AI 客户端凭据（仅存 token SHA-256）、method/path scope 校验、退役 scope 平滑兼容与存量清理（`clean-retired-scopes`）、`ai_audit` 只增写审计 | HTTP/路由感知（scope 映射留 `httpapi`）、明文 token 入库或与管理员会话互升 |
 | `applog` | 结构化 JSON 日志脱敏（`RedactString` 供服务端与 `clientlogs` 共用）、按日/10 MiB 轮转落盘（≤7 份）、内存 500 条环形缓冲与近期文件回读查询、15 分钟错误/慢请求窗口计数（OBS-3/OBS-4） | HTTP/DB/业务包反向依赖、暴露宿主机绝对路径或明文凭据 |
 | `sysmon` | 系统指标采集与只读运行内核采样（goroutine/heap/GC/DB-WAL 字节数，不暴露路径） | — |
 | `backup` | 库文件热备快照调度：VACUUM INTO 在线快照 + 定时调度 + 轮转保留 + 快照目录管理 | 碰媒体库文件与业务表（只管 DataDir/backups 快照） |
@@ -235,7 +238,7 @@
 
 SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取提交持久性；连接池新连接和重连均由 DSN 保持。原件/回收站 meta 与 DB 不因此成为跨系统原子事务，真实掉电/设备验证单列。
 
-原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0026` 与已迁入事件身份原样保留，历史跨端规则留档见 [迁移专题](domain/migration.md)。
+原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0029` 与已迁入事件身份原样保留，历史跨端规则留档见 [迁移专题](domain/migration.md)。
 
 eventstats 编排在写事务内读取真相并重建派生统计；stats/materialize 保持纯函数。回收站恢复在原资产事务内调用单资产重建；缩略图表示版本贯通 URL/磁盘/客户端预取，规则见 [缩略图专题](domain/thumbnails.md)。
 ## 外部 AI 接入平台与维护执行面
@@ -270,7 +273,7 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 - **搜索语义**：共享 Go 搜索层对「名称 + 合同编号」按独立数字段匹配，`(n)` 定位组图页码；非数字关键词保持既有文件名/文件夹/标签/作者/角色/出处多字段子串搜索；Web/Android 使用同一 API 语义，客户端不重复实现匹配规则。
 - **研究边界**：本地历史探针退役；Go provider/Lens 网关为可选能力且默认关闭；不为 Fake-IP 放行地址段、不放宽 SSRF、不新增默认外网抓取；Lens sidecar 未使用不自动运行。外部 AI 自身联网研究优先，结果只通过受控业务工具写入。
 
-实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：AI 工具层核心、工具注册与版本/兼容核对、统一 CLI、作者链受控写入、`backup.export` 与组图命名引擎、MCP stdio 适配器、维护 worker、两代布局（服务端/Web/Android）、搜索语义与双端文件名显示为 2026-11-07 源码交付并随云端 CI 验证；未安装到现装 PC/手机，MCP 仅在协议层用合成客户端验证，Android 真机、设备配对、NAS 与真实媒体整理仍未验收。
+实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：独立 AI 工具层现已演进至 `3.0.0 / 4.0.0 / 2026-12-20.1`（19 工具 + 11 场景 `guide(scene)`），原 Go 维护 worker 与设备结果包通道已分别于 Phase 5 / Phase 1 退役；现行边界与工具契约见 [AI 平台现行任务书](AI_PLATFORM_TASKBOOK.md) 与 [工具手册](../tools/ai_maintenance/README.md)，真实新模型盲测、NAS 执行器与真机整理仍待现场验收。
 
 ### 维护任务账本与设备结果包（历史表保留，代码与端点已退役）
 

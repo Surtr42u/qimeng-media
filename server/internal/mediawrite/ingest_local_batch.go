@@ -479,6 +479,8 @@ func classifyIngestItemError(err error) (string, string) {
 		return "PATH_ESCAPE", "目标路径不合法"
 	case errors.Is(err, filing.ErrSourceBusy):
 		return "SOURCE_BUSY", "源文件正在写入中或尚未释放，请等待下载完成后重试"
+	case errors.Is(err, filing.ErrVideoProbeTimeout):
+		return "VIDEO_PROBE_TIMEOUT", "视频容器探测超时（磁盘或系统繁忙，文件本身未必损坏，请稍后重试，勿删除或重新下载）"
 	case errors.Is(err, filing.ErrIncompleteMedia):
 		var inc *filing.IncompleteMediaError
 		if errors.As(err, &inc) && inc.Reason != "" {

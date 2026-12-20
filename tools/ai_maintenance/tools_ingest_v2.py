@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from . import client as http_client, errors, fileref, media_types, pathguard
+from . import client as http_client, errors, fileref, media_types, pathguard, tools_asset
 from .runtime import ToolContext
 from .tools_media import _directory as normalize_directory
 
@@ -30,6 +30,14 @@ _METADATA_KEYS = (
     "directory",
     "move",
     "duplicatePolicy",
+    "source",
+    "characters",
+    "characterEntries",
+    "tags",
+    "authorIds",
+    "newAuthorNames",
+)
+_UPLOAD_CHAINED_META_KEYS = (
     "source",
     "characters",
     "characterEntries",
@@ -404,53 +412,474 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
     return errors.enrich_result_next_actions(result)
 
 
+def _extract_upload_metadata(effective_meta: dict) -> dict:
+    """提取需在上传后串联调用 asset.update 写入的非空元数据字段。"""
+    chained: dict = {}
+    for key in _UPLOAD_CHAINED_META_KEYS:
+        if key not in effective_meta or effective_meta[key] is None:
+            continue
+        val = effective_meta[key]
+        if key == "source":
+            if not isinstance(val, str):
+                raise errors.invalid_input("source 必须是字符串")
+            if val != "":
+                chained[key] = val
+        elif key in ("characters", "tags", "authorIds", "newAuthorNames"):
+            if not isinstance(val, list):
+                raise errors.invalid_input(f"{key} 必须是字符串数组")
+            for idx, item in enumerate(val):
+                if not isinstance(item, str) or not item.strip():
+                    raise errors.invalid_input(f"{key}[{idx}] 必须是非空字符串")
+            if val:
+                chained[key] = [item.strip() for item in val]
+        elif key == "characterEntries":
+            if not isinstance(val, list):
+                raise errors.invalid_input("characterEntries 必须是数组")
+            if val:
+                chained[key] = val
+    return chained
+
+
+def _resolve_tag_ids(ctx: ToolContext, tag_names: list[str], tag_cache: dict[str, str] | None) -> tuple[list[str], dict[str, str]]:
+    """按标签名查找或新建标签并解析为 tagIds（兼容 ingest tags 与 asset.update tagIds）。"""
+    if tag_cache is None:
+        raw_tags = ctx.client.get("/api/v1/tags")
+        if not isinstance(raw_tags, list):
+            raise errors.internal_error("标签列表响应不是数组")
+        tag_cache = {
+            item["name"]: item["id"]
+            for item in raw_tags
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("id"), str)
+        }
+    resolved: list[str] = []
+    for raw_name in tag_names:
+        name = raw_name.strip()
+        if not name:
+            continue
+        tag_id = tag_cache.get(name)
+        if not tag_id:
+            created = ctx.client.post("/api/v1/tags", json_body={"name": name})
+            if not isinstance(created, dict) or not isinstance(created.get("id"), str) or not created["id"]:
+                raise errors.internal_error(f"创建标签 {name!r} 响应缺少 id")
+            tag_id = created["id"]
+            tag_cache[name] = tag_id
+        if tag_id not in resolved:
+            resolved.append(tag_id)
+    return resolved, tag_cache
+
+
+def _format_metadata_error(exc: Exception) -> dict:
+    if isinstance(exc, errors.ToolError):
+        return {"code": exc.code, "message": exc.message}
+    if isinstance(exc, http_client.HTTPStatusError):
+        body = exc.body
+        code = body.get("code") if isinstance(body, dict) and body.get("code") else "HTTP_ERROR"
+        msg = (
+            body.get("message")
+            if isinstance(body, dict) and isinstance(body.get("message"), str) and body.get("message")
+            else f"HTTP {exc.status}"
+        )
+        return {"code": str(code), "status": exc.status, "message": msg}
+    if isinstance(exc, (http_client.NetworkError, http_client.ResponseError)):
+        return {"code": exc.kind, "message": f"元数据写入网络或响应异常：{exc.kind}"}
+    return {"code": "INTERNAL_ERROR", "message": f"元数据写入异常：{type(exc).__name__}"}
+
+
+def _apply_upload_metadata(
+    ctx: ToolContext,
+    asset_id: str | None,
+    meta_to_apply: dict,
+    tag_cache: dict[str, str] | None,
+) -> tuple[bool, dict | None, dict | None, str, dict[str, str] | None]:
+    """串联写入上传后元数据并回读校验；失败时返回清晰半成功指引，绝不误导重新上传。"""
+    fields_list = ", ".join(sorted(meta_to_apply.keys()))
+    if not isinstance(asset_id, str) or not asset_id.strip():
+        return (
+            False,
+            None,
+            {"code": "MISSING_ASSET_ID", "message": "上传响应缺少 assetId，无法自动串联写入元数据"},
+            f"文件可能已上传成功，严禁重复上传；请先用 asset.query 核对刚入库资产的 assetId，再调用 asset.update 补写：{fields_list}。",
+            tag_cache,
+        )
+    aid = asset_id.strip()
+    update_payload: dict = {"assetId": aid}
+    for key in ("source", "characters", "characterEntries", "authorIds", "newAuthorNames"):
+        if key in meta_to_apply:
+            update_payload[key] = meta_to_apply[key]
+    try:
+        if "tags" in meta_to_apply:
+            tag_ids, tag_cache = _resolve_tag_ids(ctx, meta_to_apply["tags"], tag_cache)
+            update_payload["tagIds"] = tag_ids
+        update_res = tools_asset.asset_update(ctx, update_payload)
+        return True, update_res, None, "", tag_cache
+    except Exception as exc:  # noqa: BLE001 - 半成功绝不吞掉已上传 assetId
+        err_info = _format_metadata_error(exc)
+        next_action = (
+            f"文件已上传成功（assetId={aid}），严禁重复上传；"
+            f"请直接调用 asset.update(assetId='{aid}', ...) 补写失败的元数据字段：{fields_list}。"
+        )
+        return False, None, err_info, next_action, tag_cache
+
+
+def _format_upload_failure_item(idx: int, file_name: str, upload_id: str, exc: Exception) -> dict:
+    item: dict = {
+        "index": idx,
+        "fileName": file_name,
+        "uploadId": upload_id,
+        "uploadSucceeded": False,
+        "status": "failed",
+    }
+    if isinstance(exc, errors.ToolError):
+        item["errorCode"] = exc.code
+        item["message"] = exc.message
+        if exc.recovery:
+            item["recovery"] = exc.recovery
+    elif isinstance(exc, http_client.HTTPStatusError):
+        item["httpStatus"] = exc.status
+        body = exc.body
+        if isinstance(body, dict):
+            if body.get("code"):
+                item["errorCode"] = str(body["code"])
+            if isinstance(body.get("message"), str):
+                item["message"] = body["message"]
+            details = body.get("details")
+            if isinstance(details, dict):
+                for key in ("detectedMediaType", "allowedMediaTypes", "suggestedLibraries"):
+                    if key in details:
+                        item[key] = details[key]
+        item.setdefault("errorCode", "HTTP_ERROR")
+        next_hint = getattr(exc, "next_action", "") or ""
+        if next_hint:
+            item["nextAction"] = next_hint
+    elif isinstance(exc, (http_client.NetworkError, http_client.ResponseError)):
+        item["errorCode"] = exc.kind
+        item["message"] = f"上传网络或响应异常：{exc.kind}"
+        if getattr(exc, "operation_may_have_completed", False):
+            item["operationMayHaveCompleted"] = True
+            item["recovery"] = "上传结果未知；请先按 assetId 或文件名回读目标库，勿盲目重传。"
+    else:
+        item["errorCode"] = "INTERNAL_ERROR"
+        item["message"] = f"上传异常：{type(exc).__name__}"
+    return item
+
+
+def _normalize_upload_uuid(op_prefix: str | None, index: int | None = None) -> str:
+    """将可选 operationId 归一为符合 OpenAPI format: uuid 的确定性合法 UUID。"""
+    prefix = op_prefix.strip() if isinstance(op_prefix, str) else ""
+    if not prefix:
+        return str(uuid.uuid4())
+    if index is not None:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"qimeng-upload:{prefix}:{index}"))
+    try:
+        return str(uuid.UUID(prefix))
+    except ValueError:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"qimeng-upload:{prefix}"))
+
+
 def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
-    """HTTP 流式上传兜底（仅非同机/小文件，完整透传服务端白名单拒绝与 suggestedLibraries）。"""
-    path = fileref.resolve_input(payload.get("path"), payload.get("fileRef"), env=ctx.env)
-    info = path.stat()
-    _assert_complete_local_file(path.name, int(info.st_size), "源文件")
-    file_name = payload.get("fileName") or path.name
-    if not isinstance(file_name, str) or file_name != os.path.basename(file_name) \
-            or any(c in file_name for c in ("/", "\\", "\ufffd")):
-        raise errors.invalid_input("fileName 必须是无路径的有效 UTF-8 文件名")
-    directory = normalize_directory({"directory": payload.get("directory", "")})
-    dup_policy = payload.get("duplicatePolicy")
-    if dup_policy is not None and dup_policy not in DUPLICATE_POLICIES:
-        raise errors.invalid_input(f"duplicatePolicy 必须是 {' / '.join(DUPLICATE_POLICIES)}")
+    """HTTP 流式上传兜底：支持单文件与批量（≤100 项）并串联 asset.update 写入元数据。"""
+    defaults = _clean_metadata(payload)
+    if isinstance(payload.get("defaults"), dict):
+        defaults.update(_clean_metadata(payload["defaults"]))
+
+    is_batch = bool(payload.get("folder")) or (
+        isinstance(payload.get("paths"), list) and len(payload["paths"]) > 0
+    ) or (
+        isinstance(payload.get("items"), list) and len(payload["items"]) > 0
+    )
+
+    raw_items: list[dict] = []
+    truncated_from = 0
+    skipped_incomplete: list[dict] = []
+    if payload.get("folder"):
+        roots = _storage_roots(ctx)
+        folder_path, root, _sid = _resolve_folder(
+            payload["folder"], payload.get("storageId"), roots
+        )
+        expanded, total_found, skipped_incomplete = _expand_folder_media(
+            folder_path, root, recursive=bool(payload.get("recursive"))
+        )
+        if not expanded:
+            if skipped_incomplete:
+                raise errors.incomplete_media(
+                    "folder 内仅发现未完成或空文件，已全部跳过，禁止入库",
+                    details={"skippedIncomplete": skipped_incomplete},
+                )
+            raise errors.invalid_input("folder 内未找到可入库的媒体文件")
+        if total_found > MAX_BATCH_ITEMS:
+            truncated_from = total_found
+        for file_path in expanded:
+            raw_items.append({"path": str(file_path)})
+    elif isinstance(payload.get("paths"), list) and payload["paths"]:
+        for raw_p in payload["paths"]:
+            raw_items.append({"path": raw_p})
+    elif isinstance(payload.get("items"), list) and payload["items"]:
+        raw_items = list(payload["items"])
+    else:
+        raw_items = [{
+            "path": payload.get("path"),
+            "fileRef": payload.get("fileRef"),
+            "fileName": payload.get("fileName"),
+        }]
+
+    if len(raw_items) > MAX_BATCH_ITEMS:
+        raise errors.invalid_input(f"单批最多上传 {MAX_BATCH_ITEMS} 项，当前 {len(raw_items)} 项")
+
+    prepared: list[dict] = []
+    for idx, entry in enumerate(raw_items):
+        if not isinstance(entry, dict):
+            raise errors.invalid_input(f"items[{idx}] 必须是对象")
+        src_path = entry.get("path") or entry.get("sourcePath")
+        file_ref = entry.get("fileRef")
+        path = fileref.resolve_input(src_path, file_ref, env=ctx.env)
+        info = path.stat()
+        label = f"items[{idx}]" if is_batch else "源文件"
+        _assert_complete_local_file(path.name, int(info.st_size), label)
+        file_name = entry.get("fileName") or path.name
+        if not isinstance(file_name, str) or file_name != os.path.basename(file_name) \
+                or any(c in file_name for c in ("/", "\\", "\ufffd")):
+            raise errors.invalid_input(f"{label}.fileName 必须是无路径的有效 UTF-8 文件名" if is_batch else "fileName 必须是无路径的有效 UTF-8 文件名")
+        item_meta = _clean_metadata(entry) if is_batch else {}
+        effective_meta = {**defaults, **item_meta}
+        chained_meta = _extract_upload_metadata(effective_meta)
+        prepared.append({
+            "path": path,
+            "info": info,
+            "fileName": file_name,
+            "directory": effective_meta.get("directory", ""),
+            "duplicatePolicy": effective_meta.get("duplicatePolicy"),
+            "moveIgnored": effective_meta.get("move") is True,
+            "itemMeta": item_meta,
+            "chainedMeta": chained_meta,
+        })
+
+    _assert_cos_guard(library, defaults, [item["itemMeta"] for item in prepared])
+
+    if not is_batch:
+        single = prepared[0]
+        if payload.get("dryRun") is True:
+            res: dict = {
+                "mode": "upload",
+                "status": "dry_run",
+                "dryRun": True,
+                "libraryId": library.get("id"),
+                "libraryName": library.get("name"),
+                "fileName": single["fileName"],
+                "directory": single["directory"],
+                "sizeBytes": int(single["info"].st_size),
+            }
+            if single["chainedMeta"]:
+                res["metadataToApply"] = single["chainedMeta"]
+            if single["moveIgnored"]:
+                res["warning"] = "mode='upload' 为流式上传，不会移动或删除本地源文件；move=true 已忽略。"
+            return res
+
+        upload_id = _normalize_upload_uuid(payload.get("operationId"))
+        query: dict = {
+            "libraryId": library["id"],
+            "dir": single["directory"],
+            "filename": single["fileName"],
+            "uploadId": upload_id,
+            "sourceMtime": single["info"].st_mtime_ns // 1_000_000,
+        }
+        if single["duplicatePolicy"]:
+            query["duplicatePolicy"] = single["duplicatePolicy"]
+        with single["path"].open("rb") as stream:
+            saved = ctx.client.upload(
+                "/api/v1/assets/upload",
+                stream,
+                length=int(single["info"].st_size),
+                query=query,
+            )
+        if not isinstance(saved, dict):
+            raise errors.internal_error("上传响应不是对象")
+        base_res: dict = {
+            "mode": "upload",
+            "status": "applied",
+            "libraryId": library["id"],
+            "uploadId": upload_id,
+            "asset": saved,
+        }
+        if single["moveIgnored"]:
+            base_res["warning"] = "mode='upload' 为流式上传，不会移动或删除本地源文件；move=true 已忽略。"
+        if saved.get("duplicateSkipped") is True:
+            base_res["status"] = "skipped"
+            base_res["duplicateSkipped"] = True
+            base_res["metadataApplied"] = False
+            asset_id = saved.get("id") or saved.get("assetId")
+            if isinstance(asset_id, str) and asset_id.strip():
+                base_res["assetId"] = asset_id.strip()
+            return base_res
+        if not single["chainedMeta"]:
+            return base_res
+
+        asset_id = saved.get("id") or saved.get("assetId")
+        ok, meta_res, meta_err, next_action, _tag_cache = _apply_upload_metadata(
+            ctx, asset_id, single["chainedMeta"], None
+        )
+        base_res["uploadSucceeded"] = True
+        if isinstance(asset_id, str) and asset_id.strip():
+            base_res["assetId"] = asset_id.strip()
+        base_res["metadataApplied"] = ok
+        if ok:
+            base_res["metadata"] = meta_res
+        else:
+            base_res["status"] = "partial"
+            base_res["metadataError"] = meta_err
+            base_res["nextAction"] = next_action
+        return base_res
 
     if payload.get("dryRun") is True:
-        return {
+        preview_items = []
+        for item in prepared:
+            entry_preview: dict = {
+                "fileName": item["fileName"],
+                "directory": item["directory"],
+                "sizeBytes": int(item["info"].st_size),
+            }
+            if item["chainedMeta"]:
+                entry_preview["metadataToApply"] = item["chainedMeta"]
+            preview_items.append(entry_preview)
+        dry_res: dict = {
             "mode": "upload",
             "status": "dry_run",
             "dryRun": True,
             "libraryId": library.get("id"),
             "libraryName": library.get("name"),
-            "fileName": file_name,
-            "directory": directory,
-            "sizeBytes": int(info.st_size),
+            "libraryKind": library.get("kind"),
+            "allowedMediaTypes": library.get("allowedMediaTypes") or [],
+            "count": len(preview_items),
+            "defaults": defaults,
+            "items": preview_items,
         }
+        warnings_list: list[str] = []
+        if truncated_from:
+            dry_res["folderTruncated"] = True
+            dry_res["folderTotalMedia"] = truncated_from
+        if skipped_incomplete:
+            dry_res["skippedIncomplete"] = skipped_incomplete
+            warnings_list.append(
+                f"已自动跳过 {len(skipped_incomplete)} 个未完成或空文件，请勿强行入库或触发外部清理。"
+            )
+        if any(item["moveIgnored"] for item in prepared):
+            warnings_list.append("mode='upload' 为流式上传，不会移动或删除本地源文件；move=true 已忽略。")
+        if warnings_list:
+            dry_res["warning"] = "；".join(warnings_list)
+        return dry_res
 
-    upload_id = payload.get("operationId") or str(uuid.uuid4())
-    query: dict = {
-        "libraryId": library["id"],
-        "dir": directory,
-        "filename": file_name,
-        "uploadId": upload_id,
-        "sourceMtime": info.st_mtime_ns // 1_000_000,
-    }
-    if dup_policy:
-        query["duplicatePolicy"] = dup_policy
-    with path.open("rb") as stream:
-        saved = ctx.client.upload("/api/v1/assets/upload", stream, length=int(info.st_size), query=query)
-    if not isinstance(saved, dict):
-        raise errors.internal_error("上传响应不是对象")
-    return {
+    op_prefix = payload.get("operationId")
+    results: list[dict] = []
+    ingested_count = 0
+    skipped_count = 0
+    failed_count = 0
+    metadata_failed_count = 0
+    tag_cache: dict[str, str] | None = None
+
+    for idx, item in enumerate(prepared):
+        upload_id = _normalize_upload_uuid(op_prefix, None if len(prepared) == 1 else idx)
+        query = {
+            "libraryId": library["id"],
+            "dir": item["directory"],
+            "filename": item["fileName"],
+            "uploadId": upload_id,
+            "sourceMtime": item["info"].st_mtime_ns // 1_000_000,
+        }
+        if item["duplicatePolicy"]:
+            query["duplicatePolicy"] = item["duplicatePolicy"]
+        try:
+            with item["path"].open("rb") as stream:
+                saved = ctx.client.upload(
+                    "/api/v1/assets/upload",
+                    stream,
+                    length=int(item["info"].st_size),
+                    query=query,
+                )
+            if not isinstance(saved, dict):
+                raise errors.internal_error("上传响应不是对象")
+        except Exception as exc:  # noqa: BLE001 - 批量逐项保留结果，不丢已成功上传项
+            failed_count += 1
+            results.append(_format_upload_failure_item(idx, item["fileName"], upload_id, exc))
+            continue
+
+        asset_id = saved.get("id") or saved.get("assetId")
+        if saved.get("duplicateSkipped") is True:
+            skipped_count += 1
+            skipped_entry: dict = {
+                "index": idx,
+                "fileName": item["fileName"],
+                "uploadId": upload_id,
+                "uploadSucceeded": False,
+                "duplicateSkipped": True,
+                "metadataApplied": False,
+                "status": "skipped",
+                "asset": saved,
+            }
+            if isinstance(asset_id, str) and asset_id.strip():
+                skipped_entry["assetId"] = asset_id.strip()
+            results.append(skipped_entry)
+            continue
+
+        ingested_count += 1
+        entry_res: dict = {
+            "index": idx,
+            "fileName": item["fileName"],
+            "uploadId": upload_id,
+            "uploadSucceeded": True,
+            "status": "ingested",
+            "asset": saved,
+        }
+        if isinstance(asset_id, str) and asset_id.strip():
+            entry_res["assetId"] = asset_id.strip()
+        if item["chainedMeta"]:
+            ok, meta_res, meta_err, next_action, tag_cache = _apply_upload_metadata(
+                ctx, asset_id, item["chainedMeta"], tag_cache
+            )
+            entry_res["metadataApplied"] = ok
+            if ok:
+                entry_res["metadata"] = meta_res
+            else:
+                metadata_failed_count += 1
+                entry_res["status"] = "partial"
+                entry_res["metadataError"] = meta_err
+                entry_res["nextAction"] = next_action
+        results.append(entry_res)
+
+    if failed_count == 0 and metadata_failed_count == 0:
+        status = "applied"
+    elif ingested_count == 0:
+        status = "failed"
+    else:
+        status = "partial"
+
+    batch_res: dict = {
         "mode": "upload",
-        "status": "applied",
+        "status": status,
         "libraryId": library["id"],
-        "uploadId": upload_id,
-        "asset": saved,
+        "total": len(prepared),
+        "ingested": ingested_count,
+        "skipped": skipped_count,
+        "failed": failed_count,
+        "metadataFailed": metadata_failed_count,
+        "items": results,
     }
+    if metadata_failed_count > 0:
+        batch_res["nextAction"] = (
+            "部分文件已上传成功但元数据写入失败；严禁重新上传已成功项，请按 items[].nextAction 调用 asset.update 补写。"
+        )
+    warnings_list = []
+    if truncated_from:
+        batch_res["folderTruncated"] = True
+        batch_res["folderTotalMedia"] = truncated_from
+    if skipped_incomplete:
+        batch_res["skippedIncomplete"] = skipped_incomplete
+        warnings_list.append(
+            f"已自动跳过 {len(skipped_incomplete)} 个未完成或空文件，请勿强行入库或触发外部清理。"
+        )
+    if any(item["moveIgnored"] for item in prepared):
+        warnings_list.append("mode='upload' 为流式上传，不会移动或删除本地源文件；move=true 已忽略。")
+    if warnings_list:
+        batch_res["warning"] = "；".join(warnings_list)
+    return errors.enrich_result_next_actions(batch_res)
 
 
 def asset_ingest(ctx: ToolContext, payload: dict) -> dict:

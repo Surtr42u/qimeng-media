@@ -1,6 +1,7 @@
 import type Artplayer from 'artplayer'
 import { blockWindowMaximize, isEditableTarget } from './desktop-window'
 import { resolveVideoFullscreenKeyAction } from './fullscreen-nav'
+import { dismissTopOverlay } from './overlay-dismiss'
 
 export interface FullscreenChromeState {
   position?: { index: number; total: number }
@@ -146,7 +147,9 @@ export function attachFullscreenChrome(
     })
     if (!action) return
     if (action.type === 'exit') {
-      exit(event)
+      event.preventDefault()
+      event.stopPropagation()
+      if (!dismissTopOverlay()) exit(event)
       return
     }
     event.preventDefault()

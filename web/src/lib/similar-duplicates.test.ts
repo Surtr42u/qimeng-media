@@ -3,6 +3,7 @@ import type { SimilarDuplicateGroup, SimilarDuplicateGroupItem } from '@/api/gen
 import {
   DEFAULT_SIMILAR_FILTERS,
   DUPLICATES_TAB_EXACT,
+  DUPLICATES_TAB_IGNORED,
   DUPLICATES_TAB_SIMILAR,
   SIMILAR_DUPLICATES_PAGE_LIMIT,
   SIMILAR_LOOSE_MAX_DHASH,
@@ -81,6 +82,7 @@ describe('视觉相似图候选纯函数与协议映射（Phase 6 P6-2）', () =
     expect(parseDuplicatesTab('exact')).toBe(DUPLICATES_TAB_EXACT)
     expect(parseDuplicatesTab('unknown')).toBe(DUPLICATES_TAB_EXACT)
     expect(parseDuplicatesTab('similar')).toBe(DUPLICATES_TAB_SIMILAR)
+    expect(parseDuplicatesTab('ignored')).toBe(DUPLICATES_TAB_IGNORED)
 
     const prev = new URLSearchParams('from=service')
     const toSimilar = writeDuplicatesTabParam(prev, DUPLICATES_TAB_SIMILAR)
@@ -88,7 +90,11 @@ describe('视觉相似图候选纯函数与协议映射（Phase 6 P6-2）', () =
     expect(toSimilar.get('tab')).toBe('similar')
     expect(prev.get('tab')).toBeNull()
 
-    const backToExact = writeDuplicatesTabParam(toSimilar, DUPLICATES_TAB_EXACT)
+    const toIgnored = writeDuplicatesTabParam(toSimilar, DUPLICATES_TAB_IGNORED)
+    expect(toIgnored.get('from')).toBe('service')
+    expect(toIgnored.get('tab')).toBe('ignored')
+
+    const backToExact = writeDuplicatesTabParam(toIgnored, DUPLICATES_TAB_EXACT)
     expect(backToExact.get('from')).toBe('service')
     expect(backToExact.get('tab')).toBe('exact')
   })

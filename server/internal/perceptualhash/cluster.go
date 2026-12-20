@@ -44,6 +44,8 @@ type ClusterOptions struct {
 	ExcludeExact     bool
 	MaxCandidates    int
 	MaxGroupSize     int
+	// IsPairIgnored 可选成对忽略谓词（无 IO 纯内存查表）；返回 true 时这对资产不建立相似邻接。
+	IsPairIgnored func(assetIDA, assetIDB string) bool
 }
 
 // DefaultClusterOptions 返回生产默认的视觉相似聚类参数。
@@ -269,7 +271,7 @@ func ClusterSimilar(candidates []Candidate, opts ClusterOptions) ClusterResult {
 		if assigned[i] {
 			continue
 		}
-		matches := collectAnchorMatches(work, i, buckets, spec, indexByPHash, maxD, maxP, assigned, seen)
+		matches := collectAnchorMatches(work, i, buckets, spec, indexByPHash, maxD, maxP, assigned, seen, opts.IsPairIgnored)
 		assigned[i] = true
 		if len(matches) == 0 {
 			continue
@@ -327,6 +329,7 @@ func collectAnchorMatches(
 	maxD, maxP int,
 	assigned []bool,
 	seen []uint32,
+	isPairIgnored func(assetIDA, assetIDB string) bool,
 ) []anchorMatch {
 	anchor := work[anchorIdx]
 	anchorHash := anchor.DHash64
@@ -351,6 +354,9 @@ func collectAnchorMatches(
 				}
 				pDist := HammingDistance(anchor.PHash64, work[j].PHash64)
 				if pDist > maxP {
+					continue
+				}
+				if isPairIgnored != nil && isPairIgnored(anchor.AssetID, work[j].AssetID) {
 					continue
 				}
 				matches = append(matches, anchorMatch{idx: j, dDist: dDist, pDist: pDist})

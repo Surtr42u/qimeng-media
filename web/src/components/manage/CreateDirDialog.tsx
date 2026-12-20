@@ -4,7 +4,10 @@ import { Dialog } from 'radix-ui'
 import { toast } from 'sonner'
 import { FolderPlus } from 'lucide-react'
 import { useCreateDir } from '@/hooks/use-file-ops'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
+import { blockWindowMaximize } from '@/lib/desktop-window'
 import { dirLabel } from '@/lib/format'
+import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 
 /**
  * 新建子目录弹窗（B-1 文件管理操作化）：在指定父目录下输入名称创建，
@@ -24,7 +27,14 @@ export interface CreateDirDialogProps {
 export function CreateDirDialog({ open, libraryId, parentPath, onClose }: CreateDirDialogProps) {
   const [name, setName] = useState('')
   const createDir = useCreateDir()
+  const busy = createDir.isPending
   const trimmed = name.trim()
+
+  useOverlayDismiss(open, () => {
+    blockWindowMaximize()
+    if (!busy) onClose()
+    return true
+  })
 
   const submit = (): void => {
     if (!trimmed) return
@@ -45,10 +55,17 @@ export function CreateDirDialog({ open, libraryId, parentPath, onClose }: Create
   if (!open) return null
 
   return (
-    <Dialog.Root open onOpenChange={(next) => !next && onClose()}>
+    <Dialog.Root open onOpenChange={(next) => { if (!next && !busy) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="detail-dialog-overlay" />
-        <Dialog.Content className="detail-dialog">
+        <Dialog.Content
+          className="detail-dialog"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissTopOverlay()
+          }}
+        >
           <Dialog.Title className="detail-dialog-title">新建子目录</Dialog.Title>
           <Dialog.Description className="detail-dialog-desc">
             在「{dirLabel(parentPath)}」下创建目录；同名目录已存在时同样成功（幂等）。

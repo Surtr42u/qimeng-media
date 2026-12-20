@@ -20,11 +20,12 @@
 | 行为、标签、推荐与统计 | [engagement](api/engagement.md) |
 | 作者编辑与词表 | [authors](api/authors.md) |
 | 上传、整理与回收站 | [files](api/files.md) |
+| 媒体研究网关与 Lens sidecar | [research](api/research.md) |
 | 库文件热备快照 | [backup](api/backup.md) |
 
 ## 关键机制定位
 
-入库通道选型（本机/局域网 ingest-local 移动 vs 外网/手机 upload 流式）见 files；筛选/COS 隔离/缩略图缓存见 browse；会话去重/事件幂等/播放进度见 engagement；TXT 真相/来源词表见 authors；文件恢复/续传重试见 files；库文件在线热备快照与停服恢复见 backup 与 [RESTORE](RESTORE.md)（原便携 JSON 导入导出、本机同步与设备结果包端点已于 Phase 1 退役）。领域语义另查 [DOMAIN_RULES](DOMAIN_RULES.md)，安全限制另查 [SECURITY](SECURITY.md)。
+入库通道选型（本机/局域网 `ingest-local` 与 `ingest-local/batch` 移动 vs 外网/手机 `upload` 流式）见 files；筛选/COS 隔离/缩略图缓存见 browse；行为/会话去重/事件幂等/播放进度见 engagement；TXT 真相/来源词表见 authors；文件恢复/续传重试/`duplicates/similar` 视觉相似审阅见 files；脱敏日志/运行诊断（`system/logs`、`system/diagnostics`）与退役 AI scope 清理（`ai-clients/clean-retired-scopes`）见 auth-system；媒体研究网关与 sidecar 见 research；库文件在线热备快照与停服恢复见 backup 与 [RESTORE](RESTORE.md)（原便携 JSON 导入导出、本机同步与设备结果包端点已于 Phase 1 退役）。领域语义另查 [DOMAIN_RULES](DOMAIN_RULES.md)，安全限制另查 [SECURITY](SECURITY.md)。
 
 ## 维护
 

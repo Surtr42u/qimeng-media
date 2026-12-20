@@ -74,13 +74,13 @@ qimeng-media/
 
 ```bash
 make help          # 查看全部命令
-make sdk           # 从 openapi.yaml 重新生成三端 SDK（生成物不入库，改协议后必跑）
+make sdk           # 从 openapi.yaml 重新生成三端 SDK（生成物不入库，改协议后须同步 api/sdk.lock；亦可触发云端 codegen.yml 生成回收）
 make server-run    # 本地跑服务端（:8420）
 make server-test   # 服务端全部测试（go test ./...）
 make web-dev       # 本地跑 Web 开发服务器
 make web-test      # Web 构建/类型检查 + oxlint（不含 Vitest/Playwright）
 make lint          # 全部静态检查（redocly + golangci-lint + TS）
-make docker-build  # amd64 镜像（deploy/Dockerfile；构建全流程见 deploy/README.md，arm64 为按需储备）
+make docker-build  # amd64 Docker 镜像（deploy/Dockerfile；手动 build-nas.yml 另产出 linux/amd64、arm64 候选静态包，与镜像构建区分，详见 deploy/README.md）
 ```
 
 CI 覆盖协议、多平台服务端、Web、SDK 生成链、Android 与桌面壳；实际作业与门禁只维护在 [架构 §10](docs/ARCHITECTURE.md#10-工程基础设施)。`make lint` 是本地静态检查入口，不能替代完整 CI。
@@ -100,6 +100,8 @@ CI 覆盖协议、多平台服务端、Web、SDK 生成链、Android 与桌面�
 | `docs/PROJECT_PLAN.md` | 已收官里程碑与未来储备，按需追溯 |
 | [GUIDE_UI](docs/GUIDE_UI.md) | 本仓现行交互约束与各端入口 |
 | [HANDOVER](docs/HANDOVER.md) | 当前源码、运行包与验证边界 |
+| [REFACTOR_RUNBOOK](docs/REFACTOR_RUNBOOK.md) | 原地重构总控看板、已合入 Phase 1–7 / PR #88–#90 台账、`OBS-2` 与 §8 待办池 |
+| [AI_PLATFORM_TASKBOOK](docs/AI_PLATFORM_TASKBOOK.md) | 外部 AI 接入平台现行 19 工具契约与运维边界 |
 | [性能与可靠性任务书](docs/history/OPTIMIZATION_TASKBOOK_20261025.md) | 已实施范围、基线审查与未完成验收清单 |
 | [RESTORE](docs/RESTORE.md) | 备份类型、停服恢复与隔离演练 |
 | [历史索引](docs/history/INDEX.md) | 近期/分期 CHANGELOG，按编号关键词查 |

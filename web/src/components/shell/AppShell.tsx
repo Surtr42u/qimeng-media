@@ -5,20 +5,47 @@
  * 语义 → 路由 pathname 驱动；叠加组门见下方 F5 注释）。
  */
 
-import { useEffect, useRef, useState } from 'react'
-import { Outlet, useLocation } from 'react-router'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import { isEditableTarget } from '@/lib/desktop-window'
+import {
+  MAX_BACK_ENTRIES,
+  handleAppEscape,
+  performAppBack,
+  performAppForward,
+  syncNavigationHistory,
+} from '@/lib/navigation-back'
 import { HOME_PATH, isAssetDetailPath, listKeyFromPath, readBackdropKey } from '@/lib/route-keys'
 import { ShellRefreshContext } from './refresh-context'
 import { Sidebar } from './Sidebar'
 import { TopBar } from './TopBar'
 import { RefreshIcon, BackTopIcon } from './icons'
 
+declare global {
+  interface Window {
+    __QIMENG_NAV_BACK__?: () => boolean
+    __QIMENG_NAV_FORWARD__?: () => boolean
+  }
+}
+
 /** 内容区滚动超过该值（布局像素）显示「回到顶部」按钮（阈值用户授权实现自定） */
 const BACK_TOP_THRESHOLD = 400
 
+function rememberScrollPosition(store: Map<string, number>, key: string, top: number): void {
+  store.delete(key)
+  store.set(key, top)
+  while (store.size > MAX_BACK_ENTRIES) {
+    const oldest = store.keys().next().value
+    if (oldest === undefined) break
+    store.delete(oldest)
+  }
+}
+
 export function AppShell() {
-  const { pathname, state: navState } = useLocation()
+  const { key: locationKey, pathname, search, state: navState } = useLocation()
+  const navigationType = useNavigationType()
+  const navigate = useNavigate()
   const contentRef = useRef<HTMLElement>(null)
   const queryClient = useQueryClient()
   const [spinning, setSpinning] = useState(false)
@@ -27,32 +54,84 @@ export function AppShell() {
   // 「刷新按钮被按过一次」，经 ShellRefreshContext 下发给叠加组内的首页 tab
   // （消费方 useShellRefresh——HomePage 推荐/cos 换 seed、热榜重置分页）
   const [refreshTick, setRefreshTick] = useState(0)
-  // F5 叠加组滚动门（取代 E1 的 inHomeDetailGroup「双在组内」判定——单组多
-  // 列表后「组内」不再等于「同一叠加对」）：详情是覆盖在底衬列表上的叠加层，
-  // (1) 进/驻详情（列表→详情、详情→详情）不复位 .content——底衬列表的
-  //     scrollTop 即返回时的恢复位置，复位它等于丢态；
-  // (2) 离开详情（详情→列表）仅当目标列表就是该详情的底衬（上一条历史条目
-  //     state 的 backdrop，缺省 home——home 链入口从不携带该字段）才不复位：
-  //     浏览器返回与顶栏/侧栏回底衬都是恢复滚动；底衬以外的目标（如相册详情
-  //     侧栏切首页）是真导航 → 复位回顶（2026-09-08 验收矩阵③）；
-  // (3) 列表→列表 → 复位（真导航回顶语义不变）。
-  // 上一 pathname 与其 state 都用 ref 记：效果运行时 location 已是新条目，
-  // 底衬归属只存在于详情条目自身的 state 上。
+
+  // 全局单源历史栈同步（BL-NAV-1）：必须早于子组件点击/返回动作完成更新。
+  useLayoutEffect(() => {
+    syncNavigationHistory(locationKey, navigationType)
+  }, [locationKey, navigationType])
+
+  // 持有最新路由信息供全局 Esc 与桌面壳侧键契约读取，避免反复重绑监听器。
+  const navContextRef = useRef({ navigate, pathname, search, state: navState })
+  useEffect(() => {
+    navContextRef.current = { navigate, pathname, search, state: navState }
+  })
+
+  useEffect(() => {
+    window.__QIMENG_NAV_BACK__ = () => {
+      const ctx = navContextRef.current
+      return performAppBack({
+        navigate: ctx.navigate,
+        pathname: ctx.pathname,
+        search: ctx.search,
+        state: ctx.state,
+      })
+    }
+    window.__QIMENG_NAV_FORWARD__ = () => performAppForward(navContextRef.current.navigate)
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
+      const ctx = navContextRef.current
+      if (handleAppEscape({ navigate: ctx.navigate, pathname: ctx.pathname, search: ctx.search, state: ctx.state })) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      delete window.__QIMENG_NAV_BACK__
+      delete window.__QIMENG_NAV_FORWARD__
+    }
+  }, [])
+
+  // F5 / BL-DUP-1 / BL-NAV-1 滚动恢复门：
+  // (1) 进/驻详情（列表→详情、详情→详情）不复位 .content——保留底衬列表 scrollTop；
+  // (2) 离开详情返回底衬（含 HOME/ALBUMS/MINE/SEARCH/MAINTENANCE_DUPLICATES）不复位；
+  // (3) 普通列表内 POP 返回时按 location.key 恢复离开前滚动位，不误跳回顶部；
+  // (4) 真前向导航复位回顶。
   const prevPathnameRef = useRef<string | null>(null)
+  const prevKeyRef = useRef<string | null>(null)
   const prevStateRef = useRef<unknown>(null)
+  const lastScrollTopRef = useRef(0)
+  const scrollPositionsRef = useRef(new Map<string, number>())
 
   useEffect(() => {
     const prev = prevPathnameRef.current
+    const prevKey = prevKeyRef.current
     const prevState = prevStateRef.current
+    if (prev !== null && prevKey !== null && !isAssetDetailPath(prev)) {
+      rememberScrollPosition(scrollPositionsRef.current, prevKey, lastScrollTopRef.current)
+    }
     prevPathnameRef.current = pathname
+    prevKeyRef.current = locationKey
     prevStateRef.current = navState
+
     if (isAssetDetailPath(pathname)) return
     if (prev !== null && isAssetDetailPath(prev)) {
       const backdrop = readBackdropKey(prevState) ?? HOME_PATH
       if (backdrop === listKeyFromPath(pathname)) return
     }
+    if (navigationType === 'POP' && scrollPositionsRef.current.has(locationKey)) {
+      const savedTop = scrollPositionsRef.current.get(locationKey) ?? 0
+      lastScrollTopRef.current = savedTop
+      contentRef.current?.scrollTo(0, savedTop)
+      return
+    }
+    lastScrollTopRef.current = 0
     contentRef.current?.scrollTo(0, 0)
-  }, [pathname, navState])
+  }, [locationKey, navigationType, pathname, navState])
 
   // 详情叠加打开期间 .content 不再滚动，回顶部按钮失去意义且悬浮在覆盖层上；
   // 刷新 FAB 同门（F7 2026-09-08 用户拍板，推翻 E5「FAB 浮于查看器系有意」
@@ -66,7 +145,12 @@ export function AppShell() {
   useEffect(() => {
     const el = contentRef.current
     if (!el) return
-    const onScroll = (): void => setShowBackTop(el.scrollTop > BACK_TOP_THRESHOLD)
+    const onScroll = (): void => {
+      if (!isAssetDetailPath(navContextRef.current.pathname)) {
+        lastScrollTopRef.current = el.scrollTop
+      }
+      setShowBackTop(el.scrollTop > BACK_TOP_THRESHOLD)
+    }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
   }, [])

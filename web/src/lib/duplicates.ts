@@ -9,15 +9,68 @@
 import type {
   DuplicateGroup,
   DuplicateGroupItem,
+  DuplicateIgnoreItem,
+  DuplicateIgnoreList,
+  DuplicateIgnoreScope,
   DuplicateLibraryKind,
   MediaType,
   MergeDuplicatesResult,
+  SimilarDuplicateGroupItem,
 } from '@/api/generated'
 import { formatBytes, formatDateTime, formatDurationSeconds } from './format'
 import { randomUUID } from './uuid'
 
 /** 单页拉取上限（协议 GET /api/v1/duplicates 默认 50、上限 200） */
 export const DUPLICATES_PAGE_LIMIT = 50
+
+/** 已允许（忽略列表）单页拉取上限（与 OpenAPI GET /api/v1/duplicates/ignores default=50 同步） */
+export const DUPLICATE_IGNORES_PAGE_LIMIT = 50
+
+/** 整组允许单次最多提交的资产数（与 OpenAPI DuplicateIgnoreCreateRequest.assetIds.maxItems=50 同步） */
+export const DUPLICATE_IGNORE_MAX_GROUP_ASSETS = 50
+
+/** 忽略列表作用域筛选：全部 / 同指纹 / 相似图 */
+export type DuplicateIgnoreScopeFilter = 'all' | DuplicateIgnoreScope
+
+export const DUPLICATE_IGNORE_SCOPE_LABELS: Record<DuplicateIgnoreScope, string> = {
+  exact: '同指纹重复',
+  similar: '相似图候选',
+}
+
+export const DUPLICATE_IGNORE_FILTER_OPTIONS: ReadonlyArray<{
+  value: DuplicateIgnoreScopeFilter
+  label: string
+}> = [
+  { value: 'all', label: '全部作用域' },
+  { value: 'exact', label: '同指纹重复' },
+  { value: 'similar', label: '相似图候选' },
+]
+
+/** 并排对比弹层统一视图项（兼容同指纹组与视觉相似组） */
+export interface DuplicateCompareItem {
+  assetId: string
+  fileName: string
+  libraryName: string
+  libraryKind: DuplicateLibraryKind
+  relPath: string
+  mediaType: MediaType
+  sizeBytes: number
+  mtime: string
+  width?: number | null
+  height?: number | null
+  contentSha256?: string | null
+  thumbUrl?: string | null
+  tagCount: number
+  authorNames: string[]
+  likeCount: number
+  favorited: boolean
+  viewCount: number
+  playCount: number
+  browseSeconds: number
+  subtitleCount: number
+  subtitleLanguages: string[]
+  badgeLabel?: string
+}
 
 /** 列表筛选：全部 / 常规库 / COS 库 */
 export type DuplicateKindFilter = 'all' | DuplicateLibraryKind
@@ -242,5 +295,91 @@ export function formatMergeResultSummary(result: MergeDuplicatesResult): {
       `已迁移外挂字幕 ${result.migratedSubtitles.length} 条`,
     ],
     warnings: result.warnings,
+  }
+}
+
+/** 生成成对忽略记录的稳定 React 键（作用域 + 规范有序双 ID） */
+export function duplicateIgnorePairKey(item: {
+  scope: DuplicateIgnoreScope
+  assetA: Pick<DuplicateIgnoreItem['assetA'], 'assetId'>
+  assetB: Pick<DuplicateIgnoreItem['assetB'], 'assetId'>
+}): string {
+  const [first, second] =
+    item.assetA.assetId <= item.assetB.assetId
+      ? [item.assetA.assetId, item.assetB.assetId]
+      : [item.assetB.assetId, item.assetA.assetId]
+  return `${item.scope}:${first}:${second}`
+}
+
+/** 防御性规范化 GET /api/v1/duplicates/ignores 响应体 */
+export function normalizeDuplicateIgnoreList(raw: unknown): DuplicateIgnoreList {
+  const source = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
+  const total =
+    typeof source.total === 'number' && Number.isFinite(source.total) && source.total >= 0
+      ? source.total
+      : 0
+  return {
+    total,
+    items: Array.isArray(source.items) ? (source.items as DuplicateIgnoreItem[]) : [],
+  }
+}
+
+/** 同指纹重复项 → 并排对比项 */
+export function buildExactCompareItem(
+  item: DuplicateGroupItem,
+  contentSha256: string,
+  isKeep: boolean,
+): DuplicateCompareItem {
+  return {
+    assetId: item.assetId,
+    fileName: item.fileName,
+    libraryName: item.libraryName,
+    libraryKind: item.libraryKind,
+    relPath: item.relPath,
+    mediaType: item.mediaType,
+    sizeBytes: item.sizeBytes,
+    mtime: item.mtime,
+    contentSha256,
+    tagCount: item.tagCount,
+    authorNames: item.authorNames,
+    likeCount: item.likeCount,
+    favorited: item.favorited,
+    viewCount: item.viewCount,
+    playCount: item.playCount,
+    browseSeconds: item.browseSeconds,
+    subtitleCount: item.subtitleCount,
+    subtitleLanguages: item.subtitleLanguages,
+    badgeLabel: isKeep ? '主保留项' : undefined,
+  }
+}
+
+/** 视觉相似候选项 → 并排对比项（保留服务端签名 thumbUrl 与宽高，不额外请求详情） */
+export function buildSimilarCompareItem(
+  item: SimilarDuplicateGroupItem,
+  isRecommendedKeep: boolean,
+): DuplicateCompareItem {
+  return {
+    assetId: item.assetId,
+    fileName: item.fileName,
+    libraryName: item.libraryName,
+    libraryKind: item.libraryKind,
+    relPath: item.relPath,
+    mediaType: item.mediaType,
+    sizeBytes: item.sizeBytes,
+    mtime: item.mtime,
+    width: item.width,
+    height: item.height,
+    contentSha256: item.contentSha256,
+    thumbUrl: item.thumbUrl,
+    tagCount: item.tagCount,
+    authorNames: item.authorNames,
+    likeCount: item.likeCount,
+    favorited: item.favorited,
+    viewCount: item.viewCount,
+    playCount: item.playCount,
+    browseSeconds: item.browseSeconds,
+    subtitleCount: item.subtitleCount,
+    subtitleLanguages: item.subtitleLanguages,
+    badgeLabel: isRecommendedKeep ? '建议保留' : `dHash ${item.dhashDistance} · pHash ${item.phashDistance}`,
   }
 }

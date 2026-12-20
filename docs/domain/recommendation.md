@@ -162,6 +162,8 @@ go test ./internal/recommend -run '^$' -bench '^BenchmarkRecommendLargeLibrary$'
 
 用户真机后台使用独立 arm64 测试进程、`nice -n 10`、同负载和 `-benchtime=1s`，旧/新交替各三轮：图片中位数 125.24ms→67.11ms，混合 149.96ms→54.61ms；图片旧范围 83.04–134.49ms/新 64.92–72.23ms，混合旧 148.91–163.83ms/新 44.95–73.45ms。手机同时供用户使用，结果有调度波动，只证明该合成算法负载改善，不能当作真实推荐页/查询/媒体加载 SLA。
 
+> **历史记录说明**：以下运行态观察与 `EmbeddedServerService` / 手机内嵌后端部署记录采自 **2026-10-20**；Android 内嵌 Go 后端形态已于 Phase 1 退役，现行 Android 为纯客户端连接 PC/NAS 服务端。
+
 运行态只读采样时，PC 后端约占 0.03 个 CPU 核、RSS 92.5MiB；手机内嵌后端 RSS 约 76MiB，线程快照 13 条均休眠，系统热状态为 0。随后手机健康端点经 USB 转发及手机本地均超时；进一步确认 App 前台服务仍存在，ActivityManager 为 `isFrozen=true`，对应进程组的 `cgroup.freeze=1` / `cgroup.events frozen=1`。因此手机低 CPU 不能解释为服务正常空闲，冻结时进程/监听端口存在也不等于服务可用。
 
 用户切回前台后 `isFrozen=false`，App/后端 PID 均未改变，healthz/readyz 成功；三次探针 15–44ms，包含 PC curl 启动与 USB 转发，不能当作纯服务端延迟。此次为原进程解冻恢复，没有发生重拉；既有 `EmbeddedServerService` 回前台双次探测/必要时重拉逻辑未因此得到异常自愈分支验收。冻结来源尚未精确定位，不能声称已实现后台永久在线或用算法优化修复系统冻结。

@@ -59,10 +59,21 @@ func (s *Server) GetApiV1SystemDiagnostics(w http.ResponseWriter, r *http.Reques
 	if uptime < 0 {
 		uptime = 0
 	}
+	localIngestRootCount := 0
+	if s.cfg != nil {
+		for _, root := range s.cfg.IngestLocal.ReadRoots {
+			if cleaned := strings.TrimSpace(root); cleaned != "" && cleaned != "." {
+				localIngestRootCount++
+			}
+		}
+	}
+	localIngestReady := localIngestRootCount > 0
 	result := gen.SystemDiagnostics{
-		Runtime:       rt,
-		Version:       &version,
-		UptimeSeconds: &uptime,
+		Runtime:              rt,
+		Version:              &version,
+		UptimeSeconds:        &uptime,
+		LocalIngestReady:     &localIngestReady,
+		LocalIngestRootCount: &localIngestRootCount,
 	}
 	if progress, err := s.queryHashBackfillProgress(r.Context()); err != nil {
 		s.logger.Warn("诊断接口查询内容指纹补算进度失败（降级省略字段）", "err", err)

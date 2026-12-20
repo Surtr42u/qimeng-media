@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 工具入口 | `tools/ai_maintenance/cli.py` | CLI 与工具注册表统一入口 |
 | stdio MCP | `tools/ai_maintenance/mcp_server.py` | MCP stdio 适配器；与 CLI 共用内核 |
-| 工具核心 | `tools/ai_maintenance/*.py` | 查询、计划、受控写入、本地文件原语 |
+| 工具核心 | `tools/ai_maintenance/*.py` | 查询、一步直执行（含 `dryRun` 预演）、受控写入、本地文件原语 |
 | 领域规则 | `tools/ai_maintenance/rules.json` | 唯一手写规则源 |
 | recipes | `tools/ai_maintenance/recipes/*.json` | 可执行编排配方 |
 | 协议快照 | `api/openapi.yaml` | 与服务端能力核对用，不启动服务端 |
@@ -128,7 +128,7 @@ MCP stdio 宿主配置占位示例（不要写入真实 token）：
 | `QIMENG_AI_STATE_DIR` | 状态与续读 | `<PRIVATE_STATE_DIR>` | 私有执行端状态根（`read_ref` 续读、预算账本等） |
 | `QIMENG_AI_GRANTED_PERMISSIONS` | 权限门禁 | `read` 或最小写权限列表 | 未配置时仅授予 `read`；写入须显式授权 |
 | `QIMENG_AI_STORAGES` | 本地浏览与入库 | `<STORAGE_ID>=<STORAGE_ROOT>` | `files.browse` 与 `asset.ingest` 逻辑存储根映射（分号/逗号分隔） |
-| `QIMENG_AI_STORAGE_ROOTS` | 本地兼容根 | `<ROOT_1>,<ROOT_2>` | 可选兼容存储根列表（建议优先配置 `QIMENG_AI_STORAGES`） |
+| `QIMENG_AI_STORAGE_ROOTS` | 本地兼容根 | `<ROOT_1>,<ROOT_2>` | 仅作旧环境兼容自检（建议优先配置 `QIMENG_AI_STORAGES`） |
 | `QIMENG_AI_READ_ROOTS` | 本地读根 | `<READ_ROOT_1>,<READ_ROOT_2>` | 允许读取的本机绝对路径；未配置默认拒绝 |
 | `QIMENG_AI_WRITE_ROOTS` | 本地写根 | `<WRITE_ROOT>` | 允许写出的本机绝对路径；与读根分开授权 |
 | `QIMENG_AI_MEDIA_ROOTS` | 本地扫描根 | `<MEDIA_ROOT>` | 媒体内容扫描只读根 |
@@ -142,7 +142,7 @@ MCP stdio 宿主配置占位示例（不要写入真实 token）：
 | `SHIGUANG_BOT_ROOT` | `external_tg_inbox` | `<SHIGUANG_BOT_ROOT>` | 外部拾光 TG 机器人工程根目录（独立长驻进程，松耦合对接） |
 | `QIMENG_AV_LIBRARY_DIR` | `av_library` | `<AV_LIBRARY_DIR>` | 未建库独立 AV 媒体目录（未建库前严禁触发 `library.manage(scan)`） |
 
-配置完成后可运行 `health.check(includeEnv=true)` 或 `twitter.archive(action="status")` 做全脱敏自检：仅返回 `{envVar, configured, exists, kind, hint}`，绝不回显真实路径或密钥原文。
+配置完成后可运行 `health.check(includeEnv=true)` 或 `twitter.archive(action="status")` 做全脱敏自检：仅返回 `{envVar, configured, exists, kind, hint}`，绝不回显真实路径或密钥原文。**注意**：`health.check(includeEnv=true)` 仅检查 AI 工具进程自身的环境变量，**不检查 Go 服务端进程的 `QIMENG_INGEST_LOCAL_ROOTS`**（该变量须在服务端环境单独核对）。
 
 工作目录、状态目录与授权根都不要放在工具包源码目录内。升级/回退时应保留
 `<PRIVATE_STATE_DIR>`、服务端 DataDir、配置与任务状态；工具包升级不自动清空它们。
@@ -173,7 +173,7 @@ rotate/revoke 后旧 token 在服务端缓存 TTL 内失效；执行端更新 `Q
 2. 用新的发行目录解压/生成工具包，在同一包根执行 `verify` 与 `doctor`。
 3. 确认版本、OpenAPI 指纹与依赖状态后切换宿主配置指向新包；旧包暂时保留用于回退。
 4. 升级不自动重设数据目录、不覆盖人工配置、不强制清空运行记录。
-5. 工具契约或规则变化后，旧计划可能不再兼容；必须用当前工具包重新 `prepare`，
+5. 工具契约或规则变化后，旧配方/历史计划可能不再兼容；必须用当前工具包重新执行 `dryRun=true` 预演（或按新规则重建参数），
    不要拼接旧计划继续写入。回退时同样保留状态目录，不要用旧版本打开已变化的结构。
 
 ## 9. 安全边界

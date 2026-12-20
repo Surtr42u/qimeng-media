@@ -5,8 +5,8 @@
  *   统计与外挂字幕轨信息，并提供跳转详情页手动无损替换/移入回收站入口。
  */
 import { useState } from 'react'
-import { Link } from 'react-router'
-import { ExternalLink, Film, Heart, Image as ImageIcon, ShieldCheck, Subtitles } from 'lucide-react'
+import { Link, useLocation } from 'react-router'
+import { CheckCheck, ExternalLink, Film, Heart, Image as ImageIcon, ShieldCheck, Subtitles } from 'lucide-react'
 import type { SimilarDuplicateGroupItem } from '@/api/generated'
 import {
   DUPLICATE_KIND_LABELS,
@@ -16,26 +16,33 @@ import {
   shortSha256,
 } from '@/lib/duplicates'
 import { formatBytes, formatCount } from '@/lib/format'
-import { assetDetail } from '@/lib/route-keys'
+import { assetDetailWithSearch, type OverlayDetailState } from '@/lib/route-keys'
 import { formatResolution } from '@/lib/similar-duplicates'
 
 export function SimilarDuplicateAssetRow({
   item,
   isRecommendedKeep,
   isSharedExactSha,
+  navState,
+  ignoreBusy = false,
+  onAllowPair,
 }: {
   item: SimilarDuplicateGroupItem
   isRecommendedKeep: boolean
   isSharedExactSha: boolean
+  navState?: OverlayDetailState
+  ignoreBusy?: boolean
+  onAllowPair?: () => void
 }) {
+  const { search } = useLocation()
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const showThumb = Boolean(item.thumbUrl) && failedUrl !== item.thumbUrl
-  const detailPath = assetDetail(item.assetId)
+  const detailPath = assetDetailWithSearch(item.assetId, search)
   const sha = item.contentSha256?.trim() ?? ''
 
   return (
     <div className={`dup-item dup-similar-item${isRecommendedKeep ? ' dup-item--keep' : ''}`}>
-      <Link className="dup-thumb-link" to={detailPath} title={`查看「${item.fileName}」详情`}>
+      <Link className="dup-thumb-link" to={detailPath} state={navState} title={`查看「${item.fileName}」详情`}>
         <div className="dup-thumb">
           {showThumb ? (
             <img
@@ -55,7 +62,7 @@ export function SimilarDuplicateAssetRow({
 
       <div className="dup-item-body">
         <div className="dup-item-head">
-          <Link className="dup-item-title" to={detailPath} title={item.fileName}>
+          <Link className="dup-item-title" to={detailPath} state={navState} title={item.fileName}>
             {item.fileName}
             <ExternalLink aria-hidden="true" />
           </Link>
@@ -116,10 +123,24 @@ export function SimilarDuplicateAssetRow({
             ))}
           </div>
 
-          <Link className="pill dup-similar-action" to={detailPath}>
-            查看详情 / 替换原件
-            <ExternalLink aria-hidden="true" />
-          </Link>
+          <div className="dup-group-actions">
+            {onAllowPair && (
+              <button
+                className="pill dup-inline-action"
+                type="button"
+                disabled={ignoreBusy}
+                title="仅忽略此文件与建议保留项之间的相似命中"
+                onClick={onAllowPair}
+              >
+                <CheckCheck aria-hidden="true" />
+                仅允许此对
+              </button>
+            )}
+            <Link className="pill dup-similar-action" to={detailPath} state={navState}>
+              查看详情 / 替换原件
+              <ExternalLink aria-hidden="true" />
+            </Link>
+          </div>
         </div>
       </div>
     </div>

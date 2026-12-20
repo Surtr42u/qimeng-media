@@ -58,7 +58,7 @@ woff2 由同一 TTF 用 fontTools `woff2.compress` 转换（`fonttools 4.69.1` +
 
 ## 已知差异（不允许静默降级）
 
-1. **无法按 Fontname 逐行分发**：Media3 1.11 的 SSA 解析器只保留颜色/粗斜体/下划线等
+1. **无法按 Fontname 逐行分发**：Media3 1.11.1 的 SSA 解析器只保留颜色/粗斜体/下划线等
    span，不保留字体名，也没有按名注入字体的公开 API（libass 才有）。Android 因此是
    「视图级 typeface 覆盖」：英文也走 Liberation、中文走 Noto；与 Web 端按行分发相比，
    同一 cue 内中西文混排时字距可能有亚像素差异。这是当前版本的取舍，不是遗漏。

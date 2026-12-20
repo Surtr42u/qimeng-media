@@ -9,9 +9,9 @@
 | 改动领域 | 对应章节 | 核心源码落点 |
 |---|---|---|
 | 鉴权、会话、开发免密、签名直链 | [鉴权设计](#鉴权设计) / [开发模式](#开发模式红线-5-的受限例外) | `server/internal/auth/`、`server/internal/httpapi/middleware.go` |
-| AI 客户端凭据、scope、审计与本地执行根 | [独立 AI 客户端凭据](#独立-ai-客户端凭据scope-与审计adr-0057-p1p22026-11-08) | `server/internal/aiauth/`、`server/internal/httpapi/aiclient.go`、`tools/ai_maintenance/{pathguard,fileref,artifact_ref}.py` |
-| 上传、本机入库、移动改名、回收站、重复合并 | [文件安全与跨卷恢复](#文件访问与跨卷恢复一致性adr-0039--d-10) / [上传安全](#上传安全与客户端归档) / [本机直接入库](#本机直接入库ingest-local2026-11-28) / [同指纹合并与无损替换](#同指纹重复合并与原件无损替换安全边界) | `server/internal/filing/`、`server/internal/mediawrite/`、`server/internal/uploadsess/`、`android/core/data/src/main/java/media/qimeng/app/core/data/upload/` |
-| 出站访问（作者档案 / 研究代理） | [作者公开资料出站访问](#作者公开资料出站访问) / [研究 provider 网关](#研究-provider-网关出站与显式代理边界adr-00532026-11-30) | `server/internal/creatorprofile/`、`server/internal/research/` |
+| AI 客户端凭据、scope、审计与本地执行根 | [独立 AI 客户端凭据](#独立-ai-客户端凭据scope-与审计adr-0057) | `server/internal/aiauth/`、`server/internal/httpapi/aiclient.go`、`tools/ai_maintenance/{pathguard,fileref,artifact_ref}.py` |
+| 上传、本机入库、移动改名、回收站、重复合并 | [文件安全与跨卷恢复](#文件访问与跨卷恢复一致性adr-0039--d-10) / [上传安全](#上传安全与客户端归档) / [本机直接入库](#本机直接入库ingest-local) / [同指纹合并与无损替换](#同指纹重复合并与原件无损替换安全边界) | `server/internal/filing/`、`server/internal/mediawrite/`、`server/internal/uploadsess/`、`android/core/data/src/main/java/media/qimeng/app/core/data/upload/` |
+| 出站访问（作者档案 / 研究代理） | [作者公开资料出站访问](#作者公开资料出站访问) / [研究 provider 网关](#研究-provider-网关出站与显式代理边界adr-0053) | `server/internal/creatorprofile/`、`server/internal/research/` |
 | Host 校验、桌面壳、热备、作者镜像、发现 | [Host、桌面壳与网络边界](#host-校验桌面壳与局域网发现) / [热备快照与作者镜像](#备份快照与作者总表镜像) | `server/internal/httpapi/middleware.go`、`desktop/src-tauri/src/{probe,server_config,main}.rs`、`server/internal/backup/`、`server/internal/landiscovery/` |
 | 依赖供应链、仓库卫生与已知风险接受 | [依赖与供应链](#依赖与供应链) / [仓库卫生](#仓库卫生密钥与隐私不入库) / [安全测试与已知边界](#安全测试与已知边界) | `.github/workflows/security.yml`、`.githooks/`、`tools/check_privacy.py` |
 
@@ -49,10 +49,11 @@
 
 ---
 
-## 独立 AI 客户端凭据、scope 与审计（ADR-0057 P1/P2，2026-11-08）
+<a id="独立-ai-客户端凭据scope-与审计adr-0057-p1p22026-11-08"></a>
+## 独立 AI 客户端凭据、scope 与审计（ADR-0057）
 
 - **凭据与隔离**：`ai_clients` 仅存 token SHA-256，明文仅创建/轮换输出一次（不落日志/审计）；服务端先验管理员会话、未命中再验 AI 凭据（统一 401，互不升级），进程缓存 `DefaultCacheTTL = 5s`（刷新失败 fail-closed 401）。`GET/POST/DELETE /api/v1/ai-clients*`（含 `POST /api/v1/ai-clients/clean-retired-scopes`）与 `GET /api/v1/ai-audit` **仅限管理员会话**（AI token 即使含 `admin` scope 亦 403）；本地 CLI `qimeng ai-client create|list|rotate|revoke|clean-retired-scopes` 可用。
-- **服务端强制 scope（唯一权威 `server/internal/httpapi/aiclient.go`）**：未映射写请求一律默认 403 `FORBIDDEN_SCOPE`；读兜底 `read`（OBS-3/OBS-4 起允许 AI `read` scope 只读访问已脱敏的 `GET /api/v1/client-logs`、`GET /api/v1/system/logs` 与零宿主机路径的 `GET /api/v1/system/diagnostics`；`POST /api/v1/client-logs`、`/metrics`、`/api/v1/config`、`/api/v1/system/status`、`/api/v1/ai-clients*`、`/api/v1/ai-audit` 仍严格仅限管理员会话）；高危动作 `author.destructive`（合并/删作者）与 `asset.delete`（删资产/永久删回收站）须显式单独授予，常规写分域为 `research`/`author.write`/`asset.author.write`/`asset.write`/`asset.upload`/`tag.write`/`source.write`/`library.write`/`media.organize`/`trash.restore`/`backup.export`。
+- **服务端强制 scope（唯一权威 `server/internal/httpapi/aiclient.go`）**：未映射写请求一律默认 403 `FORBIDDEN_SCOPE`；读兜底 `read`（OBS-3/OBS-4/BL-DIAG-1/BL-DUP-3 起允许 AI `read` scope 只读访问已脱敏的 `GET /api/v1/client-logs`、`GET /api/v1/diagnostics/bundles*`、`GET /api/v1/system/logs`、零宿主机路径的 `GET /api/v1/system/diagnostics`（含 `localIngestReady`/`localIngestRootCount` 不回显路径）与 `GET /api/v1/duplicates/ignores`；`POST /api/v1/client-logs`、`POST /api/v1/diagnostics/bundles`、`POST/DELETE /api/v1/duplicates/ignores`、`/metrics`、`/api/v1/config`、`/api/v1/system/status`、`/api/v1/ai-clients*`、`/api/v1/ai-audit` 仍严格仅限管理员会话）；高危动作 `author.destructive`（合并/删作者）与 `asset.delete`（删资产/永久删回收站）须显式单独授予，常规写分域为 `research`/`author.write`/`asset.author.write`/`asset.write`/`asset.upload`/`tag.write`/`source.write`/`library.write`/`media.organize`/`trash.restore`/`backup.export`。
 - **已退役 scope 兼容与存量清理（Phase 1 `D-01` / Phase 5 `D-02` / OBS-5）**：`device.apply`、`backup.restore` 与 `maintenance.{read,write,execute}` 均已移出签发白名单（新建 400）；加载存量 `ai_clients` 时平滑剥离并记 `Warn`，不阻断同凭据其余有效 scope；剥离后无有效 scope 则拒绝鉴权；混入未知 scope 仍 fail-closed 拒绝。运维可通过本机 CLI `qimeng ai-client clean-retired-scopes` 或仅管理员会话的 `POST /api/v1/ai-clients/clean-retired-scopes`（均默认 `dryRun=true`）幂等剥离存量退役 scope 并刷新缓存；仅含退役 scope 的客户端仅在显式 `revokeRetiredOnly=true` 且非 `dryRun` 时撤销，绝不删除任何客户端行。
 - **限流与审计**：单实例令牌桶默认 600 次/分、突发 120（`QIMENG_AI_RATE_LIMIT_*`，0 关闭，429 + `Retry-After`）；所有 AI 写请求（含 403）只增写入 `ai_audit`（不记请求/响应体，管理员不写）。已知缺口：无 Web 管理 UI、无动作级确认 token、无多实例共享限流、`ai_audit` 无自动裁剪。
 
@@ -78,11 +79,12 @@
 
 `allowed_library_roots` / `QIMENG_ALLOWED_LIBRARY_ROOTS` 为空默认不限制；非空时 `POST /api/v1/libraries` 强制 `rootPath` 落在白名单前缀内（大小写不敏感、白名单外不探测文件系统防存在性侧信道），仅约束新注册。NAS/Docker 部署务必收敛至已挂载媒体卷。
 
-## 本机直接入库（ingest-local，2026-11-28）
+<a id="本机直接入库ingest-local2026-11-28"></a>
+## 本机直接入库（ingest-local）
 
 - 源必须落在服务端独立配置的 `ingest_local.read_roots` / `QIMENG_INGEST_LOCAL_ROOTS`（空=默认 403 关闭，不读 AI 进程环境），复用 `PathWithinRoot` 与库根内 `os.Root` 建目录；继承 Bearer / AI scope 鉴权。
 - 三硬约束：① 源/目标均在授权根内；② 绝不静默覆盖（同内容 `already_present`、不同内容 409）；③ 不删库内资产。`move=true` 仅在扩展名+魔数、容器完整性校验、跨分区 SHA-256 复核与建索引全部成功后删源（删源失败报 `sourceKept=true`）。
-- **防写入中抢跑与容器完整性硬门禁（`filing/completeness.go` + `mediawrite`）**：拒绝常见未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）；近 2s 内修改的源文件延迟 250ms 复核 `Lstat` 并在复制/rename 落位后核对大小，变化即回滚暂存并返回 `409 SOURCE_BUSY`；本机入库、直传、分片完成与无损替换均在落盘/转正前执行纯 Go 容器完整性校验（MP4/MOV 顶层 box 零越界且含 `moov`、AVIF 含 `meta`/零越界、WebP/AVI RIFF 长度、PNG `IEND`、JPEG `FF D9`、GIF `0x3B`、MKV/WebM EBML 头），本机入库视频另由生产装配的 `ffprobe`（带 `-protocol_whitelist file`、5s 超时，缺失则降级）校验有效音视频流与正时长，不完整一律拒收 `422 INCOMPLETE_MEDIA`。
+- **防写入中抢跑与容器完整性硬门禁（`filing/completeness.go` + `mediawrite`）**：拒绝常见未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）；近 2s 内修改的源文件延迟 250ms 复核 `Lstat` 并在复制/rename 落位后核对大小，变化即回滚暂存并返回 `409 SOURCE_BUSY`；本机入库、直传、分片完成与无损替换均在落盘/转正前执行纯 Go 容器完整性校验（MP4/MOV 顶层 box 零越界且含 `moov`、AVIF 含 `meta`/零越界、WebP/AVI RIFF 长度、PNG `IEND`、JPEG `FF D9`、GIF `0x3B`、MKV/WebM EBML 头），本机入库与上传/替换视频另由生产装配的 `ffprobe`（带 `-protocol_whitelist file`、单次 15s 超时 + 超时短退避 250ms 重试 1 次，缺失则降级）校验有效音视频流与正时长；容器截断拒收 `422 INCOMPLETE_MEDIA`，而探测超时独立返回可重试 `503 VIDEO_PROBE_TIMEOUT`（不再误导删除或重新下载）。
 
 ---
 
@@ -94,7 +96,7 @@
 
 ## 同指纹重复合并与原件无损替换安全边界
 
-- **权限**：`GET /api/v1/duplicates*` 放行 AI `read` scope；`POST /api/v1/duplicates/merge` **仅限管理员会话**（AI token 403）；`POST /api/v1/assets/{assetId}/replace` 放行管理员会话与 `asset.upload` scope。
+- **权限**：`GET /api/v1/duplicates*`（含 `GET /api/v1/duplicates/ignores`）放行 AI `read` scope；`POST /api/v1/duplicates/merge` 与 `POST/DELETE /api/v1/duplicates/ignores` **仅限管理员会话**（AI token 403）；`POST /api/v1/assets/{assetId}/replace` 放行管理员会话与 `asset.upload` scope。
 - **隔离与回收站**：合并强制同 `library.kind`（跨 `normal`/`cos` 拒 `409 CROSS_LIBRARY_KIND_MERGE_FORBIDDEN`）且非空 `content_sha256` 一致，写不可篡改 `asset_merges`（含幂等键）；副本与被替换旧原件均经双 `os.Root` 入回收站，无任何自动静默删重；外挂字幕仅操作镜像字幕根普通文件、跳链接、不覆盖冲突。
 
 ## 本机同步通道（ADR-0030，Phase 1 已退役）
@@ -106,8 +108,8 @@
 ## Host 校验、桌面壳与局域网发现
 
 - **Host 校验（DNS rebinding 防御）**：最外层中间件默认只放行 IPv4/IPv6 字面量、`localhost` 与空 Host（HTTP/1.0），其余 403 `INVALID_PARAM`；域名访问（如 Tailscale MagicDNS）须显式加入 `trusted_hosts` / `QIMENG_TRUSTED_HOSTS`（`host_check_test.go` 锁定伪 IP 域名拒绝）。
-- **桌面壳探活与 origin 守卫（P3-4）**：设置窗锁定 CSP `connect-src ipc: http://ipc.localhost` 且服务端零 CORS；保存前 Rust 侧匿名探活 `/api/v1/instance`（5s/禁重定向/64 KiB/校验 `instanceId`），失败不覆盖配置；主窗与受管子窗均按完整 origin `(scheme, host, port_or_known_default)` 守卫，切服关闭全部旧服子窗。
-- **局域网发现（UDP 18421）**：仅通配 IPv4 监听时开放，96 字节定长请求、小包单播回应、仅私网/链路本地/回环来源、限速 20 次/秒、无状态表增长、不含任何业务/路径/凭据数据；回包未经认证，**仅作登录页候选，严禁用于已登录会话切服**（详见 [server/README](../server/README.md#局域网发现)）。
+- **桌面壳探活、临时地址参数与 origin 守卫（P3-4 / BL-PORT-1）**：设置窗锁定 CSP `connect-src ipc: http://ipc.localhost` 且服务端零 CORS；保存前 Rust 侧匿名探活 `/api/v1/instance`（5s/禁重定向/64 KiB/校验 `instanceId`），失败不覆盖配置；主窗支持可选命令行 `--server-url <url>` 仅作本次会话临时地址（经同款 `normalize_server_url` 校验且绝不覆写 `server.json`，非法值忽略回退）；主窗与受管子窗均按完整 origin `(scheme, host, port_or_known_default)` 守卫，切服关闭全部旧服子窗。
+- **局域网发现（UDP 18421）与 PC 端口自动回退（BL-PORT-1）**：仅通配 IPv4 监听时开放，96 字节定长请求、小包单播回应、仅私网/链路本地/回环来源、限速 20 次/秒、无状态表增长、不含任何业务/路径/凭据数据；回包未经认证，**仅作登录页候选，严禁用于已登录会话切服**（详见 [server/README](../server/README.md#局域网发现)）。`QIMENG_PORT_AUTO_FALLBACK` 默认关闭（仅 PC 启动脚本开启），回退时绑定 OS 空闲端口并把真实绑定端口接入局域网发现；`<DataDir>/runtime-endpoint.json` 经 `os.Root` 原子以 `0600` 写入并在退出时按 PID 属主清理，仅含本机端口/PID 元信息，不含任何凭据或路径隐私。
 
 ---
 
@@ -126,7 +128,8 @@
 
 ---
 
-## 研究 provider 网关出站与显式代理边界（ADR-0053，2026-11-30）
+<a id="研究-provider-网关出站与显式代理边界adr-00532026-11-30"></a>
+## 研究 provider 网关出站与显式代理边界（ADR-0053）
 
 - **统一底线**：默认关闭（`research.enabled=false`）；仅允许固定 7 站白名单 `https://` URL（无 `userinfo`）、恒拒重定向、20s 超时、2 MiB 响应硬上限、禁用连接复用、**绝不读取系统环境代理变量**。
 - **直连 vs 显式代理**：`research.provider_proxy` 为空时走公网单播 IP 校验（拦截 `198.18.0.0/15` 等保留段）；非空时仅接受 `http/https/socks5/socks5h` 纯权威地址（含显式端口、禁 path/query/fragment），自定义 `DialContext` 严格锁定仅拨配置代理地址，代理不可达直接失败（**fail-closed 绝不静默降级直连**）；潜在 `userinfo` 仅由 env/`*.local` 注入且日志与错误统一脱敏为 `scheme://host:port`。Lens sidecar（`sidecar.go`）完全独立，固定 loopback + Bearer token，不受代理配置影响。

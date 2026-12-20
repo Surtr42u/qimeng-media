@@ -200,7 +200,7 @@ func (s *Service) cleanupMoveResidueBetweenRoots(srcRoot *os.Root, srcRel string
 }
 
 // probeVideoComplete 在配置了可选视频探针（生产为 ffprobe，单测默认 nil）时对已落盘视频执行深度容器校验；
-// 除调用方 ctx 主动取消外，所有探测失败统一映射为 filing.ErrIncompleteMedia。
+// 除调用方 ctx 主动取消与探测超时（filing.ErrVideoProbeTimeout）外，其余探测失败映射为 filing.ErrIncompleteMedia。
 func (s *Service) probeVideoComplete(ctx context.Context, filePath string) error {
 	if s.videoProbe == nil {
 		return nil
@@ -212,6 +212,9 @@ func (s *Service) probeVideoComplete(ctx context.Context, filePath string) error
 	if err := s.videoProbe(ctx, absPath); err != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, filing.ErrVideoProbeTimeout) {
+			return err
 		}
 		if errors.Is(err, filing.ErrIncompleteMedia) {
 			return err

@@ -26,6 +26,8 @@
 import ASS from 'assjs'
 import Artplayer from 'artplayer'
 import { useEffect, useRef, useState } from 'react'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
+import { blockWindowMaximize } from '@/lib/desktop-window'
 import { stepPlayGate, type PlayGateState } from '@/lib/engagement-reporting'
 import { createAutoHideScheduler } from '@/lib/control-autohide'
 import {
@@ -190,6 +192,19 @@ export default function VideoPlayer({
     positionRef.current = position
   })
   const playGateRef = useRef<PlayGateState>('idle')
+
+  // BL-NAV-1：网页全屏纳入统一 LIFO 关闭栈，确保 Esc 与桌面壳返回键先退全屏不退页
+  useOverlayDismiss(Boolean(webFullscreen), () => {
+    blockWindowMaximize()
+    const art = artRef.current
+    if (art?.fullscreen) art.fullscreen = false
+    if (art?.fullscreenWeb) art.fullscreenWeb = false
+    if (webFullscreenRef.current) {
+      webFullscreenRef.current = false
+      handlersRef.current.onWebFullscreenChange?.(false)
+    }
+    return true
+  })
 
   useEffect(() => {
     const container = containerRef.current
@@ -516,7 +531,10 @@ export default function VideoPlayer({
         openMenu = null
         event.stopPropagation()
       }
-      if (art.setting?.show) art.setting.show = false
+      if (art.setting?.show) {
+        art.setting.show = false
+        event.stopPropagation()
+      }
     }
     document.addEventListener('pointerdown', onDocumentPointerDown, true)
     document.addEventListener('keydown', onDocumentKeyDown)

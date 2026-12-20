@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useBlocker, useNavigate, useParams } from 'react-router'
+import { useBlocker, useLocation, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import type { AssetDetail } from '@/api/generated'
 import { AuthorSuggestField, type AuthorAttachValue } from '@/components/manage/AuthorSuggestField'
@@ -21,7 +21,8 @@ import {
   type AuthorDraft,
 } from '@/lib/asset-authors'
 import { batchFailureReason } from '@/lib/batch'
-import { assetDetail } from '@/lib/route-keys'
+import { performAppBack } from '@/lib/navigation-back'
+import { HOME_PATH, assetDetail } from '@/lib/route-keys'
 
 /**
  * 资产编辑页（/app/asset/:assetId/edit，详情页「编辑」按钮进入；AppShell 平铺
@@ -90,6 +91,7 @@ function AuthorSourcesRow({
 
 export default function AssetEditPage() {
   const { assetId } = useParams()
+  const { pathname, search, state: locationState } = useLocation()
   const navigate = useNavigate()
   const { data: detail } = useAssetDetail(assetId)
 
@@ -246,7 +248,7 @@ export default function AssetEditPage() {
       allowExitAfterSave.current = true
       const latestBlocker = blockerRef.current
       if (latestBlocker.state === 'blocked') latestBlocker.reset()
-      navigate(assetDetail(assetId))
+      performAppBack({ navigate, pathname, search, state: locationState, fallbackPath: assetDetail(assetId) })
     } finally {
       setSaving(false)
     }
@@ -255,7 +257,18 @@ export default function AssetEditPage() {
   return (
     <div className="page" id="page-asset-edit">
       <div className="settings-actions">
-        <Pill disabled={saving} onClick={() => (assetId ? navigate(assetDetail(assetId)) : navigate(-1))}>
+        <Pill
+          disabled={saving}
+          onClick={() =>
+            performAppBack({
+              navigate,
+              pathname,
+              search,
+              state: locationState,
+              fallbackPath: assetId ? assetDetail(assetId) : HOME_PATH,
+            })
+          }
+        >
           ← 返回详情
         </Pill>
       </div>

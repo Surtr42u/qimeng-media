@@ -12,13 +12,13 @@
 | 领域纯函数（零 IO） | `recommend`、`stats`、`sourcematcher`、`authoring`（AST 纯函数门禁与 `perceptualhash` 纯度白名单均在 `internal/architecture/`） |
 | 持久化与迁移 | `internal/store/`（sqlc 生成代码、查询装载、`searchtoken` 全文谓词与 `natsort` 自然序 SQL 函数）、`migrations/`（ADR-0011 只增不改） |
 | 扫描与目录监听 | `internal/scanner/`（全量/增量扫描、`reconcile.go` 移动/哈希保身份、可选 `bgbudget` 前台让路、动态监听、ADR-0004/0039） |
-| 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/恢复/无损替换/重复合并/相似聚类装配/批量整理/资产标签整体替换事务） |
+| 文件安全与写编排 | `internal/filing/`（双 `os.Root` 路径/大小写保护/恢复意图/容器完整性校验与 `ffprobe` 15s 超时重试）、`internal/mediawrite/`（上传/本机直入库/移动改名/回收站/恢复/无损替换/重复合并与成对忽略/相似聚类装配/批量整理/资产标签整体替换事务） |
 | 上传会话与字幕 | `internal/uploadsess/`（分片暂存与预算）、`internal/subtitle/`（「`5  字幕`」sidecar 解析与转 VTT） |
 | 缩略图与预热 | `internal/thumbnail/`（`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测）、`internal/thumbnailwarmup/`（回填/尺寸补算/孤儿对账） |
 | 后台让路与哈希补算 | `internal/bgbudget/`（P0/P1/P2 让路与限速）、`internal/hashbackfill/`（SHA-256 补算）、`internal/perceptualhash/` & `internal/phashbackfill/`（Phase 6 dHash/pHash；`perceptualhash` 受 AST 纯度白名单约束） |
 | 推荐/排行/统计装载 | `internal/recommendfeed/`（含每日展示计数批量事务）、`internal/ranking/`、`internal/statsread/`、`internal/eventstats/`（单条浏览事件写入编排与日统计重建）、`internal/discovery/` |
 | 作者体系与公开档案 | `internal/authorattach/`（TXT 片段/镜像）、`internal/authoredit/`（六用例单事务）、`internal/authorimport/`（TXT 导入重建）、`internal/creatorprofile/`（公开档案/离线头像） |
-| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/applog/`（脱敏+轮转落盘+查询）、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
+| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/applog/`（脱敏+轮转落盘+查询）、`internal/diagbundle/`（自动诊断包 `os.Root` 磁盘轮转存储）、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
 
 ---
 
@@ -30,7 +30,7 @@
 - **作者与查询要点**：AI 作者检索走 `GET /api/v1/authors/query`（keyset 分页，默认 20 / 上限 100）；`creatorprofile` 复用 `kv_settings` + 独立版本墓碑（`0021`/`0022`），HTML 解析用官方 `golang.org/x/net/html` tokenizer，离线头像仅在 `GET /profile/avatar` 返回（见 [作者 API](../docs/api/authors.md#作者公开档案与维护)、[SECURITY](../docs/SECURITY.md#作者公开资料出站访问)、[迁移专题](../docs/domain/migration.md#作者公开档案)）；列表/推荐/热榜查询策略见 [筛选专题](../docs/domain/filtering.md#查询执行策略与性能边界)、[推荐专题](../docs/domain/recommendation.md#16-输入装载策略与性能边界) 与 [统计专题](../docs/domain/statistics.md#热榜查询策略与性能边界)。
 - **推荐共享计算与流控**：推荐共享冷算最多接纳 `min(2, GOMAXPROCS)` 个不同键，完成后移出登记再发完成信号（失败/超预算不缓存，见 [推荐后处理](../docs/domain/recommendation.md#14-排序后处理既有机制必须保留)），关服前 `CloseRecommendCache` 收齐。
 - **库文件指标刷新与流量计数**：`mediawrite` 单 worker 在变更后 1 秒合并刷新库指标（3 秒超时、无变更不轮询，关服收齐）；HTTP 入口单 `Server` 原子累计正文 `appRxBytes/appTxBytes`（见 [监控](../docs/OBSERVABILITY.md#影库服务流量范围)）。
-- **缩略图与后台让路**：`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测、256 预算、缺失尺寸补算与 `os.Root` 孤儿对账详规见 [缩略图专题](../docs/domain/thumbnails.md#回填与并发) 与 [图片尺寸后台准备](../docs/domain/thumbnails.md#图片尺寸后台准备)；`httpapi/media.go` 对 ≤ `8 MiB` 常规缩略图单次读盘算强 ETag（保留 `ADR-0040` 原件 `os.Stat` 二次版本复核），`origURL` 在 `contentVersion > 0` 时附 `&v=`（仍守 `ADR-0027` 短 TTL）；`bgbudget` 协调 P0 前台、P1 缩略图预热（5s 活跃窗降并发 1）与 P2 SHA-256 / 感知哈希单并发限速补算，并支持 `scanner` 在 5s 前台活跃窗内温和步进让路。
+- **缩略图与后台让路**：`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测、256 预算、缺失尺寸补算与 `os.Root` 孤儿对账详规见 [缩略图专题](../docs/domain/thumbnails.md#回填与并发) 与 [图片尺寸后台准备](../docs/domain/thumbnails.md#图片尺寸后台准备)；`httpapi/media.go` 对 ≤ `8 MiB` 常规缩略图单次读盘算强 ETag（保留 `ADR-0040` 原件 `os.Stat` 二次版本复核），`origURL` 在 `contentVersion > 0` 时附 `&v=`（仍守 `ADR-0027` 短 TTL）；`bgbudget` 协调 P0 前台、P1 缩略图预热（5s 活跃窗降并发 1）与 P2 SHA-256 / 感知哈希单并发限速补算（10s 活跃窗让路），并支持 `scanner` 在 5s 前台活跃窗内温和步进让路。
 
 ### 关键配置速查
 
@@ -42,6 +42,7 @@
 | 本机入库 | `ingest_local.read_roots` | `QIMENG_INGEST_LOCAL_ROOTS` | 空=默认关闭（独立于 AI 端 `QIMENG_AI_READ_ROOTS`，见 [files API](../docs/api/files.md#入库通道选型与本机直接入库2026-11-28)、[SECURITY](../docs/SECURITY.md#本机直接入库ingest-local2026-11-28)） |
 | 研究网关 | `research.enabled` / `sidecar_endpoint` / `sidecar_token` / `provider_proxy` / `evidence_dir` / 预算 | `QIMENG_RESEARCH_*`（不继承系统 `HTTP_PROXY`） | 默认关闭；`sidecar` 仅 loopback；`provider_proxy` 空=直连+公网校验，非空仅 `http/https/socks5/socks5h` 且 fail-closed 脱敏 `userinfo`（见 [research API](../docs/api/research.md)、[SECURITY](../docs/SECURITY.md#研究-provider-网关出站与显式代理边界adr-00532026-11-30)）；预算 Lens `20/h, 100/d`、Provider `20/m` |
 | 日志落盘 | `log_dir` / `log_level` | `QIMENG_LOG_DIR` / `QIMENG_LOG_LEVEL` | 默认 `<DataDir>/logs`（`_server-common.cmd` 设 `server/logs`，`off` 禁用落盘）；单文件 10 MiB 轮转、最多保留 7 份（≤70 MiB）；默认 `info` |
+| 端口自动回退 | `port_auto_fallback` | `QIMENG_PORT_AUTO_FALLBACK` | 默认 `false`（Docker/NAS/CI/单测保持确定性）；开启后遇 `EADDRINUSE`/`EACCES`（含 Windows `10048`/`10013`）在同一 host 绑定 OS 随机空闲端口（避开 `18421`）并写 `<DataDir>/runtime-endpoint.json` |
 | 时区 | `time_zone` | `QIMENG_TIMEZONE` | 空=宿主本地时区；非法 IANA 时区拒启 |
 
 ---
@@ -76,16 +77,19 @@
 
 ## Windows 启动端口预检
 
-Hyper-V/WSL2/Docker 的 `winnat` 会动态预留含 `8420` 的 TCP 端口段导致 `WSAEACCES`。`_server-common.cmd` 启服前调用 `tools/ensure-listen-port.ps1`（需 PowerShell 7.1+ `pwsh`，不回退 5.1），检查 `QIMENG_LISTEN`（默认 8420）：
+Hyper-V/WSL2/Docker 的 `winnat` 会动态预留含 `8420` 的 TCP 端口段导致 `WSAEACCES`。`_server-common.cmd` 启服前优先探测 `<DataDir>/runtime-endpoint.json` 或首选端口的 `/readyz`（复用已在运行的健康后端，防同库双实例），未运行时以 `-AutoFallback -PortFile <temp>` 调用 `tools/ensure-listen-port.ps1`（需 PowerShell 7.1+ `pwsh`，不回退 5.1）并向服务端注入 `QIMENG_PORT_AUTO_FALLBACK=1`：
 
-| 退出码 | 含义 | 启动器行为 |
+- **自动回退模式（`-AutoFallback`，PC 启动器默认）**：首选端口可用则直接沿用；若被占用或命中 `winnat` 保留段，**不杀进程、不停止 `winnat`**，自动在 `18422..48420` 抽样选择避开 `18421` 与保留段的空闲端口写入 `-PortFile` 并退出 `0`；服务端监听成功后同步把真实地址传给局域网 UDP 发现（`18421`），原子落盘 `<DataDir>/runtime-endpoint.json`（优雅关闭仅在 `pid` 匹配时清理），`desktop` 模式下非 `8420` 时向桌面壳透传 `--server-url http://127.0.0.1:<port>`。
+- **严格预检模式（不传 `-AutoFallback`，保留全部原有退出码）**：检查 `QIMENG_LISTEN`（默认 8420）：
+
+| 退出码 | 含义 | 严格模式行为 |
 |---|---|---|
 | `0` | 端口可用，或无 WSL/Docker/Hyper-V 负载时已临时停 `winnat` 释放 | 继续启动 |
 | `2` | 命中保留段且检测到活跃 WSL/Docker/Hyper-V | 不自动停服，打印手动命令并阻止启动 |
 | `3` | 已被其他进程占用 | 打印 PID/进程名并阻止启动 |
-| `4` | 释放失败或缺少 `pwsh` | 打印保留段与 `QIMENG_LISTEN` 备选并阻止启动 |
+| `4` | 释放失败、回退耗尽或缺少 `pwsh` | 打印保留段与 `QIMENG_LISTEN` 备选并阻止启动 |
 
-排查：`netsh interface ipv4 show excludedportrange protocol=tcp` / `Get-Service winnat`；也可用 `QIMENG_LISTEN=:18420` 避开保留段。
+排查：`netsh interface ipv4 show excludedportrange protocol=tcp` / `Get-Service winnat`；也可用 `QIMENG_LISTEN=:18420` 显式指定端口。
 
 ---
 

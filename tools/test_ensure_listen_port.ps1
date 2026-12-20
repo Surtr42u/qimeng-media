@@ -87,7 +87,45 @@ try {
     Assert-Equal $null (Get-PortFromListenValue -ListenValue 'not-a-listen-value') 'Unparseable value is invalid'
     Assert-Equal $null (Get-PortFromListenValue -ListenValue '') 'Empty value is invalid'
 
-    Write-Host 'PASS: ensure-listen-port synthetic netsh parsing and QIMENG_LISTEN port extraction.'
+    # Select-FallbackPort 纯函数回归：避开 18421、避开保留段、避开已占用与探针失败端口。
+    $fallbackExcluded = @(Get-ExcludedTcpPortRanges -Lines @(
+        '     18420       18450     *',
+        '     20000       20100'
+    ))
+    $sequence = [System.Collections.Generic.Queue[int]]::new([int[]]@(18421, 18430, 20050, 22000, 23000, 24000))
+    $picked = Select-FallbackPort `
+        -ExcludedRanges $fallbackExcluded `
+        -MinPort 18421 `
+        -MaxPort 48420 `
+        -MaxAttempts 10 `
+        -NextRandom { param($min, $max) if ($sequence.Count -gt 0) { $sequence.Dequeue() } else { 25000 } } `
+        -GetListeners { param($p) if ($p -eq 22000) { @([pscustomobject]@{ OwningProcess = 1 }) } else { @() } } `
+        -ProbePort { param($p) if ($p -eq 23000) { [pscustomobject]@{ Status = 'AccessDenied' } } else { [pscustomobject]@{ Status = 'Listening' } } }
+    Assert-Equal 24000 $picked 'Select-FallbackPort should skip 18421, excluded ranges, occupied listeners, and failed probes'
+
+    # 抽样全部不可用时返回 $null。
+    $exhaustedSeq = [System.Collections.Generic.Queue[int]]::new([int[]]@(18421, 18425, 20010))
+    $none = Select-FallbackPort `
+        -ExcludedRanges $fallbackExcluded `
+        -MinPort 18421 `
+        -MaxPort 48420 `
+        -MaxAttempts 3 `
+        -NextRandom { param($min, $max) $exhaustedSeq.Dequeue() } `
+        -GetListeners { param($p) @() } `
+        -ProbePort { param($p) [pscustomobject]@{ Status = 'Listening' } }
+    Assert-Equal $null $none 'Select-FallbackPort should return $null when all attempts are excluded or reserved'
+
+    # Write-SelectedPortFile 写入端口文件验证。
+    $tmpPortFile = Join-Path ([System.IO.Path]::GetTempPath()) ('qimeng-port-test-' + [guid]::NewGuid().ToString('N') + '.txt')
+    try {
+        Write-SelectedPortFile -PortFile $tmpPortFile -SelectedPort 24000
+        $written = (Get-Content -LiteralPath $tmpPortFile -Raw).Trim()
+        Assert-Equal '24000' $written 'Write-SelectedPortFile should write selected port cleanly'
+    } finally {
+        if (Test-Path -LiteralPath $tmpPortFile) { Remove-Item -LiteralPath $tmpPortFile -Force }
+    }
+
+    Write-Host 'PASS: ensure-listen-port synthetic netsh parsing, QIMENG_LISTEN extraction, and fallback port selection.'
     exit 0
 } catch {
     Write-Host ('FAIL: ' + $_.Exception.Message)

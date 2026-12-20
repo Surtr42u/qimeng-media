@@ -112,7 +112,7 @@ class SchedulingLaneCoordinatorTest {
 
     @Test
     fun `awaitAllowed与awaitWorkerSlot在抢占解除或带宽提升后反应式唤醒`() = runTest {
-        val signals = SchedulingSignals()
+        val signals = SchedulingSignals(heapUsedRatioProvider = { 0.1f })
         val probe = FakeTransportProbe(NetworkTransportKind.WIFI_OR_LAN)
         val coordinator = SchedulingLaneCoordinator(signals, probe) { false }
 

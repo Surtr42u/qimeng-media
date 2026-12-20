@@ -1,23 +1,38 @@
 /**
- * 同指纹重复体检、视觉相似候选与人工确认合并 hooks
- * （GET /api/v1/duplicates、GET /api/v1/duplicates/similar、POST /api/v1/duplicates/merge）。
+ * 同指纹重复体检、视觉相似候选、成对忽略（允许/批准）与人工确认合并 hooks
+ * （GET /api/v1/duplicates、GET /api/v1/duplicates/similar、
+ *  GET/POST/DELETE /api/v1/duplicates/ignores、POST /api/v1/duplicates/merge）。
  * 组件层禁止直接调用 API，数据获取与缓存失效全部收口在此层。
  */
 import { useMemo } from 'react'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
+  createDuplicateIgnores,
+  deleteDuplicateIgnore,
   listDuplicateGroups,
+  listDuplicateIgnores,
   listSimilarDuplicateGroups,
   mergeDuplicateAssets,
   type DuplicateGroup,
   type DuplicateGroupList,
+  type DuplicateIgnoreCreateRequest,
+  type DuplicateIgnoreCreateResponse,
+  type DuplicateIgnoreItem,
+  type DuplicateIgnoreScope,
   type MergeDuplicatesRequest,
   type MergeDuplicatesResult,
   type PerceptualHashProgress,
   type SimilarDuplicateGroup,
 } from '@/api/generated'
 import { unwrapSdkResult } from '@/lib/api-client'
-import { DUPLICATES_PAGE_LIMIT, type DuplicateKindFilter } from '@/lib/duplicates'
+import {
+  DUPLICATES_PAGE_LIMIT,
+  DUPLICATE_IGNORES_PAGE_LIMIT,
+  duplicateIgnorePairKey,
+  normalizeDuplicateIgnoreList,
+  type DuplicateIgnoreScopeFilter,
+  type DuplicateKindFilter,
+} from '@/lib/duplicates'
 import {
   SIMILAR_DUPLICATES_PAGE_LIMIT,
   buildSimilarQueryParams,
@@ -183,6 +198,91 @@ export function useMergeDuplicateAssets() {
     mutationFn: (body) => unwrapSdkResult(mergeDuplicateAssets({ body })),
     onSuccess: () => {
       invalidateLibraryContent(queryClient)
+    },
+  })
+}
+
+/** 分页拉取当前有效的重复/相似成对忽略记录（BL-DUP-3）。 */
+export function useDuplicateIgnores(
+  scopeFilter: DuplicateIgnoreScopeFilter,
+  limit = DUPLICATE_IGNORES_PAGE_LIMIT,
+  enabled = true,
+) {
+  const query = useInfiniteQuery({
+    queryKey: [...DUPLICATES_QUERY_KEY, 'ignores', scopeFilter, limit],
+    initialPageParam: 0,
+    enabled,
+    queryFn: async ({ pageParam }) =>
+      normalizeDuplicateIgnoreList(
+        await unwrapSdkResult(
+          listDuplicateIgnores({
+            query: {
+              limit,
+              offset: pageParam,
+              ...(scopeFilter !== 'all' ? { scope: scopeFilter } : {}),
+            },
+          }),
+        ),
+      ),
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce((sum, page) => sum + page.items.length, 0)
+      return lastPage.items.length >= limit && loaded < lastPage.total ? loaded : undefined
+    },
+    placeholderData: keepPreviousData,
+  })
+
+  const summary = useMemo(() => {
+    const pages = query.data?.pages
+    if (!pages || pages.length === 0) {
+      return { total: 0, items: [] as DuplicateIgnoreItem[] }
+    }
+    const seen = new Set<string>()
+    const items: DuplicateIgnoreItem[] = []
+    for (const page of pages) {
+      for (const item of page.items) {
+        const key = duplicateIgnorePairKey(item)
+        if (!seen.has(key)) {
+          seen.add(key)
+          items.push(item)
+        }
+      }
+    }
+    return { total: pages[0].total, items }
+  }, [query.data])
+
+  return {
+    ...query,
+    total: summary.total,
+    items: summary.items,
+  }
+}
+
+/** 批量创建或刷新重复/相似成对忽略记录；仅影响体检视图，成功后刷新 exact/similar/ignores 查询。 */
+export function useCreateDuplicateIgnores() {
+  const queryClient = useQueryClient()
+  return useMutation<DuplicateIgnoreCreateResponse, unknown, DuplicateIgnoreCreateRequest>({
+    mutationFn: (body) => unwrapSdkResult(createDuplicateIgnores({ body })),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: DUPLICATES_QUERY_KEY })
+    },
+  })
+}
+
+export interface DeleteDuplicateIgnoreParams {
+  scope: DuplicateIgnoreScope
+  assetIdA: string
+  assetIdB: string
+}
+
+/** 撤销单条重复/相似成对忽略记录；成功后立即刷新体检列表与已允许列表。 */
+export function useDeleteDuplicateIgnore() {
+  const queryClient = useQueryClient()
+  return useMutation<void, unknown, DeleteDuplicateIgnoreParams>({
+    mutationFn: async (query) => {
+      await unwrapSdkResult(deleteDuplicateIgnore({ query }))
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: DUPLICATES_QUERY_KEY })
     },
   })
 }

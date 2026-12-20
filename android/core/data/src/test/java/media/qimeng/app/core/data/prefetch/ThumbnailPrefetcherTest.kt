@@ -153,7 +153,7 @@ class ThumbnailPrefetcherTest {
             seedDiskCache(urlCached)
 
             val auth = FakeAuthRepository()
-            val signals = SchedulingSignals()
+            val signals = SchedulingSignals(heapUsedRatioProvider = { 0.1f })
             val coordinator = SchedulingLaneCoordinator(signals, FakeTransportProbe()) { false }
             var revisionCalls = 0
             val revisionRepo = object : LibraryRevisionRepository {

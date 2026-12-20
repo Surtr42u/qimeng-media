@@ -130,3 +130,107 @@ func TestHTTPDuplicatesListMergeAndPermissions(t *testing.T) {
 		t.Fatalf("POST /api/v1/duplicates/merge 不应对 AI 开放")
 	}
 }
+
+func TestHTTPDuplicateIgnoresEndpointsAndPermissions(t *testing.T) {
+	env := newTestEnv(t)
+	jpg := makeJPG(t, t.TempDir(), 120, 90)
+
+	upload := func(name string) string {
+		t.Helper()
+		resp := env.uploadBytes(t, env.libID, "", name, jpg)
+		defer func() { _ = resp.Body.Close() }()
+		var detail gen.AssetDetail
+		if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+			t.Fatal(err)
+		}
+		return detail.Id.String()
+	}
+
+	id1 := upload("ig1.jpg")
+	id2 := upload("ig2.jpg")
+
+	// 1) POST /api/v1/duplicates/ignores 创建成对忽略。
+	createBody, _ := json.Marshal(gen.DuplicateIgnoreCreateRequest{
+		Scope: gen.DuplicateIgnoreScopeExact,
+		Pairs: &[]gen.DuplicateIgnorePairInput{{AssetIdA: id2, AssetIdB: id1}},
+	})
+	resp := env.do(t, http.MethodPost, "/api/v1/duplicates/ignores", string(createBody))
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /duplicates/ignores 状态码 = %d, want 200", resp.StatusCode)
+	}
+	var created gen.DuplicateIgnoreCreateResponse
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Scope != gen.DuplicateIgnoreScopeExact || created.CreatedOrUpdated != 1 {
+		t.Fatalf("POST /duplicates/ignores 响应异常: %+v", created)
+	}
+
+	// 2) GET /api/v1/duplicates 隐藏已忽略组。
+	dupResp := env.do(t, http.MethodGet, "/api/v1/duplicates", "")
+	defer func() { _ = dupResp.Body.Close() }()
+	var dupList gen.DuplicateGroupList
+	if err := json.NewDecoder(dupResp.Body).Decode(&dupList); err != nil {
+		t.Fatal(err)
+	}
+	if dupList.TotalGroups != 0 || len(dupList.Groups) != 0 {
+		t.Fatalf("忽略后 GET /duplicates 应为空: %+v", dupList)
+	}
+
+	// 3) 创建 AI read 客户端：GET /api/v1/duplicates/ignores 放行 200，POST/DELETE 返回 403。
+	_, aiToken, err := env.s.aiAuth.CreateClient(context.Background(), aiauth.CreateClientInput{
+		Label:  "dup-read-ai",
+		Scopes: []aiauth.Scope{aiauth.ScopeRead},
+	})
+	if err != nil {
+		t.Fatalf("创建 AI 客户端失败: %v", err)
+	}
+	reqGetAI, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/api/v1/duplicates/ignores?scope=exact", nil)
+	reqGetAI.Header.Set("Authorization", "Bearer "+aiToken)
+	respGetAI := env.doRaw(t, reqGetAI)
+	defer func() { _ = respGetAI.Body.Close() }()
+	if respGetAI.StatusCode != http.StatusOK {
+		t.Fatalf("AI read GET /duplicates/ignores 状态码 = %d, want 200", respGetAI.StatusCode)
+	}
+	var igList gen.DuplicateIgnoreList
+	if err := json.NewDecoder(respGetAI.Body).Decode(&igList); err != nil {
+		t.Fatal(err)
+	}
+	if igList.Total != 1 || len(igList.Items) != 1 || igList.Items[0].AssetA.ThumbUrl == "" || igList.Items[0].AssetB.ThumbUrl == "" {
+		t.Fatalf("GET /duplicates/ignores 响应异常: %+v", igList)
+	}
+
+	reqPostAI, _ := http.NewRequest(http.MethodPost, env.ts.URL+"/api/v1/duplicates/ignores", bytes.NewReader(createBody))
+	reqPostAI.Header.Set("Authorization", "Bearer "+aiToken)
+	reqPostAI.Header.Set("Content-Type", "application/json")
+	respPostAI := env.doRaw(t, reqPostAI)
+	_ = respPostAI.Body.Close()
+	if respPostAI.StatusCode != http.StatusForbidden {
+		t.Fatalf("AI POST /duplicates/ignores 应返回 403, got %d", respPostAI.StatusCode)
+	}
+
+	reqDelAI, _ := http.NewRequest(http.MethodDelete, env.ts.URL+"/api/v1/duplicates/ignores?scope=exact&assetIdA="+id1+"&assetIdB="+id2, nil)
+	reqDelAI.Header.Set("Authorization", "Bearer "+aiToken)
+	respDelAI := env.doRaw(t, reqDelAI)
+	_ = respDelAI.Body.Close()
+	if respDelAI.StatusCode != http.StatusForbidden {
+		t.Fatalf("AI DELETE /duplicates/ignores 应返回 403, got %d", respDelAI.StatusCode)
+	}
+
+	// 4) 管理员撤销忽略 -> 204，GET /api/v1/duplicates 恢复显示。
+	delResp := env.do(t, http.MethodDelete, "/api/v1/duplicates/ignores?scope=exact&assetIdA="+id1+"&assetIdB="+id2, "")
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /duplicates/ignores 状态码 = %d, want 204", delResp.StatusCode)
+	}
+	dupResp2 := env.do(t, http.MethodGet, "/api/v1/duplicates", "")
+	defer func() { _ = dupResp2.Body.Close() }()
+	var dupList2 gen.DuplicateGroupList
+	if err := json.NewDecoder(dupResp2.Body).Decode(&dupList2); err != nil {
+		t.Fatal(err)
+	}
+	if dupList2.TotalGroups != 1 || len(dupList2.Groups) != 1 {
+		t.Fatalf("撤销后 GET /duplicates 应恢复 1 组: %+v", dupList2)
+	}
+}

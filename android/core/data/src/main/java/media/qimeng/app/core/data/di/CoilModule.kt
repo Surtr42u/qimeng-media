@@ -53,6 +53,8 @@ import media.qimeng.app.core.data.coil.registerMemoryCacheTrimCallbacks
 import media.qimeng.app.core.data.coil.resolveDiskCacheUsage
 import media.qimeng.app.core.data.diagnostics.ClientLogRecorder
 import media.qimeng.app.core.data.diagnostics.CoilErrorLogListener
+import media.qimeng.app.core.data.diagnostics.DiagnosticBundleManager
+import media.qimeng.app.core.data.diagnostics.DiagnosticTimelineBuffer
 import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.data.repository.DiskCachePrefsRepository
 import media.qimeng.app.core.data.repository.OriginalDiskCachePrefsRepository
@@ -152,6 +154,8 @@ object CoilModule {
         memoryCache: Lazy<MemoryCache>,
         diskCache: Lazy<DiskCache>,
         clientLogRecorder: ClientLogRecorder,
+        timelineBuffer: DiagnosticTimelineBuffer,
+        bundleManager: DiagnosticBundleManager,
         schedulingSignals: SchedulingSignals,
     ): ImageLoader = buildImageLoader(
         context = context,
@@ -162,6 +166,8 @@ object CoilModule {
         includeVideoDecoder = true,
         maxOriginalBitmapSize = false,
         clientLogRecorder = clientLogRecorder,
+        timelineBuffer = timelineBuffer,
+        bundleManager = bundleManager,
         schedulingSignals = schedulingSignals,
     )
 
@@ -179,6 +185,8 @@ object CoilModule {
         memoryCache: Lazy<MemoryCache>,
         originalDiskCacheHolder: Lazy<OriginalDiskCacheHolder>,
         clientLogRecorder: ClientLogRecorder,
+        timelineBuffer: DiagnosticTimelineBuffer,
+        bundleManager: DiagnosticBundleManager,
         schedulingSignals: SchedulingSignals,
     ): ImageLoader = buildImageLoader(
         context = context,
@@ -189,6 +197,8 @@ object CoilModule {
         includeVideoDecoder = false,
         maxOriginalBitmapSize = true,
         clientLogRecorder = clientLogRecorder,
+        timelineBuffer = timelineBuffer,
+        bundleManager = bundleManager,
         schedulingSignals = schedulingSignals,
     )
 
@@ -208,6 +218,8 @@ object CoilModule {
         includeVideoDecoder: Boolean,
         maxOriginalBitmapSize: Boolean,
         clientLogRecorder: ClientLogRecorder,
+        timelineBuffer: DiagnosticTimelineBuffer,
+        bundleManager: DiagnosticBundleManager,
         schedulingSignals: SchedulingSignals,
     ): ImageLoader = ImageLoader.Builder(context)
         .components {
@@ -244,7 +256,7 @@ object CoilModule {
             }
         }
         .crossfade(false)
-        .eventListener(CoilErrorLogListener(clientLogRecorder))
+        .eventListener(CoilErrorLogListener(clientLogRecorder, timelineBuffer, bundleManager))
         .build()
 
     /**

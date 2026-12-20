@@ -6,7 +6,7 @@
 - 底层原语统一：所有场景终点收敛到 Go 服务端权威接口（动态查库、allowedMediaTypes
   魔数拦截、sequence-gaps、batch-organize、ingest-local/batch、D-19 字幕拓扑）；
 - 零硬编码本机路径/UUID/私人账号：仓外目录与凭据一律引用 env_paths 环境变量名；
-- 为 P5-4b 留出清晰扩展点：若 rules.json 提供 sceneGuides[scene]，按字节上限安全合并。
+- 若 rules.json 提供 sceneGuides[scene]，优先按字节上限安全合并。
 """
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ _KEYWORD_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("入库", "上传", "ingest", "upload"), "regular_ingest"),
 )
 
-# P5-4a 精简权威骨架；P5-4b 可在 rules.json["sceneGuides"] 提供扩展细则
+# 精简权威场景骨架；rules.json["sceneGuides"] 可覆盖并保持 tools 列表同源
 SCENE_CARDS: dict[str, dict] = {
     "overview": {
         "title": "绮梦影库 MCP 总览",
@@ -126,12 +126,12 @@ SCENE_CARDS: dict[str, dict] = {
     },
     "regular_ingest": {
         "title": "常规媒体库批量入库",
-        "tools": ["library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest"],
+        "tools": ["library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest", "author.query"],
         "rules": [
-            "先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps 查缺号补最小空号。",
-            "files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时禁急入库；默认 asset.ingest(mode='local'，≤100项，支持 dryRun) 一并传元数据。",
-            "硬门禁与自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按返回 nextAction 或 suggestedLibraries 处置。",
-            "仅跨机/小文件兜底用 mode='upload'；未识别作者关联常规作者「其他搁置」。",
+            "先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号补最小空号。",
+            "files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时禁急入库；默认 asset.ingest(mode='local'，≤100项，Go 需 library.write) 一并传元数据。",
+            "硬门禁与自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / VIDEO_PROBE_TIMEOUT / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按 nextAction 处置（超时可重试勿误删重下）。",
+            "localIngestReady=false 或跨机小文件时改用 mode='upload'（支持单/批量 ≤100 串联 asset.update 写元数据，Go 需 asset.upload）；未识别作者关联「其他搁置」。",
         ],
     },
     "cos_pack_ingest": {
@@ -146,7 +146,7 @@ SCENE_CARDS: dict[str, dict] = {
     },
     "x_cos_archive": {
         "title": "X/Twitter COS 博主归档",
-        "tools": ["twitter.archive", "author.query", "author.upsert", "author.avatar.update", "asset.ingest"],
+        "tools": ["twitter.archive", "author.query", "author.upsert", "author.avatar.update", "library.manage"],
         "rules": [
             "凭据与目录只读环境变量：QIMENG_TWITTER_COOKIES_FILE / QIMENG_TWITTER_REGISTRY_FILE / QIMENG_TWITTER_STAGE_DIR。",
             "先 twitter.archive(action='status') 自检环境，再抓暂存→人工过目→批量本机入库。",
@@ -165,12 +165,13 @@ SCENE_CARDS: dict[str, dict] = {
     },
     "external_tg_inbox": {
         "title": "外部拾光 TG 机器人待整理区",
-        "tools": ["health.check", "files.browse", "asset.ingest", "asset.organize"],
+        "tools": ["health.check", "files.browse", "asset.ingest", "asset.organize", "author.upsert"],
         "rules": [
-            "松耦合：目录仅读 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT，支持直下与大文件中转混合流。",
-            "完整性硬门禁：files.browse 标 likelyIncomplete=true 时等待写完；须大小/mtime 稳定且 ffmpeg 全解码零错，asset.ingest 与服务端按 SOURCE_BUSY / INCOMPLETE_MEDIA 拦截并返回 nextAction。",
-            "多版本按已下载数命名：实下 ≥2 个用同编号 (1)/(2)，仅 1 个按单版本命名；半截失败绝禁清理。",
-            "先入库后清理：须先 asset.ingest 拿真实 assetId 回读确认，再调外部 bot_archive_group / bot_purge_groups，严禁源码/Token/绝对路径入库或入日志。",
+            "松耦合与回退：目录仅读 QIMENG_TG_INBOX_DIR / QIMENG_TG_STAGING_DIR / SHIGUANG_BOT_ROOT；health.check 显示 localIngestReady=false 或未配本地收件箱变量时，直接回退 asset.ingest(mode='upload')。",
+            "AV 分流：按来源或番号特征属于未建库独立 AV 目录的视频，严禁混入常规媒体库，应转看 guide('av_library')。",
+            "完整性硬门禁：files.browse 标 likelyIncomplete=true 时等下载完并确认大小/mtime 稳定及 ffmpeg 全解码零错；asset.ingest 按 SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT 返回 nextAction（超时可重试勿误删重下）。",
+            "多版本命名：实下校验通过 ≥2 版同编号加 (1)/(2)，仅 1 版按单版本命名。",
+            "先入库后清理：须先 asset.ingest 拿真实 assetId 回读确认，再调外部 bot_archive_group / bot_purge_groups 四件套（半截失败禁清理）；严禁源码/Token/私人组名/本机绝对路径入库。",
         ],
     },
     "phone_inbox": {
@@ -184,7 +185,7 @@ SCENE_CARDS: dict[str, dict] = {
     },
     "subtitles": {
         "title": "外挂字幕查询与 D-19 拓扑",
-        "tools": ["asset.detail", "asset.sequence_gaps", "asset.organize"],
+        "tools": ["asset.detail", "asset.sequence_gaps", "asset.organize", "duplicate.manage"],
         "rules": [
             "严格遵循 D-19：外挂字幕位于 <库根父目录>/5  字幕/<库名>/...，与媒体同茎匹配，禁另建隐藏根。",
             "查单件字幕轨用 asset.detail（自动含 subtitles 与 subtitleSummary）；批量查用 asset.sequence_gaps。",
@@ -193,7 +194,7 @@ SCENE_CARDS: dict[str, dict] = {
     },
     "organize": {
         "title": "批量整理、改名与缺号补位",
-        "tools": ["asset.sequence_gaps", "asset.organize", "asset.update"],
+        "tools": ["asset.sequence_gaps", "asset.organize", "asset.update", "library.manage"],
         "rules": [
             "先 asset.sequence_gaps(libraryId, source/character/directory) 拿权威 existing/gaps/next。",
             "用 asset.organize 批量改名/移动（≤100项），支持 namingPrefix + fillGaps 自动补号与字幕随迁。",
@@ -202,7 +203,7 @@ SCENE_CARDS: dict[str, dict] = {
     },
     "duplicates": {
         "title": "重复体检、视觉相似审阅与安全合并",
-        "tools": ["duplicate.manage", "asset.trash"],
+        "tools": ["duplicate.manage", "asset.detail", "asset.trash"],
         "rules": [
             "先 duplicate.manage(action='list') 查看同 SHA-256 分组、字幕数与 crossKind/mergeable 标记。",
             "视觉相似审阅：duplicate.manage(action='similar') 基于 1024px 缩略图 dHash/pHash 只读列出相似候选，仅引导人工对比/替换原件，严禁自动删重或跨 SHA-256 合并。",
@@ -212,7 +213,7 @@ SCENE_CARDS: dict[str, dict] = {
     },
     "author": {
         "title": "作者查询、建档与离线头像",
-        "tools": ["author.query", "author.upsert", "author.avatar.update"],
+        "tools": ["author.query", "author.upsert", "author.avatar.update", "research.tool"],
         "rules": [
             "列表/检索：author.query(type='regular'|'cos', q=...) 匹配显示名/ID/别名/X handle。",
             "单作者详情：author.query(authorId=...)；COS 作者只读 profile.xProfile，绝不误调 sources。",

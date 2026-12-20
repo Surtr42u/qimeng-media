@@ -397,3 +397,64 @@ func TestSystemDiagnosticsAndLogs(t *testing.T) {
 		t.Fatalf("非法 since 期望 400，得到 %d", badResp.StatusCode)
 	}
 }
+
+// TestSystemDiagnosticsLocalIngestReadiness 验证 BL-MCP-1：/api/v1/system/diagnostics
+// 返回 localIngestReady 与 localIngestRootCount，且绝不回显任何真实本机路径。
+func TestSystemDiagnosticsLocalIngestReadiness(t *testing.T) {
+	t.Run("未配置读根", func(t *testing.T) {
+		ts, token := newSystemEnv(t, nil, nil)
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/system/diagnostics", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("diagnostics 状态码 = %d, want 200", resp.StatusCode)
+		}
+		var got struct {
+			LocalIngestReady     *bool `json:"localIngestReady"`
+			LocalIngestRootCount *int  `json:"localIngestRootCount"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.LocalIngestReady == nil || *got.LocalIngestReady || got.LocalIngestRootCount == nil || *got.LocalIngestRootCount != 0 {
+			t.Fatalf("未配置读根应返回 false/0, got=%s", raw)
+		}
+	})
+
+	t.Run("已配置多个读根且零路径泄露", func(t *testing.T) {
+		rootA := t.TempDir()
+		rootB := t.TempDir()
+		ts, token := newSystemEnv(t, nil, nil, func(cfg *config.Config) {
+			cfg.IngestLocal.ReadRoots = []string{rootA, " ", rootB, "."}
+		})
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/system/diagnostics", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("diagnostics 状态码 = %d, want 200", resp.StatusCode)
+		}
+		if strings.Contains(string(raw), rootA) || strings.Contains(string(raw), rootB) {
+			t.Fatalf("diagnostics 严禁回显真实读根路径: %s", raw)
+		}
+		var got struct {
+			LocalIngestReady     *bool `json:"localIngestReady"`
+			LocalIngestRootCount *int  `json:"localIngestRootCount"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.LocalIngestReady == nil || !*got.LocalIngestReady || got.LocalIngestRootCount == nil || *got.LocalIngestRootCount != 2 {
+			t.Fatalf("已配置 2 个有效读根应返回 true/2, got=%s", raw)
+		}
+	})
+}
