@@ -18,6 +18,7 @@ import media.qimeng.app.core.network.AndroidNetworkTransportProbe
 import media.qimeng.app.core.network.AuthApiFactory
 import media.qimeng.app.core.network.AuthInterceptor
 import media.qimeng.app.core.network.DataStoreServerConfigDataSource
+import media.qimeng.app.core.network.NetworkDiagnosticInterceptor
 import media.qimeng.app.core.network.NetworkTransportProbe
 import media.qimeng.app.core.network.OkHttpServerIdentityProbe
 import media.qimeng.app.core.network.ReachabilityFailureListener
@@ -107,7 +108,10 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(authInterceptor: AuthInterceptor): OkHttpClient =
+    fun provideOkHttpClient(
+        authInterceptor: AuthInterceptor,
+        networkDiagnosticInterceptor: NetworkDiagnosticInterceptor,
+    ): OkHttpClient =
         OkHttpClient.Builder()
             .dispatcher(
                 Dispatcher().apply {
@@ -123,6 +127,7 @@ object NetworkModule {
                 ),
             )
             .addInterceptor(authInterceptor)
+            .addInterceptor(networkDiagnosticInterceptor)
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

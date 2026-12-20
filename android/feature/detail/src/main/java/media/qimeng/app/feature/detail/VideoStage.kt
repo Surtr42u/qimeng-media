@@ -104,13 +104,12 @@ internal fun posterSwipeDelta(dragX: Float, velocityX: Float, swipeDistancePx: F
 }
 
 /**
- * 详情海报分层裁决（协议批 2026-09-18「md 先行」，纯函数无 Compose 依赖，JVM 单测锁定
- * 见 VideoPosterLayeringTest）：lg 档（1024）不在服务端预生成范围，首开详情直等 lg 会
- * 触发现场 ffmpeg 生成（秒级起步）；md 档（512）与列表网格同源、开机预生成——
- * - [VideoPosterLayering.baseModel]：有 md 先挂 md（立即出图）；无 md（旧服务端/异常）
- *   退化直接 lg（现状行为）；
- * - [VideoPosterLayering.upgradeToLg]：仅当 md 已成功加载且 lg 存在且**与 md 不同 URL**
- *   才放行 lg 覆盖层（md==lg 防重复请求；md 未就绪不放行=lg 恰好只发这一次）。
+ * 详情海报分层裁决（纯函数无 Compose 依赖，JVM 单测锁定见 `VideoPosterLayeringTest`）：
+ * Phase 2（`D-05`）起服务端统一采用 `1024px` 单档 WebP 预生成缩略图，`thumbUrlMd` 仅作
+ * Phase 2b 退场前的协议兼容字段保留；本函数继续保持历史字段兼容行为：
+ * - [VideoPosterLayering.baseModel]：有 `thumbUrlMd` 时优先挂它，无则直用 `thumbUrl`；
+ * - [VideoPosterLayering.upgradeToLg]：仅当 `thumbUrlMd` 成功加载且 `thumbUrl` 存在并**与 `thumbUrlMd` 不同 URL**
+ *   时才放行 `thumbUrl` 覆盖层（同 URL 跳过，防重复请求）。
  */
 internal data class VideoPosterLayering(
     /** 底层海报数据源（md 优先，无 md 回退 lg；两者皆 null = 走占位） */
