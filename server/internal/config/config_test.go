@@ -597,3 +597,47 @@ func TestLogDirSetting(t *testing.T) {
 		t.Errorf("QIMENG_LOG_DIR=OFF 应禁用落盘返回空串，得到 %q", cfg.EffectiveLogDir())
 	}
 }
+
+// TestPortAutoFallbackSetting 验证 port_auto_fallback / QIMENG_PORT_AUTO_FALLBACK 默认 false、
+// YAML/env 覆盖与非法布尔拒绝。
+func TestPortAutoFallbackSetting(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load(\"\") 报错: %v", err)
+	}
+	if cfg.PortAutoFallback {
+		t.Error("默认 PortAutoFallback 应为 false")
+	}
+
+	path := writeYAML(t, "port_auto_fallback: true\n")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load(yaml) 报错: %v", err)
+	}
+	if !cfg.PortAutoFallback {
+		t.Error("YAML port_auto_fallback=true 未生效")
+	}
+
+	t.Setenv("QIMENG_PORT_AUTO_FALLBACK", "0")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load(env=0) 报错: %v", err)
+	}
+	if cfg.PortAutoFallback {
+		t.Error("环境变量 QIMENG_PORT_AUTO_FALLBACK=0 应覆盖 YAML")
+	}
+
+	t.Setenv("QIMENG_PORT_AUTO_FALLBACK", "1")
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatalf("Load(env=1) 报错: %v", err)
+	}
+	if !cfg.PortAutoFallback {
+		t.Error("环境变量 QIMENG_PORT_AUTO_FALLBACK=1 未生效")
+	}
+
+	t.Setenv("QIMENG_PORT_AUTO_FALLBACK", "not-a-bool")
+	if _, err := Load(""); err == nil {
+		t.Fatal("QIMENG_PORT_AUTO_FALLBACK 非法布尔值应返回错误")
+	}
+}

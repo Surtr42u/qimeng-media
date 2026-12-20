@@ -182,6 +182,10 @@ type WebConfig struct {
 type Config struct {
 	// Listen 是 HTTP 监听地址（默认 ":8420"，见 defaultListen）。
 	Listen string `yaml:"listen"`
+	// PortAutoFallback 允许在首选监听端口被占用或命中 Windows 保留段（EADDRINUSE/EACCES）时
+	// 自动在同一 host 上切换至 OS 分配的随机空闲端口。默认 false（保证 Docker/NAS/CI/单测确定性），
+	// 由 PC 启动脚本（_server-common.cmd）通过 QIMENG_PORT_AUTO_FALLBACK=1 开启。
+	PortAutoFallback bool `yaml:"port_auto_fallback"`
 	// DataDir 是服务端私有数据根目录（数据库/缩略图/回收站），绝不能指向媒体库目录。
 	DataDir string `yaml:"data_dir"`
 	// LogLevel 是日志级别：debug/info/warn/error（默认 info）。
@@ -394,6 +398,13 @@ func applyBasicEnv(cfg *Config) error {
 	}
 	if v := os.Getenv("QIMENG_LISTEN"); v != "" {
 		cfg.Listen = v
+	}
+	if v := os.Getenv("QIMENG_PORT_AUTO_FALLBACK"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("环境变量 QIMENG_PORT_AUTO_FALLBACK=%q 不是合法布尔值（1/true/0/false）: %w", v, err)
+		}
+		cfg.PortAutoFallback = b
 	}
 	if v := os.Getenv("QIMENG_DATA_DIR"); v != "" {
 		cfg.DataDir = v
