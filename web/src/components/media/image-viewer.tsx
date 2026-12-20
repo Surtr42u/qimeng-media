@@ -34,6 +34,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
 import { blockWindowMaximize, isEditableTarget } from '@/lib/desktop-window'
 import {
   DOUBLE_TAP_MS,
@@ -373,18 +374,19 @@ export default function ImageViewer({
     }
   }, [])
 
-  // Esc 退出（window 级监听；chrome 隐藏态也可退出）+ Tab 循环 trap（F2·P3b：
-  // aria-modal 语义下焦点不得逃出对话框）+ 方向键换件（E/F卷审查·P3 清偿：
-  // 与横滑换件同映射——左=上一件/右=下一件，回调缺失即不启用），卸载时一并清理
+  // BL-NAV-1：Esc 与桌面壳返回键统一走 LIFO 关闭栈，避免各自抢听引发连环退页
+  useOverlayDismiss(true, () => {
+    blockWindowMaximize()
+    onClose()
+    return true
+  })
+
+  // Tab 循环 trap（F2·P3b：aria-modal 语义下焦点不得逃出对话框）+ 方向键换件
+  // （E/F卷审查·P3 清偿：左=上一件/右=下一件，回调缺失即不启用），卸载时一并清理
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return
       if (e.altKey || e.ctrlKey || e.metaKey) return
-      if (e.key === 'Escape') {
-        blockWindowMaximize()
-        onClose()
-        return
-      }
       if (!e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'PageUp') && onPrev) {
         e.preventDefault()
         onPrev()
@@ -429,7 +431,7 @@ export default function ImageViewer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, onPrev, onNext])
+  }, [onPrev, onNext])
 
   // 相邻预载：new Image() + decode() 预热；切走/卸载清理未完成下载并释放引用
   useEffect(() => {

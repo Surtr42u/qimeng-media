@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   ALBUMS_PATH,
+  MAINTENANCE_DUPLICATES_PATH,
   MINE_PATH,
   SEARCH_PATH,
   assetDetail,
@@ -40,6 +41,7 @@ describe('listKeyFromPath', () => {
     expect(listKeyFromPath(ALBUMS_PATH)).toBe('/app/albums')
     expect(listKeyFromPath(MINE_PATH)).toBe('/app/mine')
     expect(listKeyFromPath(SEARCH_PATH)).toBe('/app/search')
+    expect(listKeyFromPath(MAINTENANCE_DUPLICATES_PATH)).toBe('/app/maintenance/duplicates')
   })
 
   it('详情 / 组外页面 / 根路径 → null（都不是底衬列表）', () => {
@@ -60,6 +62,9 @@ describe('readBackdropKey', () => {
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/albums' })).toBe('/app/albums')
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/mine' })).toBe('/app/mine')
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: SEARCH_PATH })).toBe('/app/search')
+    expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: MAINTENANCE_DUPLICATES_PATH })).toBe(
+      '/app/maintenance/duplicates',
+    )
     expect(readBackdropKey({ ids: ['a'], index: 0, backdrop: '/app/home' })).toBe('/app/home')
   })
 

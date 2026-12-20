@@ -8,7 +8,7 @@ import { Pill } from '@/components/ui/pill'
 import { Switch } from '@/components/ui/switch'
 import type { useSimilarDuplicateGroups } from '@/hooks/use-duplicates'
 import { LOCALE_ZH } from '@/lib/constants'
-import { DUPLICATE_FILTER_OPTIONS } from '@/lib/duplicates'
+import { DUPLICATE_FILTER_OPTIONS, type DuplicateCompareItem } from '@/lib/duplicates'
 import {
   DEFAULT_SIMILAR_FILTERS,
   SIMILAR_MEDIA_TYPE_OPTIONS,
@@ -25,12 +25,20 @@ export function SimilarDuplicatesPanel({
   filters,
   onChangeFilters,
   query,
+  ignoreBusy,
   onSwitchToExact,
+  onCompare,
+  onAllowGroup,
+  onAllowPair,
 }: {
   filters: SimilarDuplicatesFilterState
   onChangeFilters: (next: SimilarDuplicatesFilterState) => void
   query: SimilarQuery
+  ignoreBusy: boolean
   onSwitchToExact: () => void
+  onCompare: (items: DuplicateCompareItem[], title: string) => void
+  onAllowGroup: (assetIds: string[]) => void
+  onAllowPair: (assetIdA: string, assetIdB: string) => void
 }) {
   const { groups, totalGroups, scannedAssets, truncated, progress } = query
   const hasFilter = hasActiveSimilarFilters(filters)
@@ -146,7 +154,11 @@ export function SimilarDuplicatesPanel({
             <SimilarDuplicateGroupCard
               key={group.groupId}
               group={group}
+              ignoreBusy={ignoreBusy}
               onSwitchToExact={onSwitchToExact}
+              onCompare={onCompare}
+              onAllowGroup={onAllowGroup}
+              onAllowPair={onAllowPair}
             />
           ))}
         </div>

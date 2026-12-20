@@ -27,6 +27,7 @@ import { Outlet, useLocation } from 'react-router'
 import {
   ALBUMS_PATH,
   HOME_PATH,
+  MAINTENANCE_DUPLICATES_PATH,
   MINE_PATH,
   SEARCH_PATH,
   isAssetDetailPath,
@@ -38,6 +39,7 @@ const HomePage = lazy(() => import('@/pages/HomePage'))
 const AlbumsPage = lazy(() => import('@/pages/AlbumsPage'))
 const MinePage = lazy(() => import('@/pages/MinePage'))
 const SearchPage = lazy(() => import('@/pages/SearchPage'))
+const DuplicatesPage = lazy(() => import('@/pages/DuplicatesPage'))
 
 export function AssetOverlayGroupLayout() {
   const { pathname, state } = useLocation()
@@ -58,6 +60,8 @@ export function AssetOverlayGroupLayout() {
           <Suspense fallback={null}><MinePage /></Suspense>
         ) : activeKey === SEARCH_PATH ? (
           <Suspense fallback={null}><SearchPage /></Suspense>
+        ) : activeKey === MAINTENANCE_DUPLICATES_PATH ? (
+          <Suspense fallback={null}><DuplicatesPage /></Suspense>
         ) : null}
       </div>
       <Outlet />

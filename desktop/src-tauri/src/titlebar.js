@@ -71,6 +71,36 @@
     true
   );
 
+  // —— 鼠标侧键 / Alt+方向键导航（BL-NAV-1）——
+  // 优先走 Web 统一导航契约（弹层先关 → 壳内历史 → 显式父路由），老服务端未挂载时回退 history。
+  // 注意：不可假定全局 HTMLElement/Node 存在（web/tests/desktop-titlebar.test.ts 用精简 VM 沙箱执行本脚本）。
+  function isEditableTarget(target) {
+    if (!target) return false;
+    if (target.isContentEditable) return true;
+    var tag = target.tagName ? String(target.tagName).toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function navigateBack() {
+    if (typeof window.__QIMENG_NAV_BACK__ === 'function') {
+      window.__QIMENG_NAV_BACK__();
+      return;
+    }
+    if (window.history && typeof window.history.back === 'function') {
+      window.history.back();
+    }
+  }
+
+  function navigateForward() {
+    if (typeof window.__QIMENG_NAV_FORWARD__ === 'function') {
+      window.__QIMENG_NAV_FORWARD__();
+      return;
+    }
+    if (window.history && typeof window.history.forward === 'function') {
+      window.history.forward();
+    }
+  }
+
   // —— ② 顶栏拖动 / 双击最大化（严格双击拖动区判定）——
   // 命中规则：按下点在 <header> 内，且不是可交互元素 —— 交互元素照常点击，空白处即拖动
   var INTERACTIVE_SELECTOR =
@@ -79,6 +109,12 @@
   document.addEventListener(
     'mousedown',
     function (e) {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+        e.stopPropagation();
+        resetDoubleTap();
+        return;
+      }
       if (e.buttons !== 1 || document.fullscreenElement) {
         resetDoubleTap();
         return;
@@ -157,12 +193,44 @@
     true
   );
 
-  // 鼠标抬起超过 300ms 视为长按拖动结束，重置首击候选
+  // 鼠标侧键返回（button=3）/前进（button=4）在 mouseup 接管并阻断默认防 WebView2 双退；
+  // 左键抬起超过 300ms 视为长按拖动结束，重置首击候选。
   document.addEventListener(
     'mouseup',
-    function () {
+    function (e) {
+      if (e && e.button === 3) {
+        e.preventDefault();
+        e.stopPropagation();
+        navigateBack();
+        return;
+      }
+      if (e && e.button === 4) {
+        e.preventDefault();
+        e.stopPropagation();
+        navigateForward();
+        return;
+      }
       if (lastHeaderDown && Date.now() - lastHeaderDown.time > 300) {
         lastHeaderDown = null;
+      }
+    },
+    true
+  );
+
+  // Alt+Left / Alt+Right 导航快捷键（输入控件内不抢快捷键）
+  document.addEventListener(
+    'keydown',
+    function (e) {
+      if (!e || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        navigateBack();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        navigateForward();
       }
     },
     true
