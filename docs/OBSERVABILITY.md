@@ -2,7 +2,7 @@
 
 > 对应用户需求 #9：「NAS 后端要有统计，比如负载、流量那种」。
 > 方案定论：**服务端内置轻量监控**（无需外置监控服务），Prometheus/Grafana 全家桶作为后置可选增强。
-> 维护日期：2026-12-19。变更经过见 CHANGELOG 与 git 历史。
+> 维护日期：2026-12-21。变更经过见 CHANGELOG 与 git 历史。
 
 ## 内置监控（M2 交付）
 
@@ -113,3 +113,12 @@
 ## 事件推送（SSE）与监控的关系
 
 当前SSE发布扫描进度（scan.progress）、库内容变更（library.changed）、上传完成（upload.done）及收藏/点赞变更信号。上传传输进度由客户端自身的XHR/Worker更新，upload.done不是逐字节进度。thumbnail.progress仅预留主题，尚无生产发布者；缩略图覆盖通过GET /api/v1/thumbnails/progress读取，不能称其已接SSE。系统监控面板仍由use-system-status按STATUS_POLL_INTERVAL_MS=2000轮询专用接口；内部指标不自动成为SSE载荷。
+
+## 稳定性基线与现场取证参考
+
+- **Go HTTP 长流超时基线**：`server/cmd/qimeng/main.go` 刻意未设置全局 HTTP `ReadTimeout`/`WriteTimeout`（仅 SSE 单帧写截止 15s），避免固定读写超时掐断长视频直链或大文件上传；排查长连接中断时不要误判为服务端全局超时配置。
+- **退役 AI scope 兼容边界（`OBS-5`）**：`server/internal/aiauth/scope.go` 的 `retiredScopes`（`device.apply`/`backup.restore`/`maintenance.*`）是存量凭据平滑兼容的必需代码，重启 Go 不会自动消除存量库中的退役 scope `Warn` 日志；清理存量需执行 `qimeng ai-client clean-retired-scopes` 或管理员调用 `POST /api/v1/ai-clients/clean-retired-scopes`（未知 scope 仍严格 fail-closed）。
+- **Android 偶发视频卡死（`OBS-2`）延后策略与采证参考**：按用户 2026-12-21 拍板，`OBS-2` 不再单独阻塞人工复现，优先依托已装机的 `BL-DIAG-1` 自动诊断上报在日后复现时自动留存上下文。若自动诊断命中或需现场补证，须严守**根因未证实前不改播放器行为、未取得证据不推断根因、严禁操作 `emulator-5554`**，脱敏记录时间点/视频 ID/是否全屏/网络类型并采集：
+  - **Android（USB 显式指定授权真机）**：`adb -s <真机序列号> logcat -d -v time`、`dumpsys dropbox --print data_app_anr`、`dumpsys dropbox --print data_app_crash`、`dumpsys meminfo media.qimeng.app`、`dumpsys activity processes`（过滤 `qimeng`）；
+  - **服务端同步取证**：`server/logs/`、`/api/v1/system/logs`、`/api/v1/system/diagnostics`、`/api/v1/diagnostics/bundles`、`/metrics`（管理员会话）以及 SQLite DB/WAL 体积与磁盘余量。
+  - 早期真机实测详录留档见 [2026-12-07 & 2026-12-11 真机性能实证归档](history/PERF-AUDIT-20261207-20261211.md)。

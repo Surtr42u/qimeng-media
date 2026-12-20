@@ -1,7 +1,7 @@
 # 启梦媒体库 · Termux 单机形态部署指南（可选外部部署参考 · 历史方案）
 
 > [!NOTE]
-> **现状说明（Phase 1 收口后）**：当前主线已收口为 PC/NAS 单中心服务端 + Android 纯客户端（[REFACTOR_RUNBOOK](../../docs/REFACTOR_RUNBOOK.md)）。`Makefile` 已于 Phase 1 `P1-3` 移除 `make server-android-arm64`，App 内嵌后端与 `127.0.0.1:18430` 本机一键预设已退役，原 `M6 内嵌批次` 计划亦不再推进。本文档仅保留为**可选外部 Termux 部署参考（历史方案）**，下列 Termux 运行/保活/看门狗步骤仍可供自托管实验使用。
+> **现状说明（Phase 1 收口后）**：当前主线已收口为 PC/NAS 单中心服务端 + Android 纯客户端（[ARCHITECTURE](../../docs/ARCHITECTURE.md)、[HANDOVER](../../docs/HANDOVER.md)）。`Makefile` 已于 Phase 1 `P1-3` 移除 `make server-android-arm64`，App 内嵌后端与 `127.0.0.1:18430` 本机一键预设已退役，原 `M6 内嵌批次` 计划亦不再推进。本文档仅保留为**可选外部 Termux 部署参考（历史方案）**，下列 Termux 运行/保活/看门狗步骤仍可供自托管实验使用。
 
 把 Go 服务端跑进手机里的 Termux，客户端手动填写 `http://127.0.0.1:18430` 访问该外部服务端——
 不依赖 PC / NAS（非主线默认形态）。

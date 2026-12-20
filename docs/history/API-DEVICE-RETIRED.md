@@ -1,6 +1,6 @@
 # API：设备结果包（PC→手机无前台维护，Phase 1 已退役）
 
-> **退役说明（2026-11-30，Phase 1 `P1-2`）**：项目已收口为单中心 Go 服务端 + 纯客户端架构，**7 个 `/api/v1/device/apply-tasks*` 端点、`server/internal/deviceapply/` 领域包以及 `AiClientScope` 中的 `device.apply` 均已移除**。历史迁移 `0024_device_apply_tasks` / `0026_device_apply_verification` 按迁移纪律（ADR-0011）保持原样不改不删；存量 `ai_clients.scopes_json` 若残留 `"device.apply"`，由 `aiauth` 在加载时平滑剥离并记 Warn，不阻断同客户端其余有效 scope（见 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md) `D-01` 与 [SECURITY](../SECURITY.md)）。
+> **退役说明（2026-11-30，Phase 1 `P1-2`）**：项目已收口为单中心 Go 服务端 + 纯客户端架构，**7 个 `/api/v1/device/apply-tasks*` 端点、`server/internal/deviceapply/` 领域包以及 `AiClientScope` 中的 `device.apply` 均已移除**。历史迁移 `0024_device_apply_tasks` / `0026_device_apply_verification` 按迁移纪律（ADR-0011）保持原样不改不删；存量 `ai_clients.scopes_json` 若残留 `"device.apply"`，由 `aiauth` 在加载时平滑剥离并记 Warn，不阻断同客户端其余有效 scope（见 [REFACTOR-RUNBOOK-ARCHIVE-20261221](REFACTOR-RUNBOOK-ARCHIVE-20261221.md) `D-01` 与 [SECURITY](../SECURITY.md)）。
 >
 > 当前灾备与迁移方案请见 [恢复指南](../RESTORE.md) 与 [备份快照 API](../api/backup.md)。下文仅作历史契约归档留存（对应 [ADR-0055](../adr/0055-手机无前台维护结果包协议.md)），不再对应现行服务端实现。
 

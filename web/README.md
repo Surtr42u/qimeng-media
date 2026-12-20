@@ -35,6 +35,9 @@
 ## 3. 本端核心工程契约
 
 - **数据新鲜度与分页**：库变更及 SSE 重连共用 `query-invalidation` 映射（`staleTime` 仅标陈旧不轮询）；推荐初始 `seed=0` 与服务端预热互指，60 条分页共享 60s 顺序快照；推荐/排行按 `X-Qimeng-Next-Offset`（`-1` 到底）续页，短/空页继续观察触底。
+- **内网直出提速、共享 SSE 与搜索叠加保态（D-21 / D-22）**：
+  - Web 详情**不做 `1024px` 缩略图垫底**（直出原图）；进详情入口 `pointerdown` 预取元数据，详情按方向预载邻图 `N+1`/`N-1`（≤ `30 MiB` 非视频，原生 `Image` + `img.decode()`，`AbortController` 取消释放）；多标签页经 `lib/sse.ts` 的 `BroadcastChannel`（Web Locks / 心跳选主降级）共享单条 SSE 并在登出/鉴权失效同步清理；明确不做 JS 3 槽队列、Worker `ImageBitmap` LRU、SSE `server_pressure` 反压或 PC 自签 CA；
+  - `/app/search` 纳入 `AssetOverlayGroupLayout` / `OVERLAY_LIST_PATHS` 叠加保态，叠加期冻结 `activeSearch`、`partition`/`type` 同步 URL（`replace`）并注入 `{ ids, index, backdrop }` 批次快照；未索引本地维护目录预览（`maintenance-folder.ts`）与服务端 `natsort` 保持自然序对齐。
 - **上传队列与持久化**：
   - 状态所有权拆分为 `upload-queue-store.ts`（唯一传输/XHR/pump）、`upload-attach.ts`（入库后作者/来源挂靠）、`upload-chunked.ts`（分片）、`upload-persistence.ts`（单排空体合并 IO，`terminal` 终态标记防刷新复活，复用 `idb.runTx` 事务 complete 语义）；
   - 每项独立持久化 UUID 本地键、`uploadId`（跨刷新/七天重放凭据，见 [files API](../docs/api/files.md#上传任务重放源时间与容量adr-0049)）、`File.lastModified` 与 `duplicatePolicy` 快照；IndexedDB 故障降级为仅当前页有效并可单独重试存储。

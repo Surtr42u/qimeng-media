@@ -1,6 +1,6 @@
 # API：持久维护任务队列（已于 Phase 5 `D-02` 退役）
 
-> [API 目录与全局约定](../GUIDE_API.md)。历史背景见 [ADR-0054](../adr/0054-持久维护任务队列.md) 与 [重构总控流程书](../REFACTOR_RUNBOOK.md) 裁决 `D-02`。
+> [API 目录与全局约定](../GUIDE_API.md)。历史背景见 [ADR-0054](../adr/0054-持久维护任务队列.md) 与 [Phase 1–5 重构归档](../history/REFACTOR-PHASE-1-5.md#2-phase-15-已结项架构裁决归档)（原裁决 `D-02`）。
 
 ## 退役说明（Phase 5 `P5-3`）
 
