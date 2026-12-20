@@ -1,7 +1,7 @@
 # Go 业务 API 缺口与 AI 客户端权限模型
 
 > [!NOTE]
-> **现状与退役说明（2026-12-19，对齐 `master@bbc0eb50` / schema `0029` / PR #89 `a72ff788`）**：Phase 1–5 已**退役移除** `deviceapply`、`portablebackup`、`localsync`、`syncchannel`、`maintenance` 异步队列/执行器及其对应的 5 个 scope（`device.apply`、`backup.restore`、`maintenance.read`、`maintenance.write`、`maintenance.execute`）；`server/internal/aiauth/scope.go` 加载存量凭据时平滑剥离并记 Warn，历史迁移 `0023`/`0024`/`0026` 保留。现行活跃 scope 共 **15 个**。协议权威以 [api/openapi.yaml](../api/openapi.yaml) 为准，安全细节见 [SECURITY](SECURITY.md)，演进台账见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+> **现状与退役说明（2026-12-21，对齐 `master@061ef641` / schema `0030`）**：Phase 1–5 已**退役移除** `deviceapply`、`portablebackup`、`localsync`、`syncchannel`、`maintenance` 异步队列/执行器及其对应的 5 个 scope（`device.apply`、`backup.restore`、`maintenance.read`、`maintenance.write`、`maintenance.execute`）；`server/internal/aiauth/scope.go` 加载存量凭据时平滑剥离并记 Warn，历史迁移 `0023`/`0024`/`0026` 保留。现行活跃 scope 共 **15 个**。协议权威以 [api/openapi.yaml](../api/openapi.yaml) 为准，安全细节见 [SECURITY](SECURITY.md)，装机与现行边界见 [HANDOVER](HANDOVER.md)（已结项重构台账归档于 [重构归档](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)）。
 
 > 决策记录见 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。独立 AI 工具平台（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)）仅做工具适配、规则导游与受控编排，不复制领域逻辑；权限最终由 Go 服务端强制。
 
@@ -17,11 +17,11 @@
 | 域 | 现行能力（OpenAPI 证据） | 对 AI 的可用性 |
 |---|---|---|
 | 作者 | 列表/详情/查询/建议/新建/改名/删除、档案 GET/PUT（含 `revision`/候选/X 原文与译文）、离线头像缓存 `PUT /authors/{id}/profile/avatar`、来源区、原子合并、镜像配置、TXT 导入/导出/重建 | 完整；AI 侧由 `author.query`、`author.upsert`、`author.avatar.update` 封装 |
-| 媒体/资产 | 分页检索（多值筛选/游标/自然序）、详情、直传/分片上传、无损替换、本机直入与批量入库 `ingest-local/batch`、移动、批量整理 `batch-organize`、缺号分析 `sequence-gaps`、回收站、标签、作者关联、出处角色显式标注、重复体检（精确/视觉相似 `duplicates/similar`）、缩略图/字幕/直链 | 完整；批量入库/整理已原生提供（1..100 项） |
+| 媒体/资产 | 分页检索（多值筛选/游标/自然序）、详情、直传/分片上传、无损替换、本机直入与批量入库 `ingest-local/batch`（含完整性门禁与 `503 VIDEO_PROBE_TIMEOUT` 独立错误）、移动、批量整理 `batch-organize`、缺号分析 `sequence-gaps`、回收站、标签、作者关联、出处角色显式标注、重复体检（精确/视觉相似 `duplicates/similar` 与成对忽略 `duplicates/ignores`）、缩略图/字幕/直链 | 完整；批量入库/整理已原生提供（1..100 项） |
 | 库/目录 | 库列表/注册/启停/移除、库级媒体类型白名单 `allowed-media-types`、目录树、扫描状态 | 完整 |
 | 热备快照 | `/api/v1/backups*` 库文件热备快照导出/列表/删除/校验（不含在线恢复；停服恢复见 [RESTORE](RESTORE.md)） | Go 端点保留，归属 `backup.export` scope（旧 MCP `backup.export` 工具已退役） |
 | 研究 | provider/Lens 网关（默认关闭、SSRF 与显式代理边界）、研究上下文 | 可选；默认关闭 |
-| 鉴权/审计/观测 | 管理员会话、`ai_clients` 凭据与 scope、HTTP 管理与 `clean-retired-scopes`（`OBS-5`）、`ai_audit` 写审计与查询、脱敏日志与运行诊断（`client-logs`/`system/logs`/`system/diagnostics`/`system/phash-backfill`，`OBS-3`/`OBS-4`） | 完整 API 面；仍缺 Web 管理 UI 与动作级确认凭据 |
+| 鉴权/审计/观测 | 管理员会话、`ai_clients` 凭据与 scope、HTTP 管理与 `clean-retired-scopes`（`OBS-5`）、`ai_audit` 写审计与查询、脱敏日志与运行诊断（`client-logs`/`diagnostics/bundles`/`system/logs`/`system/diagnostics` 含 `localIngestReady`/`system/phash-backfill`） | 完整 API 面；仍缺动作级确认凭据（复杂 Web 审批 UI 明确不做） |
 
 ### 已退役模块与端点（仅历史留痕，不可调用）
 
@@ -59,7 +59,7 @@
 
 | 活跃 scope | 允许操作面 | 风险 |
 |---|---|---|
-| `read` | 库/资产/作者/标签/统计/精确及视觉相似重复体检、脱敏 `client-logs`/`system/logs`/`system/diagnostics`/`system/hash-backfill`/`system/phash-backfill` 只读查询 | 低 |
+| `read` | 库/资产/作者/标签/统计/精确及视觉相似重复体检与已允许列表、脱敏 `client-logs`/`diagnostics/bundles`/`system/logs`/`system/diagnostics`/`system/hash-backfill`/`system/phash-backfill` 只读查询 | 低 |
 | `research` | `/api/v1/research/*` 研究网关（服务端仍默认关闭） | 低 |
 | `author.write` | 作者新建/改名、档案与离线头像缓存写入、来源区维护（不含删除/合并） | 中 |
 | `author.destructive` | 作者删除与原子合并（不可逆） | 高 |
@@ -105,7 +105,7 @@
 | P0 | 方案与 ADR-0057 基线设计 | **已历史完成**（2026-11-07） |
 | P1 | `ai_clients` 凭据 + scope + `ai_audit` + CLI 管理 | **已交付**（2026-11-07） |
 | P2 | HTTP 管理、审计查询、限流与外部执行器通道 | **HTTP 管理/审计/限流已保留；外部执行器通道已于 Phase 1/5 退役**；动作级确认凭据仍待选型 |
-| P3 / Phase 5 | `batch-organize`、`ingest-local/batch`、`clean-retired-scopes` 等按需能力 | **已合入 `master@bbc0eb50`**（PR #89 `a72ff788` 已合入） |
+| P3 / Phase 5–PR #92 | `batch-organize`、`ingest-local/batch`、`clean-retired-scopes`、`localIngestReady`、`diagnostics/bundles`、`duplicates/ignores` 等按需能力 | **已合入 `master@061ef641` 并装机**（含 PR #89 / PR #92） |
 | 未来 | 作品/季/剧集模型（G7）、NAS 常驻执行器、管理 UI | 独立设计与硬件验收，不在当前范围 |
 
 ## 7. 非目标

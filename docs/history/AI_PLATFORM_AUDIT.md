@@ -1,7 +1,7 @@
 # AI 接入平台 R0 定向审计
 
 > [!NOTE]
-> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-07 R0 审计历史阶段基线。Phase 1 与 Phase 5 已**整体退役并移除**文中提及的 `deviceapply`、`maintenance` 异步队列、`/api/v1/device/apply-tasks*`、`/api/v1/maintenance/*`、`/api/v1/import|export/qimeng-backup` 及对应工具，并将 `tools/ai_maintenance/` 收口升级至 `3.0.0` / 契约 `4.0.0` / 规则 `2026-12-06.1`（19 个高内聚工具）。请以 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md)、[REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md) 与 [tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md) 为当前权威，切勿把本文退役路径误读为现行实现。
+> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-07 R0 审计历史阶段基线。Phase 1 与 Phase 5 已**整体退役并移除**文中提及的 `deviceapply`、`maintenance` 异步队列、`/api/v1/device/apply-tasks*`、`/api/v1/maintenance/*`、`/api/v1/import|export/qimeng-backup` 及对应工具，并将 `tools/ai_maintenance/` 收口升级至 `3.0.0` / 契约 `4.0.0` / 规则 `2026-12-06.1`（19 个高内聚工具）。请以 [REFACTOR-RUNBOOK-ARCHIVE-20261221](REFACTOR-RUNBOOK-ARCHIVE-20261221.md)、[REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md) 与 [tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md) 为当前权威，切勿把本文退役路径误读为现行实现。
 
 > 审计对象：外部 AI 接入平台的现有脚本、服务端能力、接口依赖与规则包漂移。
 > 审计依据：[外部 AI 接入平台统一任务书 V2](../AI_PLATFORM_TASKBOOK.md) §3、[ADR-0056 独立 AI 接入平台架构](../adr/0056-独立AI接入平台架构.md)。

@@ -1,7 +1,7 @@
 # 外部AI维护 P0：现状、缺口与最小阶段方案
 
 > [!NOTE]
-> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-06/08 历史阶段底稿。Phase 1 与 Phase 5 已**整体退役并移除** `deviceapply`、`syncchannel`、`portablebackup`、`localsync`、`maintenance` 异步队列、`DeviceApply*`、`/api/v1/device/apply-tasks*`、`/api/v1/maintenance/*`、`/api/v1/import|export/qimeng-backup`、Android 内嵌 Go 服务及对应 AI 工具（历史迁移保留）；`tools/ai_maintenance/` 现已于 Phase 5 收口为 19 工具（`3.0.0/4.0.0`）。Phase 1–5 历史台账见 [REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md)，现行权威调度与工具平台请见 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md)、[tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md) 与 [CAPABILITY_MAP](../CAPABILITY_MAP.md)。
+> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-06/08 历史阶段底稿。Phase 1 与 Phase 5 已**整体退役并移除** `deviceapply`、`syncchannel`、`portablebackup`、`localsync`、`maintenance` 异步队列、`DeviceApply*`、`/api/v1/device/apply-tasks*`、`/api/v1/maintenance/*`、`/api/v1/import|export/qimeng-backup`、Android 内嵌 Go 服务及对应 AI 工具（历史迁移保留）；`tools/ai_maintenance/` 现已于 Phase 5 收口为 19 工具（`3.0.0/4.0.0`）。Phase 1–5 历史台账见 [REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md)，现行权威调度与工具平台请见 [REFACTOR-RUNBOOK-ARCHIVE-20261221](REFACTOR-RUNBOOK-ARCHIVE-20261221.md)、[tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md) 与 [CAPABILITY_MAP](../CAPABILITY_MAP.md)。
 
 > **历史状态（2026-11-07）：本文保留为历史基线，不再作为并行执行清单。** 现行执行清单见 [外部 AI 接入平台统一任务书 V2](../AI_PLATFORM_TASKBOOK.md)；文中已完成事项迁入 V2 状态表与 [HANDOVER](../HANDOVER.md)，未完成方案按 V2 R0–R8 推进。
 

@@ -1,7 +1,7 @@
 # 独立 AI 平台：部署、升级与运行边界
 
 > [!NOTE]
-> **现状对齐说明（2026-12-20，对齐 schema `0030`）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-20.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，15 个活跃 Go AI scope / 5 个已退役 scope），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+> **现状对齐说明（2026-12-21，对齐 `master@061ef641` / schema `0030`）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-20.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，15 个活跃 Go AI scope / 5 个已退役 scope），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [HANDOVER](HANDOVER.md)。
 
 > 本文说明独立 AI 工具平台的进程边界、配置、版本兼容与运行安全；协议以 [api/openapi.yaml](../api/openapi.yaml) 为准，决策见 [ADR-0056](adr/0056-独立AI接入平台架构.md) / [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)，边界与任务族约定见 [AI_PLATFORM_TASKBOOK](AI_PLATFORM_TASKBOOK.md)。
 
@@ -79,4 +79,4 @@
 - 远程 Streamable HTTP MCP、OAuth、常驻守护进程、容器编排、Web AI 客户端管理 UI、动作级确认 token 与多实例共享限流均未实现。
 - 真实 NAS 硬件验收、网络文件系统/跨卷复制/多用户权限下的 `fileRef` 验收尚未完成；stateless cursor 在扫描上限处仅提示收窄。
 - `ffprobe`/`ffmpeg` 外部子进程读取本地媒体时仍存在检查后换链窗口（TOCTOU 理论边界）。
-- PR #89（`OBS-3`/`4`/`5`）/ PR #90 已合入 `master@bbc0eb50` 并取得云端 CI 全绿，8420 PC、真机 `NX721J` 与 Windows 桌面壳待随本轮发包装机回归（见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)）。
+- PR #89（`OBS-3`/`4`/`5`）、PR #90 与 PR #92（§8 仓内全部待办 + `BL-PORT-1`）已全部合入 `master@061ef641` 并于 2026-12-21 完成 PC/Web、Windows 桌面壳与真机 `NX721J` 三端静默装机，日常使用回归与未来 NAS 硬件验收见 [HANDOVER](HANDOVER.md)。

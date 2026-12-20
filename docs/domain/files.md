@@ -49,7 +49,7 @@
 - **搬家按哈希续接身份（`scanner/reconcile.go`）**：差集发现「失踪旧资产 + 同大小新增文件」且旧资产有 `content_sha256` 时，锁外经 `os.OpenRoot` 计算同大小候选哈希精确比对——一致则续接原 `asset_id` 并同事务更新 `mtime`（保留全部关联与历史）；同大小不同哈希绝不误续接；旧资产哈希为空时回落 `size+mtime`。
 - **三通道结构化防重**：直传、分片与 `ingest-local` 支持 `duplicatePolicy`（`allow`/`skip`/`reject`，缺省 `allow`），按启用库 `(size_bytes, content_sha256)` 返回重复摘要；`skip`/`reject` 不落盘、不新建资产、不删源并清暂存；`ingest-local` 保持 D-09 快路径。
 - **原件无损替换（`mediawrite/replace.go`）**：`expectedContentVersion` 乐观锁 + `file_intents(replace)` + 双 `os.Root` 先移旧原件进回收站再原子转正新件，同事务递增 `content_version` 并同步作者 TXT 作品行；提交后清旧缩略图、发布库变更并安全迁移不冲突同茎字幕（冲突写 `warnings` 不覆盖）。清理回收站替换旧件时，若原 `asset_id` 存活则跳过活资产 TXT/缩略图清理；恢复该旧件则分配全新独立 `asset_id`，不覆盖活资产统计。
-- **同指纹重复合并（D-11 / [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md)）**：`GET /duplicates` 按启用库非空 `content_sha256`（≥2 条）分组，跨 `normal`/`cos` 标 `crossKind=true`；`POST /duplicates/merge` 强制同 `library.kind` 与同非空哈希，单写事务并集全部关联、受控归并 `view_events`（同会话同日 `open`/`play` 碰撞先删 `portable_event_identity` 再折叠冗余行）并调用 `eventstats.RebuildInTx` 重建 `asset_daily_stats`，同步作者 TXT 与 `asset_merges` 审计；副本原件经双 `os.Root` 移入回收站并随迁不冲突字幕。
+- **同指纹重复合并（D-11 / [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md)）**：`GET /duplicates` 按启用库非空 `content_sha256`（≥2 条）分组，返回 `subtitleCount`/语言列表，跨 `normal`/`cos` 标 `crossKind=true`（跨 kind 重复仅在体检页只读提示）；`POST /duplicates/merge` 强制同 `library.kind`（`normal↔normal`、`cos↔cos`，杜绝 COS 作者污染常规库分区）与同非空哈希，单写事务并集全部关联（`asset_tags`/`asset_authors`/`asset_characters`/`likes`/`favorites`/`timeline_tags`/`daily_shown`/`last_position_seconds`）、受控归并 `view_events`（同会话同日 `open`/`play` 碰撞先删 `portable_event_identity` 再折叠冗余行）并调用 `eventstats.RebuildInTx` 按事件重算 `asset_daily_stats`（严禁直接相加日聚合行破坏同会话当日去重），同步作者 TXT 作品行与 `asset_merges` 不可篡改审计及幂等键；副本原件经双 `os.Root` 移入回收站并随迁不冲突同语言外挂字幕（`5  字幕`），避免静默失联。
 
 ### 视觉相似感知哈希与候选聚类（Phase 6 D-13，Migration `0029`）
 
@@ -60,6 +60,7 @@
 
 ### 文件操作与恢复
 
+- **导出备份与外挂字幕同级目录拓扑不变量（D-19）**：文件导出备份（含阅读/数据导出、作者镜像）与外挂字幕**严格沿用既有「`<库根父目录>` 同级编号目录结构」**（如既有的 `1  阅读记录`、`4 作者`、`5  字幕/<库名>/...` 与现有相对拓扑约定），**严禁另建分散或隐藏的新存储根路径**，确保用户随时在原目录树下直观找到全部数据、备份与字幕；合并、无损替换或改名涉及外挂字幕时按同拓扑校验并随迁不冲突的同语言字幕。
 - **上传与写入完整性门禁**：扩展名白名单（图 `jpg/jpeg/png/gif/webp/avif`；视 `mp4/mkv/webm/mov/m4v/avi`）+ 魔数嗅探 + 纯 Go 容器完整性校验（`filing.ValidateMediaCompleteness`，校验 MP4/MOV/AVIF 顶层 box 与 `moov`/`meta`、WebP/AVI RIFF 长度、PNG `IEND`、JPEG `EOI`、GIF `0x3B`、MKV/WebM EBML 头；截断或空件拒收 `422 INCOMPLETE_MEDIA`）；`ingest-local` 另拒未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）、对近 2s 修改文件做 250ms 稳定性复核及落位大小一致性回滚（写入中拒收 `409 SOURCE_BUSY`），视频由生产装配的 `ffprobe`（15s 超时 + 超时短退避 250ms 重试 1 次）兜底复核有效流与正时长，探测超时独立返回可重试 `503 VIDEO_PROBE_TIMEOUT`（不误报为文件截断）。**不设单文件业务大小上限**，保留存储余量与分片全局资源预算（见 [server/README](../../server/README.md#上传与存储预算)）；原样落盘**永不转码**；目标同名自动改名 `基名 (2).ext`；`media_type` 与扫描器同口径（gif/动态 WebP 归 `animated_image`）。
 - **移动/重命名**：经 `mediawrite` 编排，保留 `asset_id` 与全部关联；目标已存在返回 409 不覆盖；COS 库按新首段目录重算作者映射，normal 库按新名重算出处/角色并在**同一事务**内将作者 TXT 作品行替换为新文件名（删除/回收站物理删除亦同事务清理 TXT 行，移入回收站不改 TXT）。SQL 失败先根内回滚，原路径出现外部新件时不覆盖也不删已搬动原件，保留两者报错供核对（不承诺掉电原子性）。
 - **删除与回收站**：删除一律先移独立回收站目录；物理删除仅回收站显式操作或到期自动清扫。默认保留 30 天（`filing.DefaultTrashRetentionDays` = `config.DefaultTrashRetentionDays`，`trash.retention_days`/`QIMENG_TRASH_RETENTION_DAYS` 覆盖；`<1` 永不判过期），每 `trash.sweep_interval`（默认 1h）由 `filing.TrashExpired` 巡检并联动清理缩略图。

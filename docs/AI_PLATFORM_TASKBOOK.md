@@ -1,9 +1,9 @@
 # 绮梦影库 · 外部 AI 接入平台现行任务与边界契约
 
 > [!NOTE]
-> **现状与归档说明（2026-12-20）**：Phase 1–7 及热修批 PR #88 / PR #89（`a72ff788`，含 `OBS-3`/`4`/`5`）/ PR #90 均已合入 `master@bbc0eb50`（schema `0029`，MCP `3.0.0 / 4.0.0 / 2026-12-20.1`）；已彻底退役 Android 内嵌 Go 服务端、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）。原 2026-11-07 平台基线任务书的完整历史阶段指令（`§0`–`§18`）已原样归档至 [`history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md`](history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md)，本文仅保留现行生效的架构边界、命名/整理硬契约与 `§19`–`§21` 运维约束。
+> **现状与归档说明（2026-12-21）**：Phase 1–7、PR #88–#90 与 PR #92 均已合入 `master@061ef641`（schema `0030`，MCP `3.0.0 / 4.0.0 / 2026-12-20.1`）并于 2026-12-21 完成三端静默装机；已彻底退役 Android 内嵌 Go 服务端、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）。原 2026-11-07 平台基线任务书的完整历史阶段指令（`§0`–`§18`）已原样归档至 [`history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md`](history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md)，本文仅保留现行生效的架构边界、命名/整理硬契约与 `§19`–`§21` 运维约束。
 
-- **唯一权威关联**：协议见 [`api/openapi.yaml`](../api/openapi.yaml)，架构决策见 [`ADR-0056`](adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](adr/0057-AI客户端凭据与细粒度权限模型.md)，工具实现与配置清单见 [`tools/ai_maintenance/README.md`](../tools/ai_maintenance/README.md)，分发见 [`AI_PLATFORM_DISTRIBUTION.md`](AI_PLATFORM_DISTRIBUTION.md)，在途演进见 [`REFACTOR_RUNBOOK.md`](REFACTOR_RUNBOOK.md)。
+- **唯一权威关联**：协议见 [`api/openapi.yaml`](../api/openapi.yaml)，架构决策见 [`ADR-0056`](adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](adr/0057-AI客户端凭据与细粒度权限模型.md)，工具实现与配置清单见 [`tools/ai_maintenance/README.md`](../tools/ai_maintenance/README.md)，分发见 [`AI_PLATFORM_DISTRIBUTION.md`](AI_PLATFORM_DISTRIBUTION.md)，现行装机与待验收边界见 [`HANDOVER.md`](HANDOVER.md)（已结项重构台账归档见 [`重构归档`](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)）。
 
 ## 现行平台基线（Phase 5 `3.0.0 / 4.0.0 / 2026-12-20.1`）
 

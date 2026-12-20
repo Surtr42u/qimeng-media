@@ -3,7 +3,7 @@
 # 绮梦影库 · 外部 AI 接入平台与维护系统统一任务书 V2
 
 > [!NOTE]
-> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-07 平台基线任务书（仍保留通用工具分层、受控写入、`ADR-0056` 及 §19–§21 约束）。Phase 1 与 Phase 5 已全绿合入 `master@fe7afaae` 并收口为单中心服务端 + 纯客户端，彻底退役移除 Android 内嵌 Go 服务端、`deviceapply`、`portablebackup`、`localsync`、`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；`tools/ai_maintenance/` 现为版本 `3.0.0` / 契约 `4.0.0` / 规则 `2026-12-06.1`（19 个高内聚工具 + 11 场景 `guide(scene)`）。Phase 1–5 结项台账已归档至 [REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md)，在途演进请见 [REFACTOR_RUNBOOK](../REFACTOR_RUNBOOK.md) 与 [tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md)。
+> **现状与退役说明（2026-12-11，Phase 1–5 收口对齐）**：本文为 2026-11-07 平台基线任务书（仍保留通用工具分层、受控写入、`ADR-0056` 及 §19–§21 约束）。Phase 1 与 Phase 5 已全绿合入 `master@fe7afaae` 并收口为单中心服务端 + 纯客户端，彻底退役移除 Android 内嵌 Go 服务端、`deviceapply`、`portablebackup`、`localsync`、`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；`tools/ai_maintenance/` 现为版本 `3.0.0` / 契约 `4.0.0` / 规则 `2026-12-06.1`（19 个高内聚工具 + 11 场景 `guide(scene)`）。Phase 1–5 结项台账已归档至 [REFACTOR-PHASE-1-5](REFACTOR-PHASE-1-5.md)，在途演进请见 [REFACTOR-RUNBOOK-ARCHIVE-20261221](REFACTOR-RUNBOOK-ARCHIVE-20261221.md) 与 [tools/ai_maintenance/README.md](../../tools/ai_maintenance/README.md)。
 
 > 2026-11-14 后续专项交接：[AI平台优化与合并执行任务书](AI_PLATFORM_OPTIMIZATION_MERGE_TASKBOOK.md)。接手AI按S0–S6及M1–M5完成优化、验收与最终合并；本次仅编制任务书，尚未执行这些待办或合并PR60。总平台边界仍以本文件及ADR0056为准。
 
@@ -159,7 +159,7 @@ AI 不需要先读源码/完整文档才知道做什么：任务入口是**任�
 60s+60s/GiB（封顶 600s）、失败统一附已完成清单、确定未写入不进未决、move 后源未删
 报 `SOURCE_NOT_REMOVED`、already_present 本地复算 sha256 不符报 `CONTENT_MISMATCH`。
 
-2026-11-30 Phase 1 瘦身（`P1-4`，详见 [重构总控流程书](../REFACTOR_RUNBOOK.md) `D-02`/`D-16`）：工具包 `2.0.0`/契约 `3.0.0`/规则 `2026-11-30.1`。随单中心服务端架构退役 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方、`android-embedded` 目标、`backup`/`device` 域及 `backup.export`/`device.apply`/`local.device` 权限（当前注册工具 54 项、领域 5 个、内置 recipe 5 个、原语 7 个）；旧计划须重新 prepare。数据库热备与恢复交服务端快照与 `qimeng-server restore-snapshot` CLI 维护；`maintenance.*` 外部执行器控制面与 `maintenance.execute` 权限按 `D-02` 冻结保留至 Phase 5（`P5-3`）终审。
+2026-11-30 Phase 1 瘦身（`P1-4`，详见 [重构总控流程书](REFACTOR-RUNBOOK-ARCHIVE-20261221.md) `D-02`/`D-16`）：工具包 `2.0.0`/契约 `3.0.0`/规则 `2026-11-30.1`。随单中心服务端架构退役 `backup.export`、`device.apply.{prepare,submit,status}`、`device.info/push/pull`、`device.sync` 配方、`android-embedded` 目标、`backup`/`device` 域及 `backup.export`/`device.apply`/`local.device` 权限（当前注册工具 54 项、领域 5 个、内置 recipe 5 个、原语 7 个）；旧计划须重新 prepare。数据库热备与恢复交服务端快照与 `qimeng-server restore-snapshot` CLI 维护；`maintenance.*` 外部执行器控制面与 `maintenance.execute` 权限按 `D-02` 冻结保留至 Phase 5（`P5-3`）终审。
 
 2026-11-14 后续实现：按[后续优化与合并任务书](AI_PLATFORM_OPTIMIZATION_MERGE_TASKBOOK.md)新增纯素材只读研究 `research.work`、研究产物 `artifactRef`/`platform.artifact.read`、可信端 `admin task status/reconcile/renew` 与最小可移植分发 `package.py`；研究与业务写入分开，候选恒 unconfirmed，未决写入只接受可验证 GET 回读核销，预算按实例/凭据隔离且续期只增不清零。写入仍复用既有 `author.discover` 与正式 API；远程 Streamable HTTP、动作级确认 token、真实 NAS/多执行器与独立模型验收仍未因此完成。实际云端门禁、真实图/视频与独立模型结果以 HANDOVER 为准。
 

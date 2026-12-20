@@ -1,12 +1,21 @@
+> **已结项退役归档（2026-12-21）**：本轮 `qimeng-media` 原地重构（Phase 1–7、PR #88–#90 与 PR #92 §8 仓内全部待办 + `BL-PORT-1`）均已全绿合入 `master@061ef641`（schema `0030`）并完成 PC/Web、Windows 桌面壳与真机 `NX721J` 三端静默装机；原活跃流程书 `docs/REFACTOR_RUNBOOK.md` 正式退役并完整留档于此。
+> - **长期有效裁决与规范已归位至对应权威文档**：
+>   - 重复合并、视觉相似、成对忽略与同级目录拓扑（`D-11` / `D-13` / `D-19` / `BL-DUP-3`）：[文件操作规则](../domain/files.md)、[ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md)
+>   - 服务端纯函数门禁、云端工作流矩阵与架构不做清单（`D-14` / §1.2 / §6）：[ARCHITECTURE](../ARCHITECTURE.md)、[server/README](../../server/README.md)
+>   - 代码规范警戒线与多代理协同/交接模板（`D-15` / §5）：[AI_README_FIRST](../../AI_README_FIRST.md)
+>   - Web/Android 原图直出、自然序、搜索保态与自适应调度（`D-21` / `D-22` / `D-23`）：[GUIDE_UI](../GUIDE_UI.md)、[筛选规则](../domain/filtering.md)、[web/README](../../web/README.md)、[android/README](../../android/README.md)
+>   - 稳定性基线、`retiredScopes` 边界、`BL-DIAG-1` 与延后项 `OBS-2` 现场采证参考（§7）：[OBSERVABILITY](../OBSERVABILITY.md)
+>   - 当前装机基线与剩余非阻断事项：[HANDOVER](../HANDOVER.md)
+
 # `qimeng-media` 原地重构总控流程书与进度台账（Runbook & Ledger）
 
 > **文档角色**：本轮 `qimeng-media` 原地重构（Phase 1–7、PR #88–#90 与 PR #92 §8 仓内待办均已合入 `master@061ef641` 并完成三端静默装机；`OBS-2` 按用户拍板延后待自动诊断包捕获后再处理）的唯一调度总控台、现行裁决索引与实时进度台账。面向**主代理（调度/规划/验收）**与**跨会话/换模型无缝接手**设计。
 >
-> - **已结项归档**：已完成并全绿合入 `master@fe7afaae`（schema `0028`）的 **Phase 1–5** 详表、裁决与任务卡已退役归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md)，避免现行上下文膨胀。
+> - **已结项归档**：已完成并全绿合入 `master@fe7afaae`（schema `0028`）的 **Phase 1–5** 详表、裁决与任务卡已退役归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](REFACTOR-PHASE-1-5.md)，避免现行上下文膨胀。
 >
 > - **演进基线**：起点为 `master@8f20740a`（schema `0026`）+ PR #70 基线提交 `802a14ba`；Phase 1–5 基线为 `fe7afaae`（schema `0028`），Phase 6（[PR #83](https://github.com/Surtr42u/qimeng-media/pull/83)，schema **`0029`**）已合入 `master@b8a8f9fb`
 > - **目标形态**：单中心 Go 服务端（PC 原生 / 未来 NAS Docker）+ 纯客户端（Android / Web / Tauri 2 薄壳）+ 轻量外部 AI（MCP + Go 服务端硬约束）
-> - **权威边界**：协议以 [`api/openapi.yaml`](../api/openapi.yaml) 为准，红线与审查口径以 [`AGENTS.md`](../AGENTS.md) 为准，协作与文档同步以 [`AI_README_FIRST.md`](../AI_README_FIRST.md) 为准，当前运行包与真机/PC 现场记录以 [`HANDOVER.md`](HANDOVER.md) 为准。
+> - **权威边界**：协议以 [`api/openapi.yaml`](../../api/openapi.yaml) 为准，红线与审查口径以 [`AGENTS.md`](../../AGENTS.md) 为准，协作与文档同步以 [`AI_README_FIRST.md`](../../AI_README_FIRST.md) 为准，当前运行包与真机/PC 现场记录以 [`HANDOVER.md`](../HANDOVER.md) 为准。
 
 ---
 
@@ -33,7 +42,7 @@
 
 ### 1.1 主/子代理分工、模式选型与模型约定
 
-编排模式选型（`Orchestrator` / 普通 Subagents / `/boost` / `/swarm` / `/teamwork` / `/run-workflow`）、**禁止人为上下文/Token 限额**（超宽任务按文件/子模块拆分新子代理）、Brief 三要素、确定性验证闭环、跨模型对抗审查、撞额度手动唤醒与工作区安全红线，均以 [`AI_README_FIRST.md`「多代理协同与子代理规范」](../AI_README_FIRST.md#多代理协同与子代理规范) 为全仓唯一权威定义；本节仅约定本轮重构中的角色映射与命名示例。
+编排模式选型（`Orchestrator` / 普通 Subagents / `/boost` / `/swarm` / `/teamwork` / `/run-workflow`）、**禁止人为上下文/Token 限额**（超宽任务按文件/子模块拆分新子代理）、Brief 三要素、确定性验证闭环、跨模型对抗审查、撞额度手动唤醒与工作区安全红线，均以 [`AI_README_FIRST.md`「多代理协同与子代理规范」](../../AI_README_FIRST.md#多代理协同与子代理规范) 为全仓唯一权威定义；本节仅约定本轮重构中的角色映射与命名示例。
 
 | 角色 | 职责范围 | 工作区模式 | 模型策略 |
 |---|---|---|---|
@@ -49,13 +58,13 @@
 
 | 工作流文件 | 触发方式 | 覆盖范围与门禁作用 |
 |---|---|---|
-| [`.github/workflows/codegen.yml`](../.github/workflows/codegen.yml) | 推送 `codex/codegen/**` 分支或 `gh workflow run codegen.yml --ref <branch>` | 运行 `sqlc@v1.31.1 generate` 与 `make sdk`，产出 `generated-sources` artifact（保留 7 天）。用 `gh run download <run-id> -n generated-sources` 回收后，**将 `api/sdk.lock` 与 `server/internal/store/db/*.sql.go`/`models.go` 提交入库** |
-| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` / `pull_request` | 7 个核心作业：`openapi`、`server`（Go 测试 + race + lint/depguard + AST 纯函数门禁）、`server-windows-filing`（Windows 原生文件/路径回归）、`web`、`sdk-chain`、`android`、`desktop` |
-| [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) | `push(master)` / `pull_request` | 全量 `tools/test_*.py`、`tools/check_migrations.py`、`tools/check_docs.py`（链接/索引/PR 改动文档影响）、Windows 审计与隐私单测 |
-| [`.github/workflows/security.yml`](../.github/workflows/security.yml) | `push` / `pull_request` / 手动 | `privacy`（隐私与密钥扫描）、`go/npm/cargo-vulnerabilities`、`glib-regression`、`dependency-review` |
-| [`.github/workflows/ai-api-pilot.yml`](../.github/workflows/ai-api-pilot.yml) | `pull_request` / 手动 | Go + stdio MCP 真实闭环集成测试与命名/研究回归 |
-| [`.github/workflows/build-pc.yml`](../.github/workflows/build-pc.yml) | `push` / 手动 | 输出 PC Windows `qimeng-server.exe` + `web/dist` 与 `release-manifest.json` |
-| [`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml) | 手动 `workflow_dispatch` | 输出签名 Android APK（Phase 1 瘦身后为纯客户端轻量包） |
+| [`.github/workflows/codegen.yml`](../../.github/workflows/codegen.yml) | 推送 `codex/codegen/**` 分支或 `gh workflow run codegen.yml --ref <branch>` | 运行 `sqlc@v1.31.1 generate` 与 `make sdk`，产出 `generated-sources` artifact（保留 7 天）。用 `gh run download <run-id> -n generated-sources` 回收后，**将 `api/sdk.lock` 与 `server/internal/store/db/*.sql.go`/`models.go` 提交入库** |
+| [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) | `push` / `pull_request` | 7 个核心作业：`openapi`、`server`（Go 测试 + race + lint/depguard + AST 纯函数门禁）、`server-windows-filing`（Windows 原生文件/路径回归）、`web`、`sdk-chain`、`android`、`desktop` |
+| [`.github/workflows/docs.yml`](../../.github/workflows/docs.yml) | `push(master)` / `pull_request` | 全量 `tools/test_*.py`、`tools/check_migrations.py`、`tools/check_docs.py`（链接/索引/PR 改动文档影响）、Windows 审计与隐私单测 |
+| [`.github/workflows/security.yml`](../../.github/workflows/security.yml) | `push` / `pull_request` / 手动 | `privacy`（隐私与密钥扫描）、`go/npm/cargo-vulnerabilities`、`glib-regression`、`dependency-review` |
+| [`.github/workflows/ai-api-pilot.yml`](../../.github/workflows/ai-api-pilot.yml) | `pull_request` / 手动 | Go + stdio MCP 真实闭环集成测试与命名/研究回归 |
+| [`.github/workflows/build-pc.yml`](../../.github/workflows/build-pc.yml) | `push` / 手动 | 输出 PC Windows `qimeng-server.exe` + `web/dist` 与 `release-manifest.json` |
+| [`.github/workflows/build-apk.yml`](../../.github/workflows/build-apk.yml) | 手动 `workflow_dispatch` | 输出签名 Android APK（Phase 1 瘦身后为纯客户端轻量包） |
 
 ---
 
@@ -80,14 +89,14 @@
 
 #### 已合入阶段与热修总览（Phase 1–7 + PR #88–#90，详细任务卡已精简收拢至此）
 
-> Phase 1–5（28 个子模块）历史明细归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#1-phase-15-模块化进度总表归档)；Phase 6–7 与 PR #88–#90 的核心交付、关键边界与 CI 凭证已浓缩合入下表，原逐卡详表已清理。
+> Phase 1–5（28 个子模块）历史明细归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](REFACTOR-PHASE-1-5.md#1-phase-15-模块化进度总表归档)；Phase 6–7 与 PR #88–#90 的核心交付、关键边界与 CI 凭证已浓缩合入下表，原逐卡详表已清理。
 
 | 阶段 / 批次 | 核心交付与重要约束（已浓缩） | 状态 | 合入 PR / `master` SHA | Schema | CI 凭证与装机/验收现状 |
 |---|---|---|---|---|---|
 | **Phase 1** | 单中心瘦身（去 Android 内嵌/`deviceapply`/`portablebackup`/`localsync`）、本地恢复 CLI `restore-snapshot`、原子热备 `.sha256`、研究网关显式代理出口（`D-01`–`D-04`/`D-17`） | `DONE` | PR #71 (`4ed24a08`) / PR #73 (`b0023e8b`) | `0026` | 已随 `master@fe7afaae` 装机 8420 PC/真机；真实 FlClash 代理与离线恢复演练待现场验 |
 | **Phase 2** | 缩略图单档 `1024px`（策略 `v5` WebP 85）、4 KiB 容器魔数探测、低并发预热与全量孤儿缓存对账清理（`D-05`） | `DONE` | PR #74 (`b8f2479b`) | `0026` | 已装机；Phase 2b 删 `size`/`thumbUrlMd` 留待双端稳定后收口 |
 | **Phase 3** | 搜索尾数分词（`D-06`）、删库取消在途扫描、匿名 `/api/v1/instance`、Android 搜索框优化与 LAN ↔ Tailscale 主/备无感切网（`D-07`）、Tauri 2 桌面壳探活与 origin 守卫 | `DONE` | PR #75 (`0a6e0e9c`) | `0026` | 已装机 PC/真机；蜂窝↔Wi-Fi 实网切网与 Windows 桌面壳另验 |
-| **Phase 4** | 内容 SHA-256 指纹与 `content_version`、`bgbudget` 三级让路与限速补算、`file_intents` 崩溃恢复与双 `os.Root`/Windows 大小写改名、三通道防重、无损替换与同指纹重复体检合并（`D-08`–`D-11` / ADR-0059） | `DONE` | PR #77 (`3954fa33`) | `0027` | 已装机 8420 PC/真机，全库 SHA-256 补算 100% 完成（见 [PERF-AUDIT 归档](history/PERF-AUDIT-20261207-20261211.md#76-2026-12-07-现场取证结果参考不构成根因结论)） |
+| **Phase 4** | 内容 SHA-256 指纹与 `content_version`、`bgbudget` 三级让路与限速补算、`file_intents` 崩溃恢复与双 `os.Root`/Windows 大小写改名、三通道防重、无损替换与同指纹重复体检合并（`D-08`–`D-11` / ADR-0059） | `DONE` | PR #77 (`3954fa33`) | `0027` | 已装机 8420 PC/真机，全库 SHA-256 补算 100% 完成（见 [PERF-AUDIT 归档](PERF-AUDIT-20261207-20261211.md#76-2026-12-07-现场取证结果参考不构成根因结论)） |
 | **Phase 5** | 出处/角色真相化与消歧胶囊（`D-12`）、按 `D-02` 拆除重型 `maintenance` 队列、Go `D-18` 整理/防重/头像原语、MCP `3.0.0/4.0.0` 两层漏斗 56→19 工具与原生 `twitter.archive`、Web 6 项 UX 与 Android 双池缓存初版（`D-20`） | `DONE` | [PR #81](https://github.com/Surtr42u/qimeng-media/pull/81) (`fe7afaae`) | `0028` | 已于 2026-12-07 装机 8420 PC 与真机；Android 调度与原图渲染由 Phase 6.5（`D-23`）升级 |
 | **Phase 6**（`P6-1`/`P6-2`） | **视觉相似去重**：Migration `0029`（`asset_perceptual_hashes`）；纯 Go `perceptualhash`（`golang.org/x/image v0.48.0`）仅解 `1024px` 缩略图、MIH 6 档召回 + 星型锚点聚类；`phashbackfill` `os.Root(dataDir/thumbs)` P2 补算且仅懒生成缩略图时 `Notify()`；`GET /duplicates/similar`、`GET /system/phash-backfill`、`SystemStatus.phashBackfill`（含过滤前 `sqlTruncated` 与切换 `keepID` 距离守卫）；Web `/app/maintenance/duplicates?tab=exact\|similar` 只读审阅（直用 `thumbUrl`，零 `useAssetDetail`）；MCP `duplicate.manage(action="similar")`（`read` scope，严守 `D-13`/`D-19` 禁自动删重/禁跨指纹合并） | `DONE` | [PR #83](https://github.com/Surtr42u/qimeng-media/pull/83) (`b8a8f9fb`) | `0029` | `codegen` [`47771575820`](https://github.com/Surtr42u/qimeng-media/actions/runs/47771575820) ✓；`c16f2edd`：`ci` [`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) 7/7 ✓、`docs` [`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) 2/2 ✓、`ai-api-pilot` [`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) 1/1 ✓（`security` `49085973301` 仅既有上游告警）；`p6-verifier` 0 发现；已随 Phase 7 装机 PC，真机/桌面/NAS 待验 |
 | **Phase 6.5**（`P6.5-1`–`4c` + `OBS-1`） | **体验/自然序/提速/Android 调度大改**：① `SEARCH_PATH` 纳入 `AssetOverlayGroupLayout`、冻结 `activeSearch`、`partition`/`type` 同步 URL 并传 `{ids,index,backdrop}`（`D-21` #1）；② 纯 Go `natsort` + SQLite `qimeng_natural_sort_key` 贯通 browse/dirs/authors/Web 预览，兼容 Keyset 零 Migration（`D-21` #2）；③ Web 直出原图不做 `1024px` 垫底、`pointerdown` 预取+邻图 `img.decode()`、`BroadcastChannel` 共享 SSE、`v=content_version`（保 `private, max-age`）、`media.go` 去双读盘保原件复核、`scanner` 接 `bgbudget` 与 NAS TCP 文档（`D-22`）；④ Android `SchedulingSignals` EWMA+四级抢占 `P0`–`P3`、`PrefetchDiskProbe` 短路空解码、打点前台防抖合并+清孤儿 `qm-device-apply`、SWR 详情/`PUT /progress` 去重/删死接口 `timeline-tags`/`facets` 8→1/冷启延迟、`OBS-1` 区分 `metadataOnly` 刷新门；Coil 3 `maxBitmapSize(ORIGINAL)`、亮度取色解耦→`≤4096` 硬件直出、`>4096` `BitmapRegionDecoder` 1:1 瓦片（动图走 `AnimatedImageDecoder`）、`MemoryCache` 封顶并保留 `P5-6` 双池盘设置；视频海报零 `ExoPlayer`+全局单实例复用池+共享 `OkHttpDataSource`+`24~32 MiB` 硬顶自适应缓冲（`D-23`） | `DONE` | [PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) (`e507b707`) | `0029` | `codegen` [`49091314975`](https://github.com/Surtr42u/qimeng-media/actions/runs/49091314975) / [`49122693162`](https://github.com/Surtr42u/qimeng-media/actions/runs/49122693162) ✓；`4e3db894` 四工作流全绿 + `master@e507b707` `ci` [`49235356153`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235356153) ✓、`build-pc` `49235425259` / `build-apk` [`49235429551`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235429551) ✓；PC 已随 Phase 7 装机，**真机 `NX721J` 待回归验收** |
@@ -108,17 +117,17 @@
 
 以下裁决均已在对应阶段源码核实与真机实测基础上拍板。子代理实施相关模块时**必须逐条落实，不得私自更改**。
 
-> 已随 Phase 1–5 全绿合入 `master@fe7afaae` 并落地为现行实现的早期裁决（`D-01`–`D-10`、`D-12`、`D-16`–`D-18`、`D-20`）已完整归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#2-phase-15-已结项架构裁决归档)；下文保留其核心不变量速查入口及全部在途/跨阶段现行裁决。
+> 已随 Phase 1–5 全绿合入 `master@fe7afaae` 并落地为现行实现的早期裁决（`D-01`–`D-10`、`D-12`、`D-16`–`D-18`、`D-20`）已完整归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](REFACTOR-PHASE-1-5.md#2-phase-15-已结项架构裁决归档)；下文保留其核心不变量速查入口及全部在途/跨阶段现行裁决。
 
 | 编号 | 生效阶段 | 裁决主题 | 具体执行口径与源码依据 |
 |---|---|---|---|
-| `D-01`–`D-10` / `D-12` / `D-16`–`D-18` / `D-20` | Phase 1–5（已结项归档） | **已落地核心不变量速查** | 详见 [`history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#2-phase-15-已结项架构裁决归档)。后续改动不得回退已落地底线：退役 scope 平滑兼容（`D-01`）、`maintenance` 队列已拆除且 `0023` 留存（`D-02`）、原子热备 `.sha256` 与 `restore-snapshot`（`D-03`）、Android `image_cache_nas` + `image_cache_original_nas` 双池隔离（`D-04`/`D-20` #5，调度与渲染由 `D-23` 升级）、`v5` `1024px` 单档缩略图（`D-05`）、`searchtoken` 尾数分词（`D-06`）、LAN ↔ Tailscale 主/备白名单与 `/api/v1/instance` 校验（`D-07`）、`bgbudget` 三级让路与 `ingest-local` 大小快路径（`D-08`/`D-09`）、`file_intents` 仅存进行中意图与双 `os.Root`（`D-10`）、`explicit` 出处/角色防覆盖与跨出处同名角色消歧（`D-12`）、研究显式代理 fail-closed（`D-17`）、MCP 19 工具两层漏斗与 Go 批量/魔数原语（`D-16`/`D-18`）。 |
-| `D-11` | Phase 4 / 持续生效 | **重复文件合并红线（COS 隔离 + `view_events` 例外 ADR + 字幕联动）** | ① **跨库类型隔离**：合并端点强制要求被合并资产同属相同 `library.kind`（`normal` 只合 `normal`，`cos` 只合 `cos`），杜绝 COS 作者污染常规库分区（见 [`facets.sql`](../server/internal/store/queries/facets.sql)）；跨 kind 重复仅在体检页只读展示提示。② **事件与统计守恒**：[ADR-0059](adr/0059-同指纹重复合并与浏览事件归并例外.md) 明确授权「显式人工触发的同指纹合并」为 `view_events` 受控改写归属的唯一例外；`asset_merges` 记录不可篡改审计痕与幂等键；合并事务内迁移 `view_events.asset_id` 后**按事件重算 `keep_id` 的 `asset_daily_stats`**（禁止直接相加聚合行破坏同会话当日去重）；同步并集 `asset_tags`/`asset_authors`（刷新作者 TXT 作品行）/`likes`/`favorites`/`timeline_tags`/`daily_shown`/`last_position_seconds`。③ **外挂字幕联动**：体检接口返回 `subtitleCount`/语言列表；合并、原件替换或改名涉及 [`5  字幕`](../server/internal/subtitle/subtitle.go) 时，明确校验并随动迁移不冲突的同语言字幕，避免静默失联。 |
+| `D-01`–`D-10` / `D-12` / `D-16`–`D-18` / `D-20` | Phase 1–5（已结项归档） | **已落地核心不变量速查** | 详见 [`history/REFACTOR-PHASE-1-5.md`](REFACTOR-PHASE-1-5.md#2-phase-15-已结项架构裁决归档)。后续改动不得回退已落地底线：退役 scope 平滑兼容（`D-01`）、`maintenance` 队列已拆除且 `0023` 留存（`D-02`）、原子热备 `.sha256` 与 `restore-snapshot`（`D-03`）、Android `image_cache_nas` + `image_cache_original_nas` 双池隔离（`D-04`/`D-20` #5，调度与渲染由 `D-23` 升级）、`v5` `1024px` 单档缩略图（`D-05`）、`searchtoken` 尾数分词（`D-06`）、LAN ↔ Tailscale 主/备白名单与 `/api/v1/instance` 校验（`D-07`）、`bgbudget` 三级让路与 `ingest-local` 大小快路径（`D-08`/`D-09`）、`file_intents` 仅存进行中意图与双 `os.Root`（`D-10`）、`explicit` 出处/角色防覆盖与跨出处同名角色消歧（`D-12`）、研究显式代理 fail-closed（`D-17`）、MCP 19 工具两层漏斗与 Go 批量/魔数原语（`D-16`/`D-18`）。 |
+| `D-11` | Phase 4 / 持续生效 | **重复文件合并红线（COS 隔离 + `view_events` 例外 ADR + 字幕联动）** | ① **跨库类型隔离**：合并端点强制要求被合并资产同属相同 `library.kind`（`normal` 只合 `normal`，`cos` 只合 `cos`），杜绝 COS 作者污染常规库分区（见 [`facets.sql`](../../server/internal/store/queries/facets.sql)）；跨 kind 重复仅在体检页只读展示提示。② **事件与统计守恒**：[ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md) 明确授权「显式人工触发的同指纹合并」为 `view_events` 受控改写归属的唯一例外；`asset_merges` 记录不可篡改审计痕与幂等键；合并事务内迁移 `view_events.asset_id` 后**按事件重算 `keep_id` 的 `asset_daily_stats`**（禁止直接相加聚合行破坏同会话当日去重）；同步并集 `asset_tags`/`asset_authors`（刷新作者 TXT 作品行）/`likes`/`favorites`/`timeline_tags`/`daily_shown`/`last_position_seconds`。③ **外挂字幕联动**：体检接口返回 `subtitleCount`/语言列表；合并、原件替换或改名涉及 [`5  字幕`](../../server/internal/subtitle/subtitle.go) 时，明确校验并随动迁移不冲突的同语言字幕，避免静默失联。 |
 | `D-13` | Phase 6 | **视觉相似去重直接复算 `1024px` 缩略图** | Phase 6 计算 dHash/pHash **直接读取 Phase 2 生成的 `1024px` WebP 缩略图**并用纯 Go 解码计算，静图与视频一次全覆盖、不重读原件、不额外启动 ffmpeg 子进程；Web 体检页「相似图候选」仅提供人工审阅合并/替换，严禁自动删原件。 |
-| `D-14` | Phase 7 | **服务端包整理守住纯函数门禁、按收益务实收口** | 合并包时保持 `recommend`/`stats`/`authoring`/`sourcematcher` 纯算法零 IO 边界，同步维护 [`purity_test.go`](../server/internal/architecture/purity_test.go) 与 `depguard`；优先合并确实细碎的领域组（如 `author*`、`thumbnail*`），不为凑包数制造无意义的大范围搬移噪音。 |
-| `D-15` | 全阶段 | **代码规范、简洁性与架构清晰度强制门禁** | 所有执行 Worker 必须严守 [`AI_README_FIRST.md`](../AI_README_FIRST.md) 代码规范与卫生约束：① 单职责与规模警戒线（Go 函数 ≤100 行 / 文件 ≤600 行、React 渲染 ≤300 行 / 文件 ≤500 行、无无谓过度抽象）；② 零死代码、零注释掉的废弃块、零裸魔法数（常量/config 具名并注单位）；③ 错误处理清晰显式、早返回减少深嵌套、中文注释解释“为什么/契约”而非复述代码；④ 禁止在 `httpapi` 堆业务编排或在 UI 复制服务端规则。`verifier` 必须把代码洁净度、可读性与架构边界作为阻断级审查项，不达标直接打回重构。 |
+| `D-14` | Phase 7 | **服务端包整理守住纯函数门禁、按收益务实收口** | 合并包时保持 `recommend`/`stats`/`authoring`/`sourcematcher` 纯算法零 IO 边界，同步维护 [`purity_test.go`](../../server/internal/architecture/purity_test.go) 与 `depguard`；优先合并确实细碎的领域组（如 `author*`、`thumbnail*`），不为凑包数制造无意义的大范围搬移噪音。 |
+| `D-15` | 全阶段 | **代码规范、简洁性与架构清晰度强制门禁** | 所有执行 Worker 必须严守 [`AI_README_FIRST.md`](../../AI_README_FIRST.md) 代码规范与卫生约束：① 单职责与规模警戒线（Go 函数 ≤100 行 / 文件 ≤600 行、React 渲染 ≤300 行 / 文件 ≤500 行、无无谓过度抽象）；② 零死代码、零注释掉的废弃块、零裸魔法数（常量/config 具名并注单位）；③ 错误处理清晰显式、早返回减少深嵌套、中文注释解释“为什么/契约”而非复述代码；④ 禁止在 `httpapi` 堆业务编排或在 UI 复制服务端规则。`verifier` 必须把代码洁净度、可读性与架构边界作为阻断级审查项，不达标直接打回重构。 |
 | `D-19` | Phase 5–7 | **导出备份与外挂字幕目录拓扑不变量** | 文件导出备份（含阅读/数据导出、作者镜像）与外挂字幕**严格沿用既有「`<库根父目录>` 同级编号目录结构」**（如既有的 `1  阅读记录`、`4 作者`、`5  字幕/<库名>/...` 与现有相对拓扑约定），**严禁另建分散或隐藏的新存储根路径**，确保用户随时在原目录树下直观找到所有数据、备份与字幕。 |
-| `D-21` | Phase 6.5 | **Web 搜索叠加保态与全链路文件名自然序** | ① **Web 搜索保态（`P6.5-1`）**：将 `SEARCH_PATH = '/app/search'` 纳入 [`AssetOverlayGroupLayout`](../web/src/components/layout/AssetOverlayGroupLayout.tsx) 与 [`OVERLAY_LIST_PATHS`](../web/src/lib/route-keys.ts)，叠加期冻结 `activeSearch`、`partition`/`type` 同步 URL，点卡注入批次快照补齐上一件/下一件。② **自然序（`P6.5-2`）**：新建纯 Go `natsort`（数字自然序 + ASCII 大小写不敏感 + 原始名 tie-break，零拼音重依赖）注册确定性 SQLite 函数 `qimeng_natural_sort_key(file_name)` 接通 `browse.sql` `sort='name'`（零 Migration，兼容 Keyset 游标），同步目录树、作者作品与 Web 目录预览。 |
+| `D-21` | Phase 6.5 | **Web 搜索叠加保态与全链路文件名自然序** | ① **Web 搜索保态（`P6.5-1`）**：将 `SEARCH_PATH = '/app/search'` 纳入 [`AssetOverlayGroupLayout`](../../web/src/components/layout/AssetOverlayGroupLayout.tsx) 与 [`OVERLAY_LIST_PATHS`](../../web/src/lib/route-keys.ts)，叠加期冻结 `activeSearch`、`partition`/`type` 同步 URL，点卡注入批次快照补齐上一件/下一件。② **自然序（`P6.5-2`）**：新建纯 Go `natsort`（数字自然序 + ASCII 大小写不敏感 + 原始名 tie-break，零拼音重依赖）注册确定性 SQLite 函数 `qimeng_natural_sort_key(file_name)` 接通 `browse.sql` `sort='name'`（零 Migration，兼容 Keyset 游标），同步目录树、作者作品与 Web 目录预览。 |
 | `D-22` | Phase 6.5 | **Web 与 Go 服务端纯内网零改动提速边界** | **必做（`P6.5-3`）**：PC/Web 端**不做 `1024px` 垫底**（直出原图）；卡片 `pointerdown` 预取 + 邻图 `N+1`/`N-1` 受控预载/`img.decode()`；多标签页 `BroadcastChannel` 共享 SSE；原图 URL 附 `v=content_version`（**严守 ADR-0027 `private, max-age=<ttl>`，禁改 1 年 `immutable`**）；`media.go` 缩略图命中去双读盘（不跳过原件复核）；评估 `scanner` 温和接 `bgbudget` 与 NAS TCP 调优文档。<br>**明确不做/延后**：JS 3 槽队列、Worker `ImageBitmap` LRU、AIMD/SSE `server_pressure` 反压、PC 自签 CA；**严禁删 Android `P5-6` 双池缓存设置**。 |
 | `D-23` | Phase 6.5 | **Android 智能自适应调度、原图 1:1 瓦片渲染与无遮挡直出** | 基于 §7.6 双频实测 12 条根因，**原图画质 100% 零让步**（已合入 §2.2 Phase 6.5 / PR #90）：① 覆盖 Coil 3 默认 4096 静默缩图（`maxBitmapSize(ORIGINAL)`），`StatusBarLuminance` 解耦至缩略图/小缩样并在上屏后异步采样，`≤4096px` 恢复 `allowHardware(true)`（且已知精确尺寸时跳过冗余文件头探测），`>4096px` 静态图落地本地原件 `BitmapRegionDecoder` 1:1 像素瓦片渲染（`open` 并行建索引与解底图、每块 `≤1024px`、120 Hz GPU），动图走 `AnimatedImageDecoder`；② **详情原图直出、无 `1024px` 缩略图垫底、无进度圈遮挡**（2026-12-14 真机 `NX721J` 热修 `hotfix/android-playback-image-thumb-20261214` 增补：用户拍板去掉 `OriginalLoadingOverlay` 加载圈且不恢复缩略图垫底，加载期保持干净舞台底色、原图就绪直接 1:1 上屏；同步升级 `OriginalFileStore` 256 KiB 流读/默认零进度回调、`tryMemoryCacheHit` 补 `memoryCacheKey(stableKey)`、`DetailPreloadPolicy` 放宽至 `16 MiB / 64 MiB` 像素覆盖 10 MB 高清图）；③ 搭建 `SchedulingSignals`（EWMA 带宽 + Native/`onTrimMemory` + 交互态）与 `Lane P0`–`P3` 抢占，网格 `PrefetchDiskProbe` 短路且高速 Fling 仅暂停后台 `P2/P3` 预取不阻断可见 `AssetCard` 出图（`QimengThumbnail` 暂停态仅 `networkCachePolicy(DISABLED)` 保缓存 0 灰块），`MemoryCache` 封顶（Strong ≤128/64 MiB）且 `TRIM_MEMORY_UI_HIDDEN` 改 `TRIM_HALF` 保热点缩略图，打点改前台协程防抖合并，清理冗余详情/facets 请求；④ 海报态零 `ExoPlayer`，全局单实例复用池 + 共享 `OkHttpDataSource` + `AdaptiveVideoLoadControl` 显式实现全部 `LoadControl` 方法（禁止 Kotlin 委托遗漏 Java `default` 方法导致 `getBackBufferDurationUs` 崩溃）及 `24~32 MiB` 硬顶自适应缓冲；同步保留 `P5-6` 双池设置。 |
 
@@ -126,7 +135,7 @@
 
 ## 4. 新阶段任务卡槽位（Phase 1–7 已结项清理）
 
-> **Phase 1–5** 详细任务卡已归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#3-phase-15-模块化任务卡与交付记录归档)；**Phase 6、Phase 6.5、Phase 7 与 PR #88–#90** 均已合入 `master@bbc0eb50`，原逐卡正文的核心结论、关键边界与 CI 凭证已浓缩回填至 **§2.2 总表**（架构不变量保留在 **§3**），此处不再保留已完成的冗余待办清单。后续从 **§8** 拆解正式任务卡时在此新增。
+> **Phase 1–5** 详细任务卡已归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](REFACTOR-PHASE-1-5.md#3-phase-15-模块化任务卡与交付记录归档)；**Phase 6、Phase 6.5、Phase 7 与 PR #88–#90** 均已合入 `master@bbc0eb50`，原逐卡正文的核心结论、关键边界与 CI 凭证已浓缩回填至 **§2.2 总表**（架构不变量保留在 **§3**），此处不再保留已完成的冗余待办清单。后续从 **§8** 拆解正式任务卡时在此新增。
 
 ---
 
@@ -207,9 +216,9 @@
 
 ### 7.1 现行基线与已合入结论速记
 
-- **后端基线**：[`server/cmd/qimeng/main.go`](../server/cmd/qimeng/main.go) 未设全局 HTTP `ReadTimeout`/`WriteTimeout`（仅 SSE 单帧写截止 15s），不存在“固定超时掐断长视频流”配置；2026-12-07 升级时唯一 ERROR（`Dirty database version 28`）系并发启动同一 `DataDir` 竞争，运行库早已恢复 clean。
+- **后端基线**：[`server/cmd/qimeng/main.go`](../../server/cmd/qimeng/main.go) 未设全局 HTTP `ReadTimeout`/`WriteTimeout`（仅 SSE 单帧写截止 15s），不存在“固定超时掐断长视频流”配置；2026-12-07 升级时唯一 ERROR（`Dirty database version 28`）系并发启动同一 `DataDir` 竞争，运行库早已恢复 clean。
 - **`OBS-1` 已合入（PR #86）**：根因为 `LikeMutationTracker` 5 分钟 TTL、`ServerEventConsumer` 不区分 `library.changed` 的 `MetadataOnly: true` 及 SSE 重连无条件 +1；已改为区分 `metadataOnly` 与资产集合变化（待真机回归）。
-- **`OBS-5` 注意事项（PR #89）**：[`server/internal/aiauth/scope.go`](../server/internal/aiauth/scope.go) 的 `retiredScopes` 是 `D-01`/`D-02` 兼容必需代码，重启 Go 不会消除存量 WARN；若旧库仍打印退役 scope WARN，须执行 `qimeng ai-client clean-retired-scopes` / `POST /api/v1/ai-clients/clean-retired-scopes`（未知 scope 仍 fail-closed）。
+- **`OBS-5` 注意事项（PR #89）**：[`server/internal/aiauth/scope.go`](../../server/internal/aiauth/scope.go) 的 `retiredScopes` 是 `D-01`/`D-02` 兼容必需代码，重启 Go 不会消除存量 WARN；若旧库仍打印退役 scope WARN，须执行 `qimeng ai-client clean-retired-scopes` / `POST /api/v1/ai-clients/clean-retired-scopes`（未知 scope 仍 fail-closed）。
 - **`OBS-2` 当前状态**：`DEFERRED`（用户 2026-12-21 拍板：新版 APK 已内置 `BL-DIAG-1` 自动诊断上报，暂不做手动复现取证，待日后自动诊断捕获现场后再定位修复）。
 
 ### 7.2 剩余任务卡：`OBS-2`（已延后）
@@ -244,13 +253,13 @@
 
 ### 7.5 2026-12-07 现场取证摘要（详录已归档）
 
-> 完整原始取证详录（含 5 次 Surface 销毁/重建时间戳、设备内存/温度/LMK 读数、服务端 `/healthz`/`DB`/进程数据与忽略目录文件清单）已归档至 [`docs/history/PERF-AUDIT-20261207-20261211.md`](history/PERF-AUDIT-20261207-20261211.md#76-2026-12-07-现场取证结果参考不构成根因结论)。
+> 完整原始取证详录（含 5 次 Surface 销毁/重建时间戳、设备内存/温度/LMK 读数、服务端 `/healthz`/`DB`/进程数据与忽略目录文件清单）已归档至 [`docs/history/PERF-AUDIT-20261207-20261211.md`](PERF-AUDIT-20261207-20261211.md#76-2026-12-07-现场取证结果参考不构成根因结论)。
 
 - **核心结论（`master@fe7afaae` 真机 `NX721J` 实测）**：切换视频黑屏（最长 `9.72s` 空窗）由客户端 `SurfaceView`/`VideoStage`/`ExoPlayer` 冷建毁叠加引起，**无** Go 后端视频流错误、`PlaybackException`、ANR 或 Crash；App 峰值 RSS `386 MB`、系统曾记录 LMK 内存压缩但未杀进程；`OBS-2` 卡死未复现，仍待前台按 §7.3 补取 ANR 证据。
 
 ### 7.6 2026-12-11 双频（2.4 GHz / 5 GHz）真机调度深潜实证与 12 条根因闭环
 
-> 完整双频对比基线表与 12 条源码级根因详录（真机 `NX721J` 2.4 GHz `130 Mbps` vs 5 GHz `866 Mbps`，`0 ANR / 0 Crash`，全脱敏）已归档至 [`docs/history/PERF-AUDIT-20261207-20261211.md`](history/PERF-AUDIT-20261207-20261211.md#77-2026-12-11-双频24-ghz--5-ghz真机调度深潜实证与-12-条根因闭环)。
+> 完整双频对比基线表与 12 条源码级根因详录（真机 `NX721J` 2.4 GHz `130 Mbps` vs 5 GHz `866 Mbps`，`0 ANR / 0 Crash`，全脱敏）已归档至 [`docs/history/PERF-AUDIT-20261207-20261211.md`](PERF-AUDIT-20261207-20261211.md#77-2026-12-11-双频24-ghz--5-ghz真机调度深潜实证与-12-条根因闭环)。
 
 - **核心实测瓶颈**：① 5 GHz 52~63 MB 原图耗时 `1.17~1.40s` 中 **~80%（~1.0s）耗在本地整图 CPU 软解**，且 100% 被 Coil 3.6.2 默认 `maxBitmapSize=4096` 静默缩图；② 无提示 `1024px` 占位致 3 次在原图到达前误划走；③ 视频无 `targetBufferBytes` 硬顶，5 GHz 90s 狂拉 `1,933 MiB`、单视频切走丢弃 `71~115 MB` LOS 堆垃圾，叠加 `768 MB×30%` 内存池与双份拷贝共触发多次 LMK；④ 与带宽无关的网格空解码（`196~256 HWUI/s`）、打点 SQLite/Worker 风暴（`2,378~3,945` 次）、`facets` 8 连发与冷启抢跑。
 - **12 条根因任务卡归属**：
@@ -294,9 +303,9 @@
 #### `BL-MCP-1`：本地入库前置条件不可自检
 - **实际痛点**：当前机器未配置 `QIMENG_TG_INBOX_DIR`、`QIMENG_TG_STAGING_DIR` 与 Go 服务端 `QIMENG_INGEST_LOCAL_ROOTS`，AI 端 `QIMENG_AI_STORAGES` 只映射了媒体库根。`local` 批量入库其实用不了，但工具没有直接提醒，AI 被迫翻了大量源码、MCP 配置和进程环境才改走 `mode="upload"`。
 - **已核实代码位置**：
-  - [`tools/ai_maintenance/tools_core.py`](../tools/ai_maintenance/tools_core.py)（`health_check` 当前只调 `env_paths.describe_env_status(ctx.env)`，看不到 Go 服务端进程有没有配 `QIMENG_INGEST_LOCAL_ROOTS`）
-  - [`server/internal/config/config.go`](../server/internal/config/config.go)（读取 `QIMENG_INGEST_LOCAL_ROOTS`）
-  - [`tools/ai_maintenance/env_paths.py`](../tools/ai_maintenance/env_paths.py)
+  - [`tools/ai_maintenance/tools_core.py`](../../tools/ai_maintenance/tools_core.py)（`health_check` 当前只调 `env_paths.describe_env_status(ctx.env)`，看不到 Go 服务端进程有没有配 `QIMENG_INGEST_LOCAL_ROOTS`）
+  - [`server/internal/config/config.go`](../../server/internal/config/config.go)（读取 `QIMENG_INGEST_LOCAL_ROOTS`）
+  - [`tools/ai_maintenance/env_paths.py`](../../tools/ai_maintenance/env_paths.py)
 - **目标需求**：
   1. `health_check` 返回明确的 `localIngestReady` 布尔结论及脱敏警告（例如“服务端未配置本机入库读根”，严禁回显真实本机路径）；
   2. `external_tg_inbox` guide 在检测到相关变量未配置或不可用时，直接说明可回退到 `mode="upload"`。
@@ -304,7 +313,7 @@
 
 #### `BL-MCP-2`：`asset.ingest(mode="upload")` 静默忽略元数据且只能单文件
 - **实际痛点**：guide 容易让人以为 `asset.ingest` 一次就能传 `source`/`characters`/`tags`/`authorIds`/`newAuthorNames`；但实际上 `mode="upload"` 只处理路径、文件名和目录，其他元数据会被**静默丢弃**（入库后变成默认 `source="其他"`），而且每次只能传 1 个文件。结果 6 个视频被迫执行 `6 次 upload + 6 次 asset.update = 12 次调用`。
-- **已核实代码位置**：[`tools/ai_maintenance/tools_ingest_v2.py`](../tools/ai_maintenance/tools_ingest_v2.py)（`_upload_ingest` 仅读取 `path`/`fileRef`/`fileName`/`directory`/`duplicatePolicy`，完全忽略 `_METADATA_KEYS` 其余字段）。
+- **已核实代码位置**：[`tools/ai_maintenance/tools_ingest_v2.py`](../../tools/ai_maintenance/tools_ingest_v2.py)（`_upload_ingest` 仅读取 `path`/`fileRef`/`fileName`/`directory`/`duplicatePolicy`，完全忽略 `_METADATA_KEYS` 其余字段）。
 - **目标需求**：消除“按 guide 传了元数据却不报错、静默丢失”的陷阱，并让多文件兜底上传流程更透明。
 - **候选方案（待技术选型，未拍板）**：
   - 方案 A（最小改动）：`mode="upload"` 收到初始元数据字段时直接拒绝报错，明确提示“改用 `mode='local'` 或上传后调用 `asset.update`”；
@@ -314,8 +323,8 @@
 #### `BL-MCP-3`：`INCOMPLETE_MEDIA` 把探测超时误报成文件截断
 - **实际痛点**：完整且经 `ffmpeg` 全片解码零错误的视频（约 27 MB）首次上传时返回 `422`：「视频容器探测超时（文件可能未完成写入或磁盘无响应）」，重试立刻成功。磁盘或 CPU 稍忙就误判为半截文件，且下游提示引导“重新下载/等待下载完成”，容易误导 AI。
 - **已核实代码位置**：
-  - [`server/internal/filing/completeness.go`](../server/internal/filing/completeness.go)（`videoProbeTimeout = 5 * time.Second`；`ProbeVideoContainerCompleteWithBin` 在 `context.DeadlineExceeded` 时直接包装成 `IncompleteMediaError`）
-  - [`server/internal/mediawrite/ingest_local_batch.go`](../server/internal/mediawrite/ingest_local_batch.go)（统一返回 `INCOMPLETE_MEDIA` 与「请等待下载完成后重试」）
+  - [`server/internal/filing/completeness.go`](../../server/internal/filing/completeness.go)（`videoProbeTimeout = 5 * time.Second`；`ProbeVideoContainerCompleteWithBin` 在 `context.DeadlineExceeded` 时直接包装成 `IncompleteMediaError`）
+  - [`server/internal/mediawrite/ingest_local_batch.go`](../../server/internal/mediawrite/ingest_local_batch.go)（统一返回 `INCOMPLETE_MEDIA` 与「请等待下载完成后重试」）
 - **目标需求**：
   1. 区分“探测超时（可重试）”与“真实容器截断/损坏”，避免误导 AI 去重新下载；
   2. 考虑超时后短重试一次，或适当放宽探测超时（具体阈值/是否拆新错误码待设计时确认）。
@@ -333,34 +342,34 @@
 - **实际痛点**：
   1. `asset.sequence_gaps`：有时只想拿一个 `next` 编号，却把 20–26 条完整资产列表（`assetId`/`relPath`/字幕数）全部返回，连续调用几次占掉大量输出 token。
   2. `bot_recent_groups`（外部 `shiguang-bot`）：把每个预览图空项也全部返回，实际通常只需要资源项与摘要。
-- **已核实代码位置**：[`tools/ai_maintenance/tools_organize.py`](../tools/ai_maintenance/tools_organize.py)（`asset_sequence_gaps` 原样透传 Go 响应，无精简开关）。
+- **已核实代码位置**：[`tools/ai_maintenance/tools_organize.py`](../../tools/ai_maintenance/tools_organize.py)（`asset_sequence_gaps` 原样透传 Go 响应，无精简开关）。
 - **目标需求**：
   1. 绮梦本仓：`asset.sequence_gaps` 增加 `compact: true`（是否设为默认待确认），精简模式仅返回 `{existing, gaps, next, total}`；
   2. 外部 `shiguang-bot`：`bot_recent_groups` 增加 `resourcesOnly: true` / `summary: true` 过滤预览图空项。
 
 #### `BL-MCP-6`：`external_tg_inbox` guide 缺跨场景 AV 分流提示
 - **实际痛点**：`external_tg_inbox` 只说了常规媒体库入库，未提示“按来源/番号特征属于未建库独立 AV 目录的视频，不要混入常规媒体库，应转看 `av_library` guide”。
-- **已核实代码位置**：[`tools/ai_maintenance/guides.py`](../tools/ai_maintenance/guides.py) 与 [`tools/ai_maintenance/rules.json`](../tools/ai_maintenance/rules.json)（注意 `render_guide` 优先读取 `rules.json['sceneGuides']`，**两处必须同步更新**，且遵守单次返回 ≤ 2 KB UTF-8 预算）。
+- **已核实代码位置**：[`tools/ai_maintenance/guides.py`](../../tools/ai_maintenance/guides.py) 与 [`tools/ai_maintenance/rules.json`](../../tools/ai_maintenance/rules.json)（注意 `render_guide` 优先读取 `rules.json['sceneGuides']`，**两处必须同步更新**，且遵守单次返回 ≤ 2 KB UTF-8 预算）。
 - **目标需求**：在 `external_tg_inbox` 规则中补一句清晰的 AV 番号分流指引，指向 `guide("av_library")`。
 
 ---
 
 ### 8.3 哈希 / 重复体检页查阅与处理体验（`BL-DUP-1`～`BL-DUP-3`）
 
-> 对应页面：`/app/maintenance/duplicates`（[`web/src/pages/DuplicatesPage.tsx`](../web/src/pages/DuplicatesPage.tsx)）。
+> 对应页面：`/app/maintenance/duplicates`（[`web/src/pages/DuplicatesPage.tsx`](../../web/src/pages/DuplicatesPage.tsx)）。
 
 #### `BL-DUP-1`：点进详情再返回会跳回顶部
-- **代码根因（已核实）**：`MAINTENANCE_DUPLICATES_PATH` 不在 [`OVERLAY_LIST_PATHS`](../web/src/lib/route-keys.ts) 与 [`AssetOverlayGroupLayout`](../web/src/components/layout/AssetOverlayGroupLayout.tsx) 内；点击某条资产跳详情会卸载 `DuplicatesPage`，返回后不仅丢失滚动位置，还可能丢失已展开页数/筛选状态（`kindFilter`、`similarFilters` 目前都在组件 `useState` 里，只有 `tab` 在 URL）。
+- **代码根因（已核实）**：`MAINTENANCE_DUPLICATES_PATH` 不在 [`OVERLAY_LIST_PATHS`](../../web/src/lib/route-keys.ts) 与 [`AssetOverlayGroupLayout`](../../web/src/components/layout/AssetOverlayGroupLayout.tsx) 内；点击某条资产跳详情会卸载 `DuplicatesPage`，返回后不仅丢失滚动位置，还可能丢失已展开页数/筛选状态（`kindFilter`、`similarFilters` 目前都在组件 `useState` 里，只有 `tab` 在 URL）。
 - **目标需求**：从「同指纹重复」或「相似图候选」任一项点入详情再返回时，保留原来的滚动位置、当前标签页、筛选条件与已加载页数（需与 `BL-NAV-1` 统一返回/保态方案协同设计）。
 
 #### `BL-DUP-2`：不能直接连续对比/翻看同组其他文件
-- **代码根因（已核实）**：[`SimilarDuplicateAssetRow.tsx`](../web/src/components/maintenance/SimilarDuplicateAssetRow.tsx) 与 [`DuplicateAssetRow.tsx`](../web/src/components/maintenance/DuplicateAssetRow.tsx) 的 `<Link to={assetDetail(item.assetId)}>` 均**未传递** `{ ids, index }`（`AssetNavState`）批次上下文；因此点进第 1 张看细节后，想看第 2 张只能退出→滚动找到→再点进去，非常麻烦。
+- **代码根因（已核实）**：[`SimilarDuplicateAssetRow.tsx`](../../web/src/components/maintenance/SimilarDuplicateAssetRow.tsx) 与 [`DuplicateAssetRow.tsx`](../../web/src/components/maintenance/DuplicateAssetRow.tsx) 的 `<Link to={assetDetail(item.assetId)}>` 均**未传递** `{ ids, index }`（`AssetNavState`）批次上下文；因此点进第 1 张看细节后，想看第 2 张只能退出→滚动找到→再点进去，非常麻烦。
 - **目标需求**：让用户在同一重复组 / 相似组内能顺滑连续查看和对比多份文件。
 - **待定交互细节**：优先落地「点进详情时带入同组 `ids/index`，直接用上一件/下一件连续翻看对比」（与现有详情查看器一致），并评估是否额外在体检页内提供并排原图/信息对比弹层。
 
 #### `BL-DUP-3`：增加「允许 / 批准（忽略命中）」选项（已拍板核心口径）
 - **实际痛点**：图片或视频经常存在多差分版本，感知哈希（dHash/pHash）或特意保留的同文件会被反复命中；没有「允许/批准」入口的话，后期列表会越积越多，真正需要处理的新重复反而会被淹没。
-- **已核实库表**：[`server/migrations/0029_asset_perceptual_hash.up.sql`](../server/migrations/0029_asset_perceptual_hash.up.sql) 目前只有 `asset_perceptual_hashes`，尚无忽略/白名单记录表；下一可用迁移编号为 **`0030`**。
+- **已核实库表**：[`server/migrations/0029_asset_perceptual_hash.up.sql`](../../server/migrations/0029_asset_perceptual_hash.up.sql) 目前只有 `asset_perceptual_hashes`，尚无忽略/白名单记录表；下一可用迁移编号为 **`0030`**。
 - **用户已拍板口径**：
   1. **覆盖范围**：「相似图候选（dHash/pHash）」**与**「同指纹重复（SHA-256）」**两个标签页都要提供「允许 / 批准（忽略）」操作**；
   2. **落库粒度**：底层按**成对资产**（`assetA ↔ assetB`，规范有序）持久化存储，避免整组粗粒度忽略把以后新增的第 3 份疑似重复也一起藏掉；UI 可按需提供“忽略当前pair”和“一键允许整组（底层展开为成对记录）”。
@@ -375,12 +384,12 @@
 
 - **实际痛点**：每次新增页面或子功能，返回逻辑就会出现不一致或反直觉的行为，怀疑各个页面都是各自写死返回逻辑，缺乏统一交互规则。
 - **已核实代码根因（确实各自为政，共 6 处分散机制）**：
-  1. **侧栏全局返回**：[`use-sidebar-back.ts`](../web/src/hooks/use-sidebar-back.ts) 维护最多 64 条 `location.key` 栈并调 `navigate(-1)`（无前序历史时回落 `/app/home`）；
-  2. **管理子页返回**：[`ManagePageHeader.tsx`](../web/src/components/manage/ManagePageHeader.tsx) / [`manage-origin.ts`](../web/src/lib/manage-origin.ts) 只认 `?from=service`（回 `/app/maintenance`），其余一律硬编码回 `/app/maintenance/files`，不认真实来源页；
-  3. **列表叠加保态仅限 4 页**：[`AssetOverlayGroupLayout.tsx`](../web/src/components/layout/AssetOverlayGroupLayout.tsx) + [`route-keys.ts`](../web/src/lib/route-keys.ts) 只包含 `home`/`albums`/`mine`/`search`；[`AppShell.tsx`](../web/src/components/shell/AppShell.tsx) 仅在 `backdrop === listKeyFromPath(pathname)` 时跳过 `scrollTo(0, 0)`，其余如 `duplicates`/`collection`/`ranks`/`authors`/`data` 返回时行为各异或直接丢滚动/筛选态；
-  4. **编辑页返回硬编码**：[`AssetEditPage.tsx`](../web/src/pages/AssetEditPage.tsx) 写死 `assetId ? navigate(assetDetail(assetId)) : navigate(-1)`，可能把浏览历史叠重并丢失原本详情页的底衬上下文；
-  5. **榜单页返回硬编码**：[`RanksPage.tsx`](../web/src/pages/RanksPage.tsx) 写死 `<Link to="/app/data?...">`；
-  6. **弹层/`Esc` 与桌面壳按键缺乏统一优先级**：[`image-viewer.tsx`](../web/src/components/media/image-viewer.tsx)、[`FullscreenTransition.tsx`](../web/src/components/media/FullscreenTransition.tsx) 与各 Dialog 各自监听关闭，没有统一的“最顶层先关”返回/关闭栈；Tauri 桌面壳（[`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs)）目前没有任何鼠标侧键或 `Alt+←` 返回适配。
+  1. **侧栏全局返回**：[`use-sidebar-back.ts`](../../web/src/hooks/use-sidebar-back.ts) 维护最多 64 条 `location.key` 栈并调 `navigate(-1)`（无前序历史时回落 `/app/home`）；
+  2. **管理子页返回**：[`ManagePageHeader.tsx`](../../web/src/components/manage/ManagePageHeader.tsx) / [`manage-origin.ts`](../../web/src/lib/manage-origin.ts) 只认 `?from=service`（回 `/app/maintenance`），其余一律硬编码回 `/app/maintenance/files`，不认真实来源页；
+  3. **列表叠加保态仅限 4 页**：[`AssetOverlayGroupLayout.tsx`](../../web/src/components/layout/AssetOverlayGroupLayout.tsx) + [`route-keys.ts`](../../web/src/lib/route-keys.ts) 只包含 `home`/`albums`/`mine`/`search`；[`AppShell.tsx`](../../web/src/components/shell/AppShell.tsx) 仅在 `backdrop === listKeyFromPath(pathname)` 时跳过 `scrollTo(0, 0)`，其余如 `duplicates`/`collection`/`ranks`/`authors`/`data` 返回时行为各异或直接丢滚动/筛选态；
+  4. **编辑页返回硬编码**：[`AssetEditPage.tsx`](../../web/src/pages/AssetEditPage.tsx) 写死 `assetId ? navigate(assetDetail(assetId)) : navigate(-1)`，可能把浏览历史叠重并丢失原本详情页的底衬上下文；
+  5. **榜单页返回硬编码**：[`RanksPage.tsx`](../../web/src/pages/RanksPage.tsx) 写死 `<Link to="/app/data?...">`；
+  6. **弹层/`Esc` 与桌面壳按键缺乏统一优先级**：[`image-viewer.tsx`](../../web/src/components/media/image-viewer.tsx)、[`FullscreenTransition.tsx`](../../web/src/components/media/FullscreenTransition.tsx) 与各 Dialog 各自监听关闭，没有统一的“最顶层先关”返回/关闭栈；Tauri 桌面壳（[`desktop/src-tauri/src/main.rs`](../../desktop/src-tauri/src/main.rs)）目前没有任何鼠标侧键或 `Alt+←` 返回适配。
 - **用户已拍板范围**：**Web 前端统一返回交互与保态机制 + Tauri 桌面壳核查鼠标侧键与 `Alt+←`**。
 - **目标需求（设计时细化）**：
   1. 梳理并画清全站页面与弹层的层级地图（最顶层弹层/全屏查看器 → 详情叠加层 → 子页 → 主导航页 → 首页终点）；
@@ -392,7 +401,7 @@
 ### 8.5 Android 搜索点击即输入（`BL-AND-1`）
 
 - **实际痛点**：每次在 App 里点搜索进入搜索页后，还要再点一次输入框才能弹出键盘开始输入，不符合“点搜索直接就能打字”的直觉。
-- **已核实代码根因**：[`SearchScreen.kt`](../android/feature/search/src/main/java/media/qimeng/app/feature/search/SearchScreen.kt) 中 `focusRequester.requestFocus()` 与 `keyboardController?.show()` **仅在两个地方调用**：结果态点按搜索栏（`currentOnFieldTap`）和点 `×` 清空按钮；**首次无词进入 `SearchPhase.EMPTY` 入口态时从未自动聚焦拉起键盘**。
+- **已核实代码根因**：[`SearchScreen.kt`](../../android/feature/search/src/main/java/media/qimeng/app/feature/search/SearchScreen.kt) 中 `focusRequester.requestFocus()` 与 `keyboardController?.show()` **仅在两个地方调用**：结果态点按搜索栏（`currentOnFieldTap`）和点 `×` 清空按钮；**首次无词进入 `SearchPhase.EMPTY` 入口态时从未自动聚焦拉起键盘**。
 - **目标需求**：
   1. 从首页/主入口无词点击搜索进入 `SearchScreen`（`EMPTY` 态）时，自动聚焦输入框并弹出软键盘，做到点一次就能直接输入；
   2. **边界保护**：从标签/外部深链带 `initialQuery` 直达结果态时**不要**自动弹键盘遮挡结果；从详情页返回搜索结果态也不要误弹键盘；同时注意真机软键盘弹出时机（避免首帧未挂接导致 `requestFocus` 失效）。
@@ -402,8 +411,8 @@
 ### 8.6 Android 偶发卡顿与异常详细抓取 + 自动打包上传 Go 后端（`BL-DIAG-1`）
 
 - **现状对齐（`PR #89` / `OBS-3` 已合入 `master@bbc0eb50`）**：
-  - Android **已有**基础诊断框架：[`ClientLogRecorder.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/ClientLogRecorder.kt)（本地环形盘缓冲 500 条 / 512 KiB，异步落盘，崩溃时 `recordSync` 同步落盘，指数退避上传 `POST /api/v1/client-logs`）、[`MainThreadWatchdog.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/MainThreadWatchdog.kt)（仅主线程完全卡死 **`≥ 2.5s` / `≥ 5s`** 时采集一次堆栈，冷却 **60s**）、[`PlayerBreadcrumbTracker.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/PlayerBreadcrumbTracker.kt)（仅保留最近 **20 条 / 256 字符**快照）；
-  - Go 服务端 [`clientlogs.go`](../server/internal/httpapi/clientlogs.go) 已有 `POST/GET /api/v1/client-logs`（存 `kv_settings` 环形缓冲 1000 条，单批 1~50 条，单条 ≤2000 字，限速 60 次/分）及 AI 只读查询 `health.check(includeClientLogs=true)`。
+  - Android **已有**基础诊断框架：[`ClientLogRecorder.kt`](../../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/ClientLogRecorder.kt)（本地环形盘缓冲 500 条 / 512 KiB，异步落盘，崩溃时 `recordSync` 同步落盘，指数退避上传 `POST /api/v1/client-logs`）、[`MainThreadWatchdog.kt`](../../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/MainThreadWatchdog.kt)（仅主线程完全卡死 **`≥ 2.5s` / `≥ 5s`** 时采集一次堆栈，冷却 **60s**）、[`PlayerBreadcrumbTracker.kt`](../../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/PlayerBreadcrumbTracker.kt)（仅保留最近 **20 条 / 256 字符**快照）；
+  - Go 服务端 [`clientlogs.go`](../../server/internal/httpapi/clientlogs.go) 已有 `POST/GET /api/v1/client-logs`（存 `kv_settings` 环形缓冲 1000 条，单批 1~50 条，单条 ≤2000 字，限速 60 次/分）及 AI 只读查询 `health.check(includeClientLogs=true)`。
 - **为什么现有能力还抓不住“偶发、难以复现的卡顿和问题”**：
   1. **短卡顿/掉帧盲区**：100 ms～2.4 s 的偶发掉帧、滑动卡顿、慢图解码、慢接口、短暂播放缓冲停顿都低于 2.5 s 阈值，**完全不会触发上报**；
   2. **上下文太短太碎**：20 条 / 256 字符快照还原不了“卡顿前到底点了什么、从哪页切到哪页、哪几个请求/图片/播放器动作撞在一起、内存水位与 GC 怎样”；
@@ -433,9 +442,9 @@
 
 | 涉及文件 | 现在有什么问题（大白话） | 今天为啥没动 | 明天怎么处理 |
 |---|---|---|---|
-| [`tools/ai_maintenance/rules.json`](../tools/ai_maintenance/rules.json)、[`tools/ai_maintenance/guides.py`](../tools/ai_maintenance/guides.py)、[`tools/ai_maintenance/recipes/media.ingest.json`](../tools/ai_maintenance/recipes/media.ingest.json) | 都是 MCP 运行时会直接读取的规则/导游卡/配方，存在多处与现状不一致：① `toolCatalog.version`（L616）仍写 `"2.0.0"`（现行是 `3.0.0` / `4.0.0`）；② `fields.authorProfile.requiredForPut`（L360）为空 `[]`，但 `openapi.yaml` `CreatorProfileWrite` 有 10 个必填项，且 `editableFields`（L361–377）漏列了 `remark`；③ `asset.trash` 与 `duplicate.manage`（L687–695）只标了 `"permission": "read"`；④ `rules.json["sceneGuides"]` 与 `guides.py` `SCENE_CARDS` 有 7/11 个场景的 `tools` 列表不一致（`author`、`duplicates`、`external_tg_inbox`、`organize`、`regular_ingest`、`subtitles`、`x_cos_archive`；其中 `subtitles` 在 `guides.py` 少了 `duplicate.manage`）；⑤ `rules.json` L490 把 `asset.ingest` 写进 `asset.upload` 说明，但 Go 端 `ingest-local/batch` 实际校验 `library.write`（见 `server/internal/httpapi/aiclient_admin_test.go:174`）；⑥ `recipes/media.ingest.json`（L16–22、L30–40、L52–62）在 `mode="upload"` 分支仍透传元数据（实际会被静默忽略）。 | 属于运行时行为数据，改了要配套跑 MCP 单测 | 明天与 **`BL-MCP-1` / `BL-MCP-2` / `BL-MCP-6`** 一起修（AV 分流指引也须同时改 `rules.json` 和 `guides.py`） |
-| [`tools/ai_maintenance/mcp_server.py`](../tools/ai_maintenance/mcp_server.py)（L24、L58、L212） | `QIMENG_AI_MCP_DOMAINS` 过滤时“始终保留的发现元工具”常量 `DISCOVERY_META_PREFIX` 与注释仍写着已退役的 `platform.*` 和 `files.storages`。 | 属于运行代码与过滤器常量，不属纯文档 | 核对实际工具过滤逻辑后，一并清理代码常量与注释并跑单测 |
-| [`tools/ai_maintenance/versions.py`](../tools/ai_maintenance/versions.py)（L32–34） | 仍留着 `P5-4b` 过渡注释以及旧版 `"2.0.0"` / `"3.0.0"` 兼容允许集合。 | 属于版本校验代码 | 确认没有旧规则包依赖后，随 MCP 收口一起清理 |
-| [`api/openapi.yaml`](../api/openapi.yaml)（L2872） | `thumbUrlMd` 字段注释还写着旧版 `512` 档且“`lg` 不在预生成范围”。 | 改 `openapi.yaml` 会触发 ADR-0009 流程（须走云端 `codegen.yml` 并回收 `api/sdk.lock`） | 等下次要改接口（或做 Phase 2b 清理 `thumbUrlMd`）时顺带修 |
-| [`VideoStage.kt`](../android/feature/detail/src/main/java/media/qimeng/app/feature/detail/VideoStage.kt)（L108–109） | 注释还写着旧版 `md` 512 档、`lg` 1024 不在预生成范围。 | 属于 Android 源码 | 等下次改详情播放器或做 Phase 2b 时顺带更新注释 |
-| [`docs/CHANGELOG.md`](../docs/CHANGELOG.md)（L1–22） | 最新两条记录（第 755、756 笔）还写着 PR #89、PR #90 “尚待合并”。 | 仓库规则禁止直接改写旧历史条目，且本会话没有这两条的云端 CI Run URL（不能编造） | 明天用 `gh` 补查 PR #89 / PR #90 的真实云端 CI Run URL 后，再按新事实补注“已合入 `master`” |
+| [`tools/ai_maintenance/rules.json`](../../tools/ai_maintenance/rules.json)、[`tools/ai_maintenance/guides.py`](../../tools/ai_maintenance/guides.py)、[`tools/ai_maintenance/recipes/media.ingest.json`](../../tools/ai_maintenance/recipes/media.ingest.json) | 都是 MCP 运行时会直接读取的规则/导游卡/配方，存在多处与现状不一致：① `toolCatalog.version`（L616）仍写 `"2.0.0"`（现行是 `3.0.0` / `4.0.0`）；② `fields.authorProfile.requiredForPut`（L360）为空 `[]`，但 `openapi.yaml` `CreatorProfileWrite` 有 10 个必填项，且 `editableFields`（L361–377）漏列了 `remark`；③ `asset.trash` 与 `duplicate.manage`（L687–695）只标了 `"permission": "read"`；④ `rules.json["sceneGuides"]` 与 `guides.py` `SCENE_CARDS` 有 7/11 个场景的 `tools` 列表不一致（`author`、`duplicates`、`external_tg_inbox`、`organize`、`regular_ingest`、`subtitles`、`x_cos_archive`；其中 `subtitles` 在 `guides.py` 少了 `duplicate.manage`）；⑤ `rules.json` L490 把 `asset.ingest` 写进 `asset.upload` 说明，但 Go 端 `ingest-local/batch` 实际校验 `library.write`（见 `server/internal/httpapi/aiclient_admin_test.go:174`）；⑥ `recipes/media.ingest.json`（L16–22、L30–40、L52–62）在 `mode="upload"` 分支仍透传元数据（实际会被静默忽略）。 | 属于运行时行为数据，改了要配套跑 MCP 单测 | 明天与 **`BL-MCP-1` / `BL-MCP-2` / `BL-MCP-6`** 一起修（AV 分流指引也须同时改 `rules.json` 和 `guides.py`） |
+| [`tools/ai_maintenance/mcp_server.py`](../../tools/ai_maintenance/mcp_server.py)（L24、L58、L212） | `QIMENG_AI_MCP_DOMAINS` 过滤时“始终保留的发现元工具”常量 `DISCOVERY_META_PREFIX` 与注释仍写着已退役的 `platform.*` 和 `files.storages`。 | 属于运行代码与过滤器常量，不属纯文档 | 核对实际工具过滤逻辑后，一并清理代码常量与注释并跑单测 |
+| [`tools/ai_maintenance/versions.py`](../../tools/ai_maintenance/versions.py)（L32–34） | 仍留着 `P5-4b` 过渡注释以及旧版 `"2.0.0"` / `"3.0.0"` 兼容允许集合。 | 属于版本校验代码 | 确认没有旧规则包依赖后，随 MCP 收口一起清理 |
+| [`api/openapi.yaml`](../../api/openapi.yaml)（L2872） | `thumbUrlMd` 字段注释还写着旧版 `512` 档且“`lg` 不在预生成范围”。 | 改 `openapi.yaml` 会触发 ADR-0009 流程（须走云端 `codegen.yml` 并回收 `api/sdk.lock`） | 等下次要改接口（或做 Phase 2b 清理 `thumbUrlMd`）时顺带修 |
+| [`VideoStage.kt`](../../android/feature/detail/src/main/java/media/qimeng/app/feature/detail/VideoStage.kt)（L108–109） | 注释还写着旧版 `md` 512 档、`lg` 1024 不在预生成范围。 | 属于 Android 源码 | 等下次改详情播放器或做 Phase 2b 时顺带更新注释 |
+| [`docs/CHANGELOG.md`](../CHANGELOG.md)（L1–22） | 最新两条记录（第 755、756 笔）还写着 PR #89、PR #90 “尚待合并”。 | 仓库规则禁止直接改写旧历史条目，且本会话没有这两条的云端 CI Run URL（不能编造） | 明天用 `gh` 补查 PR #89 / PR #90 的真实云端 CI Run URL 后，再按新事实补注“已合入 `master`” |

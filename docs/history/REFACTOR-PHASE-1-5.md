@@ -1,7 +1,7 @@
 # `qimeng-media` 原地重构 Phase 1–5 已结项台账、裁决与任务卡归档
 
 > **归档状态（2026-12-11 从现行总控书退役）**：本文件完整保留 2026-11-30～2026-12-07 期间已全绿合入 `master@fe7afaae`（schema `0026 → 0028`）并于 2026-12-07 装机 8420 PC 与真机的 **Phase 1–5** 进度总表（`P1-1`–`P5-6`）、架构裁决（`D-01`–`D-10`、`D-12`、`D-16`–`D-18`、`D-20`）与详细任务卡交付记录，避免现行流程书上下文膨胀。
-> - **现行总控入口**：仍在途与待启动的 Phase 6 / Phase 6.5 / Phase 7、跨阶段现行裁决（`D-11`、`D-13`–`D-15`、`D-19`、`D-21`–`D-23`）与 §7 稳定性专项请见 [`docs/REFACTOR_RUNBOOK.md`](../REFACTOR_RUNBOOK.md)。
+> - **现行总控入口**：仍在途与待启动的 Phase 6 / Phase 6.5 / Phase 7、跨阶段现行裁决（`D-11`、`D-13`–`D-15`、`D-19`、`D-21`–`D-23`）与 §7 稳定性专项请见 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR-RUNBOOK-ARCHIVE-20261221.md)。
 > - **历史不覆盖现状**：`D-20` #5 中涉及 Android 详情缩略图垫底、全量软解与无字节上限视频缓冲的早期条款，已于 2026-12-11 由现行总控书 `D-23` 正式升级替代；现行实现与交付边界以 [`HANDOVER.md`](../HANDOVER.md) 及各领域权威文档为准。
 
 ---
@@ -46,7 +46,7 @@
 
 ## 2. Phase 1–5 已结项架构裁决（归档）
 
-> 跨阶段持续生效的 `D-11`（重复合并红线）、`D-13`–`D-15`、`D-19`（导出备份与外挂字幕同级目录拓扑）与 Phase 6.5 `D-21`–`D-23` 保留在现行 [`REFACTOR_RUNBOOK.md`](../REFACTOR_RUNBOOK.md) §3。
+> 跨阶段持续生效的 `D-11`（重复合并红线）、`D-13`–`D-15`、`D-19`（导出备份与外挂字幕同级目录拓扑）与 Phase 6.5 `D-21`–`D-23` 保留在现行 [`REFACTOR_RUNBOOK.md`](REFACTOR-RUNBOOK-ARCHIVE-20261221.md) §3。
 
 | 编号 | 生效阶段 | 裁决主题 | 具体执行口径与源码依据 |
 |---|---|---|---|
@@ -60,7 +60,7 @@
 | `D-08` | Phase 4 | **后台 I/O 三级让路调度器（防机械盘打满）** | 新增轻量进程内协调器（如 `internal/bgbudget`）：HTTP 媒体流/懒缩略图/查询无锁刷新 `lastForegroundAt`。三级优先级：`P0` 前台请求零阻塞；`P1` 缩略图预热在前台 5s 活跃窗内降为并发 1 + 步进退避；`P2` 存量 SHA-256 补算**严格单并发 + 流式读限速（默认 40–60 MB/s，可配 `QIMENG_HASH_BACKFILL_MBPS`）**，检测到扫描进行中、缩略图队列非空或前台 10s 内活跃即暂停让路。 |
 | `D-09` | Phase 4 | **`ingest-local` 同盘快路径按 `size_bytes` 预检防重** | [`ingest_local.go`](../../server/internal/mediawrite/ingest_local.go) 同盘移动核心价值是毫秒级零拷贝 `rename`。为避免 3 GB 视频阻塞 HTTP 数十秒：同盘移动前先按 `size_bytes` 查询库内是否存在同大小资产——**无撞大小直接毫秒级 `rename` 入库，SHA-256 交后台 Worker 补算**；仅存在同大小资产时同步计算源 SHA-256 做精确防重拦截。 |
 | `D-10` | Phase 4 | **文件意图、上传回执与回收站三者零双状态源** | `file_intents` 只记录**进行中（in-flight）**的物理文件操作（`upload_publish`/`move`/`replace`/`ingest_local`），成功提交时**同事务 `DELETE`**（常态为空表，仅崩溃启动时恢复）；[`upload_receipts`](../../server/internal/mediawrite/upload_receipts.go) 继续只做**已完成态**的 7 天重试回执；回收站恢复沿用现有 [`TrashMeta.RestorePath`](../../server/internal/filing/restore_intent.go)。跨根操作（读根→库根、库根→回收站）使用双 `os.Root` 句柄；Windows 仅大小写改名走同卷可恢复两步改名。 |
-| `D-11` | Phase 4 / 持续生效 | **重复文件合并红线（仍属跨阶段现行红线）** | 本裁决在 Phase 6 相似图审阅与日常合并中持续生效，完整条款保留于现行总控书 [`docs/REFACTOR_RUNBOOK.md`](../REFACTOR_RUNBOOK.md) §3（并见 [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md)）。 |
+| `D-11` | Phase 4 / 持续生效 | **重复文件合并红线（仍属跨阶段现行红线）** | 本裁决在 Phase 6 相似图审阅与日常合并中持续生效，完整条款保留于现行总控书 [`docs/REFACTOR_RUNBOOK.md`](REFACTOR-RUNBOOK-ARCHIVE-20261221.md) §3（并见 [ADR-0059](../adr/0059-同指纹重复合并与浏览事件归并例外.md)）。 |
 | `D-12` | Phase 5 | **出处/角色真相化 Schema 与消歧展示** | `assets` 增 `source_origin TEXT NOT NULL DEFAULT 'inferred'`（`explicit` 免疫扫描/改名覆盖）；在事务迁移中将 `asset_characters` 演进为携带非空 `source_name TEXT NOT NULL DEFAULT ''`（存量回填 `COALESCE(assets.source, '')`，**禁 `NULL`**），主键 `(asset_id, source_name, character_name)`，同步重建 FTS 触发器并补复合覆盖索引 `(source_name, character_name, asset_id)` 与 `(character_name, source_name, asset_id)`（附 EXPLAIN 计划断言）。前端胶囊**仅当同一角色名在当前结果中跨 ≥2 个出处时显示 `角色 (出处)` 消歧**。 |
 | `D-16` | Phase 1 / Phase 5 | **MCP 与 AI API 专项优化路线** | 分两步推进：① **Phase 1 (`P1-4`) 先止血做减法**：砍除已退役的跨端/ADB/内嵌设备工具与分支，显著压低工具数与误调用面；② **Phase 5 (`P5-3` + `P5-4`) 全面按 `D-18` 协同规范落地**：Go 服务端按 `D-02` 拆除 `maintenance` 重型队列，补齐库媒体类型魔数硬拦截、`sequence-gaps`、`batch-organize`、整批 `ingest-local` 一步带初始元数据、手机收件箱过滤与显式出处/角色标注；MCP 侧压至 ~18 个高内聚工具（`tools/list` ≤4–4.5k tokens）、合并为唯一按需导游 `guide(scene)` + `read_ref` 与 `research.work` + `research.tool`、普通写改为一步直执行 + 可选 `dryRun: true`、清理 `unavailable` 噪声与冗余 `rules.json` 膨胀、吸纳主工作区本地改动、原生内建 `twitter.archive` 彻底告别外部 Skill 并松耦合对接外部 TG 机器人待整理区（两处口径 100% 一致）。 |
 | `D-17` | Phase 1 | **研究 provider 网关显式代理出口（FlClash TUN fake-IP 兼容 + fail-closed）** | 针对 [`server/internal/research/client.go`](../../server/internal/research/client.go) 在 FlClash TUN（`198.18.0.0/15` fake-IP）下被公网 IP 校验阻断（`ADDRESS_BLOCKED`）的问题：① 在 `research` 配置新增显式代理地址（如 `QIMENG_RESEARCH_PROVIDER_PROXY` / `research.provider_proxy`，默认空）；② **不配置时 100% 保持现状**（禁用环境代理 + 公网 IP 拨号前校验），不改 Clash/DNS/hosts/系统代理环境变量，**绝对不动 `sidecar.go`（Lens sidecar 链路）**；③ 配置显式代理后（支持 `http`/`https` CONNECT，按 `go.mod` 依赖条件评估兼容 `socks5`/`socks5h`），请求经代理远端解析目标域名，**严禁放松 HTTPS-only、域名白名单、禁重定向、超时与响应体大小上限，不改现有 API 响应结构**；④ **代理 fail-closed**：构造期强校验代理 URL 合法性（禁止空 host/非法 scheme/path/query/fragment），运行期代理拨号器仅允许连接配置的代理地址，代理不可用/握手失败/超时必须返回失败错误，**绝不静默降级直连**；⑤ 拓展优化：日志与错误对代理 URL 中潜在 `userinfo` 凭据强制脱敏、启动日志明确出口模式与脱敏代理地址，并在 [`ADR-0053`](../adr/0053-研究流水线API集成.md)、`docs/SECURITY.md`、`docs/api/research.md`、`server/README.md` 同步记录决策与边界。 |

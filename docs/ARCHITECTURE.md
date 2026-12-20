@@ -1,7 +1,7 @@
 # ARCHITECTURE - 架构总纲
 
 > 本文维护当前系统结构与模块边界。协议、安全、领域分别由各自规范负责；不以本文覆盖其语义。技术选型的"为什么"见 `docs/adr/`，业务规则见 `docs/DOMAIN_RULES.md`。
-> 维护日期：2026-12-14。变更经过见 CHANGELOG 与 git 历史。
+> 维护日期：2026-12-21。变更经过见 CHANGELOG 与 git 历史。
 
 ## 阅读范围
 
@@ -34,7 +34,16 @@
 | 9 | 服务端有负载/流量监控 | `OBSERVABILITY.md` |
 | 10 | AI 友好、记录完备 | `AI_README_FIRST.md` + ADR 制度 |
 
-产品形态：**内网（可扩展 Tailscale 远程）自托管家庭媒体库**。单用户起步，表结构预留多用户。明确不做：AI 识别/人脸聚类、实时转码、公网多租户、iOS（详见 `adr/0002` 排除清单）。
+产品形态：**内网（可扩展 Tailscale 远程）自托管家庭媒体库**。单用户起步，表结构预留多用户。
+
+**长期架构“不做清单”（防范围蔓延）**：
+- 明确排除（详见 `adr/0002`）：内置 AI 识别/人脸聚类、实时转码/查看时缩放原件、公网裸端口/多租户 SaaS、iOS；
+- 不迁纯 Rust 原生桌面 UI（维持 Tauri 2 + WebView2 加载同源 Web UI）；
+- 不更换 SQLite 为 PostgreSQL / Redis / Elasticsearch；
+- 不做复杂 Web AI 权限审批管理 UI（维持 Go 服务端硬约束 + 静态凭据 + `ai_audit` 审计表）；
+- 不做搜索结果关键词高亮；
+- 不做全自动静默删重（SHA-256 与 dHash/pHash 均须显式人工确认，物理删除必经回收站）；
+- 不推翻已落库的历史数据库迁移（`0001`–`0030`，只增不改）与已迁入的个人历史浏览/收藏数据。
 
 上表是需求起点，NAS 集中存储是目标形态。Phase 1 已收口为单中心 Go 服务端（PC 原生过渡部署 / 未来 NAS Docker）+ 纯客户端（Android 轻量客户端 / Web / Tauri 2 桌面壳，仅持有本地配置、可控缓存、离线事件队列与上传任务元数据；原 Android 内嵌单机形态已退役）。实际安装、硬件与验收状态统一见 [HANDOVER](HANDOVER.md)。
 
@@ -146,7 +155,7 @@
 ### 5.1 模块边界强制与防漂移（ADR-0010 / ADR-0009 / ADR-0011 / ADR-0019）
 
 **编排下沉（ADR-0019）**：多步业务编排（上传落盘入库、移动先文件后库行、统计事件重建等）必须放在专职编排包（如 `mediawrite`、`authoredit`、`authorimport` 等等价 app 层，不要求固定 `orchestration` 目录），`httpapi` 禁止业务编排，只保留鉴权、参数校验、序列化与对编排入口的一次调用。既有厚 handler 增量迁移；新增多步流一律不得在 httpapi 落地。不引入编排框架，`cmd/qimeng` 仍为唯一组合根。
-**当前迁移与边界收口状态（2026-12-14，Phase 7 收口）**：以等价业务包落实编排层，不要求固定 orchestration 目录。Phase 7（`P7-1`）已清空 `httpapi` 包中残余的最后 3 处事务所有权——`engagement.go`（单条浏览事件写入）下沉至 `eventstats`、`tags.go`（资产标签整体替换）下沉至 `mediawrite`、`recommendations.go`（推荐每日展示计数批量记账）下沉至 `recommendfeed`，`httpapi` 全包已实现零 `Begin`/`BeginTx`/`WithTx`（由 `internal/architecture/author_tx_boundaries_test.go` 遍历 `httpapi` 全部非测试 `.go` 文件以 AST 门禁锁定防回流）。`authoredit` / `authorimport` / `mediawrite` / `thumbnailwarmup` / `ranking` / `discovery` / `statsread` 等现有清晰包界按裁决 `D-14` 务实保留（避免强合 `authoredit` 与 `scanner` 造成循环依赖或无意义大范围搬移噪音）；原 `deviceapply` / `portablebackup` / `localsync` / `syncchannel` 已随 Phase 1 `P1-2` 退役删除，`maintenance` 队列已于 Phase 5 `P5-3a` 按 `D-02` 拆除（历史迁移 `0023` 按 ADR-0011 保留）。
+**当前迁移与边界收口状态（Phase 7 收口）**：以等价业务包落实编排层，不要求固定 orchestration 目录。Phase 7（`P7-1`）已清空 `httpapi` 包中残余的最后 3 处事务所有权——`engagement.go`（单条浏览事件写入）下沉至 `eventstats`、`tags.go`（资产标签整体替换）下沉至 `mediawrite`、`recommendations.go`（推荐每日展示计数批量记账）下沉至 `recommendfeed`，`httpapi` 全包已实现零 `Begin`/`BeginTx`/`WithTx`（由 `internal/architecture/author_tx_boundaries_test.go` 遍历 `httpapi` 全部非测试 `.go` 文件以 AST 门禁锁定防回流）。服务端包整理守住纯函数零 IO 边界（同步维护 `internal/architecture/purity_test.go` 与 `depguard`），优先合并细碎领域组，不为凑包数制造大范围搬移噪音；`authoredit` / `authorimport` / `mediawrite` / `thumbnailwarmup` / `ranking` / `discovery` / `statsread` 等清晰包界按收益务实保留（原 `D-14`）；原 `deviceapply` / `portablebackup` / `localsync` / `syncchannel` 已随 Phase 1 `P1-2` 退役删除，`maintenance` 队列已于 Phase 5 `P5-3a` 拆除（历史迁移 `0023` 按 ADR-0011 保留）。
 
 边界不是口头约定，是**三层机器强制**（决策见 ADR-0010）：
 
@@ -175,6 +184,8 @@
 - **内容哈希（Migration `0027`，Phase 4 D-08/D-09）**：`assets.content_sha256`（64 位小写 hex + 索引 `idx_assets_content_sha256` / `idx_assets_size_bytes`）与 `assets.content_version`（默认 1，乐观锁）；直传与分片上传在写暂存流时边写边算（零二次读盘），`ingest-local` 同盘移动按 `size_bytes` 预检撞表才算、未撞表毫秒级 rename 留 `NULL`，存量缺失项由 `hashbackfill` 单并发限速后台补算；同迁移预置 `file_intents`（in-flight 物理文件意图恢复表，D-10）与 `asset_merges`（同指纹合并审计/幂等回执表，D-11）
 - **出处/角色真相化与库级媒体类型白名单（Migration `0028`，Phase 5 D-12/D-18）**：`assets.source_origin`（`inferred`/`explicit` 约束，默认 `inferred`）使人工/AI 显式标注在重扫、改名与引擎自愈中免疫覆盖；`asset_characters` 在迁移事务内升级为非空 `source_name TEXT NOT NULL DEFAULT ''`（存量回填 `COALESCE(assets.source, '')`）与复合主键 `(asset_id, source_name, character_name)`，重建 FTS 触发器并新增两组复合覆盖索引 `idx_asset_characters_source_char_asset` / `idx_asset_characters_char_source_asset`（由 `store/migration_0028_test.go` EXPLAIN 计划断言锁定）；同批为 `libraries` 新增可选列 `allowed_media_types`（`TEXT NOT NULL DEFAULT ''`，空=不限制，供上传/入库魔数硬拦截）
 - **视觉感知哈希（Migration `0029`，Phase 6 D-13）**：独立新建 `asset_perceptual_hashes(asset_id PRIMARY KEY ON DELETE CASCADE, thumb_rel_path, dhash64, phash64, algo_version, computed_at)` 及索引 `idx_asset_phash_algo_asset`，不修改 `assets` 表；由 `phashbackfill` 仅经 `os.Root(dataDir/thumbs)` 纯 Go 解码 `1024px` 缩略图后台补算，供 `GET /api/v1/duplicates/similar` 只读聚类审阅
+- **重复成对忽略（Migration `0030`，BL-DUP-3）**：独立新建 `duplicate_ignores(asset_id_a, asset_id_b, scope, content_version_a, content_version_b, created_at)`（`asset_id_a < asset_id_b`，`ON DELETE CASCADE`），支持同指纹与相似图双域成对人工允许，任一资产无损替换递增 `content_version` 自动失效重提示，绝不修改或删除真实资产
+- **导出备份与外挂字幕目录拓扑不变量（D-19）**：导出备份（阅读/数据导出、作者镜像）与外挂字幕严格沿用既有「`<库根父目录>` 同级编号目录结构」（如 `1  阅读记录`、`4 作者`、`5  字幕/<库名>/...`），严禁另建分散或隐藏的新存储根路径（详见 [文件操作规则](domain/files.md)）
 - **移动合并**：
   - App/API 主动移动 → 服务端直接改路径属性，标签/作者/统计/收藏全部无感保留
   - 用户绕过系统直接在 NAS 文件管理器移动 → 扫描器发现「旧路径消失 + 新路径出现 + size/mtime 一致」→ 自动判定移动并合并（启发式，可配置关闭）
@@ -212,7 +223,21 @@
 
 ## 10. 工程基础设施
 
-以下记录已配置的 CI 与合并/发布门禁，不要求每次编辑后手动重跑全套。任务内验证的选择、停止条件和本地/云端执行边界统一见[协作规范](../AI_README_FIRST.md#验证与交付)；不因此跳过必需门禁或修改现有工作流。
+以下记录已配置的 CI 与合并/发布门禁，不要求每次编辑后手动重跑全套。任务内验证的选择、停止条件和本地/云端执行边界统一见[协作规范](../AI_README_FIRST.md#验证与交付)；不因此跳过必需门禁或修改现有工作流。**所有交付的“已完成”判定必须以当前 commit SHA 对应的云端实际通过 Run URL 为唯一凭证**，严禁以旧 SHA 或本地肉眼检查冒充已验证。
+
+### 云端工作流矩阵（GitHub Actions）
+
+| 工作流文件 | 触发方式 | 覆盖范围与门禁作用 |
+|---|---|---|
+| [`.github/workflows/codegen.yml`](../.github/workflows/codegen.yml) | 推送 `codex/codegen/**` 分支或 `gh workflow run codegen.yml --ref <branch>` | 运行 `sqlc@v1.31.1 generate` 与 `make sdk`，产出 `generated-sources` artifact（7 天保留）；回收后仅将 `api/sdk.lock` 与 `server/internal/store/db/*.sql.go`/`models.go` 提交入库 |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` / `pull_request` | 7 个核心作业：`openapi`、`server`（Go 测试 + `-race` + lint/depguard + AST 纯函数/零事务门禁）、`server-windows-filing`、`web`、`sdk-chain`、`android`、`desktop` |
+| [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) | `push(master)` / `pull_request` | 全量 `tools/test_*.py`、`tools/check_migrations.py`、`tools/check_docs.py`、Windows 审计与隐私单测 |
+| [`.github/workflows/security.yml`](../.github/workflows/security.yml) | `push` / `pull_request` / 手动 | `privacy`、`go/npm/cargo-vulnerabilities`、`glib-regression`、`dependency-review` |
+| [`.github/workflows/ai-api-pilot.yml`](../.github/workflows/ai-api-pilot.yml) | `pull_request` / 手动 | Go + stdio MCP 真实闭环集成测试与命名/研究回归 |
+| [`.github/workflows/build-pc.yml`](../.github/workflows/build-pc.yml) | `push` / 手动 | 输出 PC Windows `qimeng-server.exe` + `web-dist/` 与 `release-manifest.json`（`pc-windows-amd64`，7 天保留） |
+| [`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml) | 手动 `workflow_dispatch` | 输出纯客户端轻量签名 Release APK（`app-release-apk`），以单测 + `lintRelease` 为上传阻断门禁 |
+| [`.github/workflows/build-desktop.yml`](../.github/workflows/build-desktop.yml) | 手动 `workflow_dispatch` | `windows-latest` 先跑 `cargo test --locked`，再 `npx tauri build --bundles nsis` 输出 `desktop-windows-x64` 候选包 |
+| [`.github/workflows/build-nas.yml`](../.github/workflows/build-nas.yml) | 手动 `workflow_dispatch` | 输出 `linux/amd64` 与 `linux/arm64` 静态二进制、`web-dist/`、`deploy/` 清单与 `release-manifest.json`（`arm64` 经 QEMU 核验 `-version`） |
 
 - **CI（GitHub Actions，`.github/workflows/ci.yml`）七 job**，push/PR 全绿才许合并：
   1. `openapi`：redocly 协议校验（error 失败，warning 不阻塞）
@@ -238,7 +263,7 @@
 
 SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取提交持久性；连接池新连接和重连均由 DSN 保持。原件/回收站 meta 与 DB 不因此成为跨系统原子事务，真实掉电/设备验证单列。
 
-原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0029` 与已迁入事件身份原样保留，历史跨端规则留档见 [迁移专题](domain/migration.md)。
+原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0030` 与已迁入事件身份原样保留（后续新增从 `0031` 起连续只增），历史跨端规则留档见 [迁移专题](domain/migration.md)。
 
 eventstats 编排在写事务内读取真相并重建派生统计；stats/materialize 保持纯函数。回收站恢复在原资产事务内调用单资产重建；缩略图表示版本贯通 URL/磁盘/客户端预取，规则见 [缩略图专题](domain/thumbnails.md)。
 ## 外部 AI 接入平台与维护执行面
