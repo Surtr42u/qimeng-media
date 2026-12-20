@@ -46,7 +46,7 @@ class PreloadConcurrencyAdvisorTest {
 
     @Test
     fun `信号驱动并发 - FAST放宽至3路 SLOW或内存压力或P0抢占收敛至1路`() = runTest {
-        val signals = SchedulingSignals()
+        val signals = SchedulingSignals(heapUsedRatioProvider = { 0.1f })
         var metered = false
         val probe = object : NetworkTransportProbe {
             val flow = MutableSharedFlow<NetworkTransportKind>(extraBufferCapacity = 4)

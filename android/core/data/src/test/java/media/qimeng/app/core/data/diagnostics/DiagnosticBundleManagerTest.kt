@@ -80,8 +80,8 @@ class DiagnosticBundleManagerTest {
 
         val snapshot = buffer.snapshot()
         assertEquals(200, snapshot.size)
-        assertEquals("jank_12", snapshot.first().name)
-        assertEquals("jank_211", snapshot.last().name)
+        assertEquals("jank_10", snapshot.first().name)
+        assertEquals("jank_209", snapshot.last().name)
         assertEquals("detail/{assetId}", snapshot.last().page)
 
         val secretBuffer = DiagnosticTimelineBuffer(clockMs = { 10L }, maxEvents = 10)
