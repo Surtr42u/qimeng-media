@@ -1,6 +1,6 @@
 # `qimeng-media` 原地重构总控流程书与进度台账（Runbook & Ledger）
 
-> **文档角色**：本轮 `qimeng-media` 原地重构（Phase 1–7 与 PR #88–#90 均已合入 `master`；当前待办仅剩 `OBS-2` 真机取证与 §8 后续待办池）的唯一调度总控台、现行裁决索引与实时进度台账。面向**主代理（调度/规划/验收）**与**跨会话/换模型无缝接手**设计。
+> **文档角色**：本轮 `qimeng-media` 原地重构（Phase 1–7、PR #88–#90 与 PR #92 §8 仓内待办均已合入 `master@061ef641` 并完成三端静默装机；`OBS-2` 按用户拍板延后待自动诊断包捕获后再处理）的唯一调度总控台、现行裁决索引与实时进度台账。面向**主代理（调度/规划/验收）**与**跨会话/换模型无缝接手**设计。
 >
 > - **已结项归档**：已完成并全绿合入 `master@fe7afaae`（schema `0028`）的 **Phase 1–5** 详表、裁决与任务卡已退役归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md)，避免现行上下文膨胀。
 >
@@ -28,7 +28,7 @@
    - **设备禁越界**：Android 操作必须显式指定 `qimeng_api35` AVD 或用户授权真机，**严禁触碰 `emulator-5554`（雷电模拟器）**。
    - **全云端构建测试**：自动编译、全量单测、SDK 生成、APK/PC 打包一律走 GitHub Actions；**本地仅允许源码编辑、轻量静态检查（`tools/check_docs.py`、`tools/check_privacy.py`、`tools/check_migrations.py`）与 git/gh 调度**。
    - **OpenAPI 先行（ADR-0009）**：接口变更先改 `api/openapi.yaml`，再经云端 `codegen.yml` 生成并回收 `api/sdk.lock` 与 `server/internal/store/db/`；`httpapi/gen/`、`web/src/api/generated/`、`android/sdk/` 为忽略生成物，**禁止手改生成物**。
-   - **Migration 只增不改（ADR-0011）**：已落库的历史迁移（`0001`–`0029`）严禁修改或删除；后续新增变更从 `0030` 起连续编号只增。
+   - **Migration 只增不改（ADR-0011）**：已落库的历史迁移（`0001`–`0030`）严禁修改或删除；后续新增变更从 `0031` 起连续编号只增。
    - **隐私零泄露**：口令、令牌、密钥、设备序列号、真实内网地址、含本机用户名的绝对路径**禁止入库、禁止写入文档/测试/日志**。
 
 ### 1.1 主/子代理分工、模式选型与模型约定
@@ -67,12 +67,12 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 1–7 与 PR #88–#90 均已合入 `master@bbc0eb50`（schema `0029`，主干 CI 全绿）；当前正在 `feat/backlog-20261220` 以 Swarm 并行推进 §8 仓内全部需求（`BL-MCP-1/2/3/5/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 §8.7 清理）** |
-| **当前活跃分支 / PR** | [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（`feat/backlog-20261220`，已验证代码 SHA **`f7110e07`**，schema **`0030`**，`ci` 7/7 ✓、`docs` 2/2 ✓、`ai-api-pilot` 1/1 ✓、`security` 6/7 仅既有上游 `vite 8.3.4`、`verifier` 0 缺陷；全绿待用户批准合入 `master`；主工作区既有 3 个未跟踪文件保持原位不动） |
-| **最近一次 `master` 基线** | **`bbc0eb50`**（PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 主干 CI/出包均已全绿；PR #92 分支 schema **`0030`**） |
-| **当前活跃子代理** | 无（本轮全部 Swarm Worker 与 `verifier` 已核验落盘并安全退役） |
-| **当前已占用的最新 Migration** | `0030_duplicate_ignores`（随 PR #92 新增；历史 `0001`–`0029` 零改动；下一可用编号：**`0031`**） |
-| **下一跳动作 / 换班接手点** | 等待用户批准合入 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92) 至 `master` → 合入后按需触发云端 `build-pc` / `build-apk` / `build-desktop` 出包并装机 8420 PC、真机 `NX721J` 与桌面壳回归验收 → 借助 `BL-DIAG-1` 自动诊断包推进 `OBS-2` 视频卡死真机取证（仓外 `shiguang-bot` 仓库按需另行处理 `BL-MCP-4`/`bot_recent_groups`） |
+| **当前阶段** | **Phase 1–7、PR #88–#90 与 PR #92（§8 仓内全部待办 + `BL-PORT-1` 端口自动回退）已全部合入 `master@061ef641`（schema `0030`），完成三端云端出包与本机/桌面壳/`NX721J` 静默装机；`OBS-2` 按用户拍板延后待 `BL-DIAG-1` 自动诊断上报命中后再修** |
+| **当前活跃分支 / PR** | `chore/vite-8.4.4-and-ledger`（升级 `vite 8.3.4 → 8.4.4` 修复既有 `npm-vulnerabilities (web)` 告警并收口 `061ef641` 合入与装机台账；主工作区既有 3 个未跟踪文件保持原位不动） |
+| **最近一次 `master` 基线** | **`061ef641`**（PR #92 合并提交，schema **`0030`**；`ci` [`50617960820`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960820) 7/7 ✓、`docs` [`50617960728`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960728) 2/2 ✓、`build-pc` [`50618017873`](https://github.com/Surtr42u/qimeng-media/actions/runs/50618017873) ✓、`build-apk` [`50617988349`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617988349) ✓、`build-desktop` [`50617992649`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617992649) ✓） |
+| **当前活跃子代理** | 无（全部 Swarm Worker 与 `verifier` 已核验落盘并安全退役） |
+| **当前已占用的最新 Migration** | `0030_duplicate_ignores`（已随 PR #92 合入 `master@061ef641` 并于本机运行库落库；历史 `0001`–`0030` 零改动；下一可用编号：**`0031`**） |
+| **下一跳动作 / 换班接手点** | 合入 `vite 8.4.4` + 台账收口 PR 令 `security.yml` 全绿 → 后续仅剩日常使用回归、双端稳跑后再做 Phase 2b 清理 `size`/`thumbUrlMd`、未来 NAS 硬件部署验收、仓外 `shiguang-bot` 仓库按需处理 `BL-MCP-4`/`bot_recent_groups`，以及若日后 `BL-DIAG-1` 捕获到视频卡死再推进 `OBS-2` |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -94,12 +94,13 @@
 | **Phase 7**（`P7-1`/`P7-2`） | **收口与出包流水线**：服务端包结构务实合并与 `httpapi` 残余编排下沉（严守 `D-14` `purity_test`/depguard 与 `D-19` 目录拓扑，零协议/Schema 改动）；权威文档/能力地图终版同步、`CHANGELOG` 归档降容，新增可选 `build-nas.yml` / `build-desktop.yml` | `DONE` | [PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) (`a3c7c1ac`) | `0029` | `0fa07389` 四工作流 **17/17 ✓**（`ci` [`49237489463`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489463) / `docs` [`49237489498`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489498) / `security` [`49237489578`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489578) / `ai-api-pilot` [`49237489456`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489456)）；`p7-verifier` 0 发现；已装机 8420 PC，桌面壳/NAS 待实机验 |
 | **PR #88** | 修复 Android `DetailViewModel`/`AlbumViewModel` 构造期 `init` 顺序崩溃 | `DONE` | PR #88 (`3bf7fd6d`) | `0029` | 已合入 `master`；待随新 APK 装机回归 |
 | **PR #89**（`OBS-3`/`4`/`5` + 完整性门禁 + MCP + 标签排序） | `OBS-3`（Android `ClientLogRecorder` 异步盘缓冲 500 条/512 KiB、崩溃 `recordSync`、单调时钟退避、`MainThreadWatchdog` `generation` 门控、服务端 `POST/GET /api/v1/client-logs` 1000 条环缓冲+限速+AI 只读查）；`OBS-4`（Go `applog.RotatingStore` 10 MiB×7 JSONL + `GET /api/v1/system/{logs,diagnostics}` + `SystemStatus.runtime`）；`OBS-5`（`clean-retired-scopes` CLI/端点幂等剥离存量退役 scope；`retiredScopes` 系兼容必需代码，重启 Go 不会消 WARN，未知 scope 仍 fail-closed）；Go 媒体完整性硬门禁（`409 SOURCE_BUSY` / `422 INCOMPLETE_MEDIA` + `ffprobe` 5s 兜底）；MCP `2026-12-14.1` 自愈（`likelyIncomplete`/`nextAction`/`CONFLICT`）；双端标签多选池拼音+自然序对齐；顺带修复 `build-nas.yml` | `DONE` | [PR #89](https://github.com/Surtr42u/qimeng-media/pull/89) (`a72ff788`) | `0029` | `master@a72ff788`：`ci` [`49299401344`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401344) ✓、`docs` [`49299401450`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401450) ✓、`security` [`49299401318`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401318) ✓、`build-pc` [`49299457956`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299457956) ✓、`build-apk` [`49299467609`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299467609) ✓、`build-nas` [`49299472707`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299472707) ✓；PC/真机待装机验收 |
-| **PR #90**（Android 播放/缩略图/原图热修） | `AdaptiveVideoLoadControl` 改显式转发全部 Media3 `LoadControl` 方法（修 `getBackBufferDurationUs` 闪退）；网格恢复可见 `AssetCard` `paused=false` + `QimengThumbnail` 暂停态 `networkCachePolicy(DISABLED)` + `TRIM_HALF`（修已缓存缩略图滑动变灰重解）；移除 `OriginalLoadingOverlay` 加载圈且保持无 `1024px` 缩略图垫底（干净舞台底色→1:1 原图直出）；`OriginalFileStore` 256 KiB 流读、`memoryCacheKey(stableKey)`、`HARDWARE_BITMAP` 跳过冗余头探测、`TILED_ORIGINAL` 并行建索引/解底图、`DetailPreloadPolicy` 16/64 MiB | `DONE` | [PR #90](https://github.com/Surtr42u/qimeng-media/pull/90) (`bbc0eb50`) | `0029` | `master@bbc0eb50`：`ci` [`49311763522`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763522) ✓、`docs` [`49311763357`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763357) ✓、`security` [`49311763219`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763219) ✓、`build-apk` [`49311882864`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311882864) ✓；真机 `NX721J` 待装机回归 |
+| **PR #90**（Android 播放/缩略图/原图热修） | `AdaptiveVideoLoadControl` 改显式转发全部 Media3 `LoadControl` 方法（修 `getBackBufferDurationUs` 闪退）；网格恢复可见 `AssetCard` `paused=false` + `QimengThumbnail` 暂停态 `networkCachePolicy(DISABLED)` + `TRIM_HALF`（修已缓存缩略图滑动变灰重解）；移除 `OriginalLoadingOverlay` 加载圈且保持无 `1024px` 缩略图垫底（干净舞台底色→1:1 原图直出）；`OriginalFileStore` 256 KiB 流读、`memoryCacheKey(stableKey)`、`HARDWARE_BITMAP` 跳过冗余头探测、`TILED_ORIGINAL` 并行建索引/解底图、`DetailPreloadPolicy` 16/64 MiB | `DONE` | [PR #90](https://github.com/Surtr42u/qimeng-media/pull/90) (`bbc0eb50`) | `0029` | `master@bbc0eb50`：`ci` [`49311763522`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763522) ✓、`docs` [`49311763357`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763357) ✓、`security` [`49311763219`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763219) ✓、`build-apk` [`49311882864`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311882864) ✓；已随 `061ef641` 装机真机 `NX721J`，待日常使用回归 |
+| **PR #92**（§8 仓内全部待办 + `BL-PORT-1`） | MCP `localIngestReady`/批量上传自串联/`VIDEO_PROBE_TIMEOUT` 503/精简序号/AV 分流与 §8.7 全部 6 项收口（规则包 `2026-12-20.1`）；Migration `0030_duplicate_ignores` 与双 Tab 成对允许忽略/并排对比/保态；Web LIFO 弹层关闭栈 + 统一返回 + Tauri 侧键/`Alt+←`/`--server-url`；Android 搜索空白直焦（`BL-AND-1`）+ 零三方依赖自动诊断包（`BL-DIAG-1`）；Go `QIMENG_PORT_AUTO_FALLBACK` + `runtime-endpoint.json` + UDP 真实端口广播与启动脚本空闲端口自动回退（`BL-PORT-1`） | `DONE` | [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92) (`061ef641`) | `0030` | `master@061ef641`：`ci` [`50617960820`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960820) 7/7 ✓、`docs` [`50617960728`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960728) 2/2 ✓、`build-pc` [`50618017873`](https://github.com/Surtr42u/qimeng-media/actions/runs/50618017873) ✓、`build-apk` [`50617988349`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617988349) ✓、`build-desktop` [`50617992649`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617992649) ✓；`verifier` 0 缺陷；2026-12-21 已完成 PC（后台常驻 + schema 30 + 自动避让 8420）、桌面壳静默安装与真机 `NX721J` 覆盖装机 |
 
-#### 未完成事项入口（仅保留待做项）
+#### 未完成事项入口（均已转延后 / 仓外）
 
-- **`OBS-2`**（P1，`TODO`）：Android 视频卡死真机复现、取证与根因修复 → 见 **§7**
-- **后续体验、MCP 与诊断待办池**（`BL-MCP-1`–`6`、`BL-DUP-1`–`3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1`，全部 `TODO`）及 **§8.7 文档审查顺带留下的未改动项 / 未提交文档** → 见 **§8**
+- **`OBS-2`**（P1，`DEFERRED`）：Android 视频卡死取证与根因修复 — 按用户 2026-12-21 拍板，不再单独阻塞做手动复现，依赖已装机的 `BL-DIAG-1` 自动诊断上报在日后若复现时抓取现场后再修 → 见 **§7**
+- **§8 后续体验、MCP 与诊断待办池**：仓内全部待办与 `BL-PORT-1` 已在 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（`master@061ef641`）合入并完成三端装机；仅剩仓外 `shiguang-bot` 仓库项（`BL-MCP-4`、`bot_recent_groups`）→ 见 **§8**
 
 ---
 
@@ -196,7 +197,7 @@
 - ❌ 不做搜索结果关键词高亮
 - ❌ 不做全自动静默删重（SHA-256 与 dHash/pHash 均须显式人工确认，物理删除必经回收站）
 - ❌ 本轮不纳入 Android 端“长按多选批量整理”
-- ❌ 不推翻已落库的历史数据库迁移（`0001`–`0029`，下一可用 `0030`）与已迁入的个人历史浏览/收藏数据
+- ❌ 不推翻已落库的历史数据库迁移（`0001`–`0030`，下一可用 `0031`）与已迁入的个人历史浏览/收藏数据
 
 ---
 
@@ -209,15 +210,15 @@
 - **后端基线**：[`server/cmd/qimeng/main.go`](../server/cmd/qimeng/main.go) 未设全局 HTTP `ReadTimeout`/`WriteTimeout`（仅 SSE 单帧写截止 15s），不存在“固定超时掐断长视频流”配置；2026-12-07 升级时唯一 ERROR（`Dirty database version 28`）系并发启动同一 `DataDir` 竞争，运行库早已恢复 clean。
 - **`OBS-1` 已合入（PR #86）**：根因为 `LikeMutationTracker` 5 分钟 TTL、`ServerEventConsumer` 不区分 `library.changed` 的 `MetadataOnly: true` 及 SSE 重连无条件 +1；已改为区分 `metadataOnly` 与资产集合变化（待真机回归）。
 - **`OBS-5` 注意事项（PR #89）**：[`server/internal/aiauth/scope.go`](../server/internal/aiauth/scope.go) 的 `retiredScopes` 是 `D-01`/`D-02` 兼容必需代码，重启 Go 不会消除存量 WARN；若旧库仍打印退役 scope WARN，须执行 `qimeng ai-client clean-retired-scopes` / `POST /api/v1/ai-clients/clean-retired-scopes`（未知 scope 仍 fail-closed）。
-- **`OBS-2` 当前状态**：`TODO`——后端无视频流报错，待真机复现采集 `logcat`/ANR 证据（现阶段亦可结合 `OBS-3`/`OBS-4` 及后续 `BL-DIAG-1` 自动诊断包取证）。
+- **`OBS-2` 当前状态**：`DEFERRED`（用户 2026-12-21 拍板：新版 APK 已内置 `BL-DIAG-1` 自动诊断上报，暂不做手动复现取证，待日后自动诊断捕获现场后再定位修复）。
 
-### 7.2 剩余任务卡：`OBS-2`
+### 7.2 剩余任务卡：`OBS-2`（已延后）
 
 | 模块 ID | 优先级 | 任务 | 依赖 | 状态 |
 |---|---|---|---|---|
-| `OBS-1` | P1 | 首页返回刷新门修正（PR #86 `e507b707`，详见 §2.2） | — | `DONE`（待真机回归） |
-| `OBS-2` | P1 | Android 视频卡死复现、取证与根因修复（logcat/ANR/dropbox/播放器状态） | `OBS-3` 已合入 | `TODO` |
-| `OBS-3` / `OBS-4` / `OBS-5` | P1/P2 | Android 异步错误上报、Go JSONL 轮转诊断暴露、退役 AI scope 清理（PR #89 `a72ff788`，详见 §2.2） | — | `DONE`（待补验/装机） |
+| `OBS-1` | P1 | 首页返回刷新门修正（PR #86 `e507b707`，详见 §2.2） | — | `DONE`（已装机，待日常回归） |
+| `OBS-2` | P1 | Android 视频卡死复现、取证与根因修复（logcat/ANR/dropbox/播放器状态） | `OBS-3` + `BL-DIAG-1` 已装机 | `DEFERRED`（待自动诊断命中） |
+| `OBS-3` / `OBS-4` / `OBS-5` | P1/P2 | Android 异步错误上报、Go JSONL 轮转诊断暴露、退役 AI scope 清理（PR #89 `a72ff788`，详见 §2.2） | — | `DONE`（已装机） |
 
 #### `OBS-2`：视频卡死取证与修复
 - **改动范围**：`android/feature/detail/`（`VideoStage`/`BiliPlayerView`/全屏覆盖层）、`android/core/data/diagnostics/`、必要时服务端媒体流与 `bgbudget` 诊断字段。
@@ -265,7 +266,7 @@
 
 > **定位与现状对齐**：本节汇总 2026-12-19 用户实测反馈（基于 `master@bbc0eb50` 核查源码，PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 已合入），**专门先把“实际痛点、代码根因、用户拍板口径与未定选型”写清楚，避免后续 AI 误解需求或描述漂移**。除非下方标注「已拍板」，其余技术方案均标为「待选型」，需在正式派发编码前确认。
 >
-> **状态**：仓内全部待办（`BL-MCP-1/2/3/5(本仓)/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1`、§8.7 全部 6 项及 **`BL-PORT-1` 端口占用/保留段自动切换空闲随机端口**）已在 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（`feat/backlog-20261220`，schema **`0030`**，已验证代码 SHA **`f7110e07`**）全部实现并通过独立只读审查（`0 P0 / 0 P1 / 0 P2 / 0 P3`）及云端验证：`codegen` [`50601050380`](https://github.com/Surtr42u/qimeng-media/actions/runs/50601050380) ✓、`ci` [`50606218777`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218777) 7/7 ✓、`docs` [`50606218815`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218815) 2/2 ✓、`ai-api-pilot` [`50606218712`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218712) 1/1 ✓、`security` [`50606218714`](https://github.com/Surtr42u/qimeng-media/actions/runs/50606218714) 6/7（唯一失败为未触碰的上游 `vite 8.3.4` 既有告警），待用户批准合入 `master`；仓外 `shiguang-bot` 仓库项（`BL-MCP-4`、`bot_recent_groups`）不在本仓范围。
+> **状态（已合入并装机）**：仓内全部待办（`BL-MCP-1/2/3/5(本仓)/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1`、§8.7 全部 6 项及 **`BL-PORT-1` 端口占用/保留段自动切换空闲随机端口**）已在 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92) 合入 **`master@061ef641`**（schema **`0030`**），主干云端门禁与三端出包全绿（`ci` [`50617960820`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960820) 7/7 ✓、`docs` [`50617960728`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960728) 2/2 ✓、`build-pc` [`50618017873`](https://github.com/Surtr42u/qimeng-media/actions/runs/50618017873) ✓、`build-apk` [`50617988349`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617988349) ✓、`build-desktop` [`50617992649`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617992649) ✓），并于 2026-12-21 完成 PC 后台静默更新、Windows 桌面壳静默安装与真机 `NX721J` 覆盖装机；既有上游 `vite 8.3.4` 告警随 `vite 8.4.4` 升级收口；仓外 `shiguang-bot` 仓库项（`BL-MCP-4`、`bot_recent_groups`）不在本仓范围。
 
 ### 8.1 总览表（按域归属）
 

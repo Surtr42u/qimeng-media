@@ -1,3 +1,10 @@
+## chore(web,docs): 升级 vite 至 8.4.4 修复安全告警并收口 PR #92 合入与三端装机台账（2026-12-21 第七百五十八笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度，PR #92 合入、云端三端出包、本机/桌面壳/真机静默装机、vite 安全升级与交接台账收口）
+
+- **PR #92 主干合入与三端静默装机（`master@061ef641`，schema `0030`）**：[PR #92](https://github.com/Surtr42u/qimeng-media/pull/92) 合入 `master@061ef641` 并取得主干 `ci.yml` [`50617960820`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960820) 7/7 ✓、`docs.yml` [`50617960728`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960728) 2/2 ✓ 及三端云端出包全绿（`build-pc` [`50618017873`](https://github.com/Surtr42u/qimeng-media/actions/runs/50618017873)、`build-apk` [`50617988349`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617988349)、`build-desktop` [`50617992649`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617992649)）。已完成逐文件 SHA-256 校验（138 项匹配）、旧程序与升级前 `0029` 数据库备份（`PRAGMA integrity_check = ok`）、PC 服务端后台静默常驻更新（现场实证自动避让 `winnat` 占用 8420 并完成 `0029 → 0030` 迁移、`/readyz` 与首页 200）、Windows 桌面壳 `/S` 静默安装并同步便携执行文件、Android 真机 `NX721J` 保留数据覆盖安装（`versionCode=38`，`Success`）。
+- **依赖安全升级与台账收口**：合入 `web/package.json` 与 `web/package-lock.json` 的 `vite 8.3.4 → 8.4.4` 升级（替代 Dependabot PR #91，修复 `GHSA-p4f5-76q4-ffq7` 令 `security.yml` 恢复全绿）；同步 `docs/HANDOVER.md`、`docs/REFACTOR_RUNBOOK.md` 记录 `061ef641` 合入、三端静默装机事实与用户拍板延后 `OBS-2`（由新版 `BL-DIAG-1` 自动诊断上报接棒）；日常 UI/播放交互回归、Phase 2b 旧字段清理、外部 `shiguang-bot` 与未来 NAS 硬件仍按边界另行推进。
+
 ## feat(all): 交付 §8 仓内全部待办（MCP/去重忽略 0030/统一返回与桌面侧键/搜索直焦/自动诊断包）与端口自动回退（2026-12-20 第七百五十七笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度，主控协调、前置探路、codegen 回收与跨文档收口）+ Gemini 4 Neon（高思考强度，Swarm `go-core` 后端协议/Migration 0030/端口自动回退及独立只读终审 `verifier`）+ Gemini Helium（极高思考强度，Swarm `mcp-ops`、`web-desktop`、`android-dev`）

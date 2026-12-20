@@ -1,13 +1,18 @@
 # HANDOVER - 当前工作交接
 
-> 只记录当前形态、最新装机/源码边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-19。
+> 只记录当前形态、最新装机/源码边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-21。
 
 <a id="00d-2026-12-11-phase-5-装机现场phase-6-pr-83-审查断点与-phase-65-冻结"></a>
-## 0.0d 2026-12-20 Phase 1–7 与 PR #88 / #89 / #90 已合入 `master@bbc0eb50`（云端 CI 全绿），推进 §8 待办池与装机回归
+## 0.0d 2026-12-21 Phase 1–7、PR #88–#90 与 PR #92 已合入 `master@061ef641` 并完成三端静默装机
 
-- **主干合入与装机现状**：
-  - **Phase 1–7**（[PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`，schema `0029`）已合入主干并装机 8420 PC（含 Phase 6 视觉相似去重、Phase 6.5 内网提速/自然序/Android 自适应调度与 `OBS-1`、Phase 7 服务端零事务边界收口与 AST 门禁）；[PR #88](https://github.com/Surtr42u/qimeng-media/pull/88)（`master@3bf7fd6d`）、[PR #89](https://github.com/Surtr42u/qimeng-media/pull/89)（`master@a72ff788`）与 [PR #90](https://github.com/Surtr42u/qimeng-media/pull/90)（`master@bbc0eb50`）均已合入 `master` 并取得主干云端 CI 全绿（零新增 Migration）。
-  - Windows 桌面壳（`build-desktop.yml`）、未来 NAS 硬件（`build-nas.yml`）与 Android 真机 `NX721J` 对 Phase 6.5/`OBS-1`/PR #88–#90 的实机回归仍待后续发包/装机验收；2026-12-07 现场记录的 `OBS-2`（真机视频卡死取证）现可结合 PR #89 的 `OBS-3`/`OBS-4` 及后续 `BL-DIAG-1` 自动诊断包继续推进。
+- **主干合入与三端装机现状**：
+  - **Phase 1–7**（[PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`，schema `0029`）、[PR #88](https://github.com/Surtr42u/qimeng-media/pull/88)（`master@3bf7fd6d`）、[PR #89](https://github.com/Surtr42u/qimeng-media/pull/89)（`master@a72ff788`）、[PR #90](https://github.com/Surtr42u/qimeng-media/pull/90)（`master@bbc0eb50`）以及 **[PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)**（`master@061ef641`，schema **`0030`**，`ci` [`50617960820`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960820) 7/7 ✓、`docs` [`50617960728`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617960728) 2/2 ✓、`build-pc` [`50618017873`](https://github.com/Surtr42u/qimeng-media/actions/runs/50618017873) ✓、`build-apk` [`50617988349`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617988349) ✓、`build-desktop` [`50617992649`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617992649) ✓）均已合入 `master`。
+  - **2026-12-21 三端静默装机记录（来源 `master@061ef641`）**：
+    - **PC 服务端 + Web**：已校验 `release-manifest.json` 全部 138 项文件 SHA-256 与 `-version`（`0.2.3+061ef641`，`modified=false`），先停服备份旧二进制、`web/dist` 与升级前 `0029` 数据库副本（`PRAGMA integrity_check = ok`）至 `build/prev-a72ff788/`，覆盖更新后通过官方 `启动-无头后端.bat` 在后台无窗常驻启动；因本机 `winnat` 保留段占用 `8374–8473`，`BL-PORT-1` 自动切换空闲随机端口并写入 `qimeng-data/runtime-endpoint.json`，`/readyz`、`/api/v1/instance` 与首页 `/` 均返回 200，只读复核运行库 `schema_migrations = (30, 0)` 且 `duplicate_ignores` 表就绪。
+    - **Windows 桌面连接壳**：已静默执行 `绮梦影库_0.1.0_x64-setup.exe /S`（退出码 0，无前台弹窗），并将安装后的 `qimeng-media-desktop.exe`（`13,454,848` 字节）同步至 `desktop/src-tauri/target/release/qimeng-media-desktop.exe`，保证桌面快捷方式与 `启动-桌面端.bat` 一致运行 `061ef641`；桌面壳交互功能待日常开启使用实测。
+    - **Android 真机（`NX721J`）**：已通过 USB ADB 显式指定真机（未触碰 `emulator-5554`）执行保留数据覆盖安装 `app-release.apk`（`11,616,984` 字节，`versionCode=38`，`versionName=0.2.3`，`Success`）；真机页面/播放与自动诊断体验待日常使用回归。
+    - **`OBS-2` 用户拍板延后**：按用户 2026-12-21 拍板，不再单独阻塞做手动视频卡死取证，由新版 APK 内置的 `BL-DIAG-1` 自动诊断上报在日后若复现时直接留存现场证据后再定位。
+  - **依赖安全收口**：合入 `web/package.json` 与 `web/package-lock.json` 的 `vite 8.3.4 → 8.4.4` 升级（替代 Dependabot PR #91），消除 `security.yml` `npm-vulnerabilities (web)` 的 `GHSA-p4f5-76q4-ffq7` 告警。
 - **PR #89（已合入 `master@a72ff788`；`ci` [`49299401344`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401344) / `docs` [`49299401450`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401450) / `security` [`49299401318`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401318) / `build-pc` [`49299457956`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299457956) / `build-apk` [`49299467609`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299467609) / `build-nas` [`49299472707`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299472707) 全绿；待装机验收）**：
   - **`OBS-3`**：Android `ClientLogRecorder` 异步落盘（`buildEntry` 在调用线程完成轻量脱敏快照、`store.append` 与 flush 调度下沉 `Dispatchers.IO` + `writeMutex`，新增 `recordSync` 供 `DiagnosticsBootstrapper` 崩溃处理器同步落盘）、`SystemClock::elapsedRealtime` 单调时钟退避（+ 重试定时器 `ignoreBackoff = true` 防 NTP 回拨/提前唤醒中断）、`MainThreadWatchdog` `generation` 门控与单调 `tickId` 防前后台切换竞态，并修复 `DiagnosticsAndWatchdogTest` / `ClientLogRecorderTest` 2 条 CI 失败单测；服务端扩展 `POST/GET /api/v1/client-logs` 持久化留存与 AI 只读查询。
   - **`OBS-4` / `OBS-5`**：Go `applog.RotatingStore`（10 MiB × 7 份 JSONL 轮转）+ `GET /api/v1/system/{logs,diagnostics}` 与 `SystemStatus.runtime` 运行内核诊断暴露；`qimeng ai-client clean-retired-scopes` / `POST /api/v1/ai-clients/clean-retired-scopes` 幂等剥离存量退役 AI scope（同步 `build-nas.yml` 修复）。
@@ -19,8 +24,8 @@
   - **缩略图已缓存滑动变灰重解**：`QimengMediaGrid` 恢复可见 `AssetCard` `paused = false`（`isFastFling` 仅停后台 `P2/P3` 预取），`QimengThumbnail` 在 `paused = true` 时改 `networkCachePolicy(DISABLED)` 保缓存 0 灰块，`CoilMemoryPolicy` 将 `TRIM_MEMORY_UI_HIDDEN` 从 `CLEAR` 改为 `TRIM_HALF`；
   - **原图无遮挡直出与 10 MB 原图 4 处底层瓶颈**：按用户最新拍板彻底移除 `OriginalLoadingOverlay` 加载圈及未用字符串且不恢复缩略图垫底（加载期保持干净舞台底色、原图就绪直接 1:1 上屏）；`OriginalFileStore` 升级 `256 KiB` 流读与默认零回调、`OriginalImageLoaderPipeline` 补 `memoryCacheKey(stableKey)` / `HARDWARE_BITMAP` 跳过冗余文件头探测 / `TILED_ORIGINAL` 首帧不阻塞亮度采样、`TiledOriginalImageController.open` 并行建索引与解底图、`DetailPreloadPolicy` 放宽至 `16 MiB` / `64 MiB` 像素。
 - **当前接手清单与工作区提醒**：
-  1. **主工作区保护**：`server/console-buffer-20261207.txt` 为未跟踪现场缓冲文件，操作时**严禁 `git add -A` 或覆盖**；
-  2. **下一步**：[PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（`feat/backlog-20261220`，schema `0030`，已验证代码头 `f7110e07`）已完成 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md) §8 仓内全部待办与 `BL-PORT-1` 端口自动回退，经独立只读终审清零（`0 P0–P3`）并取得云端 `ci` 7/7 ✓、`docs` 2/2 ✓、`ai-api-pilot` 1/1 ✓（`security` 6/7 仅既有上游 `vite 8.3.4`）；待用户批准合入 `master` 后统一云端出包并装机 8420 PC、真机 `NX721J` 与桌面壳回归，再借助 `BL-DIAG-1` 自动诊断包推进 `OBS-2` 取证。
+  1. **主工作区保护**：`inv2.json`、`server/.zcode-server.pid`、`server/console-buffer-20261207.txt` 为未跟踪现场文件，操作时**严禁 `git add -A` 或覆盖**；
+  2. **当前剩余（非阻断）**：日常使用回归（PC/Web/桌面壳/真机 `NX721J` 新功能与早期未验的离线 `restore-snapshot` 演练、真实 FlClash 代理外部查询、蜂窝↔Wi-Fi 实网切网）；`OBS-2` 延后待 `BL-DIAG-1` 自动诊断包捕获复现再修；Phase 2b（移除过渡字段 `size`/`thumbUrlMd`）待双端稳跑新版后收口；仓外 `shiguang-bot` 仓库按需另行处理 `BL-MCP-4` / `bot_recent_groups`；未来 NAS 硬件购置后另行部署验收。
 
 ## 1. 当前使用形态
 
@@ -38,10 +43,10 @@
 
 | 端 / 分支 | 当前基线 | 状态与未验边界 |
 |---|---|---|
-| **PC 服务端 + Web（8420 真机装机）** | `master@a3c7c1ac`（装机）；主干已合入 PR #88–#90（`master@bbc0eb50`） | `/readyz` 正常、全库 SHA-256 补算 100% 完成；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询，以及 PR #89 `OBS-4`/`OBS-5`/媒体完整性门禁与标签排序待补 CI 凭证并出包装机验收 |
-| **Android 真机（`NX721J`）** | `master@fe7afaae`（装机）；主干已合入 Phase 6.5 / `OBS-1` / Phase 7 / PR #88–#90（`master@bbc0eb50`） | 2026-12-11 完成双频只读实测（`0 ANR / 0 Crash`）；Phase 6.5、`OBS-1`、PR #88、PR #89（`OBS-3` 异步诊断/标签排序）与 PR #90（视频起播/缩略图/原图直出与 10 MB 调优）均待补 CI 凭证并发新 APK 装机回归，`OBS-2` 视频卡死取证待续 |
-| **Tauri 2 桌面连接壳** | `master@bbc0eb50`（桌面壳变更自 `a3c7c1ac` 后未变，含手动 `build-desktop.yml`） | Windows 桌面壳尚未发新包实跑验收 |
-| **最近已合入稳定性热修 PR** | **PR #89**（`master@a72ff788`）与 **PR #90**（`master@bbc0eb50`），均零 Migration | 均已合入 `master` 且主干 CI/出包全绿（PR #89 `ci` `49299401344`、`build-pc` `49299457956`；PR #90 `ci` `49311763522`、`build-apk` `49311882864`）；待随下轮发包装机验收 |
+| **PC 服务端 + Web（本机常驻装机）** | `master@061ef641`（`build-pc` [`50618017873`](https://github.com/Surtr42u/qimeng-media/actions/runs/50618017873)，schema `0030`） | 2026-12-21 已静默升级并后台常驻运行（`/readyz`、`/api/v1/instance` 与首页 200，已实证 `winnat` 占用 8420 时自动切换空闲随机端口并写 `runtime-endpoint.json`，已保留 `build/prev-a72ff788/` 旧二进制与 `0029` DB 副本）；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询与日常 UI 交互回归待按需实测 |
+| **Android 真机（`NX721J`）** | `master@061ef641`（`build-apk` [`50617988349`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617988349)，`versionCode=38`） | 2026-12-21 已通过 USB ADB 保留数据覆盖安装（`app-release.apk` `11,616,984` 字节）；Phase 6.5 / `OBS-1` / PR #88–#90 / PR #92（搜索直焦 + `BL-DIAG-1` 自动诊断上报）及蜂窝↔Wi-Fi 实网切网待日常使用回归；`OBS-2` 已按用户拍板延后，等自动诊断上报命中后再修 |
+| **Tauri 2 桌面连接壳** | `master@061ef641`（`build-desktop` [`50617992649`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617992649)） | 2026-12-21 已静默安装 `绮梦影库_0.1.0_x64-setup.exe /S` 并同步 `qimeng-media-desktop.exe` 至 `desktop/src-tauri/target/release/`；侧键/`Alt+←` 与 `--server-url` 端口跟随待日常开启窗口实测 |
+| **最近已合入功能/安全批次** | **PR #92**（`master@061ef641`，schema `0030`）与 `vite 8.4.4` 安全收口 | PR #92 主干 `ci`/`docs`/三端出包全绿并已完成三端静默装机；`vite 8.3.4 → 8.4.4` 补丁修复既有 `npm-vulnerabilities (web)` 告警 |
 | **未来 NAS 硬件** | `deploy/` amd64 Compose | 当前无 NAS 硬件，未来设备须重新部署与掉电/权限验收 |
 
 ## 3. 本地操作与安全约定
