@@ -2416,9 +2416,20 @@ class Wave1BMcpBacklogAndCleanupTests(unittest.TestCase):
             calls_by_path["/api/v1/diagnostics/bundles"],
         )
 
-        # 非法 bundleId 拒绝（防路径穿越/查询注入），零 HTTP 调用
+        # logLimit > 100 时对 /api/v1/diagnostics/bundles 自动封顶为 100（对齐 Go 契约）
+        capped = tools_core.health_check(
+            ctx,
+            {"includeBackfill": False, "includeDiagnosticBundles": True, "logLimit": 150},
+        )
+        self.assertEqual("b-001", capped["diagnosticBundles"]["items"][0]["bundleId"])
+        self.assertEqual(
+            {"limit": 100},
+            client.calls[-1][2],
+        )
+
+        # 非法 bundleId 拒绝（严格对齐 Go ^[A-Za-z0-9_-]{1,64}$，防路径穿越/点号/超长/查询注入），零 HTTP 调用
         empty_client = _StubClient()
-        for bad_id in ("../secret", "a/b", "id?x=1", "has space", ".dot"):
+        for bad_id in ("../secret", "a/b", "id?x=1", "has space", ".dot", "a.b", "x" * 65):
             with self.assertRaises(errors.ToolError) as caught:
                 tools_core.health_check(
                     ToolContext(client=empty_client, rules={}, env={}),

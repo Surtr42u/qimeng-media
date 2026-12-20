@@ -9,9 +9,10 @@ from .runtime import ToolContext
 
 DEFAULT_LOG_LIMIT = 50
 MAX_LOG_LIMIT = 200
+MAX_DIAGNOSTIC_BUNDLE_LIMIT = 100
 _SERVER_LOG_LEVELS = ("debug", "info", "warn", "error")
 _CLIENT_LOG_LEVELS = ("info", "warn", "error")
-_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def read_ref(ctx: ToolContext, payload: dict) -> dict:
@@ -147,7 +148,7 @@ def _validate_bundle_id(raw: str | None) -> str | None:
     if raw is None:
         return None
     if not _BUNDLE_ID_RE.match(raw):
-        raise errors.invalid_input("diagnosticBundleId 格式非法（仅允许字母/数字/._- 且长度 ≤128）")
+        raise errors.invalid_input("diagnosticBundleId 格式非法（仅允许字母/数字/_- 且长度 1..64）")
     return raw
 
 
@@ -161,7 +162,7 @@ def health_check(ctx: ToolContext, payload: dict) -> dict:
     include_client_logs = _optional_bool(payload, "includeClientLogs", default=False)
     include_diagnostic_bundles = _optional_bool(payload, "includeDiagnosticBundles", default=False)
     diagnostic_bundle_id = _validate_bundle_id(
-        _optional_str(payload, "diagnosticBundleId", max_len=128)
+        _optional_str(payload, "diagnosticBundleId", max_len=64)
     )
     trigger = _optional_str(payload, "trigger", max_len=64)
 
@@ -252,7 +253,7 @@ def health_check(ctx: ToolContext, payload: dict) -> dict:
             client_query["category"] = category
         result["clientLogs"] = _optional_get(ctx, "/api/v1/client-logs", client_query)
     if include_diagnostic_bundles:
-        bundles_query: dict = {"limit": log_limit}
+        bundles_query: dict = {"limit": min(log_limit, MAX_DIAGNOSTIC_BUNDLE_LIMIT)}
         if trigger is not None:
             bundles_query["trigger"] = trigger
         if device_model is not None:

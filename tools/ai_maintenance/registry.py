@@ -297,7 +297,7 @@ TOOLS: tuple[ToolSpec, ...] = (
             "includeServerLogs": _bool(),
             "includeClientLogs": _bool(),
             "includeDiagnosticBundles": _bool(),
-            "diagnosticBundleId": _str("", max_len=128),
+            "diagnosticBundleId": _str("", max_len=64),
             "trigger": _str("", max_len=64),
             "logLevel": _str("", enum=("debug", "info", "warn", "error")),
             "since": _str("", max_len=64),
