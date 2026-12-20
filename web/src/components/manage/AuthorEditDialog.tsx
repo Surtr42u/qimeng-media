@@ -3,10 +3,13 @@ import { Dialog } from 'radix-ui'
 import { toast } from 'sonner'
 import type { Author } from '@/api/generated'
 import { useAuthorSourcesById, useSaveAuthorSources } from '@/hooks/use-authors'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
 import { SourceSelectField } from './SourceSelectField'
 import { ManageUnsavedGuard } from './ManageUnsavedGuard'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { batchFailureReason } from '@/lib/batch'
+import { blockWindowMaximize } from '@/lib/desktop-window'
+import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 import { truncateToRuneMax } from '@/lib/vocabulary-edit'
 
 export function AuthorEditDialog({ author, busy, onConfirm, onDismiss }: {
@@ -21,12 +24,17 @@ export function AuthorEditDialog({ author, busy, onConfirm, onDismiss }: {
   const pending = busy || saveSources.isPending
   const dirty = name !== (author?.displayName ?? '') || (draft !== null && JSON.stringify(draft) !== JSON.stringify(sources.data?.sources ?? []))
   const dismiss = () => { if (!pending) { if (dirty) setDiscard(true); else onDismiss() } }
+  useOverlayDismiss(true, () => {
+    blockWindowMaximize()
+    dismiss()
+    return true
+  })
   return <>
     <ManageUnsavedGuard dirty={dirty || pending} description="作者资料尚未保存，离开将丢弃本次修改。" />
     <Dialog.Root open onOpenChange={open => { if (!open) dismiss() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="detail-dialog-overlay" />
-        <Dialog.Content className="detail-dialog author-editor" onEscapeKeyDown={e => { e.preventDefault(); dismiss() }} onPointerDownOutside={e => { e.preventDefault(); dismiss() }}>
+        <Dialog.Content className="detail-dialog author-editor" onEscapeKeyDown={e => { e.preventDefault(); e.stopPropagation(); dismissTopOverlay() }} onPointerDownOutside={e => { e.preventDefault(); dismiss() }}>
           <Dialog.Title className="detail-dialog-title">{author ? '编辑作者资料' : '新建作者'}</Dialog.Title>
           <Dialog.Description className="detail-dialog-desc">{author?.displayName ?? '添加作者后，可继续维护来源和关联文件。'}</Dialog.Description>
           {author && <div className="settings-options" aria-label="资料分类">

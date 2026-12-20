@@ -5,7 +5,10 @@ import { toast } from 'sonner'
 import type { AssetDetailTag, Tag } from '@/api/generated'
 import { Pill } from '@/components/ui/pill'
 import { useReplaceAssetTags } from '@/hooks/use-assets'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
 import { useCreateTag, useTags } from '@/hooks/use-tags'
+import { blockWindowMaximize } from '@/lib/desktop-window'
+import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 import { provenanceNote } from '@/lib/provenance'
 import { sortTagsByName } from '@/lib/tag-order'
 
@@ -49,10 +52,17 @@ function TagDialog({ assetId, tags, onClose }: { assetId: string; tags: Tag[]; o
   const sortedPool = sortTagsByName(pool ?? [])
   const createTag = useCreateTag()
   const replaceTags = useReplaceAssetTags()
+  const busy = replaceTags.isPending || createTag.isPending
   const [selected, setSelected] = useState<string[]>(() =>
     tags.map((t) => t.id).filter((v): v is string => !!v),
   )
   const [draft, setDraft] = useState('')
+
+  useOverlayDismiss(true, () => {
+    blockWindowMaximize()
+    if (!busy) onClose()
+    return true
+  })
 
   const toggle = (id: string) =>
     setSelected((prev) => (prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id]))
@@ -87,10 +97,17 @@ function TagDialog({ assetId, tags, onClose }: { assetId: string; tags: Tag[]; o
   }
 
   return (
-    <Dialog.Root open onOpenChange={(next) => !next && onClose()}>
+    <Dialog.Root open onOpenChange={(next) => { if (!next && !busy) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="detail-dialog-overlay" />
-        <Dialog.Content className="detail-dialog">
+        <Dialog.Content
+          className="detail-dialog"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissTopOverlay()
+          }}
+        >
           <Dialog.Title className="detail-dialog-title">标签管理</Dialog.Title>
           <Dialog.Description className="detail-dialog-desc">
             点选标签挂到本文件，保存时整体替换当前标签。

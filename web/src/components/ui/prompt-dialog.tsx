@@ -1,5 +1,8 @@
 import { useState } from 'react'
 import { Dialog } from 'radix-ui'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
+import { blockWindowMaximize } from '@/lib/desktop-window'
+import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 import { runeLength, truncateToRuneMax } from '@/lib/vocabulary-edit'
 import { cn } from '@/lib/utils'
 
@@ -40,6 +43,12 @@ export function PromptDialog({
   const [text, setText] = useState(initial ?? '')
   const canConfirm = text.trim() !== ''
 
+  useOverlayDismiss(true, () => {
+    blockWindowMaximize()
+    onDismiss()
+    return true
+  })
+
   const submit = (): void => {
     if (!canConfirm) return
     onDismiss()
@@ -50,7 +59,14 @@ export function PromptDialog({
     <Dialog.Root open onOpenChange={(next) => !next && onDismiss()}>
       <Dialog.Portal>
         <Dialog.Overlay className="detail-dialog-overlay" />
-        <Dialog.Content className={cn('detail-dialog', contentClassName)}>
+        <Dialog.Content
+          className={cn('detail-dialog', contentClassName)}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissTopOverlay()
+          }}
+        >
           <Dialog.Title className="detail-dialog-title">{title}</Dialog.Title>
           <Dialog.Description className="detail-dialog-desc">{description}</Dialog.Description>
           <div className="tag-newrow" style={{ marginTop: 14 }}>

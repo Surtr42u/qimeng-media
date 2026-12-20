@@ -6,7 +6,8 @@
  * 纯 UI 状态零 API 依赖（铁律 7）；选集 id 语义 = 调用方列表行的稳定 id。
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
 
 export interface MultiSelectOptions {
   /** 批量执行中/确认弹窗展开时传 true：toggle/全选/清空/Esc 全部冻结 */
@@ -84,17 +85,13 @@ export function useMultiSelect(options: MultiSelectOptions = {}) {
     [locked],
   )
 
-  // Esc 退出多选态（需求口径）；弹窗展开期间 escEnabled=false 不抢弹窗的 Esc
-  useEffect(() => {
-    if (!active || locked || !escEnabled) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
-      setActive(false)
-      setSelected(new Set())
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [active, locked, escEnabled])
+  // Esc / 侧键返回优先退出多选态（接入统一 LIFO 关闭栈，BL-NAV-1）；
+  // 锁定或弹窗展开期间让位给上层弹窗，避免一按两清或与全局 Esc 重复触发。
+  useOverlayDismiss(active && !locked && escEnabled, () => {
+    setActive(false)
+    setSelected(new Set())
+    return true
+  })
 
   const isSelected = useCallback((id: string) => selected.has(id), [selected])
 

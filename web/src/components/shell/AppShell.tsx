@@ -11,6 +11,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { isEditableTarget } from '@/lib/desktop-window'
 import {
   MAX_BACK_ENTRIES,
+  handleAppEscape,
   performAppBack,
   performAppForward,
   syncNavigationHistory,
@@ -82,7 +83,7 @@ export function AppShell() {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
       const ctx = navContextRef.current
-      if (performAppBack({ navigate: ctx.navigate, pathname: ctx.pathname, search: ctx.search, state: ctx.state })) {
+      if (handleAppEscape({ navigate: ctx.navigate, pathname: ctx.pathname, search: ctx.search, state: ctx.state })) {
         event.preventDefault()
         event.stopPropagation()
       }

@@ -205,8 +205,22 @@ export function DuplicateCompareDialog({
   onClose: () => void
 }) {
   const active = open && items.length >= 2
-  const [leftIndex, setLeftIndex] = useState(0)
-  const [rightIndex, setRightIndex] = useState(1)
+  const itemsKey = items.map((item) => item.assetId).join('|')
+  const [selection, setSelection] = useState<{
+    key: string
+    open: boolean
+    left: number
+    right: number
+  }>({
+    key: itemsKey,
+    open,
+    left: 0,
+    right: 1,
+  })
+  // 切换分组或开关状态时立即复位左右下标，避免从 3+ 项组切到 2 项组后锁死同一文件
+  if (selection.open !== open || selection.key !== itemsKey) {
+    setSelection({ key: itemsKey, open, left: 0, right: 1 })
+  }
   const closeBtnRef = useRef<HTMLButtonElement>(null)
 
   useOverlayDismiss(active, () => {
@@ -231,8 +245,14 @@ export function DuplicateCompareDialog({
 
   if (!active) return null
 
-  const safeLeft = Math.min(Math.max(0, leftIndex), items.length - 1)
-  const safeRight = Math.min(Math.max(0, rightIndex), items.length - 1)
+  const rawLeft = selection.open === open && selection.key === itemsKey ? selection.left : 0
+  const rawRight = selection.open === open && selection.key === itemsKey ? selection.right : 1
+  const maxIndex = Math.max(0, items.length - 1)
+  const clampedLeft = Math.min(Math.max(0, rawLeft), maxIndex)
+  const clampedRight = Math.min(Math.max(0, rawRight), maxIndex)
+  const sameItem = clampedLeft === clampedRight && items.length >= 2
+  const safeLeft = sameItem ? 0 : clampedLeft
+  const safeRight = sameItem ? 1 : clampedRight
   const leftItem = items[safeLeft]
   const rightItem = items[safeRight]
 
@@ -283,7 +303,9 @@ export function DuplicateCompareDialog({
             selectedIndex={safeLeft}
             fetchDetail={fetchDetail}
             navState={assetDetailNavState(navContext, leftItem.assetId, MAINTENANCE_DUPLICATES_PATH)}
-            onSelectIndex={setLeftIndex}
+            onSelectIndex={(index) =>
+              setSelection({ key: itemsKey, open, left: index, right: safeRight })
+            }
             onOpenDetail={onClose}
           />
           <ComparePane
@@ -293,7 +315,9 @@ export function DuplicateCompareDialog({
             selectedIndex={safeRight}
             fetchDetail={fetchDetail}
             navState={assetDetailNavState(navContext, rightItem.assetId, MAINTENANCE_DUPLICATES_PATH)}
-            onSelectIndex={setRightIndex}
+            onSelectIndex={(index) =>
+              setSelection({ key: itemsKey, open, left: safeLeft, right: index })
+            }
             onOpenDetail={onClose}
           />
         </div>
