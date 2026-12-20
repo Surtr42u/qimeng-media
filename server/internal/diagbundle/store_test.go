@@ -197,3 +197,122 @@ func TestStoreValidationPathTraversalAndOversize(t *testing.T) {
 		t.Fatalf("超 256 KiB 应返回 ErrBundleTooLarge, got=%v", err)
 	}
 }
+
+func TestStoreBundleIDCaseCollision(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "case-bundles")
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	now := base
+	st, err := NewStore(Options{
+		Dir:        dir,
+		MaxBundles: 1,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := Bundle{
+		BundleID:      "diag-A",
+		Trigger:       "jank",
+		TriggeredAtMs: base.UnixMilli(),
+		Summary:       "first summary",
+		Events:        []Event{{TsMs: base.UnixMilli(), Kind: "frame", Name: "drop"}},
+	}
+	res1, err := st.Save(first)
+	if err != nil {
+		t.Fatalf("Save diag-A 失败: %v", err)
+	}
+	if res1.Deduplicated || res1.BundleID != "diag-A" {
+		t.Fatalf("首次 Save 结果异常: %+v", res1)
+	}
+	diskRaw, err := os.ReadFile(filepath.Join(dir, "diag-a.json"))
+	if err != nil {
+		t.Fatalf("落盘文件应使用规范化小写文件名 diag-a.json: %v", err)
+	}
+
+	// 仅大小写不同的重复上报应幂等命中既有条目，不覆写磁盘、不双计、不触发误删。
+	now = now.Add(time.Minute)
+	second := first
+	second.BundleID = "diag-a"
+	second.Summary = "should not overwrite"
+	res2, err := st.Save(second)
+	if err != nil {
+		t.Fatalf("Save diag-a 失败: %v", err)
+	}
+	if !res2.Deduplicated || res2.BundleID != "diag-A" || res2.ReceivedAt != res1.ReceivedAt {
+		t.Fatalf("大小写冲突未幂等命中: first=%+v second=%+v", res1, res2)
+	}
+	list := st.List(ListFilter{Limit: 10})
+	if list.TotalStored != 1 || list.TotalBytes != int64(len(diskRaw)) || list.Items[0].BundleID != "diag-A" {
+		t.Fatalf("大小写冲突后索引统计异常: %+v (disk=%d)", list, len(diskRaw))
+	}
+	gotUpper, err := st.Get("diag-A")
+	if err != nil {
+		t.Fatalf("Get(diag-A) 失败: %v", err)
+	}
+	gotLower, err := st.Get("diag-a")
+	if err != nil {
+		t.Fatalf("Get(diag-a) 失败: %v", err)
+	}
+	if gotUpper.BundleID != "diag-A" || gotUpper.Summary != "first summary" || gotLower.BundleID != "diag-A" || gotLower.Summary != "first summary" {
+		t.Fatalf("Get 返回内容异常: upper=%+v lower=%+v", gotUpper, gotLower)
+	}
+
+	// 存入新 ID 后应仅淘汰旧文件并正常保留新文件。
+	now = now.Add(time.Minute)
+	if _, err := st.Save(Bundle{
+		BundleID:      "diag-B",
+		Trigger:       "crash",
+		TriggeredAtMs: now.UnixMilli(),
+		Summary:       "new bundle",
+		Events:        []Event{{TsMs: now.UnixMilli(), Kind: "crash", Name: "npe"}},
+	}); err != nil {
+		t.Fatalf("Save diag-B 失败: %v", err)
+	}
+	if _, err := st.Get("diag-A"); !errors.Is(err, ErrBundleNotFound) {
+		t.Fatalf("旧条目 diag-A 应被淘汰, got=%v", err)
+	}
+	if gotB, err := st.Get("diag-b"); err != nil || gotB.BundleID != "diag-B" {
+		t.Fatalf("新条目 diag-B 应正常可读, got=%+v err=%v", gotB, err)
+	}
+
+	// 重启加载既有混合大小写历史文件名也应按小写键归一，不产生重复索引。
+	legacyDir := filepath.Join(t.TempDir(), "legacy-case")
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyRaw := []byte(`{"bundleId":"legacy-X","trigger":"manual","triggeredAtMs":1000,"receivedAt":"2026-12-20T10:00:00Z","summary":"legacy","events":[{"tsMs":1000,"kind":"k","name":"n"}]}`)
+	if err := os.WriteFile(filepath.Join(legacyDir, "legacy-X.json"), legacyRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStore(Options{Dir: legacyDir})
+	if err != nil {
+		t.Fatalf("加载历史混合大小写文件失败: %v", err)
+	}
+	if res, err := reloaded.Save(Bundle{
+		BundleID:      "legacy-x",
+		Trigger:       "manual",
+		TriggeredAtMs: 2000,
+		Summary:       "dup",
+		Events:        []Event{{TsMs: 2000, Kind: "k", Name: "n"}},
+	}); err != nil || !res.Deduplicated || res.BundleID != "legacy-X" {
+		t.Fatalf("历史文件大小写去重失败: res=%+v err=%v", res, err)
+	}
+	if gotLegacy, err := reloaded.Get("legacy-X"); err != nil || gotLegacy.BundleID != "legacy-X" {
+		t.Fatalf("历史文件读取失败: got=%+v err=%v", gotLegacy, err)
+	}
+
+	// 内存降级存储同样保持大小写幂等去重。
+	memStore, err := NewStore(Options{Now: func() time.Time { return base }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := memStore.Save(first)
+	if err != nil || m1.Deduplicated {
+		t.Fatalf("内存首次 Save 异常: m1=%+v err=%v", m1, err)
+	}
+	m2, err := memStore.Save(second)
+	if err != nil || !m2.Deduplicated || m2.BundleID != "diag-A" {
+		t.Fatalf("内存大小写去重异常: m2=%+v err=%v", m2, err)
+	}
+}

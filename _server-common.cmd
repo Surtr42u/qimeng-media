@@ -55,6 +55,27 @@ rem No browser auto-open in any mode: the operator opens the URL manually.
 call :ensure_binary
 if errorlevel 1 pause
 if errorlevel 1 exit /b 1
+call :detect_running_backend
+if not errorlevel 1 (
+    echo ================================================================
+    echo   Qimeng Media Server is ALREADY RUNNING ^(port !QIMENG_ACTIVE_PORT!^)
+    echo ================================================================
+    echo.
+    echo  [INFO] Existing backend detected on port !QIMENG_ACTIVE_PORT!.
+    echo  [INFO] No second process was started against qimeng-data.
+    echo.
+    echo  -------- Ready-to-copy addresses --------
+    echo    This PC : http://127.0.0.1:!QIMENG_ACTIVE_PORT!
+    for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do (
+        set ip=%%a
+        set ip=!ip: =!
+        echo    LAN     : http://!ip!:!QIMENG_ACTIVE_PORT!
+    )
+    echo  -----------------------------------------
+    echo.
+    pause
+    exit /b 0
+)
 call :ensure_listen_port
 if errorlevel 1 exit /b !errorlevel!
 

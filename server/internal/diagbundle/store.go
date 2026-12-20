@@ -14,9 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
-
-	"qimeng-media/server/internal/applog"
 )
 
 const (
@@ -65,53 +62,6 @@ var (
 	// ErrBundleNotFound 表示目标诊断包不存在或已被轮转淘汰。
 	ErrBundleNotFound = errors.New("diagbundle: 诊断包不存在")
 )
-
-var validTriggers = map[string]struct{}{
-	"jank":          {},
-	"watchdog":      {},
-	"slow_image":    {},
-	"player_stall":  {},
-	"player_error":  {},
-	"network_error": {},
-	"crash":         {},
-	"manual":        {},
-}
-
-// ValidationError 携带面向调用方的中文校验说明，且 Unwrap 到 ErrInvalidBundle。
-type ValidationError struct {
-	Message string
-}
-
-func (e *ValidationError) Error() string {
-	if e == nil || e.Message == "" {
-		return ErrInvalidBundle.Error()
-	}
-	return e.Message
-}
-
-func (e *ValidationError) Unwrap() error { return ErrInvalidBundle }
-
-// IsValidBundleID 严格校验 bundleId 符合 [A-Za-z0-9_-]{1,64} 白名单，彻底杜绝路径穿越。
-func IsValidBundleID(id string) bool {
-	if len(id) < 1 || len(id) > MaxBundleIDLen {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if !isAlpha && !isDigit && c != '_' && c != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-// IsValidTrigger 报告 trigger 是否属于协议允许的 8 种诊断包触发原因之一。
-func IsValidTrigger(trigger string) bool {
-	_, ok := validTriggers[trigger]
-	return ok
-}
 
 // MemorySummary 记录诊断包触发时刻的客户端内存水位摘要（可选）。
 type MemorySummary struct {
@@ -205,6 +155,7 @@ type Options struct {
 
 type indexEntry struct {
 	summary    Summary
+	fileName   string
 	receivedAt time.Time
 }
 
@@ -268,7 +219,8 @@ func (s *Store) Save(input Bundle) (SaveResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if existing, ok := s.index[input.BundleID]; ok {
+	key := canonicalBundleKey(input.BundleID)
+	if existing, ok := s.index[key]; ok {
 		return SaveResult{
 			BundleID:     existing.summary.BundleID,
 			ReceivedAt:   existing.summary.ReceivedAt,
@@ -290,6 +242,7 @@ func (s *Store) Save(input Bundle) (SaveResult, error) {
 	}
 	clean.SizeBytes = int64(len(raw))
 
+	fileName := bundleFileName(clean.BundleID)
 	var root *os.Root
 	if s.dir != "" {
 		root, err = os.OpenRoot(s.dir)
@@ -298,20 +251,21 @@ func (s *Store) Save(input Bundle) (SaveResult, error) {
 		}
 		defer func() { _ = root.Close() }()
 
-		if err := writeAtomicInRoot(root, bundleFileName(clean.BundleID), raw); err != nil {
+		if err := writeAtomicInRoot(root, fileName, raw); err != nil {
 			return SaveResult{}, err
 		}
 	} else {
-		s.memRaw[clean.BundleID] = raw
+		s.memRaw[key] = raw
 	}
 
 	entry := indexEntry{
 		summary:    bundleToSummary(clean),
+		fileName:   fileName,
 		receivedAt: nowTime,
 	}
-	s.index[clean.BundleID] = entry
+	s.index[key] = entry
 	s.totalBytes += clean.SizeBytes
-	s.evictLocked(root, clean.BundleID)
+	s.evictLocked(root, key)
 
 	return SaveResult{
 		BundleID:     clean.BundleID,
@@ -395,6 +349,12 @@ func (s *Store) Get(bundleID string) (Bundle, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	key := canonicalBundleKey(bundleID)
+	entry, ok := s.index[key]
+	if !ok {
+		return Bundle{}, ErrBundleNotFound
+	}
+
 	var raw []byte
 	if s.dir != "" {
 		root, err := os.OpenRoot(s.dir)
@@ -403,7 +363,11 @@ func (s *Store) Get(bundleID string) (Bundle, error) {
 		}
 		defer func() { _ = root.Close() }()
 
-		data, err := readBundleInRoot(root, bundleFileName(bundleID))
+		fileName := entry.fileName
+		if fileName == "" {
+			fileName = bundleFileName(bundleID)
+		}
+		data, err := readBundleInRoot(root, fileName)
 		if errors.Is(err, os.ErrNotExist) {
 			return Bundle{}, ErrBundleNotFound
 		}
@@ -412,8 +376,8 @@ func (s *Store) Get(bundleID string) (Bundle, error) {
 		}
 		raw = data
 	} else {
-		data, ok := s.memRaw[bundleID]
-		if !ok {
+		data, exists := s.memRaw[key]
+		if !exists {
 			return Bundle{}, ErrBundleNotFound
 		}
 		raw = data
@@ -457,15 +421,20 @@ func (s *Store) loadIndexFromDisk() error {
 			continue
 		}
 		var b Bundle
-		if uerr := json.Unmarshal(raw, &b); uerr != nil || b.BundleID != id {
+		if uerr := json.Unmarshal(raw, &b); uerr != nil || !strings.EqualFold(b.BundleID, id) {
+			continue
+		}
+		key := canonicalBundleKey(b.BundleID)
+		if _, exists := s.index[key]; exists {
 			continue
 		}
 		b = redactBundle(b)
 		b.EventCount = len(b.Events)
 		b.SizeBytes = int64(len(raw))
 		recTime := parseReceivedAt(b.ReceivedAt)
-		s.index[id] = indexEntry{
+		s.index[key] = indexEntry{
 			summary:    bundleToSummary(b),
+			fileName:   name,
 			receivedAt: recTime,
 		}
 		s.totalBytes += b.SizeBytes
@@ -474,22 +443,22 @@ func (s *Store) loadIndexFromDisk() error {
 	return nil
 }
 
-func (s *Store) evictLocked(root *os.Root, keepID string) {
+func (s *Store) evictLocked(root *os.Root, keepKey string) {
 	for len(s.index) > s.maxBundles || s.totalBytes > s.maxTotalBytes {
-		if len(s.index) <= 1 && keepID != "" {
+		if len(s.index) <= 1 && keepKey != "" {
 			break
 		}
 		var (
-			oldestID    string
+			oldestKey   string
 			oldestEntry indexEntry
 			found       bool
 		)
-		for id, entry := range s.index {
-			if id == keepID {
+		for key, entry := range s.index {
+			if key == keepKey {
 				continue
 			}
 			if !found || isOlderEntry(entry, oldestEntry) {
-				oldestID = id
+				oldestKey = key
 				oldestEntry = entry
 				found = true
 			}
@@ -498,11 +467,15 @@ func (s *Store) evictLocked(root *os.Root, keepID string) {
 			break
 		}
 		if root != nil {
-			_ = root.Remove(bundleFileName(oldestID))
+			fileName := oldestEntry.fileName
+			if fileName == "" {
+				fileName = bundleFileName(oldestKey)
+			}
+			_ = root.Remove(fileName)
 		} else if s.memRaw != nil {
-			delete(s.memRaw, oldestID)
+			delete(s.memRaw, oldestKey)
 		}
-		delete(s.index, oldestID)
+		delete(s.index, oldestKey)
 		s.totalBytes -= oldestEntry.summary.SizeBytes
 		if s.totalBytes < 0 {
 			s.totalBytes = 0
@@ -520,8 +493,12 @@ func isOlderEntry(a, b indexEntry) bool {
 	return a.summary.BundleID < b.summary.BundleID
 }
 
+func canonicalBundleKey(bundleID string) string {
+	return strings.ToLower(bundleID)
+}
+
 func bundleFileName(bundleID string) string {
-	return bundleID + bundleFileSuffix
+	return canonicalBundleKey(bundleID) + bundleFileSuffix
 }
 
 func writeAtomicInRoot(root *os.Root, finalName string, data []byte) error {
@@ -580,182 +557,6 @@ func readBundleInRoot(root *os.Root, fileName string) ([]byte, error) {
 		return nil, ErrBundleTooLarge
 	}
 	return data, nil
-}
-
-func validateBundle(b *Bundle) error {
-	if !IsValidBundleID(b.BundleID) {
-		return ErrInvalidBundleID
-	}
-	if !IsValidTrigger(b.Trigger) {
-		return &ValidationError{Message: "trigger 不合法，须为 jank/watchdog/slow_image/player_stall/player_error/network_error/crash/manual"}
-	}
-	if b.TriggeredAtMs <= 0 {
-		return &ValidationError{Message: "triggeredAtMs 须为正 Unix 毫秒时间戳"}
-	}
-	summaryRunes := utf8.RuneCountInString(strings.TrimSpace(b.Summary))
-	if summaryRunes < MinSummaryRunes || summaryRunes > MaxSummaryRunes {
-		return &ValidationError{Message: fmt.Sprintf("summary 长度须在 %d–%d 字符之间", MinSummaryRunes, MaxSummaryRunes)}
-	}
-	if len(b.Events) < MinEvents || len(b.Events) > MaxEvents {
-		return &ValidationError{Message: fmt.Sprintf("events 条数须在 %d–%d 之间", MinEvents, MaxEvents)}
-	}
-	optChecks := []struct {
-		name string
-		val  *string
-		max  int
-	}{
-		{"appVersion", b.AppVersion, MaxAppVersionRunes},
-		{"revision", b.Revision, MaxRevisionRunes},
-		{"deviceModel", b.DeviceModel, MaxDeviceModelRunes},
-		{"networkType", b.NetworkType, MaxNetworkTypeRunes},
-		{"page", b.Page, MaxPageRunes},
-	}
-	for _, c := range optChecks {
-		if c.val != nil && utf8.RuneCountInString(*c.val) > c.max {
-			return &ValidationError{Message: fmt.Sprintf("%s 超过 %d 字符上限", c.name, c.max)}
-		}
-	}
-	for i, ev := range b.Events {
-		if kindLen := utf8.RuneCountInString(strings.TrimSpace(ev.Kind)); kindLen < 1 || kindLen > MaxEventKindRunes {
-			return &ValidationError{Message: fmt.Sprintf("events[%d].kind 长度须在 1–%d 之间", i, MaxEventKindRunes)}
-		}
-		if nameLen := utf8.RuneCountInString(strings.TrimSpace(ev.Name)); nameLen < 1 || nameLen > MaxEventNameRunes {
-			return &ValidationError{Message: fmt.Sprintf("events[%d].name 长度须在 1–%d 之间", i, MaxEventNameRunes)}
-		}
-		if ev.DurationMs != nil && *ev.DurationMs < 0 {
-			return &ValidationError{Message: fmt.Sprintf("events[%d].durationMs 不能为负", i)}
-		}
-		if ev.Level != nil && utf8.RuneCountInString(*ev.Level) > MaxEventLevelRunes {
-			return &ValidationError{Message: fmt.Sprintf("events[%d].level 超过 %d 字符上限", i, MaxEventLevelRunes)}
-		}
-		if ev.Detail != nil && utf8.RuneCountInString(*ev.Detail) > MaxEventDetailRunes {
-			return &ValidationError{Message: fmt.Sprintf("events[%d].detail 超过 %d 字符上限", i, MaxEventDetailRunes)}
-		}
-		if ev.Page != nil && utf8.RuneCountInString(*ev.Page) > MaxPageRunes {
-			return &ValidationError{Message: fmt.Sprintf("events[%d].page 超过 %d 字符上限", i, MaxPageRunes)}
-		}
-	}
-	return nil
-}
-
-func redactBundle(b Bundle) Bundle {
-	out := Bundle{
-		BundleID:      b.BundleID,
-		Trigger:       b.Trigger,
-		TriggeredAtMs: b.TriggeredAtMs,
-		ReceivedAt:    b.ReceivedAt,
-		Summary:       applog.RedactString(strings.TrimSpace(b.Summary)),
-		AppVersion:    redactOptString(b.AppVersion),
-		Revision:      redactOptString(b.Revision),
-		DeviceModel:   redactOptString(b.DeviceModel),
-		OsAPI:         cloneInt32Ptr(b.OsAPI),
-		NetworkType:   redactOptString(b.NetworkType),
-		Page:          redactOptString(b.Page),
-		MemorySummary: cloneMemorySummary(b.MemorySummary),
-		Events:        make([]Event, 0, len(b.Events)),
-		EventCount:    b.EventCount,
-		SizeBytes:     b.SizeBytes,
-	}
-	for _, ev := range b.Events {
-		out.Events = append(out.Events, Event{
-			TsMs:       ev.TsMs,
-			Kind:       applog.RedactString(strings.TrimSpace(ev.Kind)),
-			Name:       applog.RedactString(strings.TrimSpace(ev.Name)),
-			DurationMs: cloneInt64Ptr(ev.DurationMs),
-			Level:      redactOptString(ev.Level),
-			Detail:     redactOptString(ev.Detail),
-			Page:       redactOptString(ev.Page),
-		})
-	}
-	return out
-}
-
-func redactSummary(s Summary) Summary {
-	return Summary{
-		BundleID:      s.BundleID,
-		Trigger:       s.Trigger,
-		TriggeredAtMs: s.TriggeredAtMs,
-		ReceivedAt:    s.ReceivedAt,
-		Summary:       applog.RedactString(s.Summary),
-		AppVersion:    redactOptString(s.AppVersion),
-		Revision:      redactOptString(s.Revision),
-		DeviceModel:   redactOptString(s.DeviceModel),
-		OsAPI:         cloneInt32Ptr(s.OsAPI),
-		NetworkType:   redactOptString(s.NetworkType),
-		Page:          redactOptString(s.Page),
-		EventCount:    s.EventCount,
-		SizeBytes:     s.SizeBytes,
-	}
-}
-
-func bundleToSummary(b Bundle) Summary {
-	return Summary{
-		BundleID:      b.BundleID,
-		Trigger:       b.Trigger,
-		TriggeredAtMs: b.TriggeredAtMs,
-		ReceivedAt:    b.ReceivedAt,
-		Summary:       b.Summary,
-		AppVersion:    cloneStrPtr(b.AppVersion),
-		Revision:      cloneStrPtr(b.Revision),
-		DeviceModel:   cloneStrPtr(b.DeviceModel),
-		OsAPI:         cloneInt32Ptr(b.OsAPI),
-		NetworkType:   cloneStrPtr(b.NetworkType),
-		Page:          cloneStrPtr(b.Page),
-		EventCount:    len(b.Events),
-		SizeBytes:     b.SizeBytes,
-	}
-}
-
-func redactOptString(v *string) *string {
-	if v == nil {
-		return nil
-	}
-	clean := applog.RedactString(*v)
-	return &clean
-}
-
-func cloneStrPtr(v *string) *string {
-	if v == nil {
-		return nil
-	}
-	cp := *v
-	return &cp
-}
-
-func cloneInt32Ptr(v *int32) *int32 {
-	if v == nil {
-		return nil
-	}
-	cp := *v
-	return &cp
-}
-
-func cloneInt64Ptr(v *int64) *int64 {
-	if v == nil {
-		return nil
-	}
-	cp := *v
-	return &cp
-}
-
-func cloneIntPtr(v *int) *int {
-	if v == nil {
-		return nil
-	}
-	cp := *v
-	return &cp
-}
-
-func cloneMemorySummary(m *MemorySummary) *MemorySummary {
-	if m == nil {
-		return nil
-	}
-	return &MemorySummary{
-		JavaUsedMB:        cloneIntPtr(m.JavaUsedMB),
-		JavaMaxMB:         cloneIntPtr(m.JavaMaxMB),
-		NativeAllocatedMB: cloneIntPtr(m.NativeAllocatedMB),
-		TrimLevel:         cloneIntPtr(m.TrimLevel),
-	}
 }
 
 func parseReceivedAt(raw string) time.Time {

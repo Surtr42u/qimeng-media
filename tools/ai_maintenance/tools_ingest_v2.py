@@ -563,6 +563,19 @@ def _format_upload_failure_item(idx: int, file_name: str, upload_id: str, exc: E
     return item
 
 
+def _normalize_upload_uuid(op_prefix: str | None, index: int | None = None) -> str:
+    """将可选 operationId 归一为符合 OpenAPI format: uuid 的确定性合法 UUID。"""
+    prefix = op_prefix.strip() if isinstance(op_prefix, str) else ""
+    if not prefix:
+        return str(uuid.uuid4())
+    if index is not None:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"qimeng-upload:{prefix}:{index}"))
+    try:
+        return str(uuid.UUID(prefix))
+    except ValueError:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"qimeng-upload:{prefix}"))
+
+
 def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
     """HTTP 流式上传兜底：支持单文件与批量（≤100 项）并串联 asset.update 写入元数据。"""
     defaults = _clean_metadata(payload)
@@ -661,7 +674,7 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
                 res["warning"] = "mode='upload' 为流式上传，不会移动或删除本地源文件；move=true 已忽略。"
             return res
 
-        upload_id = payload.get("operationId") or str(uuid.uuid4())
+        upload_id = _normalize_upload_uuid(payload.get("operationId"))
         query: dict = {
             "libraryId": library["id"],
             "dir": single["directory"],
@@ -689,6 +702,14 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
         }
         if single["moveIgnored"]:
             base_res["warning"] = "mode='upload' 为流式上传，不会移动或删除本地源文件；move=true 已忽略。"
+        if saved.get("duplicateSkipped") is True:
+            base_res["status"] = "skipped"
+            base_res["duplicateSkipped"] = True
+            base_res["metadataApplied"] = False
+            asset_id = saved.get("id") or saved.get("assetId")
+            if isinstance(asset_id, str) and asset_id.strip():
+                base_res["assetId"] = asset_id.strip()
+            return base_res
         if not single["chainedMeta"]:
             return base_res
 
@@ -749,15 +770,13 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
     op_prefix = payload.get("operationId")
     results: list[dict] = []
     ingested_count = 0
+    skipped_count = 0
     failed_count = 0
     metadata_failed_count = 0
     tag_cache: dict[str, str] | None = None
 
     for idx, item in enumerate(prepared):
-        if op_prefix:
-            upload_id = op_prefix if len(prepared) == 1 else f"{op_prefix}-{idx}"
-        else:
-            upload_id = str(uuid.uuid4())
+        upload_id = _normalize_upload_uuid(op_prefix, None if len(prepared) == 1 else idx)
         query = {
             "libraryId": library["id"],
             "dir": item["directory"],
@@ -782,8 +801,25 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
             results.append(_format_upload_failure_item(idx, item["fileName"], upload_id, exc))
             continue
 
-        ingested_count += 1
         asset_id = saved.get("id") or saved.get("assetId")
+        if saved.get("duplicateSkipped") is True:
+            skipped_count += 1
+            skipped_entry: dict = {
+                "index": idx,
+                "fileName": item["fileName"],
+                "uploadId": upload_id,
+                "uploadSucceeded": False,
+                "duplicateSkipped": True,
+                "metadataApplied": False,
+                "status": "skipped",
+                "asset": saved,
+            }
+            if isinstance(asset_id, str) and asset_id.strip():
+                skipped_entry["assetId"] = asset_id.strip()
+            results.append(skipped_entry)
+            continue
+
+        ingested_count += 1
         entry_res: dict = {
             "index": idx,
             "fileName": item["fileName"],
@@ -821,6 +857,7 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
         "libraryId": library["id"],
         "total": len(prepared),
         "ingested": ingested_count,
+        "skipped": skipped_count,
         "failed": failed_count,
         "metadataFailed": metadata_failed_count,
         "items": results,

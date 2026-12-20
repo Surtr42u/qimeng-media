@@ -2336,6 +2336,235 @@ class Wave1BMcpBacklogAndCleanupTests(unittest.TestCase):
                 )
             self.assertEqual("INVALID_INPUT", caught.exception.code)
 
+    def test_asset_ingest_upload_duplicate_skip_and_uuid_normalization(self):
+        import uuid
+
+        u_valid = "123E4567-E89B-12D3-A456-426614174000"
+        self.assertEqual(str(uuid.UUID(u_valid)), tools_ingest_v2._normalize_upload_uuid(u_valid))
+        non_uuid_single = tools_ingest_v2._normalize_upload_uuid("manual-op-42")
+        self.assertEqual(non_uuid_single, tools_ingest_v2._normalize_upload_uuid("manual-op-42"))
+        self.assertEqual(str(uuid.UUID(non_uuid_single)), non_uuid_single)
+        batch_0 = tools_ingest_v2._normalize_upload_uuid(u_valid, 0)
+        batch_1 = tools_ingest_v2._normalize_upload_uuid(u_valid, 1)
+        self.assertEqual(batch_0, tools_ingest_v2._normalize_upload_uuid(u_valid, 0))
+        self.assertNotEqual(batch_0, batch_1)
+        self.assertEqual(str(uuid.UUID(batch_0)), batch_0)
+        self.assertEqual(str(uuid.UUID(batch_1)), batch_1)
+        rand_id = tools_ingest_v2._normalize_upload_uuid(None)
+        self.assertEqual(str(uuid.UUID(rand_id)), rand_id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            f_dup = src / "dup.jpg"
+            f_new = src / "new.jpg"
+            f_dup.write_bytes(b"dup-image")
+            f_new.write_bytes(b"new-image")
+
+            normal_lib = {
+                "id": "lib-normal",
+                "name": "普通图库",
+                "kind": "normal",
+                "rootPath": str(Path(tmp) / "normal_lib"),
+                "allowedMediaTypes": ["image"],
+                "capabilities": {"authorAttach": True},
+            }
+            existing_asset = {
+                "id": "existing-1",
+                "libraryId": "lib-normal",
+                "fileName": "refined.jpg",
+                "source": "原始出处",
+                "sourceOrigin": "explicit",
+                "characters": ["原角色"],
+                "characterEntries": [],
+                "tags": [{"id": "tag-orig", "name": "原标签"}],
+                "authors": [{"id": "au-orig", "displayName": "原作者"}],
+            }
+            state = {
+                "assets": {"existing-1": dict(existing_asset)},
+                "upload_ids": [],
+                "tag_gets": 0,
+                "metadata_puts": [],
+                "upload_seq": 0,
+            }
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *_args):
+                    return
+
+                def _send(self, status: int, body):
+                    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_GET(self):
+                    path = urlparse.urlsplit(self.path).path
+                    if path == "/api/v1/libraries":
+                        self._send(200, [normal_lib])
+                        return
+                    if path == "/api/v1/tags":
+                        state["tag_gets"] += 1
+                        self._send(200, [{"id": "tag-1", "name": "覆盖标签"}])
+                        return
+                    if path == "/api/v1/authors":
+                        self._send(200, [{"id": "au-new", "displayName": "新作者", "type": "regular"}])
+                        return
+                    if path.startswith("/api/v1/assets/"):
+                        aid = path.rsplit("/", 1)[-1]
+                        asset = state["assets"].get(aid)
+                        if asset is None:
+                            self._send(404, {"code": "NOT_FOUND"})
+                            return
+                        self._send(200, asset)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_POST(self):
+                    parsed = urlparse.urlsplit(self.path)
+                    length = int(self.headers.get("Content-Length") or "0")
+                    if length > 0:
+                        self.rfile.read(length)
+                    if parsed.path == "/api/v1/assets/upload":
+                        qs = urlparse.parse_qs(parsed.query)
+                        uid = qs.get("uploadId", [""])[0]
+                        uuid.UUID(uid)
+                        state["upload_ids"].append(uid)
+                        fname = qs.get("filename", [""])[0]
+                        if qs.get("duplicatePolicy", [""])[0] == "skip" and fname == "dup.jpg":
+                            skipped_payload = dict(state["assets"]["existing-1"])
+                            skipped_payload["duplicateSkipped"] = True
+                            self._send(200, skipped_payload)
+                            return
+                        state["upload_seq"] += 1
+                        aid = f"new-{state['upload_seq']}"
+                        created = {
+                            "id": aid,
+                            "libraryId": qs.get("libraryId", [""])[0],
+                            "fileName": fname,
+                            "source": None,
+                            "sourceOrigin": "inferred",
+                            "characters": [],
+                            "characterEntries": [],
+                            "tags": [],
+                            "authors": [],
+                        }
+                        state["assets"][aid] = created
+                        self._send(201, created)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_PUT(self):
+                    path = urlparse.urlsplit(self.path).path
+                    length = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    parts = path.split("/")
+                    aid, sub = parts[4], parts[5]
+                    state["metadata_puts"].append((aid, sub))
+                    asset = state["assets"][aid]
+                    if sub == "source-characters":
+                        asset["source"] = body.get("source")
+                        asset["sourceOrigin"] = "explicit"
+                        asset["characters"] = body.get("characters") or []
+                        self._send(200, asset)
+                        return
+                    if sub == "tags":
+                        asset["tags"] = [{"id": tid, "name": tid} for tid in body.get("tagIds", [])]
+                        self._send(204, {})
+                        return
+                    if sub == "authors":
+                        asset["authors"] = [{"id": x, "displayName": x} for x in body.get("authorIds", [])]
+                        self._send(200, asset)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+            srv, base_url = _start_loopback_stub(Handler)
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            env = {
+                "QIMENG_API_BASE": base_url,
+                "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+                "QIMENG_AI_STORAGES": f"src={src}",
+                "QIMENG_AI_READ_ROOTS": str(src),
+                "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+                "QIMENG_AI_MCP_DISCOVERY": "full",
+            }
+            server = _make_mcp_server(env)
+
+            # 1) 单文件 duplicateSkipped=true + 非 UUID operationId：跳过元数据写入，返回 status=skipped
+            single = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {
+                    "libraryId": "lib-normal",
+                    "mode": "upload",
+                    "path": str(f_dup),
+                    "duplicatePolicy": "skip",
+                    "operationId": "single-op-token",
+                    "source": "错误覆盖",
+                    "characters": ["错角色"],
+                    "tags": ["覆盖标签"],
+                    "authorIds": ["au-new"],
+                },
+            )
+            self.assertFalse(single["isError"], single)
+            s_res = single["structuredContent"]["result"]
+            self.assertEqual("skipped", s_res["status"])
+            self.assertTrue(s_res["duplicateSkipped"])
+            self.assertFalse(s_res["metadataApplied"])
+            self.assertEqual("existing-1", s_res["assetId"])
+            self.assertEqual("existing-1", s_res["asset"]["id"])
+            self.assertEqual(tools_ingest_v2._normalize_upload_uuid("single-op-token"), s_res["uploadId"])
+            self.assertEqual(0, state["tag_gets"])
+            self.assertEqual([], state["metadata_puts"])
+            self.assertEqual("原始出处", state["assets"]["existing-1"]["source"])
+
+            # 2) 批量 2 项混合（1 skipped + 1 ingested）+ UUID operationId：
+            #    派生确定性合法 UUID5，跳过项不覆写且计入 skipped，新项正常写入元数据。
+            batch = _call_mcp_tool(
+                server,
+                "asset.ingest",
+                {
+                    "libraryId": "lib-normal",
+                    "mode": "upload",
+                    "operationId": u_valid,
+                    "defaults": {
+                        "duplicatePolicy": "skip",
+                        "source": "批次新出处",
+                        "tags": ["覆盖标签"],
+                        "authorIds": ["au-new"],
+                    },
+                    "items": [
+                        {"path": str(f_dup), "fileName": "dup.jpg"},
+                        {"path": str(f_new), "fileName": "new.jpg"},
+                    ],
+                },
+            )
+            self.assertFalse(batch["isError"], batch)
+            b_res = batch["structuredContent"]["result"]
+            self.assertEqual("applied", b_res["status"])
+            self.assertEqual(2, b_res["total"])
+            self.assertEqual(1, b_res["ingested"])
+            self.assertEqual(1, b_res["skipped"])
+            self.assertEqual(0, b_res["failed"])
+            self.assertEqual(0, b_res["metadataFailed"])
+            self.assertEqual("skipped", b_res["items"][0]["status"])
+            self.assertTrue(b_res["items"][0]["duplicateSkipped"])
+            self.assertFalse(b_res["items"][0]["metadataApplied"])
+            self.assertFalse(b_res["items"][0]["uploadSucceeded"])
+            self.assertEqual(batch_0, b_res["items"][0]["uploadId"])
+            self.assertEqual("ingested", b_res["items"][1]["status"])
+            self.assertTrue(b_res["items"][1]["uploadSucceeded"])
+            self.assertTrue(b_res["items"][1]["metadataApplied"])
+            self.assertEqual(batch_1, b_res["items"][1]["uploadId"])
+            self.assertEqual("原始出处", state["assets"]["existing-1"]["source"])
+            self.assertEqual("批次新出处", state["assets"]["new-1"]["source"])
+            self.assertTrue(all(aid != "existing-1" for aid, _sub in state["metadata_puts"]))
+            for uid in state["upload_ids"]:
+                self.assertEqual(str(uuid.UUID(uid)), uid)
+
     def test_bl_mcp_3_video_probe_timeout_hint_and_rules_sync(self):
         hint = errors.recovery_hint_for_code("VIDEO_PROBE_TIMEOUT")
         self.assertIn("503", hint)
