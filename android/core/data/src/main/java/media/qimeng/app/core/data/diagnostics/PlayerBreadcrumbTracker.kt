@@ -4,14 +4,38 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 播放器诊断面包屑跟踪器（`OBS-2` 前置取证 + `OBS-3` 客户端状态上下文）：
+ * 播放器诊断面包屑跟踪器（`OBS-2` 前置取证 + `OBS-3` 客户端状态上下文 + `BL-DIAG-1` 时间线接线）：
  * - 轻量线程安全、纯内存有界环形缓冲区（最近 [MAX_BREADCRUMBS] 条事件）；
  * - 仅记录脱敏状态摘要（播放态/进度毫秒/surface 附着/全屏/首帧/重缓冲/错误码），
  *   绝不记录签名 URL、文件绝对路径或用户凭据；
- * - 供 `MainThreadWatchdog`、崩溃处理器与 `VideoPlayerPool`/`VideoStage` 关联上下文。
+ * - 同步写入 [DiagnosticTimelineBuffer]，并在缓冲停顿超 [STALL_TRIGGER_THRESHOLD_MS]（3000ms）
+ *   或播放器报错时自动触发 `PLAYER_STALL` / `PLAYER_ERROR` 诊断包。
  */
 @Singleton
-class PlayerBreadcrumbTracker @Inject constructor() {
+class PlayerBreadcrumbTracker internal constructor(
+    private val timelineBuffer: DiagnosticTimelineBuffer?,
+    private val bundleManager: DiagnosticBundleManager?,
+    private val clockMs: () -> Long,
+    private val stallThresholdMs: Long = STALL_TRIGGER_THRESHOLD_MS,
+) {
+    @Inject
+    constructor(
+        timelineBuffer: DiagnosticTimelineBuffer,
+        bundleManager: DiagnosticBundleManager,
+    ) : this(
+        timelineBuffer = timelineBuffer,
+        bundleManager = bundleManager,
+        clockMs = System::currentTimeMillis,
+        stallThresholdMs = STALL_TRIGGER_THRESHOLD_MS,
+    )
+
+    /** 兼容既有无参纯 JVM 测试构造。 */
+    constructor() : this(
+        timelineBuffer = null,
+        bundleManager = null,
+        clockMs = System::currentTimeMillis,
+        stallThresholdMs = STALL_TRIGGER_THRESHOLD_MS,
+    )
 
     private val lock = Any()
     private var hasActivity = false
@@ -25,6 +49,8 @@ class PlayerBreadcrumbTracker @Inject constructor() {
     private var fullscreen: Boolean = false
     private var firstFrameRendered: Boolean = false
     private var lastErrorCode: String? = null
+    private var bufferingStartedAtMs: Long? = null
+    private var stallReportedForCurrentBuffer: Boolean = false
     private val breadcrumbs = ArrayDeque<String>()
 
     fun onAcquire(assetTag: String) {
@@ -33,8 +59,14 @@ class PlayerBreadcrumbTracker @Inject constructor() {
             ownerTag = cleanTag
             firstFrameRendered = false
             lastErrorCode = null
+            bufferingStartedAtMs = null
+            stallReportedForCurrentBuffer = false
             pushLocked("acquire(${cleanTag ?: "unknown"})")
         }
+        recordTimelineEvent(
+            name = "player_acquire",
+            detail = "asset=${cleanTag ?: "unknown"}",
+        )
     }
 
     fun onPrepare(startPositionMs: Long, subtitleCount: Int = 0) {
@@ -43,8 +75,14 @@ class PlayerBreadcrumbTracker @Inject constructor() {
             positionMs = safePos
             firstFrameRendered = false
             lastErrorCode = null
+            bufferingStartedAtMs = null
+            stallReportedForCurrentBuffer = false
             pushLocked("prepare(pos=${safePos}ms,subs=$subtitleCount)")
         }
+        recordTimelineEvent(
+            name = "player_prepare",
+            detail = "pos=${safePos}ms subs=$subtitleCount",
+        )
     }
 
     fun onPlaybackStateChanged(
@@ -55,12 +93,31 @@ class PlayerBreadcrumbTracker @Inject constructor() {
     ) {
         val cleanState = state.trim().take(16).ifEmpty { "UNKNOWN" }
         val safePos = positionMs.coerceAtLeast(0L)
+        val now = clockMs()
+        var stallDurationMs: Long? = null
+        var ownerSnapshot: String? = null
         synchronized(lock) {
             playbackState = cleanState
             this.positionMs = safePos
             this.playWhenReady = playWhenReady
             this.isPlaying = isPlaying
+            ownerSnapshot = ownerTag
+            if (cleanState == STATE_BUFFERING && playWhenReady) {
+                if (bufferingStartedAtMs == null) {
+                    bufferingStartedAtMs = now
+                    stallReportedForCurrentBuffer = false
+                }
+            } else {
+                stallDurationMs = consumeStallLocked(now)
+            }
             pushLocked("state=$cleanState(${safePos}ms)")
+        }
+        recordTimelineEvent(
+            name = "player_state",
+            detail = "state=$cleanState pos=${safePos}ms pwr=$playWhenReady playing=$isPlaying",
+        )
+        stallDurationMs?.let { duration ->
+            emitStallBundle(durationMs = duration, positionMs = safePos, ownerTag = ownerSnapshot)
         }
     }
 
@@ -71,14 +128,30 @@ class PlayerBreadcrumbTracker @Inject constructor() {
             this.positionMs = safePos
             pushLocked("playing=$isPlaying(${safePos}ms)")
         }
+        recordTimelineEvent(
+            name = "player_playing",
+            detail = "playing=$isPlaying pos=${safePos}ms",
+        )
     }
 
     fun onFirstFrameRendered(positionMs: Long) {
         val safePos = positionMs.coerceAtLeast(0L)
+        val now = clockMs()
+        var stallDurationMs: Long? = null
+        var ownerSnapshot: String? = null
         synchronized(lock) {
             firstFrameRendered = true
             this.positionMs = safePos
+            ownerSnapshot = ownerTag
+            stallDurationMs = consumeStallLocked(now)
             pushLocked("firstFrame(${safePos}ms)")
+        }
+        recordTimelineEvent(
+            name = "player_first_frame",
+            detail = "pos=${safePos}ms",
+        )
+        stallDurationMs?.let { duration ->
+            emitStallBundle(durationMs = duration, positionMs = safePos, ownerTag = ownerSnapshot)
         }
     }
 
@@ -89,6 +162,10 @@ class PlayerBreadcrumbTracker @Inject constructor() {
             surfaceHost = cleanHost
             pushLocked("surface=${if (attached) "attached" else "detached"}($cleanHost)")
         }
+        recordTimelineEvent(
+            name = "player_surface",
+            detail = "surface=${if (attached) "attached" else "detached"} host=$cleanHost",
+        )
     }
 
     fun onFullscreenChanged(fullscreen: Boolean) {
@@ -96,45 +173,111 @@ class PlayerBreadcrumbTracker @Inject constructor() {
             this.fullscreen = fullscreen
             pushLocked("fs=$fullscreen")
         }
+        recordTimelineEvent(
+            name = "player_fullscreen",
+            detail = "fullscreen=$fullscreen",
+        )
     }
 
     fun onRebuffer(positionMs: Long) {
         val safePos = positionMs.coerceAtLeast(0L)
+        val now = clockMs()
+        var ongoingStallMs: Long? = null
+        var ownerSnapshot: String? = null
         synchronized(lock) {
             this.positionMs = safePos
+            ownerSnapshot = ownerTag
+            val started = bufferingStartedAtMs
+            if (started != null && !stallReportedForCurrentBuffer) {
+                val elapsed = (now - started).coerceAtLeast(0L)
+                if (elapsed >= stallThresholdMs) {
+                    stallReportedForCurrentBuffer = true
+                    ongoingStallMs = elapsed
+                }
+            }
             pushLocked("rebuffer(${safePos}ms)")
+        }
+        recordTimelineEvent(
+            name = "player_rebuffer",
+            level = DiagnosticTimelineBuffer.LEVEL_WARN,
+            detail = "pos=${safePos}ms",
+        )
+        ongoingStallMs?.let { duration ->
+            emitStallBundle(durationMs = duration, positionMs = safePos, ownerTag = ownerSnapshot)
         }
     }
 
     fun onPreempted(assetTag: String? = null) {
+        val resolvedTag: String?
         synchronized(lock) {
             isPlaying = false
             playWhenReady = false
             surfaceAttached = false
-            pushLocked("preempted(${assetTag?.take(MAX_OWNER_TAG_CHARS) ?: ownerTag ?: "-"})")
+            bufferingStartedAtMs = null
+            stallReportedForCurrentBuffer = false
+            resolvedTag = assetTag?.take(MAX_OWNER_TAG_CHARS) ?: ownerTag
+            pushLocked("preempted(${resolvedTag ?: "-"})")
         }
+        recordTimelineEvent(
+            name = "player_preempted",
+            level = DiagnosticTimelineBuffer.LEVEL_INFO,
+            detail = "asset=${resolvedTag ?: "-"}",
+        )
     }
 
     fun onPlayerError(errorCode: String, positionMs: Long) {
         val cleanCode = errorCode.trim().take(48).ifEmpty { "UNKNOWN_ERROR" }
         val safePos = positionMs.coerceAtLeast(0L)
+        val ownerSnapshot: String?
         synchronized(lock) {
             lastErrorCode = cleanCode
             isPlaying = false
             this.positionMs = safePos
+            bufferingStartedAtMs = null
+            stallReportedForCurrentBuffer = false
+            ownerSnapshot = ownerTag
             pushLocked("error=$cleanCode(${safePos}ms)")
         }
+        recordTimelineEvent(
+            name = "player_error",
+            level = DiagnosticTimelineBuffer.LEVEL_ERROR,
+            detail = "code=$cleanCode pos=${safePos}ms asset=${ownerSnapshot ?: "-"}",
+        )
+        bundleManager?.triggerBundle(
+            trigger = DiagnosticTrigger.PLAYER_ERROR,
+            summary = "Player error code=$cleanCode pos=${safePos}ms",
+            fingerprint = "player_error:$cleanCode",
+        )
     }
 
     fun onRelease(assetTag: String? = null) {
+        val now = clockMs()
+        val resolvedTag: String?
+        val safePos: Long
+        var stallDurationMs: Long? = null
         synchronized(lock) {
+            resolvedTag = assetTag?.take(MAX_OWNER_TAG_CHARS) ?: ownerTag
+            safePos = positionMs
+            if (playWhenReady) {
+                stallDurationMs = consumeStallLocked(now)
+            } else {
+                bufferingStartedAtMs = null
+                stallReportedForCurrentBuffer = false
+            }
             playbackState = "IDLE"
             isPlaying = false
             playWhenReady = false
             surfaceAttached = false
             fullscreen = false
-            pushLocked("release(${assetTag?.take(MAX_OWNER_TAG_CHARS) ?: ownerTag ?: "-"})")
+            pushLocked("release(${resolvedTag ?: "-"})")
             ownerTag = null
+        }
+        recordTimelineEvent(
+            name = "player_release",
+            detail = "asset=${resolvedTag ?: "-"}",
+        )
+        stallDurationMs?.let { duration ->
+            emitStallBundle(durationMs = duration, positionMs = safePos, ownerTag = resolvedTag)
         }
     }
 
@@ -166,6 +309,45 @@ class PlayerBreadcrumbTracker @Inject constructor() {
         if (joined.length <= maxChars) joined else joined.takeLast(maxChars)
     }
 
+    private fun consumeStallLocked(nowMs: Long): Long? {
+        val started = bufferingStartedAtMs ?: return null
+        val alreadyReported = stallReportedForCurrentBuffer
+        bufferingStartedAtMs = null
+        stallReportedForCurrentBuffer = false
+        if (alreadyReported) return null
+        val elapsed = (nowMs - started).coerceAtLeast(0L)
+        return elapsed.takeIf { it >= stallThresholdMs }
+    }
+
+    private fun emitStallBundle(durationMs: Long, positionMs: Long, ownerTag: String?) {
+        recordTimelineEvent(
+            name = "buffer_stall",
+            durationMs = durationMs,
+            level = DiagnosticTimelineBuffer.LEVEL_WARN,
+            detail = "durationMs=$durationMs pos=${positionMs}ms asset=${ownerTag ?: "-"}",
+        )
+        bundleManager?.triggerBundle(
+            trigger = DiagnosticTrigger.PLAYER_STALL,
+            summary = "Player buffering stall durationMs=$durationMs pos=${positionMs}ms",
+            fingerprint = "player_stall:${ownerTag.orEmpty()}",
+        )
+    }
+
+    private fun recordTimelineEvent(
+        name: String,
+        durationMs: Long? = null,
+        level: String = DiagnosticTimelineBuffer.LEVEL_INFO,
+        detail: String? = null,
+    ) {
+        timelineBuffer?.record(
+            kind = DiagnosticTimelineBuffer.KIND_PLAYER,
+            name = name,
+            durationMs = durationMs,
+            level = level,
+            detail = detail,
+        )
+    }
+
     private fun pushLocked(event: String) {
         hasActivity = true
         breadcrumbs.addLast(event)
@@ -177,6 +359,8 @@ class PlayerBreadcrumbTracker @Inject constructor() {
     companion object {
         const val MAX_BREADCRUMBS = 20
         const val MAX_PLAYER_STATE_LENGTH = 256
+        const val STALL_TRIGGER_THRESHOLD_MS = 3_000L
+        private const val STATE_BUFFERING = "BUFFERING"
         private const val MAX_OWNER_TAG_CHARS = 24
         private const val DEFAULT_TRAIL_MAX_CHARS = 200
     }

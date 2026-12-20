@@ -9,7 +9,9 @@ import coil3.SingletonImageLoader
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
+import media.qimeng.app.core.data.diagnostics.DiagnosticBundleManager
 import media.qimeng.app.core.data.diagnostics.DiagnosticsBootstrapper
+import media.qimeng.app.core.data.diagnostics.FrameJankTracker
 import media.qimeng.app.core.data.events.EventSyncBootstrapper
 import media.qimeng.app.core.data.events.ServerEventConsumer
 import media.qimeng.app.core.data.prefetch.GridPrefetchCoordinator
@@ -64,6 +66,13 @@ class QimengApplication :
     @Inject
     lateinit var diagnosticsBootstrapper: DiagnosticsBootstrapper
 
+    /** 自动诊断包管理器与窗口帧卡顿监测（`BL-DIAG-1`） */
+    @Inject
+    lateinit var diagnosticBundleManager: DiagnosticBundleManager
+
+    @Inject
+    lateinit var frameJankTracker: FrameJankTracker
+
     /** 缩略图预取器（2026-09-18）：此处唯一作用是进程启动即构造，让登录态观察挂上电 */
     @Inject
     lateinit var thumbnailPrefetcher: ThumbnailPrefetcher
@@ -110,6 +119,7 @@ class QimengApplication :
         serverFailoverCoordinator.onAppCreate()
         eventSyncBootstrapper.onAppCreate()
         diagnosticsBootstrapper.onAppCreate()
+        registerActivityLifecycleCallbacks(frameJankTracker)
         thumbnailPrefetcher.onAppCreate()
         serverEventConsumer.onAppCreate()
     }
@@ -118,6 +128,9 @@ class QimengApplication :
         super.onTrimMemory(level)
         if (::schedulingSignals.isInitialized) {
             schedulingSignals.onTrimMemory(level)
+        }
+        if (::diagnosticBundleManager.isInitialized) {
+            diagnosticBundleManager.onTrimMemory(level)
         }
     }
 

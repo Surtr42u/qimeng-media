@@ -34,6 +34,7 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -45,6 +46,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -52,6 +54,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
+import media.qimeng.app.core.data.diagnostics.DiagnosticTimelineBuffer
 import media.qimeng.app.core.model.TabBarMaterial
 import media.qimeng.app.core.ui.component.TabScrollController
 import media.qimeng.app.core.ui.glass.FloatingTabDock
@@ -188,6 +195,24 @@ fun QimengNavHost(
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    val context = LocalContext.current
+    val timelineBuffer = remember(context) {
+        runCatching {
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                NavDiagnosticsEntryPoint::class.java,
+            ).diagnosticTimelineBuffer()
+        }.getOrNull()
+    }
+    DisposableEffect(navController, timelineBuffer) {
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            // 仅记录路由模式名（如 "detail/{assetId}" / "search?q={q}"），严禁记录敏感实参
+            val routePattern = destination.route?.takeIf { it.isNotBlank() } ?: return@OnDestinationChangedListener
+            timelineBuffer?.recordRoute(routePattern)
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
     // X1 壳层特化判定（2026-09-12 任务X）：当前目的地是否 detail 路由。destination.route
     // 是路由模式串（"detail/{assetId}"），与 [DetailRoutes.DETAIL_ROUTE] 精确等值即可覆盖
     // 全部详情实例——兄弟滑切 push 叠栈走同一路由模式，详情页没有更深层后代路由；中文 id
@@ -795,3 +820,10 @@ internal fun statsNavLinks(navController: NavHostController): StatsNavLinks = St
     // 单顶把重复导航收敛到既有栈顶实例
     onOpenTagSearch = { tag -> navController.navigate(Routes.searchRoute(tag)) { launchSingleTop = true } },
 )
+
+/** 导航层诊断时间线入口（`BL-DIAG-1`）：记录路由模式变更，保持 `MainViewModel` 与宿主签名零耦合。 */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface NavDiagnosticsEntryPoint {
+    fun diagnosticTimelineBuffer(): DiagnosticTimelineBuffer
+}

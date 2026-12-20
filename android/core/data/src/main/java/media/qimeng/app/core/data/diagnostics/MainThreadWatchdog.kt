@@ -18,6 +18,8 @@ internal class MainThreadWatchdogCore(
     private val mainThreadStackTrace: () -> String,
     private val isDebuggerConnected: () -> Boolean,
     private val clockMs: () -> Long,
+    private val timelineBuffer: DiagnosticTimelineBuffer? = null,
+    private val bundleManager: DiagnosticBundleManager? = null,
     private val anrThresholdMs: Long = DEFAULT_ANR_THRESHOLD_MS,
     private val severeThresholdMs: Long = DEFAULT_SEVERE_ANR_THRESHOLD_MS,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
@@ -58,6 +60,7 @@ internal class MainThreadWatchdogCore(
         var recordMessage: String? = null
         var recordStack: String? = null
         var recordPlayerState: String? = null
+        var recordStalledMs = 0L
 
         val shouldContinue = synchronized(stateLock) {
             if (!running) return@synchronized false
@@ -99,6 +102,7 @@ internal class MainThreadWatchdogCore(
                 if (outsideCooldown) {
                     reportedForCurrentTick = true
                     lastReportedAtMs = now
+                    recordStalledMs = stalledMs
                     recordLevel = if (stalledMs >= severeThresholdMs) {
                         ClientLogLevel.ERROR
                     } else {
@@ -122,6 +126,25 @@ internal class MainThreadWatchdogCore(
                 page = PAGE_ANR,
                 category = ClientLogRecorder.CATEGORY_ANR,
                 playerState = recordPlayerState,
+            )
+            val eventLevel = if (level == ClientLogLevel.ERROR) {
+                DiagnosticTimelineBuffer.LEVEL_ERROR
+            } else {
+                DiagnosticTimelineBuffer.LEVEL_WARN
+            }
+            timelineBuffer?.record(
+                kind = DiagnosticTimelineBuffer.KIND_ERROR,
+                name = "watchdog_stall",
+                durationMs = recordStalledMs,
+                level = eventLevel,
+                detail = recordStack?.let { "$message\n$it" } ?: message,
+                page = PAGE_ANR,
+            )
+            bundleManager?.triggerBundle(
+                trigger = DiagnosticTrigger.WATCHDOG,
+                summary = message,
+                fingerprint = "watchdog:${recordStack?.lineSequence()?.take(3)?.joinToString("|").orEmpty()}",
+                page = PAGE_ANR,
             )
         }
         return shouldContinue
@@ -152,6 +175,8 @@ class MainThreadWatchdog private constructor(
     constructor(
         recorder: ClientLogRecorder,
         playerBreadcrumbs: PlayerBreadcrumbTracker,
+        timelineBuffer: DiagnosticTimelineBuffer,
+        bundleManager: DiagnosticBundleManager,
     ) : this(
         core = MainThreadWatchdogCore(
             recorder = recorder,
@@ -160,6 +185,8 @@ class MainThreadWatchdog private constructor(
             mainThreadStackTrace = { formatMainThreadStack() },
             isDebuggerConnected = { Debug.isDebuggerConnected() },
             clockMs = System::currentTimeMillis,
+            timelineBuffer = timelineBuffer,
+            bundleManager = bundleManager,
         ),
         pollIntervalMs = MainThreadWatchdogCore.DEFAULT_POLL_INTERVAL_MS,
     )
@@ -174,6 +201,8 @@ class MainThreadWatchdog private constructor(
         anrThresholdMs: Long = MainThreadWatchdogCore.DEFAULT_ANR_THRESHOLD_MS,
         cooldownMs: Long = MainThreadWatchdogCore.DEFAULT_COOLDOWN_MS,
         pollIntervalMs: Long = MainThreadWatchdogCore.DEFAULT_POLL_INTERVAL_MS,
+        timelineBuffer: DiagnosticTimelineBuffer? = null,
+        bundleManager: DiagnosticBundleManager? = null,
     ) : this(
         core = MainThreadWatchdogCore(
             recorder = recorder,
@@ -182,6 +211,8 @@ class MainThreadWatchdog private constructor(
             mainThreadStackTrace = mainThreadStackTrace,
             isDebuggerConnected = isDebuggerConnected,
             clockMs = clockMs,
+            timelineBuffer = timelineBuffer,
+            bundleManager = bundleManager,
             anrThresholdMs = anrThresholdMs,
             cooldownMs = cooldownMs,
         ),
