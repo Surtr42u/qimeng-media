@@ -376,3 +376,79 @@ func TestUploadAndReplaceVideoProbeGate(t *testing.T) {
 	}
 	assertNoUploadStaging(t, root)
 }
+
+func TestVideoProbeTimeoutPropagatesDistinctError(t *testing.T) {
+	svc, library, root, origPNG := uploadFixture(t)
+	ctx := context.Background()
+
+	readRoot := t.TempDir()
+	svc.cfg.IngestLocal.ReadRoots = []string{readRoot}
+	mkvBytes := append([]byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F}, bytes.Repeat([]byte{0x42}, 48)...)
+	srcVideo := filepath.Join(readRoot, "timeout_clip.mkv")
+	if err := os.WriteFile(srcVideo, mkvBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc.videoProbe = func(_ context.Context, _ string) error {
+		return &filing.VideoProbeTimeoutError{Attempts: 2, Reason: "探测超时"}
+	}
+
+	// 1) 直传返回 ErrVideoProbeTimeout 且不匹配 ErrIncompleteMedia。
+	_, err := svc.DirectWithResult(ctx, DirectUpload{
+		LibraryID: library, Filename: "timeout_direct.mkv",
+		ContentLength: int64(len(mkvBytes)), Body: bytes.NewReader(mkvBytes),
+	})
+	if !errors.Is(err, filing.ErrVideoProbeTimeout) || errors.Is(err, filing.ErrIncompleteMedia) {
+		t.Fatalf("直传探测超时应返回 ErrVideoProbeTimeout 而非 ErrIncompleteMedia, got %v", err)
+	}
+
+	// 2) 分片 complete 返回 ErrVideoProbeTimeout。
+	snap, err := svc.CreateUploadSession(ctx, SessionUpload{
+		LibraryID: library, Filename: "timeout_chunked.mkv", Size: int64(len(mkvBytes)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.uploads.Append(snap.ID, 0, bytes.NewReader(mkvBytes)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.CompleteUploadSessionWithResult(ctx, snap.ID, "")
+	if !errors.Is(err, filing.ErrVideoProbeTimeout) || errors.Is(err, filing.ErrIncompleteMedia) {
+		t.Fatalf("分片探测超时应返回 ErrVideoProbeTimeout, got %v", err)
+	}
+
+	// 3) 原件替换返回 ErrVideoProbeTimeout。
+	asset, err := svc.Direct(ctx, DirectUpload{
+		LibraryID: library, Filename: "timeout_keep.png",
+		ContentLength: int64(len(origPNG)), Body: bytes.NewReader(origPNG),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.ReplaceAssetContent(ctx, ReplaceAssetRequest{
+		AssetID: asset.AssetID, ExpectedContentVersion: 1,
+		Filename: "timeout_keep.mkv", ContentLength: int64(len(mkvBytes)),
+		Body: bytes.NewReader(mkvBytes),
+	})
+	if !errors.Is(err, filing.ErrVideoProbeTimeout) || errors.Is(err, filing.ErrIncompleteMedia) {
+		t.Fatalf("替换探测超时应返回 ErrVideoProbeTimeout, got %v", err)
+	}
+
+	// 4) 本机直接入库与批量入库单项返回 VIDEO_PROBE_TIMEOUT。
+	_, err = svc.IngestLocal(ctx, IngestLocalRequest{
+		LibraryID: library, SourcePath: srcVideo, FileName: "timeout_local.mkv", Move: false,
+	})
+	if !errors.Is(err, filing.ErrVideoProbeTimeout) || errors.Is(err, filing.ErrIncompleteMedia) {
+		t.Fatalf("本机入库探测超时应返回 ErrVideoProbeTimeout, got %v", err)
+	}
+	batchRes, err := svc.IngestLocalBatch(ctx, IngestLocalBatchRequest{
+		LibraryID: library,
+		Items:     []IngestLocalBatchItem{{SourcePath: srcVideo, FileName: "timeout_batch.mkv"}},
+	})
+	if err != nil {
+		t.Fatalf("批量入库单项超时不应中止整批: %v", err)
+	}
+	if batchRes.Failed != 1 || len(batchRes.Items) != 1 || batchRes.Items[0].ErrorCode != "VIDEO_PROBE_TIMEOUT" {
+		t.Fatalf("批量入库单项超时应报 VIDEO_PROBE_TIMEOUT, got %+v", batchRes)
+	}
+	assertNoUploadStaging(t, root)
+}

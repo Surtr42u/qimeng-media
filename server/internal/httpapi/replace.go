@@ -136,6 +136,9 @@ func (s *Server) writeReplaceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, mediawrite.ErrTargetEscape):
 		writeErr(w, http.StatusBadRequest, codePathEscape, "目标路径不合法")
 		return
+	case errors.Is(err, filing.ErrVideoProbeTimeout):
+		writeErr(w, http.StatusServiceUnavailable, codeVideoProbeTimeout, videoProbeTimeoutMessage)
+		return
 	case errors.Is(err, filing.ErrIncompleteMedia):
 		writeErr(w, http.StatusUnprocessableEntity, codeIncompleteMedia, incompleteMediaMessage(err))
 		return

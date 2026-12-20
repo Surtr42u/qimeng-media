@@ -8,7 +8,7 @@
 - **选型原则**：源文件与媒体库同机/同分区（含局域网挂载）→ 走本机直接入库 `POST /api/v1/libraries/{libraryId}/ingest-local`（同盘 `rename` 毫秒级）；外网、手机 App、跨设备 → 走 `POST /assets/upload` / `POST /uploads` 分片流式上传。两者共用 `mediawrite` 入库管线，索引结果完全一致。
 - **请求 `{sourcePath, fileName, directory?, move?}`**：
   - `sourcePath` 须位于 `ingest_local.read_roots`（`QIMENG_INGEST_LOCAL_ROOTS`，空则一律拒绝）内绝对路径；目标目录限库根内；文件名走清洗/扩展名白名单 + 魔数嗅探。
-  - **防写入中抢跑与容器完整性硬门禁**：拒绝未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）；近 2s 修改源文件复核写入稳定性与落位大小，变动中返回 `409 SOURCE_BUSY`；本机入库、直传、分片完成与无损替换均在落盘前执行纯 Go 容器完整性校验（本机入库视频另走可选 `ffprobe` 兜底），不完整/截断返回 `422 INCOMPLETE_MEDIA`；批量本机入库单项命中 `SOURCE_BUSY`/`INCOMPLETE_MEDIA` 时写入单项错误码且不中断同批其他完整文件。
+  - **防写入中抢跑与容器完整性硬门禁**：拒绝未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）；近 2s 修改源文件复核写入稳定性与落位大小，变动中返回 `409 SOURCE_BUSY`；本机入库、直传、分片完成与无损替换均在落盘前执行纯 Go 容器完整性校验（视频另走可选 `ffprobe` 15s 超时兜底 + 250ms 短退避重试 1 次），不完整/截断返回 `422 INCOMPLETE_MEDIA`，连续探测超时独立返回 `503 VIDEO_PROBE_TIMEOUT`（明确提示磁盘或系统繁忙、文件未必损坏，可稍后重试，绝不误报为截断）；批量本机入库单项命中 `SOURCE_BUSY`/`INCOMPLETE_MEDIA`/`VIDEO_PROBE_TIMEOUT` 时写入单项错误码且不中断同批其他完整文件。
   - `move` 默认 `true`：同分区原子 `rename`；跨分区复制 → 长度+SHA256 复核 → 建索引成功后删源。`move=false` 仅复制保源；任意失败不丢源。
   - **幂等与防覆盖**：目标已存在且 size+SHA256 一致 → `200 {status:"already_present"}`（源不动）；内容不同 → `409`（绝不覆盖）。本通道不删库内资产。
 - **响应、Go Scope 分叉与 AI 侧边界**：`IngestLocalResult` 成功入库返回 `201`（`status=ingested`）。**Go `aiauth` scope 分叉**：`POST /api/v1/libraries/{libraryId}/ingest-local` 与 `POST /api/v1/libraries/{libraryId}/ingest-local/batch` 归属 `/api/v1/libraries/` 写路由，需 **`library.write`** scope；而 `POST /api/v1/assets/upload`、`/api/v1/uploads*` 与 `POST /api/v1/assets/{id}/replace` 需 **`asset.upload`** scope（以 `server/internal/httpapi/aiclient.go` 为准）。MCP 侧现行统一入口为 `asset.ingest(mode='local')`（单批 ≤100 项，支持 `paths`/`items`/`folder` 展开、`dryRun=true` 预演，底层调用 `ingest-local/batch`，源须在 `QIMENG_AI_STORAGES` 内且不在库根内），见 [ai_maintenance/README](../../tools/ai_maintenance/README.md#5-filerefartifactref-与安全边界)；服务端 `QIMENG_INGEST_LOCAL_ROOTS` 与 AI 侧 `QIMENG_AI_STORAGES` 独立配置，不可互代。
@@ -89,3 +89,12 @@
 
 - **`GET /api/v1/duplicates/similar`**（只读，AI `read` scope 可读）：支持 `limit`（1–100 默认 30）/`offset`/`libraryId`/`kind`/`mediaType`/`maxDhashDistance`（0–20 默认 8）/`maxPhashDistance`（0–20 默认 10）/`includeExact`（默认 `false` 排除同 SHA-256 精确组）。返回 `totalGroups`/`truncated`（50,000 候选上限）/`scannedAssets`/`progress` 与 `groups`（含 `recommendedKeepAssetId` 只读建议、相对锚点 dHash/pHash 距离、`v5` 签名 `thumbUrl` 与 D-19 字幕摘要）。仅人工审阅参考，绝不自动删原件、不放宽合并的同 SHA-256 与管理员鉴权红线。
 - **`GET /api/v1/system/phash-backfill`**（只读，AI `read` scope 可读）：返回 `PerceptualHashProgress`（`totalAssets`/`hashedAssets`/`pendingAssets`/`missingThumbAssets`/`progressPercent`/`running`/`algoVersion`），并作为可选 `phashBackfill` 透出至 `GET /api/v1/system/status`。
+
+## 重复/相似成对允许与忽略（BL-DUP-3，Migration `0030`）
+
+- **落库与自动失效**：`duplicate_ignores` 按规范有序资产对 `(min(a,b), max(a,b))` 与作用域（`exact`/`similar`）持久化，并记录忽略时双方 `content_version`。仅影响重复体检展示，绝不修改或删除任何真实资产；任一资产被无损替换递增 `content_version` 或被删除后，该条忽略自动失效并重新参与体检。
+- **过滤语义**：同指纹组内全部两两对均被忽略时隐藏该组；组内新增第 3 份未忽略重复时仅保留参与至少一条未忽略边的资产并重算 `reclaimableBytes`/`totalGroups`；相似图聚类过滤有效忽略对，新增第 3 份相似图仍可与未忽略项成组。
+- **端点与权限**：
+  - `GET /api/v1/duplicates/ignores`（可选 `scope`/`limit` 1–200 默认 50/`offset`，管理员会话与 AI `read` scope 可读）：仅返回当前仍有效的成对忽略记录（含双方 `thumbUrl`）。
+  - `POST /api/v1/duplicates/ignores`（仅管理员会话，AI 写 403）：提交 `scope` 及 `pairs`（≤100 对）或 `assetIds`（2..50 项展开为全部两两有序对），返回 `{scope, createdOrUpdated}`。
+  - `DELETE /api/v1/duplicates/ignores`（仅管理员会话，AI 写 403，必填 query `scope`/`assetIdA`/`assetIdB`）：幂等撤销单条成对忽略（`204`）。

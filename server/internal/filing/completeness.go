@@ -21,7 +21,11 @@ const (
 	// maxISOBMFFBoxes 限制 ISO BMFF 顶层 box 遍历步数，防畸形/恶意文件死循环或 DoS。
 	maxISOBMFFBoxes = 4096
 	// videoProbeTimeout 为可选 ffprobe 容器完整性兜底校验的单次超时上限。
-	videoProbeTimeout = 5 * time.Second
+	videoProbeTimeout = 15 * time.Second
+	// videoProbeRetryBackoff 为 ffprobe 超时后短退避重试的等待时长。
+	videoProbeRetryBackoff = 250 * time.Millisecond
+	// videoProbeMaxAttempts 为 ffprobe 单次校验的最大尝试次数（首次 + 1 次超时重试）。
+	videoProbeMaxAttempts = 2
 	// pngMinBytes 为合法 PNG 最小字节数（8B 签名 + 25B IHDR 块，实际完整 PNG 另需 12B IEND）。
 	pngMinBytes = 33
 	// pngTailScanBytes 为检查 PNG IEND 结束块时回溯的文件尾窗口。
@@ -46,6 +50,15 @@ var (
 	ErrSourceBusy = errors.New("filing: 源文件正在写入中或尚未稳定")
 	// ErrIncompleteMedia 表示媒体文件不完整、已截断或带有未完成下载临时后缀。
 	ErrIncompleteMedia = errors.New("filing: 媒体文件不完整或已截断")
+	// ErrVideoProbeTimeout 表示 ffprobe 视频容器探测超时（系统或磁盘繁忙，文件未必损坏，可稍后重试）。
+	// 与 ErrIncompleteMedia 严格独立，绝不 Unwrap 到 ErrIncompleteMedia。
+	ErrVideoProbeTimeout = errors.New("filing: 视频容器探测超时")
+
+	// 以下钩子仅用于包内单测注入超时/重试场景，生产保持默认常量与 exec 实现。
+	ffprobeLookPath           = exec.LookPath
+	ffprobeCommandRunner      = runFFprobeCommand
+	probeTimeoutOverride      = videoProbeTimeout
+	probeRetryBackoffOverride = videoProbeRetryBackoff
 
 	pngSignature   = []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
 	pngIENDChunk   = []byte{0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82}
@@ -81,6 +94,25 @@ func (e *IncompleteMediaError) Error() string {
 }
 
 func (e *IncompleteMediaError) Unwrap() error { return ErrIncompleteMedia }
+
+// VideoProbeTimeoutError 表示视频容器探测超时（可稍后重试，绝不 Unwrap 到 ErrIncompleteMedia）。
+type VideoProbeTimeoutError struct {
+	Attempts int
+	Timeout  time.Duration
+	Reason   string
+}
+
+func (e *VideoProbeTimeoutError) Error() string {
+	if e == nil {
+		return ErrVideoProbeTimeout.Error()
+	}
+	if e.Reason != "" {
+		return fmt.Sprintf("%s: %s", ErrVideoProbeTimeout.Error(), e.Reason)
+	}
+	return ErrVideoProbeTimeout.Error()
+}
+
+func (e *VideoProbeTimeoutError) Unwrap() error { return ErrVideoProbeTimeout }
 
 // HasPartialDownloadSuffix 不区分大小写识别常见下载器未完成临时后缀（.part/.tmp/.crdownload/.tdl/.downloading/.aria2/.partial）。
 func HasPartialDownloadSuffix(name string) bool {
@@ -557,13 +589,13 @@ type ffprobeCompleteOutput struct {
 }
 
 // ProbeVideoContainerComplete 使用 PATH 上的 ffprobe 对视频做容器完整性兜底校验。
-// 若本机未安装 ffprobe，则平滑降级返回 nil（由纯 Go 容器校验兜底）；安装时限时 5s 校验存在有效音视频流且时长 > 0。
+// 若本机未安装 ffprobe，则平滑降级返回 nil（由纯 Go 容器校验兜底）；安装时单次限时 15s（超时短退避重试 1 次）校验存在有效音视频流且时长 > 0。
 func ProbeVideoContainerComplete(ctx context.Context, absPath string) error {
 	return ProbeVideoContainerCompleteWithBin(ctx, "", absPath)
 }
 
 // ProbeVideoContainerCompleteWithBin 允许组合根注入显式配置的 ffprobe 路径（空则回退 PATH 查找 "ffprobe"）。
-// 统一附加 `-protocol_whitelist file`（SECURITY 红线），无 shell 拼接。
+// 统一附加 `-protocol_whitelist file`（SECURITY 红线），无 shell 拼接；遇到超时短退避重试 1 次，连续超时返回 *VideoProbeTimeoutError。
 func ProbeVideoContainerCompleteWithBin(ctx context.Context, ffprobeBin, absPath string) error {
 	cleaned := strings.TrimSpace(absPath)
 	if cleaned == "" || strings.HasPrefix(cleaned, "-") || !filepath.IsAbs(cleaned) {
@@ -573,7 +605,7 @@ func ProbeVideoContainerCompleteWithBin(ctx context.Context, ffprobeBin, absPath
 	if targetBin == "" {
 		targetBin = "ffprobe"
 	}
-	resolvedBin, err := exec.LookPath(targetBin)
+	resolvedBin, err := ffprobeLookPath(targetBin)
 	if err != nil {
 		return nil
 	}
@@ -583,8 +615,14 @@ func ProbeVideoContainerCompleteWithBin(ctx context.Context, ffprobeBin, absPath
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, videoProbeTimeout)
-	defer cancel()
+	timeout := probeTimeoutOverride
+	if timeout <= 0 {
+		timeout = videoProbeTimeout
+	}
+	backoff := probeRetryBackoffOverride
+	if backoff < 0 {
+		backoff = videoProbeRetryBackoff
+	}
 
 	args := []string{
 		"-v", "error",
@@ -594,19 +632,62 @@ func ProbeVideoContainerCompleteWithBin(ctx context.Context, ffprobeBin, absPath
 		"-of", "json",
 		"-i", cleaned,
 	}
-	cmd := exec.CommandContext(probeCtx, resolvedBin, args...)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
+	for attempt := 1; attempt <= videoProbeMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, timeout)
+		stdout, runErr := ffprobeCommandRunner(probeCtx, resolvedBin, args)
+		probeErr := probeCtx.Err()
+		cancel()
+		if runErr == nil {
+			return validateFFprobeCompleteJSON(stdout)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
-			return &IncompleteMediaError{Format: "video", Reason: "视频容器探测超时（文件可能未完成写入或磁盘无响应）"}
+		if errors.Is(probeErr, context.DeadlineExceeded) || errors.Is(runErr, context.DeadlineExceeded) {
+			if attempt < videoProbeMaxAttempts {
+				if err := sleepWithContext(ctx, backoff); err != nil {
+					return err
+				}
+				continue
+			}
+			return &VideoProbeTimeoutError{
+				Attempts: attempt,
+				Timeout:  timeout,
+				Reason:   "视频容器探测超时（磁盘或系统繁忙，文件本身未必损坏，请稍后重试，勿删除或重新下载）",
+			}
 		}
 		return &IncompleteMediaError{Format: "video", Reason: "ffprobe 检测到视频容器不完整或已截断"}
 	}
-	return validateFFprobeCompleteJSON(stdout.Bytes())
+	return &VideoProbeTimeoutError{
+		Attempts: videoProbeMaxAttempts,
+		Timeout:  timeout,
+		Reason:   "视频容器探测超时（磁盘或系统繁忙，文件本身未必损坏，请稍后重试，勿删除或重新下载）",
+	}
+}
+
+func runFFprobeCommand(ctx context.Context, resolvedBin string, args []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, resolvedBin, args...)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err := cmd.Run()
+	return stdout.Bytes(), err
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func validateFFprobeCompleteJSON(raw []byte) error {

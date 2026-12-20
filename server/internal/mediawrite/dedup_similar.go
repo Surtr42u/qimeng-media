@@ -115,6 +115,17 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 		rawRows = rawRows[:maxCandidates]
 	}
 
+	ignoredPairs, err := store.ListActiveDuplicateIgnorePairs(ctx, s.conn, store.DuplicateIgnoreScopeSimilar)
+	if err != nil {
+		return SimilarDuplicateGroupList{}, fail(InternalFailure, "加载视觉相似忽略集合", err)
+	}
+	var isPairIgnored func(assetIDA, assetIDB string) bool
+	if len(ignoredPairs) > 0 {
+		isPairIgnored = func(a, b string) bool {
+			return isPairIgnoredInSet(ignoredPairs, a, b)
+		}
+	}
+
 	candidates, metaByID := s.filterFreshSimilarCandidates(rawRows)
 	clustered := perceptualhash.ClusterSimilar(candidates, perceptualhash.ClusterOptions{
 		MaxDhashDistance: filter.MaxDhashDistance,
@@ -122,6 +133,7 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 		ExcludeExact:     !filter.IncludeExact,
 		MaxCandidates:    maxCandidates,
 		MaxGroupSize:     perceptualhash.DefaultMaxGroupSize,
+		IsPairIgnored:    isPairIgnored,
 	})
 
 	matchedGroups := filterSimilarGroupsByScope(clustered.Groups, metaByID, filter.LibraryID, filter.Kind)
@@ -146,7 +158,7 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 
 	out.Groups = make([]SimilarDuplicateGroup, 0, len(pageGroups))
 	for _, grp := range pageGroups {
-		if assembled, ok := assembleSimilarGroup(grp, metaByID, hydrated, filter.MaxDhashDistance, filter.MaxPhashDistance); ok {
+		if assembled, ok := assembleSimilarGroup(grp, metaByID, hydrated, filter.MaxDhashDistance, filter.MaxPhashDistance, isPairIgnored); ok {
 			out.Groups = append(out.Groups, assembled)
 		}
 	}
@@ -266,6 +278,7 @@ func assembleSimilarGroup(
 	metaByID map[string]similarCandidateMeta,
 	hydrated map[string]store.DuplicateItemRow,
 	maxDhashDist, maxPhashDist int,
+	isPairIgnored func(assetIDA, assetIDB string) bool,
 ) (SimilarDuplicateGroup, bool) {
 	liveRows, fullCands := collectLiveSimilarMembers(grp.Members, metaByID, hydrated)
 	if len(liveRows) < 2 {
@@ -273,9 +286,9 @@ func assembleSimilarGroup(
 	}
 
 	// 回填完整收藏/点赞/标签/浏览权重后最终确定推荐保留锚点（分辨率→大小→互动→assetId），
-	// 并守住所有成员相对最终锚点的星型汉明距离阈值上限。
+	// 并守住所有成员相对最终锚点的星型汉明距离阈值上限与成对忽略约束。
 	keepID, liveRows, ok := resolveSimilarGroupKeep(
-		grp.RecommendedKeepAssetID, fullCands, liveRows, metaByID, hydrated, maxDhashDist, maxPhashDist,
+		grp.RecommendedKeepAssetID, fullCands, liveRows, metaByID, hydrated, maxDhashDist, maxPhashDist, isPairIgnored,
 	)
 	if !ok {
 		return SimilarDuplicateGroup{}, false
@@ -379,9 +392,10 @@ func resolveSimilarGroupKeep(
 	metaByID map[string]similarCandidateMeta,
 	hydrated map[string]store.DuplicateItemRow,
 	maxD, maxP int,
+	isPairIgnored func(assetIDA, assetIDB string) bool,
 ) (string, []store.DuplicateItemRow, bool) {
 	keepID := perceptualhash.PickRecommendedKeep(fullCands)
-	if keepID == origAnchorID || allWithinStarBounds(liveRows, metaByID, keepID, maxD, maxP) {
+	if keepID == origAnchorID || allWithinStarBounds(liveRows, metaByID, keepID, maxD, maxP, isPairIgnored) {
 		return keepID, liveRows, true
 	}
 	if _, origAlive := hydrated[origAnchorID]; origAlive {
@@ -393,6 +407,9 @@ func resolveSimilarGroupKeep(
 		id := liveRows[i].AssetID
 		if id == keepID {
 			filtered = append(filtered, liveRows[i])
+			continue
+		}
+		if isPairIgnored != nil && isPairIgnored(keepID, id) {
 			continue
 		}
 		meta := metaByID[id]
@@ -412,12 +429,16 @@ func allWithinStarBounds(
 	metaByID map[string]similarCandidateMeta,
 	anchorID string,
 	maxD, maxP int,
+	isPairIgnored func(assetIDA, assetIDB string) bool,
 ) bool {
 	anchorMeta := metaByID[anchorID]
 	for i := range rows {
 		id := rows[i].AssetID
 		if id == anchorID {
 			continue
+		}
+		if isPairIgnored != nil && isPairIgnored(anchorID, id) {
+			return false
 		}
 		meta := metaByID[id]
 		if perceptualhash.HammingDistance(anchorMeta.dhash64, meta.dhash64) > maxD ||

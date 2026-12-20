@@ -33,6 +33,7 @@ import (
 	"qimeng-media/server/internal/buildinfo"
 	"qimeng-media/server/internal/config"
 	"qimeng-media/server/internal/creatorprofile"
+	"qimeng-media/server/internal/diagbundle"
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/hashbackfill"
@@ -351,6 +352,14 @@ func main() {
 			"lensPerDay", cfg.Research.LensPerDay,
 			"providerPerMinute", cfg.Research.ProviderPerMinute)
 	}
+	diagBundleStore, diagErr := diagbundle.NewStore(diagbundle.Options{
+		Dir: filepath.Join(cfg.DataDir, filepath.FromSlash(diagbundle.DirRelPath)),
+		Now: time.Now,
+	})
+	if diagErr != nil {
+		logger.Warn("初始化自动诊断包目录存储失败，降级为内存存储", "error", diagErr)
+		diagBundleStore, _ = diagbundle.NewStore(diagbundle.Options{Now: time.Now})
+	}
 	apiSrv, err := httpapi.New(httpapi.Deps{
 		CreatorProfiles: creatorProfiles,
 		Revision:        revisionService, Writes: writeService, TXT: txtService,
@@ -367,6 +376,7 @@ func main() {
 		TokenTTL:    cfg.TokenTTL,
 		Logger:      logger,
 		LogStore:    logStore,
+		DiagBundles: diagBundleStore,
 		Version:     version,
 		// 上传挂靠编排 + 作者总表镜像 + 作者编辑用例（ADR-0019：DI 在
 		// main；三服务无额外外部依赖，缺省实例即生产实现，这里显式装配是

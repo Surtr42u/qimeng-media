@@ -153,7 +153,7 @@ paths:
         成功后才删源；move=false 只复制保源。任何失败都不丢源文件。
         完整性与防抢跑硬门禁：拒绝未完成下载临时后缀（.part/.tmp/.crdownload/.tdl/.downloading/.aria2/.partial），
         对近 2s 内修改的源文件做写入稳定性复核（写入中返回 409 SOURCE_BUSY），并在落盘前校验容器结构完整性
-        （纯 Go 校验 MP4/MOV/AVIF/WebP/PNG/JPEG/GIF/AVI/MKV/WebM，视频另由可选 ffprobe 兜底；截断返回 422 INCOMPLETE_MEDIA）。
+        （纯 Go 校验 MP4/MOV/AVIF/WebP/PNG/JPEG/GIF/AVI/MKV/WebM，视频另由可选 ffprobe 兜底；截断返回 422 INCOMPLETE_MEDIA，探测超时返回 503 VIDEO_PROBE_TIMEOUT 可稍后重试）。
       parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
       requestBody:
         required: true
@@ -168,6 +168,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: '目标已存在且内容不同（CONFLICT）、源文件正在写入中或尚未稳定（SOURCE_BUSY），或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: '媒体文件不完整、已截断或源文件名带未完成下载临时后缀（INCOMPLETE_MEDIA）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: '视频容器探测超时（VIDEO_PROBE_TIMEOUT；磁盘或系统繁忙，文件未必损坏，可稍后重试）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
   /api/v1/libraries/{libraryId}/ingest-local/batch:
     post:
@@ -175,7 +176,7 @@ paths:
       description: |
         在单次 HTTP 往返内顺序执行最多 100 项本机直接入库，并允许在入库成功后同批绑定
         初始出处/角色（`source_origin='explicit'`）、标签与常规作者（COS 库禁止绑定常规作者）。
-        单条触发 `LIBRARY_MEDIA_TYPE_DISALLOWED`、`SOURCE_BUSY`、`INCOMPLETE_MEDIA`、目标冲突或重复拒绝时不中断整批，逐项返回状态、
+        单条触发 `LIBRARY_MEDIA_TYPE_DISALLOWED`、`SOURCE_BUSY`、`INCOMPLETE_MEDIA`、`VIDEO_PROBE_TIMEOUT`、目标冲突或重复拒绝时不中断整批，逐项返回状态、
         错误码与目标库建议列表（`suggestedLibraries`）。未撞大小同分区移动继续走 Phase 4 D-09
         零读盘 `rename` 快路径。
       parameters: [ { $ref: "#/components/parameters/LibraryId" } ]
@@ -661,6 +662,7 @@ paths:
         "409": { description: '任务参数冲突（UPLOAD_ID_CONFLICT）或 duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "410": { $ref: "#/components/responses/UploadedAssetGone" }
         "422": { description: '上传的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: '视频容器探测超时（VIDEO_PROBE_TIMEOUT；磁盘或系统繁忙，文件未必损坏，可稍后重试）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   # ---------- 断点续传上传（tus 1.0 核心语义极简子集，ADR-0028） ----------
@@ -761,6 +763,7 @@ paths:
         "409": { description: 'duplicatePolicy=reject 命中同指纹资产（DUPLICATE_ASSET，details.duplicates 附已有资产摘要）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "410": { $ref: "#/components/responses/UploadedAssetGone" }
         "422": { description: '拼装后的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA，会话保留可修正重试）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: '视频容器探测超时（VIDEO_PROBE_TIMEOUT；磁盘或系统繁忙，会话保留可稍后重试）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   /api/v1/assets/{assetId}/replace:
@@ -794,6 +797,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: '乐观锁版本冲突（CONTENT_VERSION_CONFLICT）或新目标路径已被占用（TARGET_EXISTS / CONFLICT）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "422": { description: '替换的媒体文件容器不完整或已截断（INCOMPLETE_MEDIA，旧原件不动）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: '视频容器探测超时（VIDEO_PROBE_TIMEOUT；磁盘或系统繁忙，旧原件不动，可稍后重试）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "507": { $ref: "#/components/responses/StorageUnavailable" }
 
   /api/v1/duplicates:
@@ -862,6 +866,54 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: '跨库类型禁止合并（CROSS_LIBRARY_KIND_MERGE_FORBIDDEN）、哈希缺失或不一致（CONTENT_HASH_MISMATCH）或幂等键参数冲突（IDEMPOTENCY_CONFLICT）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /api/v1/duplicates/ignores:
+    get:
+      operationId: listDuplicateIgnores
+      summary: 已允许/忽略的重复成对记录列表（只读，AI read scope 可访问）
+      description: |
+        分页返回当前仍然有效的成对忽略记录（两端资产均属启用库，且 content_version 与忽略时一致；
+        任一资产被无损替换递增 content_version 或删除后自动失效并退出列表）。
+      parameters:
+        - { name: scope, in: query, schema: { $ref: "#/components/schemas/DuplicateIgnoreScope" }, description: 可选作用域过滤（exact 同指纹重复 / similar 视觉相似候选；省略返回全部） }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 }, description: 每页最多返回条数（默认 50，上限 200） }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: 分页偏移量 }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DuplicateIgnoreList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      operationId: createDuplicateIgnores
+      summary: 创建或刷新重复/相似资产成对忽略记录（仅管理员会话）
+      description: |
+        按规范有序资产对 (min(a,b), max(a,b)) 持久化忽略记录，并锁定当前双方 content_version；
+        可传 pairs（最多 100 对）或 assetIds（2..50 项，自动展开为全部两两有序对）。
+        严守只影响重复体检展示，绝不修改或删除任何真实资产或关联数据。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DuplicateIgnoreCreateRequest" }
+      responses:
+        "200": { description: 已创建或刷新成对忽略记录, content: { application/json: { schema: { $ref: "#/components/schemas/DuplicateIgnoreCreateResponse" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      operationId: deleteDuplicateIgnore
+      summary: 撤销单条重复/相似资产成对忽略记录（仅管理员会话）
+      description: |
+        按作用域与任意顺序的一对资产 ID 删除忽略记录（幂等 204），撤销后该对资产将重新出现在重复/相似体检中。
+      parameters:
+        - { name: scope, in: query, required: true, schema: { $ref: "#/components/schemas/DuplicateIgnoreScope" }, description: 忽略作用域（exact 或 similar） }
+        - { name: assetIdA, in: query, required: true, schema: { type: string }, description: 成对资产 ID A }
+        - { name: assetIdB, in: query, required: true, schema: { type: string }, description: 成对资产 ID B }
+      responses:
+        "204": { description: 已撤销 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/v1/assets/{assetId}/move:
     post:
@@ -1646,6 +1698,77 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /api/v1/diagnostics/bundles:
+    post:
+      operationId: uploadDiagnosticBundle
+      summary: 客户端自动诊断包上报（独立磁盘轮转落盘，非 kv_settings）
+      description: |
+        客户端在检测到微卡顿、主线程看门狗超时、慢图解码、播放卡滞/异常、网络异常或崩溃时自动打包上下文时间线上报。
+        服务端经 os.Root 写入 <DataDir>/diagnostics/bundles/（单包 JSON 上限 256 KiB 超限返 400；最多保留 100 份且总占用上限 20 MiB，超限按时间淘汰最旧）；
+        bundleId 严格字符白名单校验并支持幂等去重（首次 201，重复 200）；独立令牌桶限速 12 次/小时、突发 4（超限 429 RATE_LIMITED + Retry-After）；
+        写入与读取均经 applog.RedactString 全字段脱敏。仅认证管理员会话可上报，AI 凭据拒绝（403）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagnosticBundleUpload" }
+      responses:
+        "201": { description: 诊断包首次落盘成功, content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticBundleUploadResponse" } } } }
+        "200": { description: 重复 bundleId 幂等命中（未重复写入）, content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticBundleUploadResponse" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    get:
+      operationId: listDiagnosticBundles
+      summary: 自动诊断包摘要列表（新→旧；管理员会话及 AI read scope 可访问）
+      description: |
+        按接收时间倒序返回服务端当前磁盘留存的脱敏诊断包摘要列表及总份数/总字节数。
+        支持按触发原因、设备型号子串、起始时间戳过滤及 limit 截断（默认 20，上限 100）。
+      parameters:
+        - name: trigger
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/DiagnosticBundleTrigger" }
+          description: 精确触发原因过滤
+        - name: deviceModel
+          in: query
+          required: false
+          schema: { type: string, maxLength: 64 }
+          description: 按设备型号子串过滤（大小写不敏感）
+        - name: sinceTs
+          in: query
+          required: false
+          schema: { type: integer, format: int64 }
+          description: 仅返回 triggeredAtMs >= sinceTs 的诊断包（Unix 毫秒）
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+          description: 最多返回条数（默认 20，范围 1–100）
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticBundleList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/diagnostics/bundles/{bundleId}:
+    get:
+      operationId: getDiagnosticBundle
+      summary: 自动诊断包完整脱敏详情（管理员会话及 AI read scope 可访问）
+      description: |
+        按严格字符白名单校验 bundleId 后读取单份自动诊断包的完整脱敏时间线与内存摘要；非法 bundleId 返回 400，不存在返回 404。
+      parameters:
+        - name: bundleId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 64 }
+          description: 诊断包唯一标识（仅允许字母、数字、连字符与下划线）
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticBundleDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   # ---------- 系统 ----------
   /api/v1/healthz:
     get:
@@ -2070,7 +2193,7 @@ components:
       type: object
       required: [code, message]
       properties:
-        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/SOURCE_BUSY/INCOMPLETE_MEDIA/...） }
+        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/...） }
         message: { type: string, description: 人类可读信息（不含内部路径） }
         details:
           type: object
@@ -2869,7 +2992,7 @@ components:
               type: array
               description: '外挂字幕轨（仅视频资产、且字幕目录存在匹配文件时返回；缺省/空 = 无外挂字幕，客户端继续用内嵌字幕）。每条一个语言（同语言多格式服务端已按 ass > ssa > srt > vtt > sub > sbv > lrc > smi 取一条）；语言已规范成 BCP 47，label/isDefault 由服务端给定。目录约定、编码归一与解析规则见 GET /media/sub/{assetId}'
               items: { $ref: "#/components/schemas/AssetSubtitle" }
-            thumbUrlMd:   { type: string, description: '签名缩略图直链 md 档（512，与列表网格同源、开机预生成覆盖）。客户端详情海报先用本档立即显示、thumbUrl（lg）就绪后换上——lg 不在预生成范围，首开详情直接等 lg 会触发现场 ffmpeg 生成（秒级起步）。2026-09-18 新增' }
+            thumbUrlMd:   { type: string, description: '签名缩略图直链兼容别名（Phase 2 D-05 起全站统一为 1024px 单档策略 v5，与 thumbUrl 指向同一规范 1024px 缩略图表示，保留字段仅为兼容既有客户端，待双端稳定后统一清理）' }
             contentSha256:    { type: [string, "null"], description: '原件内容 SHA-256（64 位小写 hex；存量后台补算未完成时为 null）' }
             contentVersion:   { type: integer, format: int64, minimum: 1, description: '原件内容乐观锁版本号（初始 1，每次无损替换递增；供 POST /assets/{assetId}/replace 强校验）' }
             duplicateSkipped: { type: boolean, description: '仅上传通道返回：duplicatePolicy=skip 命中同指纹时为 true（未落盘/未新建资产）' }
@@ -3197,6 +3320,83 @@ components:
         warnings:          { type: array, items: { type: string } }
         replayed:          { type: boolean }
         createdAt:         { type: string }
+
+    DuplicateIgnoreScope:
+      type: string
+      enum: [exact, similar]
+      x-enum-varnames: [DuplicateIgnoreScopeExact, DuplicateIgnoreScopeSimilar]
+      description: 重复/相似忽略作用域（exact 同指纹重复 / similar 视觉相似候选）
+
+    DuplicateIgnorePairInput:
+      description: 单对重复/相似忽略资产输入（无序，服务端自动规范化为 assetIdA < assetIdB）
+      type: object
+      required: [assetIdA, assetIdB]
+      properties:
+        assetIdA: { type: string }
+        assetIdB: { type: string }
+
+    DuplicateIgnoreCreateRequest:
+      description: 批量创建或刷新重复/相似成对忽略记录请求（POST /api/v1/duplicates/ignores）
+      type: object
+      required: [scope]
+      properties:
+        scope: { $ref: "#/components/schemas/DuplicateIgnoreScope" }
+        assetIds:
+          type: array
+          minItems: 2
+          maxItems: 50
+          items: { type: string }
+          description: 整组资产 ID 列表（2..50 项，底层展开为全部两两有序对）
+        pairs:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/DuplicateIgnorePairInput" }
+          description: 显式成对资产列表（最多 100 对）
+
+    DuplicateIgnoreCreateResponse:
+      description: 创建或刷新成对忽略记录回执（POST /api/v1/duplicates/ignores）
+      type: object
+      required: [scope, createdOrUpdated]
+      properties:
+        scope:            { $ref: "#/components/schemas/DuplicateIgnoreScope" }
+        createdOrUpdated: { type: integer, minimum: 0, description: 本次写入或刷新生效的规范有序对数量 }
+
+    DuplicateIgnoreAssetSummary:
+      description: 已忽略成对记录中单侧资产的只读摘要
+      type: object
+      required: [assetId, libraryId, libraryName, libraryKind, relPath, fileName, mediaType, sizeBytes, contentVersion, thumbUrl]
+      properties:
+        assetId:        { type: string }
+        libraryId:      { type: string }
+        libraryName:    { type: string }
+        libraryKind:    { $ref: "#/components/schemas/DuplicateLibraryKind" }
+        relPath:        { type: string }
+        fileName:       { type: string }
+        mediaType:      { $ref: "#/components/schemas/MediaType" }
+        sizeBytes:      { type: integer, format: int64 }
+        contentVersion: { type: integer, format: int64, minimum: 1 }
+        thumbUrl:       { type: string, description: 复用 Phase 2 v5 策略的签名 1024px 缩略图直链 }
+
+    DuplicateIgnoreItem:
+      description: 单条当前有效的重复/相似成对忽略记录（GET /api/v1/duplicates/ignores）
+      type: object
+      required: [scope, createdAt, assetA, assetB]
+      properties:
+        scope:     { $ref: "#/components/schemas/DuplicateIgnoreScope" }
+        createdAt: { type: string }
+        assetA:    { $ref: "#/components/schemas/DuplicateIgnoreAssetSummary" }
+        assetB:    { $ref: "#/components/schemas/DuplicateIgnoreAssetSummary" }
+
+    DuplicateIgnoreList:
+      description: 已允许/忽略的重复成对记录分页列表（GET /api/v1/duplicates/ignores）
+      type: object
+      required: [total, items]
+      properties:
+        total: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/DuplicateIgnoreItem" }
 
     MoveRequest:
       type: object
@@ -3731,6 +3931,123 @@ components:
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/ClientLogEntry" } }
 
+    DiagnosticBundleTrigger:
+      type: string
+      enum: [jank, watchdog, slow_image, player_stall, player_error, network_error, crash, manual]
+      x-enum-varnames:
+        - DiagnosticBundleTriggerJank
+        - DiagnosticBundleTriggerWatchdog
+        - DiagnosticBundleTriggerSlowImage
+        - DiagnosticBundleTriggerPlayerStall
+        - DiagnosticBundleTriggerPlayerError
+        - DiagnosticBundleTriggerNetworkError
+        - DiagnosticBundleTriggerCrash
+        - DiagnosticBundleTriggerManual
+      description: 自动诊断包触发原因枚举
+
+    DiagnosticBundleMemorySummary:
+      type: object
+      description: 诊断包采集时刻的客户端内存与系统修剪摘要（可选）
+      properties:
+        javaUsedMb:        { type: integer, minimum: 0, description: Java/JVM 堆已用内存（MiB） }
+        javaMaxMb:         { type: integer, minimum: 0, description: Java/JVM 堆上限内存（MiB） }
+        nativeAllocatedMb: { type: integer, minimum: 0, description: Native 堆已分配内存（MiB） }
+        trimLevel:         { type: integer, description: 最近一次 onTrimMemory 级别（无则省略） }
+
+    DiagnosticBundleEvent:
+      type: object
+      description: 诊断包时间线中的单条事件面包屑（已脱敏）
+      required: [tsMs, kind, name]
+      properties:
+        tsMs:       { type: integer, format: int64, description: 事件发生时刻（Unix 毫秒） }
+        kind:       { type: string, minLength: 1, maxLength: 32, description: 事件类别（如 frame/image/player/network/route/memory/error） }
+        name:       { type: string, minLength: 1, maxLength: 128, description: 事件简名 }
+        durationMs: { type: integer, format: int64, minimum: 0, description: 可选耗时（毫秒） }
+        level:      { type: string, maxLength: 16, description: 可选事件级别（info/warn/error） }
+        detail:     { type: string, maxLength: 2000, description: 可选脱敏详情 }
+        page:       { type: string, maxLength: 256, description: 可选所在页面标识 }
+
+    DiagnosticBundleUpload:
+      type: object
+      description: POST /api/v1/diagnostics/bundles 请求体（单包 JSON 上限 256 KiB，超限返 400）
+      required: [bundleId, trigger, triggeredAtMs, summary, events]
+      properties:
+        bundleId:      { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]{1,64}$", description: 客户端生成的幂等诊断包唯一标识（仅允许字母/数字/连字符/下划线） }
+        trigger:       { $ref: "#/components/schemas/DiagnosticBundleTrigger" }
+        triggeredAtMs: { type: integer, format: int64, description: 触发时刻（Unix 毫秒） }
+        summary:       { type: string, minLength: 1, maxLength: 500, description: 本次卡顿或异常的精简摘要（1..500 字符） }
+        appVersion:    { type: string, maxLength: 32, description: 客户端应用版本（可选） }
+        revision:      { type: string, maxLength: 48, description: 客户端构建提交号（可选） }
+        deviceModel:   { type: string, maxLength: 64, description: 设备型号（可选；严禁设备序列号） }
+        osApi:         { type: integer, format: int32, description: 系统 API 级别（可选） }
+        networkType:   { type: string, maxLength: 24, description: 网络类型（可选） }
+        page:          { type: string, maxLength: 256, description: 触发时所在页面（可选） }
+        memorySummary: { $ref: "#/components/schemas/DiagnosticBundleMemorySummary" }
+        events:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { $ref: "#/components/schemas/DiagnosticBundleEvent" }
+          description: 事发前滚动上下文时间线（1..200 条）
+
+    DiagnosticBundleUploadResponse:
+      type: object
+      description: POST /api/v1/diagnostics/bundles 响应（首次 201，重复 bundleId 200）
+      required: [bundleId, receivedAt, deduplicated]
+      properties:
+        bundleId:     { type: string }
+        receivedAt:   { type: string, description: 服务端落盘接收时间（RFC3339） }
+        deduplicated: { type: boolean, description: 是否命中既有 bundleId 幂等去重 }
+
+    DiagnosticBundleSummary:
+      type: object
+      description: 单份自动诊断包的脱敏摘要（GET /api/v1/diagnostics/bundles）
+      required: [bundleId, trigger, triggeredAtMs, receivedAt, summary, eventCount, sizeBytes]
+      properties:
+        bundleId:      { type: string }
+        trigger:       { $ref: "#/components/schemas/DiagnosticBundleTrigger" }
+        triggeredAtMs: { type: integer, format: int64 }
+        receivedAt:    { type: string }
+        summary:       { type: string }
+        appVersion:    { type: string }
+        revision:      { type: string }
+        deviceModel:   { type: string }
+        osApi:         { type: integer, format: int32 }
+        networkType:   { type: string }
+        page:          { type: string }
+        eventCount:    { type: integer, minimum: 0 }
+        sizeBytes:     { type: integer, format: int64, minimum: 0 }
+
+    DiagnosticBundleList:
+      type: object
+      description: GET /api/v1/diagnostics/bundles 响应（新→旧）
+      required: [items, totalStored, totalBytes]
+      properties:
+        items:       { type: array, items: { $ref: "#/components/schemas/DiagnosticBundleSummary" } }
+        totalStored: { type: integer, minimum: 0, description: 服务端当前保留的诊断包总份数 }
+        totalBytes:  { type: integer, format: int64, minimum: 0, description: 服务端当前保留诊断包的总字节占用 }
+
+    DiagnosticBundleDetail:
+      type: object
+      description: GET /api/v1/diagnostics/bundles/{bundleId} 响应（完整脱敏诊断包内容）
+      required: [bundleId, trigger, triggeredAtMs, receivedAt, summary, events, eventCount, sizeBytes]
+      properties:
+        bundleId:      { type: string }
+        trigger:       { $ref: "#/components/schemas/DiagnosticBundleTrigger" }
+        triggeredAtMs: { type: integer, format: int64 }
+        receivedAt:    { type: string }
+        summary:       { type: string }
+        appVersion:    { type: string }
+        revision:      { type: string }
+        deviceModel:   { type: string }
+        osApi:         { type: integer, format: int32 }
+        networkType:   { type: string }
+        page:          { type: string }
+        memorySummary: { $ref: "#/components/schemas/DiagnosticBundleMemorySummary" }
+        events:        { type: array, items: { $ref: "#/components/schemas/DiagnosticBundleEvent" } }
+        eventCount:    { type: integer, minimum: 0 }
+        sizeBytes:     { type: integer, format: int64, minimum: 0 }
+
     ThumbnailProgress:
       type: object
       required: [totalAssets, thumbsOnDisk]
@@ -3801,11 +4118,13 @@ components:
       description: 运行内核只读诊断响应（GET /api/v1/system/diagnostics，管理员与 AI read scope 可访问，零宿主机敏感路径）
       required: [runtime]
       properties:
-        runtime:       { $ref: "#/components/schemas/SystemRuntimeDiagnostics" }
-        version:       { type: string, description: 服务端发布版本与提交身份显示串 }
-        uptimeSeconds: { type: integer, format: int64, minimum: 0, description: 进程运行时长（秒） }
-        hashBackfill:  { $ref: "#/components/schemas/HashBackfillProgress" }
-        phashBackfill: { $ref: "#/components/schemas/PerceptualHashProgress" }
+        runtime:              { $ref: "#/components/schemas/SystemRuntimeDiagnostics" }
+        version:              { type: string, description: 服务端发布版本与提交身份显示串 }
+        uptimeSeconds:        { type: integer, format: int64, minimum: 0, description: 进程运行时长（秒） }
+        localIngestReady:     { type: boolean, description: 服务端是否已配置至少一个本机直接入库授权读根（不暴露真实路径） }
+        localIngestRootCount: { type: integer, minimum: 0, description: 服务端已配置的本机直接入库授权读根数量（仅计数，不暴露真实路径） }
+        hashBackfill:         { $ref: "#/components/schemas/HashBackfillProgress" }
+        phashBackfill:        { $ref: "#/components/schemas/PerceptualHashProgress" }
 
     ServerLogEntry:
       type: object
