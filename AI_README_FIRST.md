@@ -29,7 +29,7 @@
 
 - Go：错误按语义处理，不无理由丢弃错误、不用默认值掩盖失败；预期取消/已结束状态与真实故障区分，具体边界见 server/README。需要汇总子任务错误或共享取消时优先既有 errgroup 模式，独立后台任务不因机械套用共享取消而互相中止。日志用 slog，internal 包注释说明职责。recommend/stats/sourcematcher/authoring 算法无 IO，编排在其他层。
 - Web：TypeScript strict，数据获取走 TanStack Query hooks，组件只渲染；token/样式契约见 web/README。
-- Android：Compose + Hilt 多模块，feature → core 单向依赖；UI → ViewModel → Repository → SDK。地址经 ServerConfigDataSource 单点流转，单机形态已落地。
+- Android：Compose + Hilt 多模块，feature → core 单向依赖；UI → ViewModel → Repository → SDK。内嵌单机服务端形态已于 Phase 1 退役，现为纯客户端（地址仍经 ServerConfigDataSource 单点流转）。
 - 跨模块变更通知走 events；显式依赖注入及纯函数调用遵守 ARCHITECTURE §5。禁止隐含文件名、路径、时序耦合。
 - 中文注释解释非显然的原因/契约，避免复述代码；优先复用现有共享件，共享业务规则保持单一来源，不因代码形似强行合并不同语义。
 
@@ -124,9 +124,9 @@
 |---|---|---|
 | 主代理（Coordinator） | 主控协调（超高思考强度） | 负责前置探路、零盲搜 Brief、任务拆解、审阅回执、卡点升档、合批调度 CI 与合入放行；不亲自大段编写业务代码 |
 | 高风险核心架构、Migration/FTS/EXPLAIN、并发/路径/数据安全、MCP 整体架构重写、独立深度只读审查（`verifier`） | **`Neon 高`（Gemini 4 Neon，高思考强度）** | 专注高复杂度长链推理与阻断级 diff 审查，守住契约、状态与安全底线 |
-| 边界清晰的端到端实现与收尾（Web 交互页、Android 常规 UI/性能调优、独立 CRUD/透传、安全补丁、文档/台账） | **`HY 极高`（Gemini 4 Hydrogen，极高思考强度）** | 对齐 Orchestrator 执行器分工：配零盲搜 Brief + `Neon 高` 终审，高并行效率且显著降低配额消耗；遇卡点直接原地切档升级至 `Neon 高`（保留会话上下文，不销毁重建） |
+| 边界清晰的端到端实现与收尾（Web 交互页、Android 常规 UI/性能调优、独立 CRUD/透传、安全补丁、文档/台账） | **`Helium 极高`（Gemini Helium，极高思考强度）** | 对齐 Orchestrator 执行器分工（Hydrogen 上位替代，更快且更省输出 token）：配零盲搜 Brief + `Neon 高` 终审，高并行效率且显著降低配额消耗；遇卡点直接原地切档升级至 `Neon 高`（保留会话上下文，不销毁重建） |
 
-- **思考强度尊重**：用户显式锁定的思考强度（如 `HY 极高` / 极高思考强度）**严禁私自降档**；仅在额度耗尽或容量受限时按平台模型列表切模并写明原因。
+- **思考强度尊重**：用户显式锁定的思考强度（如 `Helium 极高` / 极高思考强度）**严禁私自降档**；仅在额度耗尽或容量受限时按平台模型列表切模并写明原因。
 - **Prompt Cache 复用**：纯机械微改动优先复用已预热的 Worker 顺手完成（吃满上下文缓存），避免冷启动新代理浪费输入与思考 Token。
 - 对外文档、汇报与任务卡统一使用“超高思考强度”“高思考强度”“极高思考强度”等自然中文表述，**严禁对外输出英文思考强度内部代号**。
 
@@ -140,7 +140,7 @@
   - 善用 MCP 默认懒加载与精简 `guide(scene)`（仅加载单场景清单）降低背景开销。
 - **3 场景复用与轮换上限**：
   1. **强相关长任务（同子系统/共享调用链）**：在 Prompt Cache 热窗口内复用同一 Worker，避免冷启动重复读仓；
-  2. **边界清晰的端到端任务与短任务**：由 `HY 极高` Worker 顺序承接，遇复杂阻塞直接原地升档至 `Neon 高` 续跑；
+  2. **边界清晰的端到端任务与短任务**：由 `Helium 极高` Worker 顺序承接，遇复杂阻塞直接原地升档至 `Neon 高` 续跑；
   3. **独立长任务或跨 Phase/跨大领域切换**：必须**先核验提交已落盘分支，再退役旧 Worker 并启用全新 Worker**，防止上下文膨胀降智。
   - **轮换硬上限**：单个执行 Worker 连续承接 **≤ 2–3 个中长任务或 ≤ 4 个短任务**即轮换；独立只读审查员 `verifier` **同阶段内复用、跨阶段轮换换血**。
 

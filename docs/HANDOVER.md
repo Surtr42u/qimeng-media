@@ -1,26 +1,26 @@
 # HANDOVER - 当前工作交接
 
-> 只记录当前形态、最新装机/源码边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-14。
+> 只记录当前形态、最新装机/源码边界和下一步。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-19。
 
 <a id="00d-2026-12-11-phase-5-装机现场phase-6-pr-83-审查断点与-phase-65-冻结"></a>
-## 0.0d 2026-12-14 Phase 1–7 已合入并装机 PC、PR #88 已合入、PR #89（OBS-3/4/5 + 媒体完整性 + 标签排序 + MCP）待合并验收
+## 0.0d 2026-12-20 Phase 1–7 与 PR #88 / #89 / #90 已合入 `master@bbc0eb50`（云端 CI 全绿），推进 §8 待办池与装机回归
 
 - **主干合入与装机现状**：
-  - **Phase 1–7**（[PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`，schema `0029`）已合入主干并装机 8420 PC（含 Phase 6 视觉相似去重、Phase 6.5 内网提速/自然序/Android 自适应调度与 `OBS-1`、Phase 7 服务端零事务边界收口与 AST 门禁）；[PR #88](https://github.com/Surtr42u/qimeng-media/pull/88)（`master@3bf7fd6d`）已合入主干修复 Android `DetailViewModel`/`AlbumViewModel` 构造期 `init` 顺序崩溃。
-  - Windows 桌面壳（`build-desktop.yml`）、未来 NAS 硬件（`build-nas.yml`）与 Android 真机 `NX721J` 对 Phase 6.5/`OBS-1`/`PR #88`/`PR #89` 的实机回归仍待后续发包/装机验收；2026-12-07 现场记录的 `OBS-2`（真机视频卡死取证）待具备 `OBS-3`/`OBS-4` 后推进。
-- **在途 PR #89（分支 `hotfix/obs-20261214`，基于 `master@3bf7fd6d` + `codegen` 回填 `2b81345d`，待云端 CI 与合并验收）**：
+  - **Phase 1–7**（[PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`，schema `0029`）已合入主干并装机 8420 PC（含 Phase 6 视觉相似去重、Phase 6.5 内网提速/自然序/Android 自适应调度与 `OBS-1`、Phase 7 服务端零事务边界收口与 AST 门禁）；[PR #88](https://github.com/Surtr42u/qimeng-media/pull/88)（`master@3bf7fd6d`）、[PR #89](https://github.com/Surtr42u/qimeng-media/pull/89)（`master@a72ff788`）与 [PR #90](https://github.com/Surtr42u/qimeng-media/pull/90)（`master@bbc0eb50`）均已合入 `master` 并取得主干云端 CI 全绿（零新增 Migration）。
+  - Windows 桌面壳（`build-desktop.yml`）、未来 NAS 硬件（`build-nas.yml`）与 Android 真机 `NX721J` 对 Phase 6.5/`OBS-1`/PR #88–#90 的实机回归仍待后续发包/装机验收；2026-12-07 现场记录的 `OBS-2`（真机视频卡死取证）现可结合 PR #89 的 `OBS-3`/`OBS-4` 及后续 `BL-DIAG-1` 自动诊断包继续推进。
+- **PR #89（已合入 `master@a72ff788`；`ci` [`49299401344`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401344) / `docs` [`49299401450`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401450) / `security` [`49299401318`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401318) / `build-pc` [`49299457956`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299457956) / `build-apk` [`49299467609`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299467609) / `build-nas` [`49299472707`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299472707) 全绿；待装机验收）**：
   - **`OBS-3`**：Android `ClientLogRecorder` 异步落盘（`buildEntry` 在调用线程完成轻量脱敏快照、`store.append` 与 flush 调度下沉 `Dispatchers.IO` + `writeMutex`，新增 `recordSync` 供 `DiagnosticsBootstrapper` 崩溃处理器同步落盘）、`SystemClock::elapsedRealtime` 单调时钟退避（+ 重试定时器 `ignoreBackoff = true` 防 NTP 回拨/提前唤醒中断）、`MainThreadWatchdog` `generation` 门控与单调 `tickId` 防前后台切换竞态，并修复 `DiagnosticsAndWatchdogTest` / `ClientLogRecorderTest` 2 条 CI 失败单测；服务端扩展 `POST/GET /api/v1/client-logs` 持久化留存与 AI 只读查询。
   - **`OBS-4` / `OBS-5`**：Go `applog.RotatingStore`（10 MiB × 7 份 JSONL 轮转）+ `GET /api/v1/system/{logs,diagnostics}` 与 `SystemStatus.runtime` 运行内核诊断暴露；`qimeng ai-client clean-retired-scopes` / `POST /api/v1/ai-clients/clean-retired-scopes` 幂等剥离存量退役 AI scope（同步 `build-nas.yml` 修复）。
   - **Go 媒体完整性硬门禁**：`filing/completeness.go` + `mediawrite` 落地防写入中抢跑（临时后缀/近 2s 修改 250ms 复核，返 `409 SOURCE_BUSY`）与纯 Go 容器完整性校验 + `ffprobe` 兜底（截断/空件返 `422 INCOMPLETE_MEDIA`）。
   - **MCP 自愈优化（规则包 `2026-12-14.1`）**：`health.check` 接入服务端/客户端日志与运行诊断，`files.browse` 标注 `likelyIncomplete`，`asset.ingest` 本地拦截未完成文件，`errors.py` `RECOVERY_NEXT_ACTIONS` 补齐 `CONFLICT` 等 Just-in-Time `nextAction` 自愈引导。
   - **双端标签多选池排序对齐**：Android（`core/model/TagOrder.kt` `orderTagsByName` 覆盖 `DetailTagOrder`、`SdkMediaRepositories.tags()`、`HomeViewModel`、`AlbumViewModel`）与 Web（`web/src/lib/tag-order.ts` `sortTagsByName` 覆盖 `useTags`、`PanelFilters`、`AssetTagRow`）统一按中文拼音 + 数字自然序排列，保留详情已挂载标签关联时间倒序。
-- **在途 Android 真机回归热修（分支 `hotfix/android-playback-image-thumb-20261214`，基于 `master@a72ff788`，零 Migration，待云端 CI 与合并验收）**：
+- **PR #90（已合入 `master@bbc0eb50`；`ci` [`49311763522`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763522) / `docs` [`49311763357`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763357) / `security` [`49311763219`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763219) / `build-apk` [`49311882864`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311882864) 全绿；零 Migration，待真机装机回归）**：
   - **视频起播闪退（P0）**：`AdaptiveVideoLoadControl` 移除 Kotlin 接口委托 `: LoadControl by delegate`，改为显式转发 Media3 1.11.1 `LoadControl` 全部非废弃方法并在 `onStopped`/`onReleased` 清理播放器状态，根治 `getBackBufferDurationUs not implemented` 崩溃并补齐生命周期回归单测；
   - **缩略图已缓存滑动变灰重解**：`QimengMediaGrid` 恢复可见 `AssetCard` `paused = false`（`isFastFling` 仅停后台 `P2/P3` 预取），`QimengThumbnail` 在 `paused = true` 时改 `networkCachePolicy(DISABLED)` 保缓存 0 灰块，`CoilMemoryPolicy` 将 `TRIM_MEMORY_UI_HIDDEN` 从 `CLEAR` 改为 `TRIM_HALF`；
   - **原图无遮挡直出与 10 MB 原图 4 处底层瓶颈**：按用户最新拍板彻底移除 `OriginalLoadingOverlay` 加载圈及未用字符串且不恢复缩略图垫底（加载期保持干净舞台底色、原图就绪直接 1:1 上屏）；`OriginalFileStore` 升级 `256 KiB` 流读与默认零回调、`OriginalImageLoaderPipeline` 补 `memoryCacheKey(stableKey)` / `HARDWARE_BITMAP` 跳过冗余文件头探测 / `TILED_ORIGINAL` 首帧不阻塞亮度采样、`TiledOriginalImageController.open` 并行建索引与解底图、`DetailPreloadPolicy` 放宽至 `16 MiB` / `64 MiB` 像素。
 - **当前接手清单与工作区提醒**：
   1. **主工作区保护**：`server/console-buffer-20261207.txt` 为未跟踪现场缓冲文件，操作时**严禁 `git add -A` 或覆盖**；
-  2. **下一步**：合入 `obs/fix-android-web-mcp` 至 `hotfix/obs-20261214` 并跑通 PR #89 云端全套 CI（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）→ 合入 `master` → 云端出包并装机 8420 PC 与真机 `NX721J` 验收（随后复现取证 `OBS-2`）。
+  2. **下一步**：正在 `feat/backlog-20261220` 分支并行推进 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md) §8 仓内全部需求（`BL-MCP-1/2/3/5/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 §8.7 清理）；云端 CI 验收并合入后统一出包装机 8420 PC 与真机 `NX721J`，再结合 `BL-DIAG-1` 推进 `OBS-2` 取证。
 
 ## 1. 当前使用形态
 
@@ -38,10 +38,10 @@
 
 | 端 / 分支 | 当前基线 | 状态与未验边界 |
 |---|---|---|
-| **PC 服务端 + Web（8420 真机装机）** | `master@a3c7c1ac`（Phase 1–7 已合入并装机 PC；`master@3bf7fd6d` PR #88 已合入） | `/readyz` 正常、全库 SHA-256 补算 100% 完成；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询及 PR #89 `OBS-4`/`OBS-5`/媒体完整性门禁待合入发包后装机验收 |
-| **Android 真机（`NX721J`）** | `master@fe7afaae`（装机）；源码主干已合入 Phase 6.5 / `OBS-1` / Phase 7 / PR #88 | 2026-12-11 完成双频只读实测（`0 ANR / 0 Crash`）；Phase 6.5、`OBS-1`、PR #88 与 PR #89（`OBS-3` 异步诊断/标签排序）均待发新 APK 装机回归，`OBS-2` 视频卡死取证待续 |
-| **Tauri 2 桌面连接壳** | `master@a3c7c1ac`（源码已合入，含手动 `build-desktop.yml`） | Windows 桌面壳尚未发新包实跑验收 |
-| **在途稳定性热修 PR** | **PR #89**（已合入 `master@a72ff788`）与在途 **`hotfix/android-playback-image-thumb-20261214`**（零 Migration） | `hotfix/android-playback-image-thumb-20261214` 根治真机 `NX721J` 视频起播闪退、缩略图滑动变灰重解、移除原图加载圈（原图直出、无缩略图垫底、无进度圈遮挡）与 10 MB 原图 4 处性能瓶颈；待云端 CI 与合并出包验收 |
+| **PC 服务端 + Web（8420 真机装机）** | `master@a3c7c1ac`（装机）；主干已合入 PR #88–#90（`master@bbc0eb50`） | `/readyz` 正常、全库 SHA-256 补算 100% 完成；离线 `restore-snapshot` 实机恢复演练、真实 FlClash 代理外部查询，以及 PR #89 `OBS-4`/`OBS-5`/媒体完整性门禁与标签排序待补 CI 凭证并出包装机验收 |
+| **Android 真机（`NX721J`）** | `master@fe7afaae`（装机）；主干已合入 Phase 6.5 / `OBS-1` / Phase 7 / PR #88–#90（`master@bbc0eb50`） | 2026-12-11 完成双频只读实测（`0 ANR / 0 Crash`）；Phase 6.5、`OBS-1`、PR #88、PR #89（`OBS-3` 异步诊断/标签排序）与 PR #90（视频起播/缩略图/原图直出与 10 MB 调优）均待补 CI 凭证并发新 APK 装机回归，`OBS-2` 视频卡死取证待续 |
+| **Tauri 2 桌面连接壳** | `master@bbc0eb50`（桌面壳变更自 `a3c7c1ac` 后未变，含手动 `build-desktop.yml`） | Windows 桌面壳尚未发新包实跑验收 |
+| **最近已合入稳定性热修 PR** | **PR #89**（`master@a72ff788`）与 **PR #90**（`master@bbc0eb50`），均零 Migration | 均已合入 `master` 且主干 CI/出包全绿（PR #89 `ci` `49299401344`、`build-pc` `49299457956`；PR #90 `ci` `49311763522`、`build-apk` `49311882864`）；待随下轮发包装机验收 |
 | **未来 NAS 硬件** | `deploy/` amd64 Compose | 当前无 NAS 硬件，未来设备须重新部署与掉电/权限验收 |
 
 ## 3. 本地操作与安全约定

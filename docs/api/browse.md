@@ -8,7 +8,7 @@
 端点：GET/POST /libraries、DELETE /libraries/{id}、PUT /libraries/{id}/enabled、PUT /libraries/{id}/allowed-media-types、POST /libraries/{id}/scan
 
 注册媒体目录、触发全量扫描（进度走 SSE）；
-POST 可选 `kind`（normal 默认 / cos——COS 作者库按 `作者/作品/文件` 目录结构扫描建 cos_ 作者，DOMAIN_RULES §6）；
+POST 可选 `kind`（normal 默认 / cos——COS 作者库按 `作者/作品/文件` 目录结构扫描建 cos_ 作者，DOMAIN_RULES §6）与 `allowedMediaTypes`（`image`/`animated_image`/`video` 数组，空或省略=不限制，Phase 5 D-18）；
 DELETE 删库登记（级联清该库全部资产及关联——标签/作者关联/收藏/点赞/统计物化，事件流保留，磁盘文件与回收站不动，主动非阻塞取消该库在途扫描与监听而不影响其他库，404=库不存在）；
 PUT 启用/停用开关（enabled=false 仅从浏览列表/搜索/推荐隐藏，记录/事件流/统计/回收站/磁盘全保留，详情与签名直链不过滤；停用时立即非阻塞取消该库在途扫描与监听并跳过后续后台轮询/监听，404=库不存在）；
 POST 重复根路径 409 CONFLICT（UNIQUE(root_path)，服务端已实现，2026-09-20 审计清偿批 R6 补声明）
@@ -22,7 +22,7 @@ Web「注册并扫描」依次调用注册与扫描两条端点；注册成功�
 SSE：scan.progress / library.changed / thumbnail.progress / upload.done / **favorite.changed / like.changed**（2026-10-01 ADR-0029：收藏/点赞变更通知，载荷同构 `{"assetId": string}`——写路径成功后发布、失败路径零发布、重复收藏幂等 no-op 照发；
 **不 bump 修订号**，ADR-0026 语义边界不变；
 事件是变更信号不是状态面，消费方收到后重拉权威状态；
-成功备份导入也广播 library.changed；仅图片尺寸等元数据回填触发的 `library.changed` 携带可选布尔字段 `metadataOnly: true`（必填计数为 `0`，客户端可据此跳过全量列表刷新，普通无计数广播仍容忍 `data: null`）；Web 在库变更与重连时失效统计/排行榜/历史等缓存，持续挂载的页面即时重取。
+仅图片尺寸等元数据回填触发的 `library.changed` 携带可选布尔字段 `metadataOnly: true`（必填计数为 `0`，客户端可据此跳过全量列表刷新，普通无计数广播仍容忍 `data: null`）；Web 在库变更与重连时失效统计/排行榜/历史等缓存，持续挂载的页面即时重取。
 运行时事件面不入 openapi，客户端按事件名解析——未知事件名按 SSE 规范忽略，零害）
 
 ## 资产浏览
@@ -47,7 +47,7 @@ DELETE=进回收站；
 **子集约束**（2026-09-05 S-1）：`favorite=1`/`history=1` 非四维之一，传入时对全部四维含分区栏统一收窄（收藏页分区芯片=收藏子集内 all/常规/COS）；
 出处列表（按规范名分组的文件计数，fileCount 降序，name=null=无出处文件，默认排除 COS）；
 自定义出处整体替换（见「关键机制」）；
-**2026-09-25 资产编辑批（ADR-0024）新增** PUT /assets/{id}/authors——整体替换资产作者关联（body `{authorIds}`，空数组=解除全部常规关联；
+**2026-09-25 资产编辑批（ADR-0024）新增** PUT /assets/{id}/authors——整体替换资产作者关联（body `{authorIds, newAuthorNames?}`，空数组=解除全部常规关联；可选 `newAuthorNames` 上限 20 项、单项 ≤200 字符，按规范身份命中复用或新建常规作者；
 编辑页保存，同事务更新 asset_authors；
 语义见「关键机制」作者挂靠编辑）
 

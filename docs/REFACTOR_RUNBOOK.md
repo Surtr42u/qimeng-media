@@ -1,6 +1,6 @@
 # `qimeng-media` 原地重构总控流程书与进度台账（Runbook & Ledger）
 
-> **文档角色**：本轮 `qimeng-media` 原地重构（当前在途 Phase 6 / Phase 6.5 / Phase 7 与 §7 稳定性专项）的唯一调度总控台、模块化任务卡集与实时进度台账。面向**主代理（调度/规划/验收）**与**跨会话/换模型无缝接手**设计。
+> **文档角色**：本轮 `qimeng-media` 原地重构（Phase 1–7 与 PR #88–#90 均已合入 `master`；当前待办仅剩 `OBS-2` 真机取证与 §8 后续待办池）的唯一调度总控台、现行裁决索引与实时进度台账。面向**主代理（调度/规划/验收）**与**跨会话/换模型无缝接手**设计。
 >
 > - **已结项归档**：已完成并全绿合入 `master@fe7afaae`（schema `0028`）的 **Phase 1–5** 详表、裁决与任务卡已退役归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md)，避免现行上下文膨胀。
 >
@@ -28,7 +28,7 @@
    - **设备禁越界**：Android 操作必须显式指定 `qimeng_api35` AVD 或用户授权真机，**严禁触碰 `emulator-5554`（雷电模拟器）**。
    - **全云端构建测试**：自动编译、全量单测、SDK 生成、APK/PC 打包一律走 GitHub Actions；**本地仅允许源码编辑、轻量静态检查（`tools/check_docs.py`、`tools/check_privacy.py`、`tools/check_migrations.py`）与 git/gh 调度**。
    - **OpenAPI 先行（ADR-0009）**：接口变更先改 `api/openapi.yaml`，再经云端 `codegen.yml` 生成并回收 `api/sdk.lock` 与 `server/internal/store/db/`；`httpapi/gen/`、`web/src/api/generated/`、`android/sdk/` 为忽略生成物，**禁止手改生成物**。
-   - **Migration 只增不改（ADR-0011）**：已落库的历史迁移（`master` 的 `0001`–`0028`，及 Phase 6 已占用的 `0029`）严禁修改或删除；后续新增变更从 `0030` 起连续编号只增。
+   - **Migration 只增不改（ADR-0011）**：已落库的历史迁移（`0001`–`0029`）严禁修改或删除；后续新增变更从 `0030` 起连续编号只增。
    - **隐私零泄露**：口令、令牌、密钥、设备序列号、真实内网地址、含本机用户名的绝对路径**禁止入库、禁止写入文档/测试/日志**。
 
 ### 1.1 主/子代理分工、模式选型与模型约定
@@ -39,7 +39,7 @@
 |---|---|---|---|
 | **主代理（Coordinator）** | 项目理解、按适用模式选型（宽并行开 `/swarm`、单卡难而不宽用 `/boost`/常规 Subagent）、前置探路注入零盲搜 Brief、维护本流程书、审阅回执、合批调度 `codegen`/CI、组织合入与汇报放行（**不亲自下场写业务代码**） | 主工作区 | 主控协调（超高思考强度） |
 | **核心重构 Worker（`core-dev` / `p<N>-core-*`）** | 按单张任务卡精准实施核心服务端/协议/架构重构、编写单测、同步受影响权威文档与执行本地静态检查（不写人为 token 限额，过宽则拆新子代理；按 `AI_README_FIRST.md` 复用与轮换上限执行，严格 ≤2 活跃并发） | 并行/写代码一律使用 `workspace:"share"` 隔离工作副本，提交落盘后再供合入 | **`Neon 高`**（Gemini 4 Neon，高思考强度） |
-| **主力执行 Worker（`light-ops` / `p<N>-web-*` / `p<N>-android-*`）** | 承担边界清晰的端到端实现（Web 交互、Android UI 与性能/缓存调优、常规 CRUD/筛选透传）、安全补丁与文档/台账收尾（配合零盲搜 Brief + `Neon 高` 终审；**严禁私自降档用户锁定的极高思考强度**，遇卡点原地切档升级 `Neon 高`；与核心任务共用并发 ≤2 上限） | 写改时使用 `workspace:"share"`（只读核查复用现有热工作区） | **`HY 极高`**（Gemini 4 Hydrogen，极高思考强度） |
+| **主力执行 Worker（`light-ops` / `p<N>-web-*` / `p<N>-android-*`）** | 承担边界清晰的端到端实现（Web 交互、Android UI 与性能/缓存调优、常规 CRUD/筛选透传）、安全补丁与文档/台账收尾（配合零盲搜 Brief + `Neon 高` 终审；**严禁私自降档用户锁定的极高思考强度**，遇卡点原地切档升级 `Neon 高`；与核心任务共用并发 ≤2 上限） | 写改时使用 `workspace:"share"`（只读核查复用现有热工作区） | **`Helium 极高`**（Gemini Helium，极高思考强度） |
 | **独立审查 / 验证 Worker（`verifier` / `p<N>-verifier`）** | 按 `AGENTS.md` Review guidelines 做只读 diff 审查、检查裁决 `D-xx` 与 `D-15` 落实情况、盯云端 GitHub Actions 验收结果（每 2–4 个执行 Worker 配 1 名，优先**跨模型对抗审查**；同阶段复用，跨阶段换血） | `workspace:"inherit"`（只读，不修改业务文件） | **`Neon 高`**（Gemini 4 Neon，高思考强度） |
 | **防卡顿监控（`monitor`）** | 按内置 `swarm_monitor` 规则仅在全员停摆时唤醒对应成员（`waiting` 零 Token 消耗；撞额度暂停后需板面 `@mention` / App `Members` / CLI `@worker` 私聊或原地热切 `model` 唤醒） | `workspace:"inherit"` | 沿用系统默认 |
 
@@ -67,43 +67,39 @@
 
 | 字段 | 当前值 |
 |---|---|
-| **当前阶段** | **Phase 1–7（含 [PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) `master@a3c7c1ac` 与 [PR #88](https://github.com/Surtr42u/qimeng-media/pull/88) Android ViewModel 初始化顺序修复 `master@3bf7fd6d`）均已合入 `master` 并装机 8420 PC；当前在途为稳定性与可观测性热修批 **PR #89**（`hotfix/obs-20261214` 整合 `OBS-3`/`OBS-4`/`OBS-5` + Go 媒体完整性硬门禁 + MCP 自愈优化 + 双端标签排序对齐），待云端 CI 与合并验收** |
-| **当前活跃分支 / PR** | `hotfix/obs-20261214` / **PR #89**（含分支 `obs/fix-android-web-mcp` 落地 `OBS-3` 竞态/异步落盘/单调退避与 CI 单测修正、双端标签多选池排序对齐、MCP `CONFLICT` `nextAction` 与本批文档）；本机主工作区另含未跟踪 `server/console-buffer-20261207.txt`，操作时严禁 `git add -A` 或覆盖 |
-| **最近一次 `master` 绿灯基线** | **`3bf7fd6d`**（合入 PR #87 Phase 7 `a3c7c1ac` 与 PR #88 Android 初始化顺序修复，schema **`0029`**） |
-| **当前活跃子代理** | Swarm 收口修复中（`obs-fix-android-web-mcp` 正在 `obs/fix-android-web-mcp` 完成修复与文档同步后交主控核验） |
-| **当前已占用的最新 Migration** | `0029_asset_perceptual_hash`（随 PR #83 合入 `master@b8a8f9fb`；Phase 6.5、Phase 7、PR #88 与本批 PR #89 均零 Migration；下一可用编号：**`0030`**） |
-| **下一跳动作 / 换班接手点** | 合入 `obs/fix-android-web-mcp` 至 `hotfix/obs-20261214` 并完成 **PR #89** 云端全量 CI（`ci.yml` / `docs.yml` / `security.yml` / `ai-api-pilot.yml`）→ 批准合入 `master` → 触发云端 PC/APK 出包并部署至 8420 PC 与真机 `NX721J` 实测验收，随后利用 `OBS-3`/`OBS-4` 取证推进剩余 `OBS-2` 视频卡死复现定位 |
+| **当前阶段** | **Phase 1–7 与 PR #88–#90 均已合入 `master@bbc0eb50`（schema `0029`，主干 CI 全绿）；当前正在 `feat/backlog-20261220` 以 Swarm 并行推进 §8 仓内全部需求（`BL-MCP-1/2/3/5/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 §8.7 清理）** |
+| **当前活跃分支 / PR** | `feat/backlog-20261220`（基于 `master@bbc0eb50`，已完成 40 份对齐 `.md` 文档基线提交；主工作区既有 3 个未跟踪文件 `server/console-buffer-20261207.txt`、`inv2.json`、`server/.zcode-server.pid` 保持原位不动） |
+| **最近一次 `master` 基线** | **`bbc0eb50`**（PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 主干 CI/出包均已全绿并回填入下表；schema **`0029`**） |
+| **当前活跃子代理** | Wave 1 即将派发：`go-core`（`Neon 高`）+ `mcp-ops`（`Helium 极高`） |
+| **当前已占用的最新 Migration** | `0029_asset_perceptual_hash`（随 PR #83 合入 `master@b8a8f9fb`；本轮 `BL-DUP-3` 将新增 **`0030_duplicate_ignores`**） |
+| **下一跳动作 / 换班接手点** | 1) Wave 1（`go-core` + `mcp-ops`）落盘合入后，合批触发单次云端 `codegen.yml` 回收 `api/sdk.lock` 与 `store/db/`；2) Wave 2（`web-desktop` + `android-dev`，`Helium 极高`）并行交付前端/桌面/Android 端；3) `verifier`（`Neon 高`）独立只读终审 + 云端四工作流全绿后汇报合入 |
 
 ### 2.2 全阶段模块化进度总表
 
 状态枚举：`TODO`（未开始）｜`IN_PROGRESS`（子代理实施中）｜`REVIEW`（主代理/独立审查中）｜`CI_PENDING`（云端验证中）｜`DONE`（已验收合并）｜`BLOCKED`（阻塞）｜`DEFERRED`（明确延后）
 
-#### 已结项阶段摘要（Phase 1–5，已退役归档）
+#### 已合入阶段与热修总览（Phase 1–7 + PR #88–#90，详细任务卡已精简收拢至此）
 
-> 全部 28 个已结项模块（`P1-1`–`P5-6`）的逐项 SHA、CI Run URL 与交付明细已完整归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#1-phase-15-模块化进度总表归档)。
+> Phase 1–5（28 个子模块）历史明细归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#1-phase-15-模块化进度总表归档)；Phase 6–7 与 PR #88–#90 的核心交付、关键边界与 CI 凭证已浓缩合入下表，原逐卡详表已清理。
 
-| 阶段 | 核心交付范围 | 状态 | 合入 PR / `master` SHA | Schema | 装机与验收现状 |
+| 阶段 / 批次 | 核心交付与重要约束（已浓缩） | 状态 | 合入 PR / `master` SHA | Schema | CI 凭证与装机/验收现状 |
 |---|---|---|---|---|---|
 | **Phase 1** | 单中心瘦身（去 Android 内嵌/`deviceapply`/`portablebackup`/`localsync`）、本地恢复 CLI `restore-snapshot`、原子热备 `.sha256`、研究网关显式代理出口（`D-01`–`D-04`/`D-17`） | `DONE` | PR #71 (`4ed24a08`) / PR #73 (`b0023e8b`) | `0026` | 已随 `master@fe7afaae` 装机 8420 PC/真机；真实 FlClash 代理与离线恢复演练待现场验 |
 | **Phase 2** | 缩略图单档 `1024px`（策略 `v5` WebP 85）、4 KiB 容器魔数探测、低并发预热与全量孤儿缓存对账清理（`D-05`） | `DONE` | PR #74 (`b8f2479b`) | `0026` | 已装机；Phase 2b 删 `size`/`thumbUrlMd` 留待双端稳定后收口 |
 | **Phase 3** | 搜索尾数分词（`D-06`）、删库取消在途扫描、匿名 `/api/v1/instance`、Android 搜索框优化与 LAN ↔ Tailscale 主/备无感切网（`D-07`）、Tauri 2 桌面壳探活与 origin 守卫 | `DONE` | PR #75 (`0a6e0e9c`) | `0026` | 已装机 PC/真机；蜂窝↔Wi-Fi 实网切网与 Windows 桌面壳另验 |
-| **Phase 4** | 内容 SHA-256 指纹与 `content_version`、`bgbudget` 三级让路与限速补算、`file_intents` 崩溃恢复与双 `os.Root`/Windows 大小写改名、三通道防重、无损替换与同指纹重复体检合并（`D-08`–`D-11` / ADR-0059） | `DONE` | PR #77 (`3954fa33`) | `0027` | 已装机 8420 PC/真机，全库 SHA-256 补算 100% 完成（见 §7.6.3） |
-| **Phase 5** | 出处/角色真相化与消歧胶囊（`D-12`）、按 `D-02` 拆除重型 `maintenance` 队列、Go `D-18` 整理/防重/头像原语、MCP `3.0.0/4.0.0` 两层漏斗 56→19 工具与原生 `twitter.archive`、Web 6 项 UX 与 Android 双池缓存初版（`D-20`） | `DONE` | [PR #81](https://github.com/Surtr42u/qimeng-media/pull/81) (`fe7afaae`) | `0028` | 已于 2026-12-07 装机 8420 PC 与真机（见 §7.1）；Android 调度与原图渲染由 `P6.5-4`（`D-23`）全面升级 |
+| **Phase 4** | 内容 SHA-256 指纹与 `content_version`、`bgbudget` 三级让路与限速补算、`file_intents` 崩溃恢复与双 `os.Root`/Windows 大小写改名、三通道防重、无损替换与同指纹重复体检合并（`D-08`–`D-11` / ADR-0059） | `DONE` | PR #77 (`3954fa33`) | `0027` | 已装机 8420 PC/真机，全库 SHA-256 补算 100% 完成（见 [PERF-AUDIT 归档](history/PERF-AUDIT-20261207-20261211.md#76-2026-12-07-现场取证结果参考不构成根因结论)） |
+| **Phase 5** | 出处/角色真相化与消歧胶囊（`D-12`）、按 `D-02` 拆除重型 `maintenance` 队列、Go `D-18` 整理/防重/头像原语、MCP `3.0.0/4.0.0` 两层漏斗 56→19 工具与原生 `twitter.archive`、Web 6 项 UX 与 Android 双池缓存初版（`D-20`） | `DONE` | [PR #81](https://github.com/Surtr42u/qimeng-media/pull/81) (`fe7afaae`) | `0028` | 已于 2026-12-07 装机 8420 PC 与真机；Android 调度与原图渲染由 Phase 6.5（`D-23`）升级 |
+| **Phase 6**（`P6-1`/`P6-2`） | **视觉相似去重**：Migration `0029`（`asset_perceptual_hashes`）；纯 Go `perceptualhash`（`golang.org/x/image v0.48.0`）仅解 `1024px` 缩略图、MIH 6 档召回 + 星型锚点聚类；`phashbackfill` `os.Root(dataDir/thumbs)` P2 补算且仅懒生成缩略图时 `Notify()`；`GET /duplicates/similar`、`GET /system/phash-backfill`、`SystemStatus.phashBackfill`（含过滤前 `sqlTruncated` 与切换 `keepID` 距离守卫）；Web `/app/maintenance/duplicates?tab=exact\|similar` 只读审阅（直用 `thumbUrl`，零 `useAssetDetail`）；MCP `duplicate.manage(action="similar")`（`read` scope，严守 `D-13`/`D-19` 禁自动删重/禁跨指纹合并） | `DONE` | [PR #83](https://github.com/Surtr42u/qimeng-media/pull/83) (`b8a8f9fb`) | `0029` | `codegen` [`47771575820`](https://github.com/Surtr42u/qimeng-media/actions/runs/47771575820) ✓；`c16f2edd`：`ci` [`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) 7/7 ✓、`docs` [`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) 2/2 ✓、`ai-api-pilot` [`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) 1/1 ✓（`security` `49085973301` 仅既有上游告警）；`p6-verifier` 0 发现；已随 Phase 7 装机 PC，真机/桌面/NAS 待验 |
+| **Phase 6.5**（`P6.5-1`–`4c` + `OBS-1`） | **体验/自然序/提速/Android 调度大改**：① `SEARCH_PATH` 纳入 `AssetOverlayGroupLayout`、冻结 `activeSearch`、`partition`/`type` 同步 URL 并传 `{ids,index,backdrop}`（`D-21` #1）；② 纯 Go `natsort` + SQLite `qimeng_natural_sort_key` 贯通 browse/dirs/authors/Web 预览，兼容 Keyset 零 Migration（`D-21` #2）；③ Web 直出原图不做 `1024px` 垫底、`pointerdown` 预取+邻图 `img.decode()`、`BroadcastChannel` 共享 SSE、`v=content_version`（保 `private, max-age`）、`media.go` 去双读盘保原件复核、`scanner` 接 `bgbudget` 与 NAS TCP 文档（`D-22`）；④ Android `SchedulingSignals` EWMA+四级抢占 `P0`–`P3`、`PrefetchDiskProbe` 短路空解码、打点前台防抖合并+清孤儿 `qm-device-apply`、SWR 详情/`PUT /progress` 去重/删死接口 `timeline-tags`/`facets` 8→1/冷启延迟、`OBS-1` 区分 `metadataOnly` 刷新门；Coil 3 `maxBitmapSize(ORIGINAL)`、亮度取色解耦→`≤4096` 硬件直出、`>4096` `BitmapRegionDecoder` 1:1 瓦片（动图走 `AnimatedImageDecoder`）、`MemoryCache` 封顶并保留 `P5-6` 双池盘设置；视频海报零 `ExoPlayer`+全局单实例复用池+共享 `OkHttpDataSource`+`24~32 MiB` 硬顶自适应缓冲（`D-23`） | `DONE` | [PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) (`e507b707`) | `0029` | `codegen` [`49091314975`](https://github.com/Surtr42u/qimeng-media/actions/runs/49091314975) / [`49122693162`](https://github.com/Surtr42u/qimeng-media/actions/runs/49122693162) ✓；`4e3db894` 四工作流全绿 + `master@e507b707` `ci` [`49235356153`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235356153) ✓、`build-pc` `49235425259` / `build-apk` [`49235429551`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235429551) ✓；PC 已随 Phase 7 装机，**真机 `NX721J` 待回归验收** |
+| **Phase 7**（`P7-1`/`P7-2`） | **收口与出包流水线**：服务端包结构务实合并与 `httpapi` 残余编排下沉（严守 `D-14` `purity_test`/depguard 与 `D-19` 目录拓扑，零协议/Schema 改动）；权威文档/能力地图终版同步、`CHANGELOG` 归档降容，新增可选 `build-nas.yml` / `build-desktop.yml` | `DONE` | [PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) (`a3c7c1ac`) | `0029` | `0fa07389` 四工作流 **17/17 ✓**（`ci` [`49237489463`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489463) / `docs` [`49237489498`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489498) / `security` [`49237489578`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489578) / `ai-api-pilot` [`49237489456`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489456)）；`p7-verifier` 0 发现；已装机 8420 PC，桌面壳/NAS 待实机验 |
+| **PR #88** | 修复 Android `DetailViewModel`/`AlbumViewModel` 构造期 `init` 顺序崩溃 | `DONE` | PR #88 (`3bf7fd6d`) | `0029` | 已合入 `master`；待随新 APK 装机回归 |
+| **PR #89**（`OBS-3`/`4`/`5` + 完整性门禁 + MCP + 标签排序） | `OBS-3`（Android `ClientLogRecorder` 异步盘缓冲 500 条/512 KiB、崩溃 `recordSync`、单调时钟退避、`MainThreadWatchdog` `generation` 门控、服务端 `POST/GET /api/v1/client-logs` 1000 条环缓冲+限速+AI 只读查）；`OBS-4`（Go `applog.RotatingStore` 10 MiB×7 JSONL + `GET /api/v1/system/{logs,diagnostics}` + `SystemStatus.runtime`）；`OBS-5`（`clean-retired-scopes` CLI/端点幂等剥离存量退役 scope；`retiredScopes` 系兼容必需代码，重启 Go 不会消 WARN，未知 scope 仍 fail-closed）；Go 媒体完整性硬门禁（`409 SOURCE_BUSY` / `422 INCOMPLETE_MEDIA` + `ffprobe` 5s 兜底）；MCP `2026-12-14.1` 自愈（`likelyIncomplete`/`nextAction`/`CONFLICT`）；双端标签多选池拼音+自然序对齐；顺带修复 `build-nas.yml` | `DONE` | [PR #89](https://github.com/Surtr42u/qimeng-media/pull/89) (`a72ff788`) | `0029` | `master@a72ff788`：`ci` [`49299401344`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401344) ✓、`docs` [`49299401450`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401450) ✓、`security` [`49299401318`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299401318) ✓、`build-pc` [`49299457956`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299457956) ✓、`build-apk` [`49299467609`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299467609) ✓、`build-nas` [`49299472707`](https://github.com/Surtr42u/qimeng-media/actions/runs/49299472707) ✓；PC/真机待装机验收 |
+| **PR #90**（Android 播放/缩略图/原图热修） | `AdaptiveVideoLoadControl` 改显式转发全部 Media3 `LoadControl` 方法（修 `getBackBufferDurationUs` 闪退）；网格恢复可见 `AssetCard` `paused=false` + `QimengThumbnail` 暂停态 `networkCachePolicy(DISABLED)` + `TRIM_HALF`（修已缓存缩略图滑动变灰重解）；移除 `OriginalLoadingOverlay` 加载圈且保持无 `1024px` 缩略图垫底（干净舞台底色→1:1 原图直出）；`OriginalFileStore` 256 KiB 流读、`memoryCacheKey(stableKey)`、`HARDWARE_BITMAP` 跳过冗余头探测、`TILED_ORIGINAL` 并行建索引/解底图、`DetailPreloadPolicy` 16/64 MiB | `DONE` | [PR #90](https://github.com/Surtr42u/qimeng-media/pull/90) (`bbc0eb50`) | `0029` | `master@bbc0eb50`：`ci` [`49311763522`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763522) ✓、`docs` [`49311763357`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763357) ✓、`security` [`49311763219`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311763219) ✓、`build-apk` [`49311882864`](https://github.com/Surtr42u/qimeng-media/actions/runs/49311882864) ✓；真机 `NX721J` 待装机回归 |
 
-#### 在途与待启动模块（Phase 6 / Phase 6.5 / Phase 7）
+#### 未完成事项入口（仅保留待做项）
 
-| 模块 ID | 所属阶段 | 模块名称 | 前置依赖 | 可并行组 | 状态 | 分支 / PR | 已验证 SHA | 云端 CI 凭证 | 备注 / 剩余未验边界 |
-|---|---|---|---|---|---|---|---|---|---|
-| `P6-1` | Phase 6 | Migration `0029`：感知哈希（dHash/pHash）基于 `1024px` 缩略图纯 Go 后台补算与视觉相似聚类 API（`GET /duplicates/similar`、`GET /system/phash-backfill`、`SystemStatus.phashBackfill`） | Phase 5 `DONE` | `G6-A` | `DONE` | `refactor/phase-6-perceptual-hash` ([PR #83](https://github.com/Surtr42u/qimeng-media/pull/83) → `master@b8a8f9fb`) | `3c418c92` / `47184fde` / `5e8e0b0d` / `1b3d0734` / `ccde5c2c` / `c16f2edd` | `codegen` [`47771575820`](https://github.com/Surtr42u/qimeng-media/actions/runs/47771575820) ✓；`ccde5c2c`：`ci.yml` [`49085973191`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973191) 7/7 ✓、`docs.yml` [`49085973209`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973209) 2/2 ✓、`ai-api-pilot.yml` [`49085973182`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973182) 1/1 ✓、`security.yml` [`49085973301`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973301) 5/7 ✓（仅既有上游告警）；`c16f2edd`：`ci.yml` [`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) **7/7 ✓**、`docs.yml` [`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) **2/2 ✓**、`ai-api-pilot.yml` [`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) **1/1 ✓** | 已合入 `master@b8a8f9fb`（`p6-verifier` **`0 P0 / 0 P1 / 0 P2 / 0 P3`**）；**尚未装机 PC 8420 / Android 真机 / Windows 桌面壳 / 未来 NAS** |
-| `P6-2` | Phase 6 | Web 体检页「相似图候选」标签页（`/app/maintenance/duplicates`）+ MCP `duplicate.manage(action="similar")` 只读审阅联调 + Phase 6 终审收口 | `P6-1` | `G6-B` | `DONE` | `refactor/phase-6-perceptual-hash` ([PR #83](https://github.com/Surtr42u/qimeng-media/pull/83) → `master@b8a8f9fb`) | `bc6e0f49` / `15c6e935` / `ccde5c2c` / `c16f2edd` | 同 `ccde5c2c`/`c16f2edd` 全套 Run（[`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) 7/7 ✓、[`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) 2/2 ✓、[`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) 1/1 ✓；本地 MCP 单测 `383 OK / 7 skipped`） | 已合入 `master@b8a8f9fb`（`p6-verifier` **`0 P0 / 0 P1 / 0 P2 / 0 P3`**）；严守 `D-13`/`D-19`；**尚未装机 PC 8420 / Android 真机 / Windows 桌面壳 / 未来 NAS** |
-| `P6.5-1` | Phase 6.5 | PC/Web 搜索页叠加保态（纳入 `AssetOverlayGroupLayout` + URL 同步分区/类型 + 详情页上一件/下一件）与相关列表页返回保态排查 | Phase 6 `DONE` | `G6.5-A` | `DONE` | `refactor/phase-6.5-ux-perf` ([PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) → `master@e507b707`) | `a28968e9` / `85dbd137` / `4e3db894` | `4e3db894`：`ci.yml` [`49134375244`](https://github.com/Surtr42u/qimeng-media/actions/runs/49134375244) **7/7 ✓**、`docs.yml` [`49134375349`](https://github.com/Surtr42u/qimeng-media/actions/runs/49134375349) **2/2 ✓**、`security.yml` [`49134375273`](https://github.com/Surtr42u/qimeng-media/actions/runs/49134375273) **7/7 ✓**、`ai-api-pilot.yml` [`49134375234`](https://github.com/Surtr42u/qimeng-media/actions/runs/49134375234) **1/1 ✓**；`master@e507b707` `ci.yml` [`49235356153`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235356153) ✓ | 已合入 `master@e507b707` 且双端出包完成（`build-pc` `49235425259` / `build-apk` `49235429551`）；**尚未装机**（`D-21` #1） |
-| `P6.5-2` | Phase 6.5 | 媒体库全链路文件名自然排序（纯 Go `natsort` + SQLite `qimeng_natural_sort_key` + 目录树/作者作品/前端对齐，治末尾 `1 2 ... 10` 字节序） | Phase 6 `DONE` | `G6.5-A` | `DONE` | `refactor/phase-6.5-ux-perf` ([PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) → `master@e507b707`) | `59c28536` / `a67dd460` / `4e3db894` | `codegen.yml` [`49091314975`](https://github.com/Surtr42u/qimeng-media/actions/runs/49091314975) ✓；`4e3db894` / `master@e507b707` 全绿（Run 同 `P6.5-1`） | 已合入 `master@e507b707`，零 Migration；**尚未装机**（`D-21` #2） |
-| `P6.5-3` | Phase 6.5 | Web 与 Go 服务端纯内网原图零改动务实提速（Web 意图抢跑 + 邻图 `img.decode()` 预载 + 多标签页 SSE 共享 + 原图 URL `v=content_version` + 缩略图去双读盘 + `scanner` 接入 `bgbudget` + NAS TCP 文档） | Phase 6 `DONE` | `G6.5-B` | `DONE` | `refactor/phase-6.5-ux-perf` ([PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) → `master@e507b707`) | `61f8caf7` / `cd6150e9` / `4e3db894` | `4e3db894` / `master@e507b707` 全绿（Run 同 `P6.5-1`） | 已合入 `master@e507b707`；PC/Web 严守不做 `1024px` 垫底与 `ADR-0027`/`ADR-0040`；**尚未装机**（`D-22`） |
-| `P6.5-4a` | Phase 6.5 | Android 智能自适应调度底座与高频风暴根治（`SchedulingSignals` EWMA+内存+交互态、四级抢占通道、网格 `PrefetchDiskProbe` 短路+Fling 暂停、打点前台防抖合并、详情 SWR/`PUT /progress` 去重/删死接口、`facets` 8→1 去重、冷启预取让路、`OBS-1` 首页刷新门） | Phase 6 `DONE` | `G6.5-B` | `DONE` | `refactor/phase-6.5-ux-perf` ([PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) → `master@e507b707`) | `36dd0c56` / `5886fa86` / `88bb13d9` / `4e3db894` | `4e3db894` / `master@e507b707` 全绿 + `build-apk.yml` [`49235429551`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235429551) ✓ | 已合入 `master@e507b707` 且云端 Release APK 就绪；**尚未装机真机回归**（`D-23` #3/#5 + `OBS-1`） |
-| `P6.5-4b` | Phase 6.5 | Android 原图零让步 1:1 像素无损渲染管线与去除缩略图占位（修 Coil 3 `maxBitmapSize(ORIGINAL)`、缩略图解耦亮度采样、`≤4096` 硬件直出、`>4096` 本地原件 `BitmapRegionDecoder` 1:1 分块瓦片渲染、去 `1024px` 垫底改 `>150ms` 真实百分比进度环、`MemoryCache` 封顶与 `onTrimMemory`） | `P6.5-4a` | `G6.5-C` | `DONE` | `refactor/phase-6.5-ux-perf` ([PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) → `master@e507b707`) | `af58b750` / `5886fa86` / `4e3db894` | `4e3db894` / `master@e507b707` 全绿 + `build-apk.yml` [`49235429551`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235429551) ✓ | 已合入 `master@e507b707` 且保留 `P5-6` 双池盘设置；**尚未装机真机回归**（`D-23` #1/#2/#6） |
-| `P6.5-4c` | Phase 6.5 | Android 视频单实例复用池 + 共享 `OkHttpDataSource` + 字节封顶自适应缓冲 + 服务端 `OBS-1` `metadataOnly` 载荷闭环 | `P6.5-4a` | `G6.5-C` | `DONE` | `refactor/phase-6.5-ux-perf` ([PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) → `master@e507b707`) | `53544281` / `afff9160` / `5886fa86` / `4e3db894` | `codegen.yml` [`49122693162`](https://github.com/Surtr42u/qimeng-media/actions/runs/49122693162) ✓；`4e3db894` / `master@e507b707` 全绿 + `build-apk.yml` [`49235429551`](https://github.com/Surtr42u/qimeng-media/actions/runs/49235429551) ✓ | 已合入 `master@e507b707`；**尚未装机真机回归**（`D-23` #4 + `OBS-1`） |
-| `P7-1` | Phase 7 | 服务端包结构务实收口 + `httpapi` 残余编排下沉与 AST 门禁升级 | Phase 6.5 `DONE` | `G7-A` | `DONE` | `refactor/phase-7-package-cleanup` ([PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`) | `716cfbb8` / `0fa07389` | `0fa07389`：`ci.yml` [`49237489463`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489463) **7/7 ✓**、`docs.yml` [`49237489498`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489498) **2/2 ✓**、`security.yml` [`49237489578`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489578) **7/7 ✓**、`ai-api-pilot.yml` [`49237489456`](https://github.com/Surtr42u/qimeng-media/actions/runs/49237489456) **1/1 ✓** | 已合入 `master@a3c7c1ac`（`p7-verifier` **`0 P0/P1/P2/P3`**，零协议/Schema 改动）；Phase 1–7 已装机 PC |
-| `P7-2` | Phase 7 | 权威文档/能力地图终版同步、`CHANGELOG` 归档降容与可选多端云端出包流水线（`build-nas.yml` / `build-desktop.yml`） | `P7-1` | `G7-A` | `DONE` | `refactor/phase-7-package-cleanup` ([PR #87](https://github.com/Surtr42u/qimeng-media/pull/87) → `master@a3c7c1ac`) | `385aa994` / `0fa07389` | 同 `0fa07389` 全套 **17/17 ✓**（`check_docs.py` 174 文件 0 错误 0 提醒） | 已合入 `master@a3c7c1ac`；`build-nas.yml` 已在 PR #89 顺带修正；Windows 桌面壳与 NAS 包仍待实机验收 |
+- **`OBS-2`**（P1，`TODO`）：Android 视频卡死真机复现、取证与根因修复 → 见 **§7**
+- **后续体验、MCP 与诊断待办池**（`BL-MCP-1`–`6`、`BL-DUP-1`–`3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1`，全部 `TODO`）及 **§8.7 文档审查顺带留下的未改动项 / 未提交文档** → 见 **§8**
 
 ---
 
@@ -123,95 +119,13 @@
 | `D-19` | Phase 5–7 | **导出备份与外挂字幕目录拓扑不变量** | 文件导出备份（含阅读/数据导出、作者镜像）与外挂字幕**严格沿用既有「`<库根父目录>` 同级编号目录结构」**（如既有的 `1  阅读记录`、`4 作者`、`5  字幕/<库名>/...` 与现有相对拓扑约定），**严禁另建分散或隐藏的新存储根路径**，确保用户随时在原目录树下直观找到所有数据、备份与字幕。 |
 | `D-21` | Phase 6.5 | **Web 搜索叠加保态与全链路文件名自然序** | ① **Web 搜索保态（`P6.5-1`）**：将 `SEARCH_PATH = '/app/search'` 纳入 [`AssetOverlayGroupLayout`](../web/src/components/layout/AssetOverlayGroupLayout.tsx) 与 [`OVERLAY_LIST_PATHS`](../web/src/lib/route-keys.ts)，叠加期冻结 `activeSearch`、`partition`/`type` 同步 URL，点卡注入批次快照补齐上一件/下一件。② **自然序（`P6.5-2`）**：新建纯 Go `natsort`（数字自然序 + ASCII 大小写不敏感 + 原始名 tie-break，零拼音重依赖）注册确定性 SQLite 函数 `qimeng_natural_sort_key(file_name)` 接通 `browse.sql` `sort='name'`（零 Migration，兼容 Keyset 游标），同步目录树、作者作品与 Web 目录预览。 |
 | `D-22` | Phase 6.5 | **Web 与 Go 服务端纯内网零改动提速边界** | **必做（`P6.5-3`）**：PC/Web 端**不做 `1024px` 垫底**（直出原图）；卡片 `pointerdown` 预取 + 邻图 `N+1`/`N-1` 受控预载/`img.decode()`；多标签页 `BroadcastChannel` 共享 SSE；原图 URL 附 `v=content_version`（**严守 ADR-0027 `private, max-age=<ttl>`，禁改 1 年 `immutable`**）；`media.go` 缩略图命中去双读盘（不跳过原件复核）；评估 `scanner` 温和接 `bgbudget` 与 NAS TCP 调优文档。<br>**明确不做/延后**：JS 3 槽队列、Worker `ImageBitmap` LRU、AIMD/SSE `server_pressure` 反压、PC 自签 CA；**严禁删 Android `P5-6` 双池缓存设置**。 |
-| `D-23` | Phase 6.5 | **Android 智能自适应调度、原图 1:1 瓦片渲染与无遮挡直出** | 基于 §7.7 双频实测 12 条根因，**原图画质 100% 零让步**（完整执行项见 §4 `P6.5-4a/4b/4c`）：① 覆盖 Coil 3 默认 4096 静默缩图（`maxBitmapSize(ORIGINAL)`），`StatusBarLuminance` 解耦至缩略图/小缩样并在上屏后异步采样，`≤4096px` 恢复 `allowHardware(true)`（且已知精确尺寸时跳过冗余文件头探测），`>4096px` 静态图落地本地原件 `BitmapRegionDecoder` 1:1 像素瓦片渲染（`open` 并行建索引与解底图、每块 `≤1024px`、120 Hz GPU），动图走 `AnimatedImageDecoder`；② **详情原图直出、无 `1024px` 缩略图垫底、无进度圈遮挡**（2026-12-14 真机 `NX721J` 热修 `hotfix/android-playback-image-thumb-20261214` 增补：用户拍板去掉 `OriginalLoadingOverlay` 加载圈且不恢复缩略图垫底，加载期保持干净舞台底色、原图就绪直接 1:1 上屏；同步升级 `OriginalFileStore` 256 KiB 流读/默认零进度回调、`tryMemoryCacheHit` 补 `memoryCacheKey(stableKey)`、`DetailPreloadPolicy` 放宽至 `16 MiB / 64 MiB` 像素覆盖 10 MB 高清图）；③ 搭建 `SchedulingSignals`（EWMA 带宽 + Native/`onTrimMemory` + 交互态）与 `Lane P0`–`P3` 抢占，网格 `PrefetchDiskProbe` 短路且高速 Fling 仅暂停后台 `P2/P3` 预取不阻断可见 `AssetCard` 出图（`QimengThumbnail` 暂停态仅 `networkCachePolicy(DISABLED)` 保缓存 0 灰块），`MemoryCache` 封顶（Strong ≤128/64 MiB）且 `TRIM_MEMORY_UI_HIDDEN` 改 `TRIM_HALF` 保热点缩略图，打点改前台协程防抖合并，清理冗余详情/facets 请求；④ 海报态零 `ExoPlayer`，全局单实例复用池 + 共享 `OkHttpDataSource` + `AdaptiveVideoLoadControl` 显式实现全部 `LoadControl` 方法（禁止 Kotlin 委托遗漏 Java `default` 方法导致 `getBackBufferDurationUs` 崩溃）及 `24~32 MiB` 硬顶自适应缓冲；同步保留 `P5-6` 双池设置。 |
+| `D-23` | Phase 6.5 | **Android 智能自适应调度、原图 1:1 瓦片渲染与无遮挡直出** | 基于 §7.6 双频实测 12 条根因，**原图画质 100% 零让步**（已合入 §2.2 Phase 6.5 / PR #90）：① 覆盖 Coil 3 默认 4096 静默缩图（`maxBitmapSize(ORIGINAL)`），`StatusBarLuminance` 解耦至缩略图/小缩样并在上屏后异步采样，`≤4096px` 恢复 `allowHardware(true)`（且已知精确尺寸时跳过冗余文件头探测），`>4096px` 静态图落地本地原件 `BitmapRegionDecoder` 1:1 像素瓦片渲染（`open` 并行建索引与解底图、每块 `≤1024px`、120 Hz GPU），动图走 `AnimatedImageDecoder`；② **详情原图直出、无 `1024px` 缩略图垫底、无进度圈遮挡**（2026-12-14 真机 `NX721J` 热修 `hotfix/android-playback-image-thumb-20261214` 增补：用户拍板去掉 `OriginalLoadingOverlay` 加载圈且不恢复缩略图垫底，加载期保持干净舞台底色、原图就绪直接 1:1 上屏；同步升级 `OriginalFileStore` 256 KiB 流读/默认零进度回调、`tryMemoryCacheHit` 补 `memoryCacheKey(stableKey)`、`DetailPreloadPolicy` 放宽至 `16 MiB / 64 MiB` 像素覆盖 10 MB 高清图）；③ 搭建 `SchedulingSignals`（EWMA 带宽 + Native/`onTrimMemory` + 交互态）与 `Lane P0`–`P3` 抢占，网格 `PrefetchDiskProbe` 短路且高速 Fling 仅暂停后台 `P2/P3` 预取不阻断可见 `AssetCard` 出图（`QimengThumbnail` 暂停态仅 `networkCachePolicy(DISABLED)` 保缓存 0 灰块），`MemoryCache` 封顶（Strong ≤128/64 MiB）且 `TRIM_MEMORY_UI_HIDDEN` 改 `TRIM_HALF` 保热点缩略图，打点改前台协程防抖合并，清理冗余详情/facets 请求；④ 海报态零 `ExoPlayer`，全局单实例复用池 + 共享 `OkHttpDataSource` + `AdaptiveVideoLoadControl` 显式实现全部 `LoadControl` 方法（禁止 Kotlin 委托遗漏 Java `default` 方法导致 `getBackBufferDurationUs` 崩溃）及 `24~32 MiB` 硬顶自适应缓冲；同步保留 `P5-6` 双池设置。 |
 
 ---
 
-## 4. 在途与待启动阶段任务卡（Phase 6 / Phase 6.5 / Phase 7）
+## 4. 新阶段任务卡槽位（Phase 1–7 已结项清理）
 
-> 每个 Phase 对应 **1 个特性分支 + 1 个主 PR**，由主代理在 Phase 完成后向用户汇报云端验收结果，经用户批准合并后再开启下一 Phase。已结项并合入 `master@fe7afaae` 的 **Phase 1–5（`P1-1`–`P5-6`）** 详细任务卡与交付记录已归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#3-phase-15-模块化任务卡与交付记录归档)。
-
-### Phase 6：二期视觉相似图去重（dHash/pHash）（分支 `refactor/phase-6-perceptual-hash`，[PR #83](https://github.com/Surtr42u/qimeng-media/pull/83)）
-
-#### `P6-1`：Migration `0029` + 基于 `1024px` 缩略图的感知哈希后台补算与聚类 API——`3c418c92` / `47184fde` / `5e8e0b0d` / `1b3d0734` / `ccde5c2c` / `c16f2edd`（已合入 `master@b8a8f9fb`）
-- **改动范围**：`server/migrations/0029_asset_perceptual_hash.{up,down}.sql`、`api/openapi.yaml`、`api/sdk.lock`、`server/go.mod`、`server/go.sum`、`server/internal/perceptualhash/`、`server/internal/phashbackfill/`、`server/internal/store/{perceptual_hash.go,dedup.go,db/models.go}`、`server/internal/mediawrite/dedup_similar*.go`、`server/internal/httpapi/{duplicates.go,duplicates_similar_test.go,system.go,aiclient.go,server.go,media.go}`、`server/cmd/qimeng/`、`docs/api/files.md`、`docs/domain/files.md`、`docs/OBSERVABILITY.md`、`docs/ARCHITECTURE.md`、`server/README.md`
-- **已落盘交付**：
-  - **`3c418c92` / `47184fde` / `5e8e0b0d` / `1b3d0734`**：完成 Migration `0029`、纯 Go `perceptualhash`（`golang.org/x/image v0.48.0`，仅解码 `1024px` 缩略图、MIH 6 档精确召回与星型锚点聚类）、`phashbackfill` `os.Root(dataDir/thumbs)` P2 限速后台补算、`GET /api/v1/duplicates/similar`、`GET /api/v1/system/phash-backfill`、`SystemStatus.phashBackfill`、云端 `codegen` [`47771575820`](https://github.com/Surtr42u/qimeng-media/actions/runs/47771575820) 及首轮 CI 修复（`resample1D`/`dhashZeroEpsilon`/VP8L 样本/Migration `0029` 升降级单测）。
-  - **`ccde5c2c`（收口落盘）**：修复 `hash_test.go` 超大 PNG 夹具 IHDR IEEE CRC32（命中 `ErrImageDimensionsExceeded`）；`media.go` `GetMediaThumbAssetId` 仅缩略图未命中缓存触发懒生成时唤醒 `phashBackfill.Notify()` 并补 `TestMediaThumbNotifyOnlyOnLazyGeneration`（`P2-1`）；`dedup_similar.go` 补齐过滤陈旧路径前的 `sqlTruncated` 前置判定（`P3-1`）与二阶段切换 `keepID` 星型汉明距离上限守卫及 4 场景单测（`P3-2`）。
-- **审查与验收结论**：`p6-verifier` 独立只读审查 **`0 P0 / 0 P1 / 0 P2 / 0 P3`**；云端 `ccde5c2c` 取得 `ci.yml` [`49085973191`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973191)（7/7 ✓）、`docs.yml` [`49085973209`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973209)（2/2 ✓）、`ai-api-pilot.yml` [`49085973182`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973182)（1/1 ✓）、`security.yml` [`49085973301`](https://github.com/Surtr42u/qimeng-media/actions/runs/49085973301)（5/7 ✓；`go-vulnerabilities` 仅 Go 1.27.4 标准库 6 项 + `x/net` 零 `x/image` 漏洞、`cargo-vulnerabilities` 仅桌面端 `serde_json 1.0.154` 3 项，均为 `master` 既有上游告警）；台账头 `c16f2edd` 取得 `ci.yml` [`49087650177`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650177) 7/7 ✓、`docs.yml` [`49088811341`](https://github.com/Surtr42u/qimeng-media/actions/runs/49088811341) 2/2 ✓、`ai-api-pilot.yml` [`49087650160`](https://github.com/Surtr42u/qimeng-media/actions/runs/49087650160) 1/1 ✓。**已合入 `master@b8a8f9fb`，尚未装机。**
-
-#### `P6-2`：Web 体检页「相似图候选」标签页 + MCP `duplicate.manage(action="similar")`——`bc6e0f49` / `15c6e935` / `ccde5c2c` / `c16f2edd`（已合入 `master@b8a8f9fb`）
-- **已落盘交付**：
-  - **`bc6e0f49`（`p6/web-similar`，16 文件）**：扩展 `web/src/pages/DuplicatesPage.tsx`（`/app/maintenance/duplicates?tab=exact|similar` 双标签惰性拉取，保留 `from=service`）、`useSimilarDuplicateGroups`、`PerceptualHashProgressCard`、`SimilarDuplicateGroupCard`、`SimilarDuplicateAssetRow`（直用 `item.thumbUrl`，零 `useAssetDetail`）、`MaintenanceOverview` `phashBackfill` 卡片及 Vitest 单测，严守仅人工审阅与引导替换/同指纹合并红线（`D-13`）；同步 `docs/GUIDE_UI.md` 与 `web/README.md`。
-  - **`15c6e935`（`p6/mcp-similar`，7 文件）**：扩展 `duplicate.manage` 只读 `action="similar"`（`read` scope、无需确认、参数边界对齐 OpenAPI），保持 `merge` 四重红线；更新 `guides.py`/`registry.py`/`rules.json`、`tools/test_ai_mcp_v4_contract.py`、`tools/ai_maintenance/README.md` 与 `docs/CAPABILITY_MAP.md`。
-  - **`ccde5c2c`（收口落盘与验收）**：微调 `PerceptualHashProgressCard.tsx` 截断提示文案为「建议按媒体类型收窄筛选后再审阅」（`P3-3`），并对齐 `tools/test_ai_mcp_v4_contract.py` `PerceptualHashProgress` 测试桩 7 个必填字段（`P3-4`）。同批通过 `p6-verifier` **`0 P0 / 0 P1 / 0 P2 / 0 P3`** 与 `ccde5c2c`/`c16f2edd` 云端核心全绿（Run URL 同 `P6-1`），**已合入 `master@b8a8f9fb`，尚未装机。**
-
----
-
-### Phase 6.5：体验修复、文件名自然序、Web/服务端内网提速与 Android 智能自适应调度大改（分支 `refactor/phase-6.5-ux-perf`，插在 Phase 7 纯结构收口前）
-
-> **定位**：赶在 Phase 7（严禁夹带功能变更的纯包结构整理）之前，将 2026-12-11 用户拍板的 Web 搜索保态、全链路文件名自然序、Web/服务端纯内网提速，以及基于 §7.7 双频真机实测（2.4 GHz / 5 GHz）查明的 12 条根因落地为 **Android 智能自适应调度 + 原图零让步 1:1 像素无损渲染**；完成后连同 Phase 6 合批云端出包并真机/PC 验收。
-
-#### `P6.5-1`：PC/Web 搜索页叠加保态与批次翻图（`D-21` #1）
-- **依赖**：Phase 6 `DONE`
-- **改动范围**：`web/src/router.tsx`、`web/src/components/layout/AssetOverlayGroupLayout.tsx`、`web/src/lib/route-keys.ts`、`web/src/pages/SearchPage.tsx`、`web/src/pages/search-state.ts`、对应 Vitest 单测与 `docs/GUIDE_UI.md`
-- **核心任务**：将 `SEARCH_PATH = '/app/search'` 纳入叠加组（与 `AlbumsPage`/`MinePage` 同构），详情叠加期间冻结 `activeSearch` 防误触发换词重置；点开详情注入 `{ ids, index, backdrop: SEARCH_PATH }` 补齐「上一件/下一件」与统一窗口全屏连看；将 `partition`/`type` 写入 URL query（`q` 变化时仍整体重置）；顺手排查 `CollectionPage` / `RanksPage` 详情返回是否丢态并记录或一并闭环。
-- **验收**：搜索后切「常规」或「COS」→ 点开详情浏览/换件 → 点左上角返回，分区、类型 tab、更多筛选与滚动位置 100% 保留；Web 单测与云端 `ci.yml(web)` 通过。
-
-#### `P6.5-2`：媒体库全链路文件名自然排序（`D-21` #2）
-- **依赖**：Phase 6 `DONE`（可与 `P6.5-1` 并行）
-- **改动范围**：`server/internal/store/natsort/`（新建纯 Go 包，注册 SQLite 确定性标量函数 `qimeng_natural_sort_key`）、`server/internal/store/store.go`、`server/internal/store/queries/browse.sql`（经云端 `codegen.yml` 重建 `store/db/`）、`server/internal/httpapi/dirs.go`、`server/internal/httpapi/authors.go`、`web/src/lib/maintenance-folder.ts`、`web/src/lib/panel-filters.ts` / Android 筛选面板（按需补齐「文件名」排序档位）、`docs/domain/filtering.md`、`docs/api/browse.md`
-- **核心任务**：实现纯 Go 数字自然序归一化键与比较器（`朱诺 2.jpg < 朱诺 10.jpg`、ASCII 大小写不敏感、原始名确定 tie-break，零 Schema Migration，与 Keyset 游标分页 `(sort_key, asset_id)` 严丝合缝）；同步改造 `GET /api/v1/assets?sort=name`、目录树 `GET /api/v1/dirs`、作者作品清单与前端目录预览；补齐含 `1/2/10/100`、前导零 `01/1`、组图页 `(2)/(10)`、中英混合与大小写边界矩阵单测及分页不漏行/不重复回归测试。
-
-#### `P6.5-3`：Web 与 Go 服务端纯内网原图零改动务实提速（`D-22`）
-- **依赖**：Phase 6 `DONE`（可与 `P6.5-4a` 并行）
-- **改动范围**：`web/src/pages/AssetDetailPage.tsx`、`web/src/components/media/`、`web/src/lib/sse.ts`、`server/internal/httpapi/assets_media_url.go`、`server/internal/httpapi/media.go`、`server/internal/scanner/`（评估温和接入 `bgbudget`）、`deploy/`（补 Linux/NAS `tcp_slow_start_after_idle = 0`）；同步 `docs/GUIDE_UI.md`、`docs/OBSERVABILITY.md`、`docs/SECURITY.md`
-- **核心任务**：按 `D-22` 严格落地高 ROI 项：① Web 卡片 `pointerdown` 详情预取 + 详情页方向感知 `N+1`/`N-1` 受控预载与原生 `img.decode()` 预解码（跳过视频与 >30 MB 巨图、切走即 `AbortController` 取消、**PC/Web 端不做 `1024px` 缩略图垫底**）；② Web 多标签页 `BroadcastChannel` 共享单条 SSE 释放 HTTP/1.1 槽位；③ 原图直链 URL 附 `v=content_version` 防无损替换同窗脏缓存（严守 `ADR-0027` `Cache-Control: private, max-age=<ttl>`）；④ 优化 `media.go` 缩略图命中热路径避免双重全量读盘（单次读出校验 ETag 并写出，不跳过 `ADR-0040` 原件复核）；⑤ 评估 `scanner` 后台温和接入 `bgbudget` 与补充 Linux/NAS TCP 调优说明。严守不做 JS 3 槽队列、Worker `ImageBitmap` LRU、AIMD、SSE 反压协议与本地自签 CA。
-
-#### `P6.5-4a`：Android 智能自适应调度底座、高频风暴根治与 `OBS-1` 刷新门修正（`D-23` #3/#5）
-- **依赖**：Phase 6 `DONE`（零新增三方依赖，可与 `P6.5-3` 并行）
-- **改动范围**：`android/core/data/prefetch/`（新建 `SchedulingSignals` / EWMA 带宽估算器 / 内存水位与交互态状态机 / 四级抢占协调器、`ThumbnailPrefetcher.kt`）、`android/core/data/events/`（前台协程防抖合并 drain、`EventSyncScheduler.kt`、`ServerEventConsumer.kt`、清理遗留 `DeviceApplyWorker` 孤儿任务）、`android/core/data/repository/`（`SdkDetailRepository.kt`、`MediaDetailFastCache.kt`、`LikeMutationTracker.kt`）、`android/core/ui/component/QimengMediaGrid.kt`、`android/feature/detail/`（`DetailViewModel.kt`、`ProgressThrottlePolicy.kt`）、`android/feature/all/AlbumViewModel.kt`、`android/feature/home/`、`android/README.md`
-- **核心任务**：
-  1. 搭建 **`SchedulingSignals`（EWMA 实测带宽 + Native/`onTrimMemory` 内存水位 + 交互态）与四级抢占通道 `Lane P0`–`P3`**，替换静态 `WIFI_OR_LAN` 二值并发判断；
-  2. **根治网格滚动空解码风暴（根因 #1）**：`QimengMediaGrid` 邻位预热必先经 `PrefetchDiskProbe` 短路已落盘条目、仅对未落盘项低并发落盘（严禁无 target 空解码）；高速 Fling 自动激活 `QimengThumbnail(paused = true)` 暂缓新请求；
-  3. **根治 SQLite / WorkManager 调度风暴（根因 #6）**：浏览打点保持先落 `qimeng_events.db` 防丢，前台由单协程 3~5s 防抖合并后直接批量 drain（离场/退后台 flush），WorkManager 仅在失败离线/进程重启/15m 周期兜底，启动时一次性清理历史 `qm-device-apply` 孤儿任务；
-  4. **消除冗余元数据请求（根因 #7/#8/#9）**：详情主加载改 SWR（命中 60s `MediaDetailFastCache` 瞬开舞台、后台静默刷新）；`ProgressThrottlePolicy` 对相同进度去重，`PUT /progress` 仅原地更新缓存进度不清整条快照；移除已退役的 `GET /timeline-tags`；`AlbumViewModel.loadFacets()` 按相同 `FacetsQuery` 去重合并（8 次→1 次）；`ThumbnailPrefetcher` 冷启动延迟 3~5s 待首屏空闲再跑，遇 `P0`/视频播放自动挂起；
-  5. **顺手闭环 `OBS-1`（§7.2）**：`ServerEventConsumer` 解析 `library.changed` 的 `metadataOnly` 字段，`MetadataOnly` 与 SSE 重连不再误触首页返回刷新。
-- **验收**：单测覆盖 EWMA 带宽分档、网格 `PrefetchDiskProbe` 短路、事件防抖合并、SWR 缓存、`facets` 去重与 `OBS-1` 刷新门矩阵；真机回归滚动 `0` 次已落盘空解码、90s SQLite 查询降 `>95%`、视频返回首页不误刷。
-
-#### `P6.5-4b`：Android 原图零让步 1:1 像素无损渲染管线与去除缩略图占位（`D-23` #1/#2/#6）
-- **依赖**：`P6.5-4a`（可与 `P6.5-4c` 错峰并行，注意均涉及 `feature/detail` 边界隔离）
-- **改动范围**：`android/core/data/di/CoilModule.kt`、`android/core/data/coil/`（原图下载进度回调与本地文件读取支持）、`android/feature/detail/`（`ZoomableOriginalImage.kt`、`DetailScreen.kt`、`DetailPreloadPolicy.kt`、`StatusBarLuminance.kt`、`image/ZoomImageView.kt` 或受控分块瓦片渲染层）、`android/README.md`、`docs/GUIDE_UI.md`
-- **核心任务**：
-  1. **修复 Coil 3 默认 `4096` 静默缩图（根因 #12）**：原图请求显式配置 `.maxBitmapSize(Size.ORIGINAL)`；
-  2. **消灭 CPU+GPU 双份 120 MB 内存（根因 #2）**：将 `StatusBarLuminance` 顶部 `48×16` 取色解耦至已缓存缩略图（或极小降采样副本），使 `≤ 4096px` 静态原图全部改回 **`allowHardware(true)`** 硬件位图直出 GPU；
-  3. **超大图 1:1 像素无损分块瓦片渲染（根因 #3）**：对 `> 4096px` 静态原图（JPEG/PNG/WebP/HEIC），先落本地原图盘（`OFF` 档走单页即用即删临时文件），由 `BitmapRegionDecoder` 先快速解出屏幕适配底图、缩放任意倍率按视口动态解码 `inSampleSize = 1` 原始像素瓦片（每块 `≤ 1024px`，全程 120 Hz GPU 硬件加速、稳控 30~50 MB RAM）；动图保持 `AnimatedImageDecoder`；
-  4. **去除详情页 `1024px` 缩略图占位（用户 2026-12-11 拍板）**：详情进入原图未就绪时不再显示糊缩略图；`< 150 ms` 就绪零提示直出真原图，仅耗时 **`> 150 ms`** 时居中展示轻量**真实下载/解码百分比进度环（`原图加载中 XX%`）**；
-  5. **智能邻位预热与内存封顶**：`Lane P1` 按 `estimatedSec = sizeBytes / ewmaBytesPerSec` 动态决定“预热内存/底图”或“仅落原图盘不占 RAM”；`MemoryCache` 按物理 RAM 合理封顶（如 Strong ≤ 96~128 MB，告别 `768 MB × 30% = 230 MB`）并接入 `onTrimMemory` 分级修剪；保留 `P5-6` 双池磁盘缓存设置。
-- **验收**：单测覆盖分流路由（`≤4096` 硬件位图 / `>4096` 瓦片 / 动图）、`>150 ms` 进度环门控、动态预热决策与 `MemoryCache` 封顶；真机实测 55~63 MB 原图放大呈现真 1:1 原始像素、峰值 PSS 稳控 `220~340 MB`、LMK `0` 触发。
-
-#### `P6.5-4c`：Android 视频单实例复用池 + 共享 `OkHttpDataSource` + 字节封顶自适应缓冲（`D-23` #4）
-- **依赖**：`P6.5-4a`
-- **改动范围**：`android/feature/detail/VideoStage.kt`、`android/feature/detail/video/{VideoPlayerState.kt,BiliPlayerView.kt}`、`android/feature/detail/VideoFullScreenOverlay.kt`、`android/core/network/`（复用/派生视频流 `OkHttpClient`）、`android/README.md`
-- **核心任务**：
-  1. **海报态零 `ExoPlayer` 实例 + 全局单实例复用池（根因 #4）**：浏览视频海报与快滑划过时绝不新建 `ExoPlayer`；点播时从全局单实例复用池借用，切视频只执行 `stop + clearMediaItems + setMediaItem`（不冷销毁/重建 `MediaCodec`），退出详情闲置超时或 `onTrimMemory` 时释放；
-  2. **接入共享 `OkHttpDataSource`（根因 #5）**：替换 Media3 默认 `HttpURLConnection`，共享连接池并实时向 `SchedulingSignals` EWMA 汇报吞吐；
-  3. **字节封顶自适应 `LoadControl`（根因 #11）**：强制配置 **`setTargetBufferBytes` 硬顶（24~32 MB）** 与自适应缓冲窗——5 GHz 下保持轻量 `10~15s` 且 `≤ 24~32 MB` 避免 90 秒狂拉 1.93 GB 与切视频倒掉 115 MB Java LOS 垃圾；2.4 GHz/弱网探测到重缓冲后自动抬高本次会话缓冲门槛消除频繁抽搐。
-- **验收**：单测覆盖复用池借还/闲置释放、自适应缓冲窗升降档与字节上限配置；真机回归快滑视频海报 `0` 个 `ExoPlayer` 建毁、5 GHz 同场景无效流量降 `65%~80%`、单视频堆抖动 `≤ 32 MB`。
-
----
-
-### Phase 7：服务端包结构务实收口、终版同步与可选打包评估（分支 `refactor/phase-7-package-cleanup`）
-
-#### `P7-1`：服务端包结构整理与残余编排下沉
-- **前置条件**：Phase 1–6.5 全部合并且 `master` 云端 CI 连续全绿；**本阶段严禁夹带未授权的功能、协议或 Schema 变更**。
-- **改动范围**：`server/internal/`、`server/internal/architecture/`、`.golangci.yml`（如有包路径同步）
-- **核心任务**：按 `D-14` 合并确实细碎的领域包、保留纯算法零 IO 子包（守住 `purity_test.go` 与 `depguard`）、下沉 `httpapi` 残余编排，保持 `D-19` 目录拓扑不变量。
-
-#### `P7-2`：权威文档/能力地图终版同步、全套云端验收与可选多端流水线评估
-- **依赖**：`P7-1`
-- **改动范围**：`.github/workflows/`（如评估落地可选出包流水线）、`deploy/`、`desktop/`、`server/README.md`、`docs/ARCHITECTURE.md`、`docs/CAPABILITY_MAP.md`、`docs/HANDOVER.md`
-- **核心任务**：完成权威文档与能力地图终版对齐、全套 `ci.yml` / `docs.yml` / `security.yml` / `ai-api-pilot.yml` 零差异通过；在收口中评估并按需落地可选的「NAS Linux（amd64/arm64）与 Tauri 2 桌面壳云端出包流水线」，向用户汇报终版交付。
+> **Phase 1–5** 详细任务卡已归档至 [`docs/history/REFACTOR-PHASE-1-5.md`](history/REFACTOR-PHASE-1-5.md#3-phase-15-模块化任务卡与交付记录归档)；**Phase 6、Phase 6.5、Phase 7 与 PR #88–#90** 均已合入 `master@bbc0eb50`，原逐卡正文的核心结论、关键边界与 CI 凭证已浓缩回填至 **§2.2 总表**（架构不变量保留在 **§3**），此处不再保留已完成的冗余待办清单。后续从 **§8** 拆解正式任务卡时在此新增。
 
 ---
 
@@ -221,7 +135,7 @@
 
 ```text
 主代理读任务卡并前置探路（定位精确路径、既有权威函数/SQL 约束、ADR 与 D-xx 裁决）
-   ↓ 更新 §2 状态为 IN_PROGRESS，按任务属性选择编排模式（Orchestrator/Subagent/boost/swarm）与模型（Neon 高 / HY 极高）
+   ↓ 更新 §2 状态为 IN_PROGRESS，按任务属性选择编排模式（Orchestrator/Subagent/boost/swarm）与模型（Neon 高 / Helium 极高）
 派发执行子代理（注入 Brief 三要素：负责边界/禁碰边界/验收标准；写代码用 workspace:"share"；严禁写 token 上限，过宽直接拆新子代理）
    ↓ 接收回执并核验提交已落盘共享分支（跨领域/达复用上限时，先确认落盘再 kill 轮换）
 主代理复核 diff/红线/裁决 → 合入特性分支（每 2–4 个 Worker 配 1 名跨模型只读 @verifier 错峰并行审查）
@@ -243,7 +157,7 @@
 
 ```markdown
 【任务卡】<模块 ID：如 P6-2> —— <模块名称>
-【模型与工作区】模型：<Neon 高（Gemini 4 Neon，高思考强度）/ HY 极高（Gemini 4 Hydrogen，极高思考强度）>；工作区：workspace:"share"；分支：<基于当前 HEAD 新建分支>；复用边界：<仅承接本卡 / 接续同子系统第 N 张卡（≤2–3 中长或 ≤4 短任务）；严禁私自降档用户锁定的思考强度>。
+【模型与工作区】模型：<Neon 高（Gemini 4 Neon，高思考强度）/ Helium 极高（Gemini Helium，极高思考强度）>；工作区：workspace:"share"；分支：<基于当前 HEAD 新建分支>；复用边界：<仅承接本卡 / 接续同子系统第 N 张卡（≤2–3 中长或 ≤4 短任务）；严禁私自降档用户锁定的思考强度>。
 【权威参考】先按需读取 docs/REFACTOR_RUNBOOK.md 的 §3 相关裁决（<D-xx>）与 §4 本卡规格，以及 AGENTS.md 路由命中的专题文档；协同红线遵守 AI_README_FIRST.md「多代理协同与子代理规范」（不设人为上下文/Token 限额，按需通读必要调用链）。
 【前置探路结论】
 - 精确路径/既有入口：<列出已定位的文件路径、核心函数/结构体/SQL 查询名与 ADR 编号>
@@ -282,85 +196,36 @@
 - ❌ 不做搜索结果关键词高亮
 - ❌ 不做全自动静默删重（SHA-256 与 dHash/pHash 均须显式人工确认，物理删除必经回收站）
 - ❌ 本轮不纳入 Android 端“长按多选批量整理”
-- ❌ 不推翻已落库的历史数据库迁移（`0001`–`0028` 及后续已合入迁移）与已迁入的个人历史浏览/收藏数据
+- ❌ 不推翻已落库的历史数据库迁移（`0001`–`0029`，下一可用 `0030`）与已迁入的个人历史浏览/收藏数据
 
 ---
 
-## 7. 稳定性与可观测性专项（2026-12-07 用户现场反馈，`OBS-1`～`OBS-5`）
+## 7. 稳定性与可观测性专项（仅剩 `OBS-2` 待取证；`OBS-1`/`3`/`4`/`5` 已合入）
 
-> **定位**：本节独立于 Phase 6/7 的验收顺序，记录 2026-12-07 Phase 5 装机后的 Android 现场问题、日志取证缺口与修复任务。建议从最新 `master`（Phase 6 合并后）切 `hotfix/obs-20261207` 执行，不夹带 Phase 6 功能改动；所有结论必须有同一 head 的运行证据，不以旧包、旧 head 或猜测替代。
+> `OBS-1`（PR #86 `e507b707`）与 `OBS-3`/`OBS-4`/`OBS-5`（PR #89 `a72ff788`）的源码均已合入 `master`（核心交付与边界见 **§2.2**），已完成任务卡正文已清理；本节仅保留 **待办 `OBS-2`** 及仍具参考价值的后端基线/取证说明。
 
-### 7.1 现场基线与已确认事实
+### 7.1 现行基线与已合入结论速记
 
-- **装机基线**：PC `qimeng-server 0.2.3 / fe7afaae / schema 28`；Android `0.2.3 / versionCode 38`（真机 NX721J，序列号不入库）；升级前真库冷备 `qimeng-data/backups/qimeng-pre-upgrade-phase5-20261207.db`，当前 `schema_migrations=(28,0)`，`/readyz` 正常。
-- **后端日志事实**：
-  - `server/console.log` 只记录到 2026-12-07 17:05:06；当前 `nobrowser` 进程日志只写可见控制台，未落盘，运行期问题无法回查。
-  - 唯一 ERROR：17:05:06 `Dirty database version 28. Fix and force version.`；[`server/cmd/qimeng/main.go`](../server/cmd/qimeng/main.go) 迁移失败会 `os.Exit(1)`。当前库已 clean 28 且服务健康，判断为升级当刻重复/并发启动同一 DataDir 的启动期竞争，不是运行时视频错误。
-  - 可读控制台最后约 31 行只有退役 AI scope WARN；没有视频流、panic、超时或连接中断 ERROR。
-  - `kv_settings.client_logs` 环形缓冲 200 条全部是 Web `Image load failed: g92: HTTP 404`，没有 Android 视频/卡死记录。
-  - 服务端未设置全局 `ReadTimeout`/`WriteTimeout`（[`server/cmd/qimeng/main.go`](../server/cmd/qimeng/main.go) 的注释明确避免掐断大文件传输），SSE 仅单帧写截止 15s；不存在“固定超时掐断长视频流”的后端配置。
-- **当前结论**：
-  - 问题 2「返回首页触发刷新」已定位到客户端刷新门，有代码证据（§7.2）。
-  - 问题 1「频繁看视频不定时卡死」后端无证据；当前 adb 未连接设备，缺 logcat/ANR，不能下结论（§7.4）。
-  - 截图两条 WARN 是退役 scope 兼容路径，不是残留代码；重启 Go 不会消失，需清理存量 `ai_clients` 数据（`OBS-5`）。
+- **后端基线**：[`server/cmd/qimeng/main.go`](../server/cmd/qimeng/main.go) 未设全局 HTTP `ReadTimeout`/`WriteTimeout`（仅 SSE 单帧写截止 15s），不存在“固定超时掐断长视频流”配置；2026-12-07 升级时唯一 ERROR（`Dirty database version 28`）系并发启动同一 `DataDir` 竞争，运行库早已恢复 clean。
+- **`OBS-1` 已合入（PR #86）**：根因为 `LikeMutationTracker` 5 分钟 TTL、`ServerEventConsumer` 不区分 `library.changed` 的 `MetadataOnly: true` 及 SSE 重连无条件 +1；已改为区分 `metadataOnly` 与资产集合变化（待真机回归）。
+- **`OBS-5` 注意事项（PR #89）**：[`server/internal/aiauth/scope.go`](../server/internal/aiauth/scope.go) 的 `retiredScopes` 是 `D-01`/`D-02` 兼容必需代码，重启 Go 不会消除存量 WARN；若旧库仍打印退役 scope WARN，须执行 `qimeng ai-client clean-retired-scopes` / `POST /api/v1/ai-clients/clean-retired-scopes`（未知 scope 仍 fail-closed）。
+- **`OBS-2` 当前状态**：`TODO`——后端无视频流报错，待真机复现采集 `logcat`/ANR 证据（现阶段亦可结合 `OBS-3`/`OBS-4` 及后续 `BL-DIAG-1` 自动诊断包取证）。
 
-### 7.2 已确认根因：返回首页刷新
-
-沿用代码事实：
-
-1. [`HomeScreen.kt`](../android/feature/home/src/main/java/media/qimeng/app/feature/home/HomeScreen.kt) 注册 `LifecycleEventEffect(ON_RESUME) { viewModel.onHomeResumed() }`；从视频详情返回首页必触发 `ON_RESUME`。
-2. `HomeViewModel.onHomeResumed()` 用 `LikeMutationTracker.isListFetchFresh()` 做跳过门：
-   - 距上次成功列表拉取超过 **5 分钟**（[`LikeMutationTracker.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/repository/LikeMutationTracker.kt) 的 `STALE_AFTER_MS = 5 * 60 * 1000`）→ 判为陈旧，重拉；
-   - `like.changed` / `library.changed` 计数较上次拉取采样增长 → 判为陈旧，重拉。
-3. [`ServerEventConsumer.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/events/ServerEventConsumer.kt) 对每一条 `library.changed` 都直接 bump 计数，**不解析事件 payload**。
-4. 服务端 [`thumbnailwarmup/service.go`](../server/internal/thumbnailwarmup/service.go) 会在补齐图片尺寸/元数据后发布 `library.changed`，并带 `MetadataOnly: true`；客户端把这个“只改元数据”的事件也当成资产集合变化。
-5. `DataFreshnessSignal.onStreamOpened()` 在每次 SSE 重连成功时把三个计数一起 +1；看视频期间网络抖动导致 SSE 断线重连，返回首页也会刷新。
-
-**因此“看视频返回首页刷新”的具体触发条件是：看视频超过 5 分钟（TTL 过期），或后台缩略图/元数据补算发布 `MetadataOnly` 的 `library.changed`，或 SSE 中途重连。** 不是后端异常，是刷新门按当前口径放行了一次重拉。
-
-### 7.3 任务卡
+### 7.2 剩余任务卡：`OBS-2`
 
 | 模块 ID | 优先级 | 任务 | 依赖 | 状态 |
 |---|---|---|---|---|
-| `OBS-1` | P1 | Android 首页返回刷新门修正：区分 `MetadataOnly` 与资产集合变化，视频返回不误刷，跨端点赞/资产变更仍需刷新（已随 `P6.5-4a`/`4c` 在 [PR #86](https://github.com/Surtr42u/qimeng-media/pull/86) 合入 `master@e507b707` 且云端包就绪，待装机真机回归） | Phase 6 合并后的 `master` | `DONE` |
-| `OBS-2` | P1 | Android 视频卡死复现、取证与根因修复（logcat/ANR/dropbox/播放器状态），后端日志同步补齐 | `OBS-3` 至少先具备客户端上报 | `TODO` |
-| `OBS-3` | P1 | Android 客户端错误/ANR/非致命日志异步落盘（崩溃 `recordSync` 同步落盘）、`generation` 门控 Watchdog、单调退避、服务端留存与 AI 只读查询（已随本批 **PR #89** `hotfix/obs-20261214` 落地，待云端 CI 与合并验收） | 无 | `REVIEW` |
-| `OBS-4` | P1 | Go 服务端结构化日志落盘 + 运行内核数据暴露（goroutine/heap/GC/CPU/磁盘/DB-WAL/SSE/队列/bgbudget）与 AI 只读诊断工具（已随本批 **PR #89** `hotfix/obs-20261214` 落地，待云端 CI 与合并验收） | 无 | `REVIEW` |
-| `OBS-5` | P2 | 退役 AI scope 存量清理（数据层）：幂等剥离/撤销旧 `ai_clients` scope，保留兼容 WARN 与 fail-closed（已随本批 **PR #89** `hotfix/obs-20261214` 落地，待云端 CI 与合并验收） | 无 | `REVIEW` |
-
-#### `OBS-1`：首页返回刷新门修正
-- **改动范围**：`android/core/data/events/`、`android/core/data/repository/LikeMutationTracker.kt`、`android/feature/home/`、对应单测。
-- **核心任务**：SSE 事件解析区分 `library.changed` 的 `metadataOnly`；元数据-only 事件不 bump 列表失效计数（或单独计数）；`onStreamOpened` 的重连补偿不得无条件让首页在纯视频返回时刷新；5 分钟 TTL 仅作为断线兜底，不与“返回详情”绑定。保留跨端点赞、收藏、资产增删改的刷新能力。
-- **验收**：单测覆盖“纯视频返回不刷新”“metadata-only 不刷新”“资产增删/点赞仍刷新”“SSE 重连不误刷”“超过 TTL 的兜底行为”；真机回归连续看视频返回首页无自动刷新。
+| `OBS-1` | P1 | 首页返回刷新门修正（PR #86 `e507b707`，详见 §2.2） | — | `DONE`（待真机回归） |
+| `OBS-2` | P1 | Android 视频卡死复现、取证与根因修复（logcat/ANR/dropbox/播放器状态） | `OBS-3` 已合入 | `TODO` |
+| `OBS-3` / `OBS-4` / `OBS-5` | P1/P2 | Android 异步错误上报、Go JSONL 轮转诊断暴露、退役 AI scope 清理（PR #89 `a72ff788`，详见 §2.2） | — | `DONE`（待补验/装机） |
 
 #### `OBS-2`：视频卡死取证与修复
 - **改动范围**：`android/feature/detail/`（`VideoStage`/`BiliPlayerView`/全屏覆盖层）、`android/core/data/diagnostics/`、必要时服务端媒体流与 `bgbudget` 诊断字段。
-- **核心任务**：在真机复现卡死，抓取 `logcat`、`dumpsys dropbox`、`dumpsys meminfo`、`dumpsys activity processes`、播放器状态（ExoPlayer state/buffer/decoder/surface 交接/全屏切换）；补充客户端面包屑（播放状态、surface attach/detach、缓冲、首帧、全屏、主线程卡顿）；后端同步记录流请求与错误。**根因未证实前不得改播放器行为或宣称已修复。**
+- **核心任务**：在真机复现卡死，抓取 `logcat`、`dumpsys dropbox`、`dumpsys meminfo`、`dumpsys activity processes`、播放器状态（ExoPlayer state/buffer/decoder/surface 交接/全屏切换）；补充客户端面包屑；后端同步记录流请求与错误。**根因未证实前不得改播放器行为或宣称已修复。**
 - **验收**：给出可复现步骤、卡死时刻的客户端/服务端证据、根因定位、修复后同场景回归；不新增 ANR/崩溃。
 
-#### `OBS-3`：Android 错误上报与日志留存
-- **改动范围**：`android/core/data/diagnostics/ClientLogRecorder.kt`、Android 网络层、`server/internal/httpapi/clientlogs.go`、`api/openapi.yaml`（如新增查询参数/字段）、`docs/api/`、`tools/ai_maintenance/`（AI 只读查询）。
-- **核心任务**：本地环形缓冲持久化（崩溃/ANR/非致命异常/播放器错误/网络错误），附构建版本、revision、设备型号/API、网络类型、页面、播放器状态；批量重试上传到现有 `POST /api/v1/client-logs`；服务端扩大保留容量/按时间与级别过滤；新增 AI 只读查询工具；严格脱敏 token、Cookie、Authorization、真实路径、设备序列号；有界大小与速率限制。
-- **验收**：断网/重启后日志不丢；重复上报幂等；敏感字段零泄露；AI 能按时间/级别/页面/设备读取最近日志；旧 Web 上报不回归。
+### 7.3 `OBS-2` 复现与取证步骤（用户现场执行）
 
-#### `OBS-4`：服务端日志落盘与运行内核数据暴露
-- **改动范围**：`server/internal/`（日志/诊断）、`server/cmd/qimeng/`、`server/console.log` 启动器、`api/openapi.yaml`、`docs/OBSERVABILITY.md`、`docs/SECURITY.md`、`tools/ai_maintenance/`。
-- **核心任务**：`nobrowser`/`console` 模式将结构化 JSON 日志落盘到 `server/logs/`（按日/大小轮转，保留上限）；新增受控只读诊断接口（如 `GET /api/v1/system/logs` 与扩展 `system-status`），返回 goroutine 数、heap/GC、CPU/磁盘、DB/WAL 大小、SSE 连接数、扫描/缩略图/SHA-256/pHash 队列与 `bgbudget` 状态、慢请求与错误摘要；AI 侧提供 `system.diagnose`/日志查询工具，read scope、时间窗/条数/字段白名单、全量脱敏。
-- **验收**：运行期日志可回查；卡死/慢请求能定位到时间点与请求 ID；AI 工具输出有界且无密钥/真实路径；`docs.yml`/`security.yml` 不回归。
-
-#### `OBS-5`：退役 AI scope 存量清理
-- **现状**：[`server/internal/aiauth/scope.go`](../server/internal/aiauth/scope.go) 的 `retiredScopes` 是 D-01/D-02 的**兼容必需代码**，不是残留；只要 `ai_clients.scopes_json` 还含 `device.apply`/`backup.restore`/`maintenance.*`，每次加载都会 WARN。重启 Go 不会清除。
-- **核心任务**：提供幂等清理路径（管理 CLI 或受控端点）剥离退役 scope，保留其余有效 scope；纯退役 scope 的客户端按显式撤销/重新签发处理；保留未知 scope 的 fail-closed；不自动删除有效客户端，删除/撤销需用户确认。
-- **验收**：清理后正常客户端不再出现退役 scope WARN；仅含退役 scope 的客户端按明确策略处理；新签发仍拒绝退役 scope；`aiauth` 回归测试全绿。
-
-### 7.4 复现与取证步骤（用户现场执行）
-
-**问题 2（返回首页刷新）**
-1. 打开 App 首页，记录当前列表加载时间；进入任一视频详情，连续播放 ≥5 分钟（或让服务端同时进行缩略图/元数据补算）。
-2. 返回首页，观察是否自动刷新/重拉；重复多次，记录每次间隔。
-3. 取证：`adb -s <真机序列号> logcat -v time -s SSE HomeVM qimeng`；服务端控制台/落盘日志；数据库 `kv_settings.client_logs`；必要时看 `library.changed` 事件计数。
-
-**问题 1（视频卡死）**
 1. 手机 USB 连接并授权 adb（禁止 `emulator-5554`）；`adb -s <真机序列号> logcat -c` 清缓冲。
 2. 打开 App，连续播放多个视频，交替全屏/退出/返回，直到卡死；记录视频 ID、时间点、是否全屏、网络类型。
 3. 卡死后立刻执行：
@@ -369,38 +234,207 @@
    - `adb -s <真机序列号> shell dumpsys dropbox --print data_app_crash`
    - `adb -s <真机序列号> shell dumpsys meminfo media.qimeng.app`
    - `adb -s <真机序列号> shell dumpsys activity processes | grep -i qimeng`
-4. 服务端同步取证：控制台/`server/logs`、`/api/v1/system/logs`（`OBS-4` 落地后）、`/metrics`（管理员会话）、DB/WAL 大小与磁盘占用。
+4. 服务端同步取证：`server/logs/`、`/api/v1/system/logs`、`/metrics`（管理员会话）、DB/WAL 大小与磁盘占用。
 5. **设备未连接或未复现时只记录“未取得证据”，不得推断根因。**
 
-**截图 WARN（退役 scope）**
-1. 任意 AI 客户端加载/调用时出现；核对 `ai_clients.scopes_json` 是否含退役 scope。
-2. 重启 Go 不会消失；执行 `OBS-5` 清理后才停止。
+### 7.4 `OBS-2` 收尾要求
 
-### 7.5 收尾要求（明确写入交付）
+收口时必须同时写清：① 确认/未确认情况及证据（时间、SHA、日志片段、设备/服务端状态）；② 改动范围与是否触发 `codegen.yml`/Migration；③ 精确复现步骤（真机序列号占位）；④ 脱敏日志/ANR/崩溃栈（无证据写“未取得”）；⑤ 同一 head 的云端 CI 与真机回归结论；⑥ 不写 8420 真库、不碰 `emulator-5554`、零敏感泄露。
 
-`OBS-1`～`OBS-5` 收口时必须同时写清：
-
-1. **情况**：哪些问题已确认、哪些未确认；对应证据（时间、SHA、日志片段/文件、设备/服务端状态），不得用旧包或旧 head 冒充当前结果。
-2. **内容**：改了哪些文件/协议/迁移；是否触发 `codegen.yml` 与 `api/sdk.lock`；是否新增 migration（只增不改）；是否影响 Web/Android/桌面。
-3. **复现**：问题 1/2 的精确步骤、前置条件（真机序列号用占位符，不入库）、预期现象与实际现象。
-4. **报错与日志**：复现后客户端/服务端关键日志原文（脱敏）、时间窗、请求 ID、ANR/崩溃栈；没有证据就明确写“未取得”。
-5. **验证**：同一 head 的 `ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml` 结果、真机回归结论、未覆盖边界；不得把“已实现”写成“已验证/已安装”。
-6. **权限与边界**：不向 8420 写测试数据、不触碰 `emulator-5554`、不在日志中输出 token/密钥/真实路径/设备序列号。
-
-### 7.6 2026-12-07 现场取证摘要（详录已归档）
+### 7.5 2026-12-07 现场取证摘要（详录已归档）
 
 > 完整原始取证详录（含 5 次 Surface 销毁/重建时间戳、设备内存/温度/LMK 读数、服务端 `/healthz`/`DB`/进程数据与忽略目录文件清单）已归档至 [`docs/history/PERF-AUDIT-20261207-20261211.md`](history/PERF-AUDIT-20261207-20261211.md#76-2026-12-07-现场取证结果参考不构成根因结论)。
 
-- **核心结论（`master@fe7afaae` 真机 `NX721J` 实测）**：切换视频黑屏（最长 `9.72s` 空窗）由客户端 `SurfaceView`/`VideoStage`/`ExoPlayer` 冷建毁叠加引起，**无** Go 后端视频流错误、`PlaybackException`、ANR 或 Crash；App 峰值 RSS `386 MB`、系统曾记录 LMK 内存压缩但未杀进程；`OBS-2` 卡死未复现，仍待前台按 §7.4 补取 ANR 证据。
+- **核心结论（`master@fe7afaae` 真机 `NX721J` 实测）**：切换视频黑屏（最长 `9.72s` 空窗）由客户端 `SurfaceView`/`VideoStage`/`ExoPlayer` 冷建毁叠加引起，**无** Go 后端视频流错误、`PlaybackException`、ANR 或 Crash；App 峰值 RSS `386 MB`、系统曾记录 LMK 内存压缩但未杀进程；`OBS-2` 卡死未复现，仍待前台按 §7.3 补取 ANR 证据。
 
-### 7.7 2026-12-11 双频（2.4 GHz / 5 GHz）真机调度深潜实证与 12 条根因闭环
+### 7.6 2026-12-11 双频（2.4 GHz / 5 GHz）真机调度深潜实证与 12 条根因闭环
 
 > 完整双频对比基线表与 12 条源码级根因详录（真机 `NX721J` 2.4 GHz `130 Mbps` vs 5 GHz `866 Mbps`，`0 ANR / 0 Crash`，全脱敏）已归档至 [`docs/history/PERF-AUDIT-20261207-20261211.md`](history/PERF-AUDIT-20261207-20261211.md#77-2026-12-11-双频24-ghz--5-ghz真机调度深潜实证与-12-条根因闭环)。
 
 - **核心实测瓶颈**：① 5 GHz 52~63 MB 原图耗时 `1.17~1.40s` 中 **~80%（~1.0s）耗在本地整图 CPU 软解**，且 100% 被 Coil 3.6.2 默认 `maxBitmapSize=4096` 静默缩图；② 无提示 `1024px` 占位致 3 次在原图到达前误划走；③ 视频无 `targetBufferBytes` 硬顶，5 GHz 90s 狂拉 `1,933 MiB`、单视频切走丢弃 `71~115 MB` LOS 堆垃圾，叠加 `768 MB×30%` 内存池与双份拷贝共触发多次 LMK；④ 与带宽无关的网格空解码（`196~256 HWUI/s`）、打点 SQLite/Worker 风暴（`2,378~3,945` 次）、`facets` 8 连发与冷启抢跑。
 - **12 条根因任务卡归属**：
-  - `P6.5-4a`：#1 网格无 `PrefetchDiskProbe` 空解码与 `paused=false`、#6 打点每事件唤起 WorkManager + 孤儿 `DeviceApplyWorker`、#7 详情绕过 60s 缓存/`PUT /progress` 双发自毁/死接口 `timeline-tags`、#8 `AlbumViewModel.loadFacets()` 8 连发、#9 冷启 0ms 盘扫抢跑（顺带闭环 §7.2 `OBS-1`）；
+  - `P6.5-4a`：#1 网格无 `PrefetchDiskProbe` 空解码与无防护滚动/预取（注：旧 `paused=false` 属早期问题记录，PR #90 已恢复可见 `AssetCard` `paused=false` 并改由暂停态 `networkCachePolicy(DISABLED)` 保缓存，见 §2.2 PR #90）、#6 打点每事件唤起 WorkManager + 孤儿 `DeviceApplyWorker`、#7 详情绕过 60s 缓存/`PUT /progress` 双发自毁/死接口 `timeline-tags`、#8 `AlbumViewModel.loadFacets()` 8 连发、#9 冷启 0ms 盘扫抢跑（顺带闭环 §7.1 `OBS-1`）；
   - `P6.5-4b`：#2 `StatusBarLuminance` 耦合迫使原图全量软解致 CPU+GPU 双份 120 MB、#3 超大图整图 CPU 解码 ~1s 与 insets 抖动、#12 Coil 3 默认 4096 静默缩图与无提示缩略图占位；
   - `P6.5-4c`：#4 海报态建毁 `ExoPlayer`（46s 8 次）、#5 未接共享 `OkHttpDataSource` 与写死 `LoadControl`、#11 缺 `setTargetBufferBytes` 狂吸 1.93 GB / 115 MB LOS；
   - `P6-1`（P2-1）+ `P6.5-3`：#10 服务端 `media.go` 缩略图缓存命中双读盘与误唤醒 `phashBackfill.Notify()`。
-- **落地后预期量化验收目标（对标 `P6.5-4` 回归）**：`>4096px` 原图 **100% 真 1:1 原始像素无损呈现**、去缩略图占位改 `>150 ms` 真实百分比进度环；5 GHz 1~15 MB 原图 `50~180 ms`（预热 `0~30 ms`）、55~63 MB 巨图 JPEG/WebP 冷开 `250~500 ms`（PNG `550~950 ms`，预热 `0~50 ms`）；峰值 PSS `686 MB → 220~340 MB`（LMK `0 次`）；已落盘空解码归 `0`、SQLite 查询降 `95%~98%`、5 GHz 无效视频流量降 `65%~80%`（堆封顶 `24~32 MB`）、冗余元数据请求降 `60%~85%`。
+- **落地后预期量化验收目标（对标 `P6.5-4` 回归）**：`>4096px` 原图 **100% 真 1:1 原始像素无损呈现**、原去缩略图占位改 `>150 ms` 进度环目标已由 **PR #90** 更新为移除加载圈（保持干净舞台底色 → 1:1 原图直出）；5 GHz 1~15 MB 原图 `50~180 ms`（预热 `0~30 ms`）、55~63 MB 巨图 JPEG/WebP 冷开 `250~500 ms`（PNG `550~950 ms`，预热 `0~50 ms`）；峰值 PSS `686 MB → 220~340 MB`（LMK `0 次`）；已落盘空解码归 `0`、SQLite 查询降 `95%~98%`、5 GHz 无效视频流量降 `65%~80%`（堆封顶 `24~32 MB`）、冗余元数据请求降 `60%~85%`。
+
+---
+
+## 8. 后续体验、MCP 与诊断待办池（2026-12-19 用户反馈，待技术选型与排期）
+
+> **定位与现状对齐**：本节汇总 2026-12-19 用户实测反馈（基于 `master@bbc0eb50` 核查源码，PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 已合入），**专门先把“实际痛点、代码根因、用户拍板口径与未定选型”写清楚，避免后续 AI 误解需求或描述漂移**。除非下方标注「已拍板」，其余技术方案均标为「待选型」，需在正式派发编码前确认。
+>
+> **状态**：全部为 `TODO（待选型/待排期）`；不夹带入已结项阶段，也不改动现行 §3 冻结裁决；若新增数据库表或字段，须从 Migration **`0030`** 起连续只增。
+
+### 8.1 总览表（按域归属）
+
+| 编号 | 归属端 | 主题（大白话） | 决定状态 |
+|---|---|---|---|
+| `BL-MCP-1` | 绮梦 MCP + Go 服务端 | 本机入库不可用时无法自检，AI 要靠读源码/环境变量才发现 | 需求明确，待定字段位置 |
+| `BL-MCP-2` | 绮梦 MCP（或含 Go） | `asset.ingest(mode="upload")` 静默忽略元数据且只能单文件，容易误丢元数据并浪费调用次数 | **待技术选型** |
+| `BL-MCP-3` | Go 服务端 | `ffprobe` 固定 5 秒超时被误报成 `INCOMPLETE_MEDIA`（「未完成/请重新下载」） | 需求明确，待定重试/错误码细节 |
+| `BL-MCP-4` | 外部 `shiguang-bot` MCP（不在本仓） | `bot_align_files` 同名文件会选错 task；评论区手动下载（仅预览图无资源 task）缺线索 | 需求明确，须在外部仓库改 |
+| `BL-MCP-5` | 绮梦 MCP + 外部 `shiguang-bot` MCP | 输出太长浪费 token：`asset_sequence_gaps` 与 `bot_recent_groups` 缺精简模式 | 需求明确（两侧分改） |
+| `BL-MCP-6` | 绮梦 MCP 规则与指引 | `external_tg_inbox` guide 缺“AV 番号文件改走 `av_library`”跨场景分流提示 | 需求明确 |
+| `BL-DUP-1` | Web 前端 | 重复/相似体检页进详情再返回，滚动位置跳回顶部 | 需求明确 |
+| `BL-DUP-2` | Web 前端 | 重复/相似体检页不能直接翻页/切换对比同组其他文件，要反复退回重进 | 需求明确，待定交互形态 |
+| `BL-DUP-3` | Go 服务端 + SQLite + Web | 缺少「允许/批准（忽略命中）」按钮，多差分图/视频会长期堆积 | **已拍板口径**（双Tab均支持、成对落库） |
+| `BL-NAV-1` | Web 前端 + Tauri 桌面壳 | 彻查桌面端返回逻辑，解决“每加新页面就出现新返回怪行为”，统一返回交互 | **已拍板范围**（Web + Tauri 壳） |
+| `BL-AND-1` | Android 客户端 | 点搜索后还要再点一次输入框才能打字，不能点开直接输入 | 需求明确 |
+| `BL-DIAG-1` | Android 客户端 + Go 服务端 + Web/AI | 偶发难以复现的卡顿与异常，需更详细自动抓取并**自动打包上传** Go 后端留存 | **已拍板触发方式**（自动上报） |
+
+---
+
+### 8.2 MCP 指引与入库工具断层（`BL-MCP-1`～`BL-MCP-6`）
+
+> 总体评价（用户转述实测）：规则文本本身清晰（7/10），`guide("external_tg_inbox")`、`bot_health`/`health_check`/`bot_align_files`、`dryRun` 与回读校验体验好；真正浪费 token 和步骤的是下面 6 处断层。
+
+#### `BL-MCP-1`：本地入库前置条件不可自检
+- **实际痛点**：当前机器未配置 `QIMENG_TG_INBOX_DIR`、`QIMENG_TG_STAGING_DIR` 与 Go 服务端 `QIMENG_INGEST_LOCAL_ROOTS`，AI 端 `QIMENG_AI_STORAGES` 只映射了媒体库根。`local` 批量入库其实用不了，但工具没有直接提醒，AI 被迫翻了大量源码、MCP 配置和进程环境才改走 `mode="upload"`。
+- **已核实代码位置**：
+  - [`tools/ai_maintenance/tools_core.py`](../tools/ai_maintenance/tools_core.py)（`health_check` 当前只调 `env_paths.describe_env_status(ctx.env)`，看不到 Go 服务端进程有没有配 `QIMENG_INGEST_LOCAL_ROOTS`）
+  - [`server/internal/config/config.go`](../server/internal/config/config.go)（读取 `QIMENG_INGEST_LOCAL_ROOTS`）
+  - [`tools/ai_maintenance/env_paths.py`](../tools/ai_maintenance/env_paths.py)
+- **目标需求**：
+  1. `health_check` 返回明确的 `localIngestReady` 布尔结论及脱敏警告（例如“服务端未配置本机入库读根”，严禁回显真实本机路径）；
+  2. `external_tg_inbox` guide 在检测到相关变量未配置或不可用时，直接说明可回退到 `mode="upload"`。
+- **待定细节**：`localIngestReady` 是放进现有 `/api/v1/system/diagnostics` 还是 `/api/v1/readyz`/`/api/v1/healthz`（需兼顾 AI read scope 与脱敏要求）。
+
+#### `BL-MCP-2`：`asset.ingest(mode="upload")` 静默忽略元数据且只能单文件
+- **实际痛点**：guide 容易让人以为 `asset.ingest` 一次就能传 `source`/`characters`/`tags`/`authorIds`/`newAuthorNames`；但实际上 `mode="upload"` 只处理路径、文件名和目录，其他元数据会被**静默丢弃**（入库后变成默认 `source="其他"`），而且每次只能传 1 个文件。结果 6 个视频被迫执行 `6 次 upload + 6 次 asset.update = 12 次调用`。
+- **已核实代码位置**：[`tools/ai_maintenance/tools_ingest_v2.py`](../tools/ai_maintenance/tools_ingest_v2.py)（`_upload_ingest` 仅读取 `path`/`fileRef`/`fileName`/`directory`/`duplicatePolicy`，完全忽略 `_METADATA_KEYS` 其余字段）。
+- **目标需求**：消除“按 guide 传了元数据却不报错、静默丢失”的陷阱，并让多文件兜底上传流程更透明。
+- **候选方案（待技术选型，未拍板）**：
+  - 方案 A（最小改动）：`mode="upload"` 收到初始元数据字段时直接拒绝报错，明确提示“改用 `mode='local'` 或上传后调用 `asset.update`”；
+  - 方案 B（MCP 串联）：先 `upload` 拿 `assetId`，再自动调用 `asset.update` 写入元数据并回读校验（需明确定义“上传成功但元数据写入失败”的半成功返回与重试语义）；
+  - 方案 C（扩服务端协议）：扩展 Go 上传接口一次性接受初始元数据（改动最重，涉及 OpenAPI/SDK/服务端）。
+
+#### `BL-MCP-3`：`INCOMPLETE_MEDIA` 把探测超时误报成文件截断
+- **实际痛点**：完整且经 `ffmpeg` 全片解码零错误的视频（约 27 MB）首次上传时返回 `422`：「视频容器探测超时（文件可能未完成写入或磁盘无响应）」，重试立刻成功。磁盘或 CPU 稍忙就误判为半截文件，且下游提示引导“重新下载/等待下载完成”，容易误导 AI。
+- **已核实代码位置**：
+  - [`server/internal/filing/completeness.go`](../server/internal/filing/completeness.go)（`videoProbeTimeout = 5 * time.Second`；`ProbeVideoContainerCompleteWithBin` 在 `context.DeadlineExceeded` 时直接包装成 `IncompleteMediaError`）
+  - [`server/internal/mediawrite/ingest_local_batch.go`](../server/internal/mediawrite/ingest_local_batch.go)（统一返回 `INCOMPLETE_MEDIA` 与「请等待下载完成后重试」）
+- **目标需求**：
+  1. 区分“探测超时（可重试）”与“真实容器截断/损坏”，避免误导 AI 去重新下载；
+  2. 考虑超时后短重试一次，或适当放宽探测超时（具体阈值/是否拆新错误码待设计时确认）。
+
+#### `BL-MCP-4`：外部 `bot_align_files` 重名文件选错 task & 评论区文件缺线索
+- **仓库归属注意**：`bot_health`、`bot_align_files`、`bot_recent_groups` **不在 `qimeng-media` 仓库内**，属于外部 `shiguang-bot` MCP（按松耦合边界，禁止把外部机器人源码/Token/私人组名写入本仓）。本条记录为外部仓库联动待办，避免后续 AI 在本仓空找。
+- **实际痛点**：
+  1. **重名文件误匹配**：同一组存在两条同名视频 task 时，工具只按文件名命中了第一个 task，但实际下载文件字节数匹配的是另一条 task；且 `candidates` 只返回 `group_id`/`task_id`/文件名，不带各自 `card_size`，被迫直接查机器人 SQLite 才能确认。
+  2. **评论区手动下载文件（边界）**：对应组里只有预览图、没有资源 task，`bot_align_files` 直接标为 `unmatched`，只能人工翻 caption 关键字对照。
+- **目标需求（待在外部 `shiguang-bot` 仓库实施）**：
+  1. `bot_align_files` 优先按「文件名 + 文件大小」双命中排序，`candidates` 附带 `card_size` / `matched_size`；
+  2. `unmatched` 项尽量附带相似预览组的 caption 线索，减少人工翻库。
+
+#### `BL-MCP-5`：长结果缺精简模式（浪费 token）
+- **实际痛点**：
+  1. `asset.sequence_gaps`：有时只想拿一个 `next` 编号，却把 20–26 条完整资产列表（`assetId`/`relPath`/字幕数）全部返回，连续调用几次占掉大量输出 token。
+  2. `bot_recent_groups`（外部 `shiguang-bot`）：把每个预览图空项也全部返回，实际通常只需要资源项与摘要。
+- **已核实代码位置**：[`tools/ai_maintenance/tools_organize.py`](../tools/ai_maintenance/tools_organize.py)（`asset_sequence_gaps` 原样透传 Go 响应，无精简开关）。
+- **目标需求**：
+  1. 绮梦本仓：`asset.sequence_gaps` 增加 `compact: true`（是否设为默认待确认），精简模式仅返回 `{existing, gaps, next, total}`；
+  2. 外部 `shiguang-bot`：`bot_recent_groups` 增加 `resourcesOnly: true` / `summary: true` 过滤预览图空项。
+
+#### `BL-MCP-6`：`external_tg_inbox` guide 缺跨场景 AV 分流提示
+- **实际痛点**：`external_tg_inbox` 只说了常规媒体库入库，未提示“按来源/番号特征属于未建库独立 AV 目录的视频，不要混入常规媒体库，应转看 `av_library` guide”。
+- **已核实代码位置**：[`tools/ai_maintenance/guides.py`](../tools/ai_maintenance/guides.py) 与 [`tools/ai_maintenance/rules.json`](../tools/ai_maintenance/rules.json)（注意 `render_guide` 优先读取 `rules.json['sceneGuides']`，**两处必须同步更新**，且遵守单次返回 ≤ 2 KB UTF-8 预算）。
+- **目标需求**：在 `external_tg_inbox` 规则中补一句清晰的 AV 番号分流指引，指向 `guide("av_library")`。
+
+---
+
+### 8.3 哈希 / 重复体检页查阅与处理体验（`BL-DUP-1`～`BL-DUP-3`）
+
+> 对应页面：`/app/maintenance/duplicates`（[`web/src/pages/DuplicatesPage.tsx`](../web/src/pages/DuplicatesPage.tsx)）。
+
+#### `BL-DUP-1`：点进详情再返回会跳回顶部
+- **代码根因（已核实）**：`MAINTENANCE_DUPLICATES_PATH` 不在 [`OVERLAY_LIST_PATHS`](../web/src/lib/route-keys.ts) 与 [`AssetOverlayGroupLayout`](../web/src/components/layout/AssetOverlayGroupLayout.tsx) 内；点击某条资产跳详情会卸载 `DuplicatesPage`，返回后不仅丢失滚动位置，还可能丢失已展开页数/筛选状态（`kindFilter`、`similarFilters` 目前都在组件 `useState` 里，只有 `tab` 在 URL）。
+- **目标需求**：从「同指纹重复」或「相似图候选」任一项点入详情再返回时，保留原来的滚动位置、当前标签页、筛选条件与已加载页数（需与 `BL-NAV-1` 统一返回/保态方案协同设计）。
+
+#### `BL-DUP-2`：不能直接连续对比/翻看同组其他文件
+- **代码根因（已核实）**：[`SimilarDuplicateAssetRow.tsx`](../web/src/components/maintenance/SimilarDuplicateAssetRow.tsx) 与 [`DuplicateAssetRow.tsx`](../web/src/components/maintenance/DuplicateAssetRow.tsx) 的 `<Link to={assetDetail(item.assetId)}>` 均**未传递** `{ ids, index }`（`AssetNavState`）批次上下文；因此点进第 1 张看细节后，想看第 2 张只能退出→滚动找到→再点进去，非常麻烦。
+- **目标需求**：让用户在同一重复组 / 相似组内能顺滑连续查看和对比多份文件。
+- **待定交互细节**：优先落地「点进详情时带入同组 `ids/index`，直接用上一件/下一件连续翻看对比」（与现有详情查看器一致），并评估是否额外在体检页内提供并排原图/信息对比弹层。
+
+#### `BL-DUP-3`：增加「允许 / 批准（忽略命中）」选项（已拍板核心口径）
+- **实际痛点**：图片或视频经常存在多差分版本，感知哈希（dHash/pHash）或特意保留的同文件会被反复命中；没有「允许/批准」入口的话，后期列表会越积越多，真正需要处理的新重复反而会被淹没。
+- **已核实库表**：[`server/migrations/0029_asset_perceptual_hash.up.sql`](../server/migrations/0029_asset_perceptual_hash.up.sql) 目前只有 `asset_perceptual_hashes`，尚无忽略/白名单记录表；下一可用迁移编号为 **`0030`**。
+- **用户已拍板口径**：
+  1. **覆盖范围**：「相似图候选（dHash/pHash）」**与**「同指纹重复（SHA-256）」**两个标签页都要提供「允许 / 批准（忽略）」操作**；
+  2. **落库粒度**：底层按**成对资产**（`assetA ↔ assetB`，规范有序）持久化存储，避免整组粗粒度忽略把以后新增的第 3 份疑似重复也一起藏掉；UI 可按需提供“忽略当前pair”和“一键允许整组（底层展开为成对记录）”。
+- **待选型/补充确认细节**：
+  - 当成对中任一文件被无损替换（`content_version` / 哈希变化）时，是否自动失效并重新提示（推荐失效重提示，避免漏检）；
+  - 是否需要「查看已允许 / 撤销允许」列表入口、以及 MCP `duplicate.manage` 是否同步透出/支持过滤；
+  - 严守红线：「允许/忽略」仅影响重复体检展示，绝不修改或删除任何真实资产或关联数据。
+
+---
+
+### 8.4 桌面端返回逻辑全面排查与统一（`BL-NAV-1`）
+
+- **实际痛点**：每次新增页面或子功能，返回逻辑就会出现不一致或反直觉的行为，怀疑各个页面都是各自写死返回逻辑，缺乏统一交互规则。
+- **已核实代码根因（确实各自为政，共 6 处分散机制）**：
+  1. **侧栏全局返回**：[`use-sidebar-back.ts`](../web/src/hooks/use-sidebar-back.ts) 维护最多 64 条 `location.key` 栈并调 `navigate(-1)`（无前序历史时回落 `/app/home`）；
+  2. **管理子页返回**：[`ManagePageHeader.tsx`](../web/src/components/manage/ManagePageHeader.tsx) / [`manage-origin.ts`](../web/src/lib/manage-origin.ts) 只认 `?from=service`（回 `/app/maintenance`），其余一律硬编码回 `/app/maintenance/files`，不认真实来源页；
+  3. **列表叠加保态仅限 4 页**：[`AssetOverlayGroupLayout.tsx`](../web/src/components/layout/AssetOverlayGroupLayout.tsx) + [`route-keys.ts`](../web/src/lib/route-keys.ts) 只包含 `home`/`albums`/`mine`/`search`；[`AppShell.tsx`](../web/src/components/shell/AppShell.tsx) 仅在 `backdrop === listKeyFromPath(pathname)` 时跳过 `scrollTo(0, 0)`，其余如 `duplicates`/`collection`/`ranks`/`authors`/`data` 返回时行为各异或直接丢滚动/筛选态；
+  4. **编辑页返回硬编码**：[`AssetEditPage.tsx`](../web/src/pages/AssetEditPage.tsx) 写死 `assetId ? navigate(assetDetail(assetId)) : navigate(-1)`，可能把浏览历史叠重并丢失原本详情页的底衬上下文；
+  5. **榜单页返回硬编码**：[`RanksPage.tsx`](../web/src/pages/RanksPage.tsx) 写死 `<Link to="/app/data?...">`；
+  6. **弹层/`Esc` 与桌面壳按键缺乏统一优先级**：[`image-viewer.tsx`](../web/src/components/media/image-viewer.tsx)、[`FullscreenTransition.tsx`](../web/src/components/media/FullscreenTransition.tsx) 与各 Dialog 各自监听关闭，没有统一的“最顶层先关”返回/关闭栈；Tauri 桌面壳（[`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs)）目前没有任何鼠标侧键或 `Alt+←` 返回适配。
+- **用户已拍板范围**：**Web 前端统一返回交互与保态机制 + Tauri 桌面壳核查鼠标侧键与 `Alt+←`**。
+- **目标需求（设计时细化）**：
+  1. 梳理并画清全站页面与弹层的层级地图（最顶层弹层/全屏查看器 → 详情叠加层 → 子页 → 主导航页 → 首页终点）；
+  2. 统一「左上角/页内返回按钮」「侧栏返回」「浏览器后退」「`Esc`」「Tauri 桌面壳鼠标侧键 / `Alt+←`」的语义与优先级，避免出现“点了返回反而压入新历史记录”或“不知道会跳回哪页”；
+  3. 让新增页面只需接入统一契约即可天然获得正确的返回目的地、滚动位置与筛选保态，不再各写一套硬编码。
+
+---
+
+### 8.5 Android 搜索点击即输入（`BL-AND-1`）
+
+- **实际痛点**：每次在 App 里点搜索进入搜索页后，还要再点一次输入框才能弹出键盘开始输入，不符合“点搜索直接就能打字”的直觉。
+- **已核实代码根因**：[`SearchScreen.kt`](../android/feature/search/src/main/java/media/qimeng/app/feature/search/SearchScreen.kt) 中 `focusRequester.requestFocus()` 与 `keyboardController?.show()` **仅在两个地方调用**：结果态点按搜索栏（`currentOnFieldTap`）和点 `×` 清空按钮；**首次无词进入 `SearchPhase.EMPTY` 入口态时从未自动聚焦拉起键盘**。
+- **目标需求**：
+  1. 从首页/主入口无词点击搜索进入 `SearchScreen`（`EMPTY` 态）时，自动聚焦输入框并弹出软键盘，做到点一次就能直接输入；
+  2. **边界保护**：从标签/外部深链带 `initialQuery` 直达结果态时**不要**自动弹键盘遮挡结果；从详情页返回搜索结果态也不要误弹键盘；同时注意真机软键盘弹出时机（避免首帧未挂接导致 `requestFocus` 失效）。
+
+---
+
+### 8.6 Android 偶发卡顿与异常详细抓取 + 自动打包上传 Go 后端（`BL-DIAG-1`）
+
+- **现状对齐（`PR #89` / `OBS-3` 已合入 `master@bbc0eb50`）**：
+  - Android **已有**基础诊断框架：[`ClientLogRecorder.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/ClientLogRecorder.kt)（本地环形盘缓冲 500 条 / 512 KiB，异步落盘，崩溃时 `recordSync` 同步落盘，指数退避上传 `POST /api/v1/client-logs`）、[`MainThreadWatchdog.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/MainThreadWatchdog.kt)（仅主线程完全卡死 **`≥ 2.5s` / `≥ 5s`** 时采集一次堆栈，冷却 **60s**）、[`PlayerBreadcrumbTracker.kt`](../android/core/data/src/main/java/media/qimeng/app/core/data/diagnostics/PlayerBreadcrumbTracker.kt)（仅保留最近 **20 条 / 256 字符**快照）；
+  - Go 服务端 [`clientlogs.go`](../server/internal/httpapi/clientlogs.go) 已有 `POST/GET /api/v1/client-logs`（存 `kv_settings` 环形缓冲 1000 条，单批 1~50 条，单条 ≤2000 字，限速 60 次/分）及 AI 只读查询 `health.check(includeClientLogs=true)`。
+- **为什么现有能力还抓不住“偶发、难以复现的卡顿和问题”**：
+  1. **短卡顿/掉帧盲区**：100 ms～2.4 s 的偶发掉帧、滑动卡顿、慢图解码、慢接口、短暂播放缓冲停顿都低于 2.5 s 阈值，**完全不会触发上报**；
+  2. **上下文太短太碎**：20 条 / 256 字符快照还原不了“卡顿前到底点了什么、从哪页切到哪页、哪几个请求/图片/播放器动作撞在一起、内存水位与 GC 怎样”；
+  3. **载体受限**：目前只能发单条短文本进 `kv_settings`（1000 条封顶，易被普通错误挤掉），没有“事件触发时打包一份完整时间线快照”上传到 Go 后端独立留存的通道，每次排查仍依赖连手机或反复复现。
+- **用户已拍板触发方式**：**无需手动操作**，App 检测到微卡顿 / 异常 / 播放卡滞 / 严重慢请求后，**自动打包诊断上下文上传到 Go 后端留存**（供 Web 维护页与 AI 直接调阅，免去查手机和反复复现）。
+- **目标需求与硬边界（待设计选型）**：
+  1. **更细的采集面**：补充主线程微卡顿 / 掉帧（如 `FrameMetrics` / `JankStats` 或同类轻量方案）、网络慢请求/失败摘要、图片加载/解码慢事件、播放器状态与缓冲停顿轨迹、页面路由切换轨迹、内存水位/`onTrimMemory`；
+  2. **事发前上下文打包**：触发事件时附带事件前一段时间内的滚动面包屑时间线（替代仅 256 字符的极短快照），以及构建版本、revision、机型/API、网络类型；
+  3. **自动上传防风暴与隐私红线**：必须有**冷却窗口、同因合并/去重、单包大小上限、每日/每小时上传配额、后端磁盘保留上限与轮转清理**（避免刷爆流量与后端存储）；继续全量脱敏 Token、Cookie、Authorization、真实路径与设备序列号；
+  4. **后端独立载入与查阅**：评估在 Go 后端独立目录/文件落盘保存诊断包（不撑爆 `kv_settings`），并提供受控查询/下载接口给 Web 维护页和 AI 只读工具读取。
+
+---
+
+### 8.7 文档审查顺带留下的未改动项与未提交文档（2026-12-19，大白话清单）
+
+> **先用两句话说清楚当时是什么意思**：
+> 1. **“40 个文档留在本地工作区、还没提交”**：今天已经把 40 个 `.md` 文档改好保存在你电脑里，静态检查也全通过了，只是**还没有执行 `git commit` 存进 Git 历史**；等你明天额度恢复后，决定“现在提交”即可（提交时要单独指定这 40 个 `.md`，**不要用 `git add -A`**，以免把原来的 3 个无关未跟踪文件混进去）。
+> 2. **“有意未动的几项”**：审查文档时顺带发现了下面 6 处问题，它们不是普通说明文档，而是**程序代码、MCP 规则 JSON、接口契约 OpenAPI 或历史变更日志**。为了避免没跑测试就动代码、触发云端 SDK 重新生成、或违规改写旧日志，今天刻意没碰它们，先全部记在这里，明天按需要安排。
+
+#### A. 本地待决定是否提交的文档
+
+| 项目 | 当前状态 | 明天要做的事 |
+|---|---|---|
+| 40 个已对齐的 `.md` 文档（覆盖 `AGENTS.md`、`docs/`、`README` 等） | 已保存在本地硬盘，`check_docs.py` 与 `check_privacy.py --mode worktree` 均通过；**尚未 `git commit`** | 确认没问题后，只把这 40 个 `.md` 文件显式 `git add` 后提交；**跳过**原有 3 个未跟踪文件（`inv2.json`、`server/.zcode-server.pid`、`server/console-buffer-20261207.txt`） |
+
+#### B. 刻意未动的代码 / 配置 / 接口 / 历史记录（6 项）
+
+| 涉及文件 | 现在有什么问题（大白话） | 今天为啥没动 | 明天怎么处理 |
+|---|---|---|---|
+| [`tools/ai_maintenance/rules.json`](../tools/ai_maintenance/rules.json)、[`tools/ai_maintenance/guides.py`](../tools/ai_maintenance/guides.py)、[`tools/ai_maintenance/recipes/media.ingest.json`](../tools/ai_maintenance/recipes/media.ingest.json) | 都是 MCP 运行时会直接读取的规则/导游卡/配方，存在多处与现状不一致：① `toolCatalog.version`（L616）仍写 `"2.0.0"`（现行是 `3.0.0` / `4.0.0`）；② `fields.authorProfile.requiredForPut`（L360）为空 `[]`，但 `openapi.yaml` `CreatorProfileWrite` 有 10 个必填项，且 `editableFields`（L361–377）漏列了 `remark`；③ `asset.trash` 与 `duplicate.manage`（L687–695）只标了 `"permission": "read"`；④ `rules.json["sceneGuides"]` 与 `guides.py` `SCENE_CARDS` 有 7/11 个场景的 `tools` 列表不一致（`author`、`duplicates`、`external_tg_inbox`、`organize`、`regular_ingest`、`subtitles`、`x_cos_archive`；其中 `subtitles` 在 `guides.py` 少了 `duplicate.manage`）；⑤ `rules.json` L490 把 `asset.ingest` 写进 `asset.upload` 说明，但 Go 端 `ingest-local/batch` 实际校验 `library.write`（见 `server/internal/httpapi/aiclient_admin_test.go:174`）；⑥ `recipes/media.ingest.json`（L16–22、L30–40、L52–62）在 `mode="upload"` 分支仍透传元数据（实际会被静默忽略）。 | 属于运行时行为数据，改了要配套跑 MCP 单测 | 明天与 **`BL-MCP-1` / `BL-MCP-2` / `BL-MCP-6`** 一起修（AV 分流指引也须同时改 `rules.json` 和 `guides.py`） |
+| [`tools/ai_maintenance/mcp_server.py`](../tools/ai_maintenance/mcp_server.py)（L24、L58、L212） | `QIMENG_AI_MCP_DOMAINS` 过滤时“始终保留的发现元工具”常量 `DISCOVERY_META_PREFIX` 与注释仍写着已退役的 `platform.*` 和 `files.storages`。 | 属于运行代码与过滤器常量，不属纯文档 | 核对实际工具过滤逻辑后，一并清理代码常量与注释并跑单测 |
+| [`tools/ai_maintenance/versions.py`](../tools/ai_maintenance/versions.py)（L32–34） | 仍留着 `P5-4b` 过渡注释以及旧版 `"2.0.0"` / `"3.0.0"` 兼容允许集合。 | 属于版本校验代码 | 确认没有旧规则包依赖后，随 MCP 收口一起清理 |
+| [`api/openapi.yaml`](../api/openapi.yaml)（L2872） | `thumbUrlMd` 字段注释还写着旧版 `512` 档且“`lg` 不在预生成范围”。 | 改 `openapi.yaml` 会触发 ADR-0009 流程（须走云端 `codegen.yml` 并回收 `api/sdk.lock`） | 等下次要改接口（或做 Phase 2b 清理 `thumbUrlMd`）时顺带修 |
+| [`VideoStage.kt`](../android/feature/detail/src/main/java/media/qimeng/app/feature/detail/VideoStage.kt)（L108–109） | 注释还写着旧版 `md` 512 档、`lg` 1024 不在预生成范围。 | 属于 Android 源码 | 等下次改详情播放器或做 Phase 2b 时顺带更新注释 |
+| [`docs/CHANGELOG.md`](../docs/CHANGELOG.md)（L1–22） | 最新两条记录（第 755、756 笔）还写着 PR #89、PR #90 “尚待合并”。 | 仓库规则禁止直接改写旧历史条目，且本会话没有这两条的云端 CI Run URL（不能编造） | 明天用 `gh` 补查 PR #89 / PR #90 的真实云端 CI Run URL 后，再按新事实补注“已合入 `master`” |

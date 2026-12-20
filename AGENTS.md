@@ -16,7 +16,7 @@
 | 任务 | 读取入口与范围 |
 |---|---|
 | 当前形态、进行中事项、接手未完任务 | `docs/HANDOVER.md`，无需先读里程碑 |
-| 原地重构调度总控、阶段进度台账与模块化接手 | `docs/REFACTOR_RUNBOOK.md`（冷启动协议、实时看板、现行裁决 `D-11`–`D-23` 与在途 Phase 6 / 6.5 / 7 / §7 OBS 任务卡；已结项 Phase 1–5 见 `docs/history/REFACTOR-PHASE-1-5.md`） |
+| 原地重构调度总控、阶段进度台账与模块化接手 | `docs/REFACTOR_RUNBOOK.md`（冷启动协议、实时看板、现行裁决 `D-11`–`D-23`、已合入 Phase 1–7 与 PR #88–#90 台账，以及 `OBS-2` 与 §8 待办池；已结项 Phase 1–5 详表见 `docs/history/REFACTOR-PHASE-1-5.md`） |
 | 多代理协同、子代理派发/复用与模型分级 | `AI_README_FIRST.md`「多代理协同与子代理规范」；重构期调度模板另见 `docs/REFACTOR_RUNBOOK.md` `§1.1` / `§5` |
 | API/SDK | `api/openapi.yaml` 对应 path/schema + `docs/GUIDE_API.md` 对应专题 |
 | 算法、筛选、统计、作者、迁移、缩略图等业务 | `docs/DOMAIN_RULES.md` 目录 → 命中专题，禁止整本默认必读 |

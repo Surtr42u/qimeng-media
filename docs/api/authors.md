@@ -38,7 +38,7 @@
 
 - `POST /authors/merge`（`{sourceAuthorId, targetAuthorId}`）：**不可撤销**原子合并，两端必为不同常规作者（COS/同 ID/空 ID 返回 400，任一不存在 404，重复调用 404）。
 - **单事务语义**：移除全部片段中的 source 块并把别名/作品行/来源词按「target 现序 + source 新增」保序去重并入 target 块（target 无块则在首个 source 块所在片段新建）；`asset_authors` 改挂 target（双端均有保留 target 原行，其余保留原 `origin`/`created_at`）；`followed` 取 OR；target 有非空档案时保留原档并置 `sourceProfileDiscarded=true`，仅 target 空而 source 非空时迁档递增 `revision` 置 `profileMoved=true`；迁移并去重 `imported_txt_upload_entries`；删除 source 行（媒体资产保留）；提交后刷新作者镜像。
-- **与 `author.cleanup` 关系**：无 dry-run 参数，合并前需由只读查询预览并向用户明示不可撤销；严禁用「删除+改名+改挂」拼装模拟事务合并。
+- **与 `author.cleanup` 权限概念关系**：`author.cleanup` 是 `tools/ai_maintenance` 的权限/策略概念而非工具名（现行工具为 `author.upsert(action='rename'|'merge')`）；无 dry-run 端点参数，合并前需由只读查询预览并向用户明示不可撤销（MCP `merge` 强制 `confirm=true`）；严禁用「删除+改名+改挂」拼装模拟事务合并。
 
 ## 详情面关联溯源 `origin`/`createdAtMillis`
 

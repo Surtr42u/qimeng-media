@@ -1,6 +1,8 @@
-# Android 外观优化交付记录
+# Android 外观优化交付记录（历史归档）
 
-> 2026-10-20，用户确认当前白底与柔和边界，并要求补齐相册胶囊后合入主分支。仅交付最终认可的外观改动，取消的布局/动效方案不再是待办。
+> **2026-10-20 历史外观交付记录（非现行任务书）**：本文件保留原路径，避免 `docs/history/` 入站链接失效。当前日间页底已调整为 `#F1F2F4`、卡面 `#FFFFFF`（以 [Color.kt](../android/core/ui/src/main/java/media/qimeng/app/core/ui/theme/Color.kt) 与 [Android README](../android/README.md) 为准），原 Android 内嵌 Go 后端（含文中 `arm64` 内嵌 Release、`x86_64` SQLite SIGSYS 限制等记录）已于 Phase 1 退役，现行形态为纯客户端连接 PC/NAS 服务端。
+>
+> 以下保留 2026-10-20 当时的交付记录原文：用户确认当时的白底与柔和边界，并要求补齐相册胶囊后合入主分支。仅交付最终认可的外观改动，取消的布局/动效方案不再是待办。
 
 ## 最终范围
 

@@ -33,7 +33,7 @@
 
 ### 显式文件意图恢复、双 `os.Root` 跨根与仅大小写改名保护（Phase 4 D-10）
 
-- **单真相源边界**：`file_intents` 只记进行中写入（`upload_publish`/`move`/`replace`/`ingest_local`），资产写事务内同事务 `DELETE`（常态空表）；7 天去重归 `upload_receipts`，回收站恢复归 `TrashMeta.RestorePath`，互不重叠。
+- **单真相源边界**：`file_intents` 只记进行中写入（`upload_publish`/`move`/`replace`/`dedup_merge`/`ingest_local`），资产写事务内同事务 `DELETE`（常态空表）；7 天去重归 `upload_receipts`，回收站恢复归 `TrashMeta.RestorePath`，互不重叠。
 - **启动崩溃恢复（`mediawrite.RecoverFileIntents`）**：在扫描与 HTTP 监听启动前同步收敛残留意图（持库锁 + `os.Root`）：
   1. 目标已落盘且 DB 已有行 → 清残留暂存并删意图；
   2. `upload_publish` 暂存残留且目标未落盘 → 清暂存并删意图；若目标已落盘未入库则保原件不删；

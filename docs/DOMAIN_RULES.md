@@ -61,7 +61,7 @@
 
 见 [§9 专题正文](domain/files.md)。
 
-## 10. 旧数据迁移映射（qimeng_backup.json → 新库）
+## 10. 历史便携迁移与溯源/作者总表规则（原 `qimeng_backup.json` 已退役）
 
 见 [§10 专题正文](domain/migration.md)。
 

@@ -1,17 +1,17 @@
-# 旧项目（绮梦影库）数据迁移指引——qimeng_backup.json → 新服务端
+# 旧项目（绮梦影库）数据迁移指引（历史归档 · 已退役）
 
-> [!NOTE]
-> **退役说明（Phase 1 收口）**：跨端便携备份端点 `POST /api/v1/import/qimeng-backup` 与 Web 导入导出入口已于 Phase 1（`P1-2`/`P1-4`）退役移除。本文保留作为历史迁移指引留档；当前数据库跨机迁移与恢复请见 [RESTORE](../../docs/RESTORE.md) 与 [备份快照 API](../../docs/api/backup.md)。
+> [!WARNING]
+> **退役说明（Phase 1 收口，不可作为现行操作执行）**：`POST /api/v1/import/qimeng-backup`、`GET /api/v1/export/qimeng-backup` 以及 Web 端备份导入/导出界面均已于 Phase 1（`P1-2`/`P1-4`）退役移除。本文仅作历史迁移步骤留档；**现行数据库备份、跨机迁移与离线恢复请改读 [RESTORE](../../docs/RESTORE.md) 与 [备份快照 API](../../docs/api/backup.md)**。
 
-> 适用场景：把旧绮梦影库 App 的行为数据（浏览/点赞/收藏/作者/标签/时间轴/推荐偏好）
-> 迁进本系统（M6 单机形态或 PC/NAS 形态均可，端点相同）。媒体文件本身**不迁移**——
-> 手机上原地不动，注册为库即可（见第 3 步）。
+> 以下为退役前的历史适用范围说明（仅供对照旧记录）：把旧绮梦影库 App 的行为数据（浏览/点赞/收藏/作者/标签/时间轴/推荐偏好）
+> 迁进当时支持便携备份的服务端。媒体文件本身**不迁移**——
+> 手机上原地不动，注册为库即可（见第 1 步）。
 >
-> 端点行为已按 DOMAIN_RULES §10 用虚构备份全量演练验证（129 项断言，2026-09-13）。
+> 历史记录：端点行为曾按 DOMAIN_RULES §10 用虚构备份全量演练验证（129 项断言，2026-09-13）。
 
 ## 0. 前置确认
 
-- [ ] 新服务端已启动并能打开（Termux 形态见同目录 README.md；PC 形态直接可用）
+- [ ] 新服务端已启动并能打开（Termux 为可选外部历史部署参考，见同目录 README.md；PC/NAS 形态为现行主线）
 - [ ] 旧 App 里导出备份：旧绮梦影库「设置 → 导出备份」得到 `qimeng_backup.json`
 - [ ] 备份文件已传到能访问服务端的设备上（PC 或手机本机均可）
 
@@ -26,12 +26,15 @@
   旧备份的 cosWorks 段不迁移（作品是目录派生信息），文件与作者关联由
   COS 库重新扫描自动重建。
 
-## 2. 导入备份
+## 2. 导入备份（历史步骤 · 端点与界面已于 Phase 1 移除）
 
-在能访问服务端的终端执行（`<地址>` 换成实际地址：Termux 本机
+> 以下 `POST /api/v1/import/qimeng-backup` 与 Web「数据管理 → 备份导入」入口均已移除，不可在现行版本执行。
+
+在当时能访问服务端的终端执行（`<地址>` 换成实际地址：Termux 本机
 `http://127.0.0.1:18430`；PC 形态 `http://127.0.0.1:8420`）：
 
 ```bash
+# 历史命令留档（POST /api/v1/import/qimeng-backup 已退役移除）
 # 先登录拿 token（密码 = 服务端初始化时设置的密码）
 curl -s -X POST <地址>/api/v1/auth/login \
   -H 'Content-Type: application/json' \
@@ -43,7 +46,7 @@ curl -s -X POST <地址>/api/v1/import/qimeng-backup \
   --data-binary @qimeng_backup.json
 ```
 
-Web 界面的「数据管理 → 备份导入」入口做同样的事（选文件即可，无需命令行）。
+（历史说明：原 Web 界面的「数据管理 → 备份导入」入口亦已于 Phase 1 移除。）
 
 **导入是幂等的**：同一份备份（同 exportedAtMillis）重复导入不会翻倍计数，
 导错了可修可重导，不需要清库重来。
@@ -83,5 +86,4 @@ JSON 和旧 App 对应数字记下来反馈。
 ## 5. 迁移之后
 
 - 数据以新系统为准后，旧绮梦影库可以退役（**归档前建议保留备份文件至少一份**）。
-- 后续新系统自己的备份走「数据管理 → 备份导出」（GET /api/v1/export/qimeng-backup，
-  与旧格式互通，可再导回）。
+- 后续现行新系统备份请勿再使用已移除的「数据管理 → 备份导出」或 `GET /api/v1/export/qimeng-backup`（均已于 Phase 1 退役）；请改用 SQLite 在线热备快照与离线恢复 CLI（见 [RESTORE](../../docs/RESTORE.md) 与 [备份快照 API](../../docs/api/backup.md)）。

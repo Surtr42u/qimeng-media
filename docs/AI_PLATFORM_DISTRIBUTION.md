@@ -14,7 +14,7 @@
   不新增任意 shell/Python/全盘文件执行工具。
 - 工具包版本与 Go API 版本独立，通过 OpenAPI 快照和各工具自身声明的端点/方法/字段
   核对能力；不能因为“同一发行目录”假定业务协议一定兼容。
-- 远程 HTTP/Streamable MCP 仍未实现，属于 S7 后续独立范围。当前接入形态是 CLI 与
+- 远程 HTTP/Streamable MCP 仍未实现，属于后续独立范围。当前接入形态是 CLI 与
   stdio MCP；普通 Go HTTP API 不是 MCP 端点。
 
 ## 2. 构建
@@ -129,12 +129,11 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <BUNDLE_DIR> --on
 | ffmpeg | 抽帧、dHash、拼图、头像转 JPEG 不可用 |
 | ffprobe | 媒体宽高/时长元数据不可用 |
 | Edge/Chrome/Chromium | Lens 批处理不可用；不假定 ARM/NAS 有浏览器 |
-| ADB | 设备推送/拉取不可用；必须显式 `QIMENG_ADB_SERIAL` |
 | Lens sidecar | 工具端无法确认；未部署时 `/research/lens` 返回 503 |
 
 `doctor` 的 `capabilities` 会分别给出 `lensBatch`、`mediaProbe`、`dhashCompare`、
-`avatarFetch`、`yandexCbir`、`saucenaoBatch`、`authorProbe`、`research.lens.api` 与
-`device.adb` 的准确状态，区分“未安装”“缺少可选二进制”“仅服务端未验证”。
+`avatarFetch`、`yandexCbir`、`saucenaoBatch`、`authorProbe` 与 `research.lens.api`
+（`--online` 时另含 `api`）的准确状态，区分“未安装”“缺少可选二进制”“仅服务端未验证”。
 
 `--online` 只对 `QIMENG_API_BASE` 调用 `GET /api/v1/healthz` 与 `GET /api/v1/readyz`，
 不调用业务接口、不写数据、不打印 token 或响应正文；健康检查未通过时退出码 1。
@@ -148,7 +147,7 @@ Node/ffmpeg/ffprobe/浏览器等外部二进制不随包分发，也不写入 `f
 分发包内的 `INSTALL.md` 覆盖以下占位内容：
 
 - Python 3.13 标准库与最小权限 AI 客户端 token 的配置；
-- Node/ffmpeg/ffprobe/浏览器/ADB/sidecar 缺失时的能力状态；
+- Node/ffmpeg/ffprobe/浏览器/sidecar 缺失时的能力状态；
 - CLI、短入口 `qai`/`qai.cmd` 与 stdio MCP 的占位启动/停止命令；
 - `QIMENG_AI_STATE_DIR`、读写根、媒体根、storage 与研究工作根；
 - 日志位置（stderr 或宿主日志，工具核心不新增日志文件）；
@@ -173,12 +172,14 @@ Node/ffmpeg/ffprobe/浏览器等外部二进制不随包分发，也不写入 `f
 - `--online` 不测试真实服务端。
 
 云端 AI/文档工作流会执行 `tools/test_ai*.py` 与文档检查；本页不把“测试文件存在”
-写成已经通过。实际发布仍需按任务书第 5 节完成对应场景，并记录工具来源、Go API 来源与
-协议摘要，不能只凭同一 revision 推断三端一致。
+写成已经通过。实际发布仍需按现行 [AI_PLATFORM_TASKBOOK.md](AI_PLATFORM_TASKBOOK.md)
+的场景边界完成对应验收（原任务书历史第 5 节已归档至
+[AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md](history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md)），
+并记录工具来源、Go API 来源与协议摘要，不能只凭同一 revision 推断三端一致。
 
 ## 9. 已知限制
 
-- 不提供远程 HTTP MCP、OAuth、对外监听或 NAS 硬件部署验收（S7/后续范围）。
+- 不提供远程 HTTP MCP、OAuth、对外监听或 NAS 硬件部署验收（后续独立范围）。
 - 不包含 research_kit 所需的浏览器、Node、ffmpeg/ffprobe 二进制，也不自动下载。
 - 不保证旧 recipe 计划、旧结果引用或旧状态目录无条件兼容新工具包。
 - 工具包不替代服务端 scope、路径授权、确认门禁或回读；工具可见不等于获权。

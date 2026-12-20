@@ -94,9 +94,11 @@ go test ./internal/filing -run TestMoveFileRealCrossVolume -count=1 -v
 
 测试先用真实 rename 的跨设备错误证明两卷，再核对字节/mtime、目标冲突不覆盖、复制中断保源且清理半成品。中断由复制钩子注入；不模拟断电、NAS 缓存落盘或设备拔出。测试只清理由自身创建且已核对父目录的临时目录。
 
-## 本批验证范围（2026-10-19）
+## 本批验证范围（2026-10-19 历史记录）
+
+> 以下为 2026-10-19 历史验证记录，不代表当前版本或目标硬件验收结论；当前状态与剩余事项见 [HANDOVER](HANDOVER.md) 与 [能力地图](CAPABILITY_MAP.md)。
 
 - Windows 本机真实 C/D 两卷：上述三项跨卷场景通过；迁移库快照在全新目录恢复测试通过。
 - Android：请求绑定的切服/重定向/迟到 401 单测与 App Kotlin 编译通过；未做设备切服、进程重启后队列和 NAS 验收。
 - 源 mtime 的 HTTP 上传保留尚未实现；现有跨卷文件移动可保留 mtime。两者不混称“迁移无损”。
-- 当前无 NAS 硬件，本指南不表示未来挂载、权限、断电恢复已验收。当前剩余事项统一见 [能力地图](CAPABILITY_MAP.md)。
+- 当前无 NAS 硬件，本指南不表示未来挂载、权限、断电恢复已验收。当前剩余事项统一见 [HANDOVER](HANDOVER.md) 与 [能力地图](CAPABILITY_MAP.md)。

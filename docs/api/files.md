@@ -11,7 +11,7 @@
   - **防写入中抢跑与容器完整性硬门禁**：拒绝未完成下载临时后缀（`.part`/`.tmp`/`.crdownload`/`.tdl`/`.downloading`/`.aria2`/`.partial`）；近 2s 修改源文件复核写入稳定性与落位大小，变动中返回 `409 SOURCE_BUSY`；本机入库、直传、分片完成与无损替换均在落盘前执行纯 Go 容器完整性校验（本机入库视频另走可选 `ffprobe` 兜底），不完整/截断返回 `422 INCOMPLETE_MEDIA`；批量本机入库单项命中 `SOURCE_BUSY`/`INCOMPLETE_MEDIA` 时写入单项错误码且不中断同批其他完整文件。
   - `move` 默认 `true`：同分区原子 `rename`；跨分区复制 → 长度+SHA256 复核 → 建索引成功后删源。`move=false` 仅复制保源；任意失败不丢源。
   - **幂等与防覆盖**：目标已存在且 size+SHA256 一致 → `200 {status:"already_present"}`（源不动）；内容不同 → `409`（绝不覆盖）。本通道不删库内资产。
-- **响应与 AI 侧边界**：`IngestLocalResult` 成功入库返回 `201`（`status=ingested`）。MCP 侧 `asset.ingest.local.prepare`（单次 ≤50 文件/64GiB，源须在 `QIMENG_AI_STORAGES` 内且不在库根内）与 `asset.ingest.local`（逐文件入库并 `GET /assets/{id}` 回读校验，不一致报 `READBACK_MISMATCH`）见 [ai_maintenance/README](../../tools/ai_maintenance/README.md#5-filerefartifactref-与安全边界)；服务端 `QIMENG_INGEST_LOCAL_ROOTS` 与 AI 侧 `QIMENG_AI_STORAGES` 独立配置，不可互代。
+- **响应、Go Scope 分叉与 AI 侧边界**：`IngestLocalResult` 成功入库返回 `201`（`status=ingested`）。**Go `aiauth` scope 分叉**：`POST /api/v1/libraries/{libraryId}/ingest-local` 与 `POST /api/v1/libraries/{libraryId}/ingest-local/batch` 归属 `/api/v1/libraries/` 写路由，需 **`library.write`** scope；而 `POST /api/v1/assets/upload`、`/api/v1/uploads*` 与 `POST /api/v1/assets/{id}/replace` 需 **`asset.upload`** scope（以 `server/internal/httpapi/aiclient.go` 为准）。MCP 侧现行统一入口为 `asset.ingest(mode='local')`（单批 ≤100 项，支持 `paths`/`items`/`folder` 展开、`dryRun=true` 预演，底层调用 `ingest-local/batch`，源须在 `QIMENG_AI_STORAGES` 内且不在库根内），见 [ai_maintenance/README](../../tools/ai_maintenance/README.md#5-filerefartifactref-与安全边界)；服务端 `QIMENG_INGEST_LOCAL_ROOTS` 与 AI 侧 `QIMENG_AI_STORAGES` 独立配置，不可互代。
 
 ## 上传整理
 
@@ -36,7 +36,7 @@
 - **`uploadId` 与 7 天去重**：直传 query 与分片创建 body 可选 `uploadId`（UUID）与 `sourceMtime`（Unix 毫秒）。新任务重试不得换 `uploadId`；完成凭据与资产同事务保留 7 天，同参重放原资产（不重计数/富化/通知），参数冲突 `409 UPLOAD_ID_CONFLICT`，原资产已删 `410 UPLOAD_ASSET_GONE`。旧无 ID 直传仍兼容但不承诺去重。
 - **`sourceMtime` 约定**：缺省取接收时间；Android 首次上传固定入队时间并同步写归档副本、再传透传该时间；`addedAt` 始终为当前实例入库时刻，日期筛选用 `modifiedAt`（详述见 [domain/files](../domain/files.md#上传目标时间与重试边界adr-00420049)）。
 - **容量与存储错误码**：会话数/暂存总预算含孤儿分片，超额 `429 UPLOAD_CAPACITY`；目录/余量不可用 `507 STORAGE_UNAVAILABLE`（配置见 [server/README](../../server/README.md#上传与存储预算)）。
-- **客户端持久化与 AI 工具**：Web IndexedDB 故障可见且支持本地 IO 重试（不重发上传/换 ID），终态删失败写本地 `terminal` 标记；AI 侧 `asset.upload.prepare` → `asset.upload` 用稳定 `operationId` 作 `uploadId` 并回读路径/大小/`modifiedAt`（自动改名不算成功；仅库内已投放文件才调 `library.scan` 并查状态核验）。
+- **客户端持久化与 AI 工具**：Web IndexedDB 故障可见且支持本地 IO 重试（不重发上传/换 ID），终态删失败写本地 `terminal` 标记；AI 侧现行上传入口为 `asset.ingest(mode='upload')`（单文件纯上传，Go scope 为 `asset.upload`，用稳定 `operationId` 作 `uploadId` 并支持 `dryRun=true`；注意当前静默忽略附带元数据字段）；仅库内已投放文件才调 `library.manage(action='scan')` 并查状态核验。
 
 ## 上传整理（本机同步，Phase 1 已退役）
 

@@ -23,7 +23,7 @@
 
 ### 全文搜索口径（`q` 参数）
 
-- **分词与分区**：按空白拆词、多词 AND（空白串视为未搜索）。搜索默认分区 = **全部（常规 ∪ COS）**，`cosOnly=1` 仅 COS，「常规」不传参或显式排除 COS。
+- **分词与分区**：按空白拆词、多词 AND（空白串视为未搜索）。**API 默认分区**：`GET /api/v1/assets` 未传分区参数（`includeCos`/`cosOnly` 均缺省）时默认 = **常规**（即 `includeCos=false`，排除 COS；仅 `favorite=true` 且未显式传分区参数时特例默认含 COS）。**UI 搜索默认分区**：Web 搜索页默认选中「全部（常规 ∪ COS）」，请求时显式传入 `includeCos=true`；切到「常规」时不传分区参数，切到「COS」传 `cosOnly=true`（`cosOnly` 优先于 `includeCos`）。
 - **6 维命中面**（每词命中任一即算）：① 文件名（`file_name`）、② 文件夹路径（`rel_path` 目录段）、③ 标签名、④ 作者 `display_name`（常规/COS）、⑤ 角色规范名（`asset_characters`）、⑥ 出处规范名（`source`）。
 - **统一匹配函数**：列表、计数（`totalMatched`/`dateCounts`）与分面（`GET /assets/facets`）共用唯一 SQL 标量函数 **`qimeng_search_token(all_text, token)`**（`internal/store/searchtoken`，禁止另写第二份判断）：
   1. **非数字词**：先按任意长度子串匹配（ASCII 大小写不敏感，`%`/`_`/`\` 为字面字符）。原词未命中且形如 `prefix + trailingDigits`（`prefix` 不以 `(`/（/`[`/【 结尾）时，若满足 ① `prefix` 含至少 1 个非 ASCII 字符（如 `天使15` → `天使 15`，排除 `天使 150`/`天使 (15)`），或 ② `prefix` 为纯 ASCII、长 `≥2`、含字母且原词不在技术词黑名单（`mp4`/`mp3`/`h264`/`h265`/`x264`/`x265`/`av1`/`vp8`/`vp9`/`m4a`/`m4v`/`utf8`/`utf16`/`sha256`/`md5`，覆盖 `DVA34` → `DVA 34`），则走 `Match(text, prefix) && 独立数字段匹配(trailingDigits)`（Phase 3 D-06）。

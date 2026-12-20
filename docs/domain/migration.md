@@ -9,7 +9,7 @@
 
 以下规则原随 v2 迁移引入，现作为**存量表语义、溯源词表、离线头像与作者总表规则**持续有效：
 
-- **历史迁移与个人数据守恒**：`server/migrations/0001`–`0028`、已迁入浏览事件（`view_events`/`portable_event_identity`）及历史表数据完整保留，严禁清空或改写历史迁移。
+- **历史迁移与个人数据守恒**：`server/migrations/0001`–`0029`、已迁入浏览事件（`view_events`/`portable_event_identity`）及历史表数据完整保留，严禁清空或改写历史迁移。
 - **标签组更新时间**：`assets.tag_set_updated_at`（RFC3339，`''`=未知）在任何标签组变更（替换 PUT、单解绑、删标签级联）时随动刷新为服务器当前时刻。
 - **关联溯源词表（ADR-0032，唯一源 `server/internal/store/provenance.go`）**：
   - `origin` 受控词表：`client`（Web/App 端点）、`txt`（TXT 导入重建）、`import`（历史备份导入）、`local-sync`（历史本机同步）、`scanner`（角色/COS 扫描派生）、`legacy`（0016 存量回填=不可考）；

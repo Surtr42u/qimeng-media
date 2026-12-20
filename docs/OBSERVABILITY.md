@@ -2,7 +2,7 @@
 
 > 对应用户需求 #9：「NAS 后端要有统计，比如负载、流量那种」。
 > 方案定论：**服务端内置轻量监控**（无需外置监控服务），Prometheus/Grafana 全家桶作为后置可选增强。
-> 维护日期：2026-10-25。变更经过见 CHANGELOG 与 git 历史。
+> 维护日期：2026-12-19。变更经过见 CHANGELOG 与 git 历史。
 
 ## 内置监控（M2 交付）
 
@@ -86,6 +86,7 @@
 
 - `slog` 结构化 JSON 日志与轮转落盘（`server/internal/applog/`，OBS-4）：`applog.RotatingStore` 同时输出至 stdout 与 `<logDir>/qimeng-YYYYMMDD.jsonl`（默认 `log_dir` 为 `<DataDir>/logs`，PC 启动器 `_server-common.cmd` 指向 `server/logs/`；设为 `off` 可禁用落盘；单文件上限 10 MiB 轮转，最多保留 7 份即 ≤70 MiB，自动删除最旧文件；内存维护最近 500 条脱敏环形缓冲并支持回读近期 jsonl 文件，优雅退出时 `Close()` 刷盘）。容器部署仍保留 `deploy/docker-compose.yml` 的 json-file 驱动配置（max-size 10MB × max-file 3）。
 - 敏感信息统一脱敏：落盘、内存查询与客户端异常上报（`clientlogs.go`）共用 `applog.RedactString` 与敏感键过滤，自动清理 `Authorization`、`Bearer`、`Cookie`、`token=`、`sig=`、`password`、`secret`、本机用户绝对路径（`C:\Users\<user>\...`、`/Users/<user>/...`、`/home/<user>/...`）及疑似设备序列号；`GET /api/v1/system/logs` 绝不暴露宿主机绝对路径。
+- 客户端异常与诊断上报（`POST/GET /api/v1/client-logs`，`httpapi/clientlogs.go`，OBS-3）：持久化于 `kv_settings`（键 `authoring.SettingKeyClientLogs`，JSON 旧→新存储，`GET` 新→旧返回），环形缓冲容量 1000 条（超限丢最旧）；`POST` 仅限管理员会话（单批 1–50 条、`level` 枚举 `error/warn/info`、`message` 上限 2000 rune 超限整批 400 不截断、非空 `eventId` 幂等去重、每 IP/会话令牌桶 60 次/分突发 20、键表上限 256，写入与读取均经 `applog.RedactString` 脱敏）；`GET` 向管理员会话与 AI `read` scope 只读开放（支持 `level`/`sinceTs`/`page`/`deviceModel`/`category` 过滤，`limit` 默认 200 / 最大 1000）。
 - 慢请求与错误窗口：HTTP 中间件（`httpapi/metrics_middleware.go`）对非排除路由耗时 ≥1s 的请求递增最近 15 分钟窗口 `recentSlowRequests` 计数并记脱敏 `Warn` 日志（含 `requestId`/`method`/`path`/`endpoint`/`status`/`durationMs`，不含 query 参数秘密）；`ERROR` 日志自动计入 `recentErrors`，经 `GET /api/v1/system/diagnostics` 与 `SystemStatus.runtime` 暴露。全量逐请求访问日志仍不开启（日常请求计数与延迟由 `http_requests_total` / `http_request_duration_seconds` 覆盖）。
 - `推荐顺序冷算分段耗时`：仅顺序快照未命中时记录 seed/candidates/query/algorithm。query 包含规模观察、事件/标签查询、行解码、标签映射及 Item 转换；algorithm 包含完整评分/混合及直接 ID 装配。输入复用拆分后 Item 转换从 algorithm 移至 query，比较旧分段数据时需考虑该边界变化。命中取页仍查询元数据、装配作者/COS 字段并回写展示计数，这些及单飞等待/HTTP 编码/网络不计入该日志。完整请求延迟使用 HTTP 指标，旧限量页算法日志不可直接与完整顺序计算比较。
 

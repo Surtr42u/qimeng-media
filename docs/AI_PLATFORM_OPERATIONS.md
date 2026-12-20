@@ -1,9 +1,9 @@
 # 独立 AI 平台：部署、升级与运行边界
 
 > [!NOTE]
-> **现状对齐说明（2026-12-11，Phase 1–5 收口对齐）**：Phase 1 与 Phase 5 已退役 Android 内嵌 Go 服务、`maintenance` 异步队列及 `backup.export` / `device.apply.*` / `maintenance.*` / `local.device` 等跨端与队列工具；当前工具包版本为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulesVersion 2026-12-06.1`（19 个高内聚工具 + 11 场景 `guide(scene)`），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+> **现状对齐说明（2026-12-19，对齐 `master@bbc0eb50` / schema `0029` / PR #89 `a72ff788`）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-14.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，15 个活跃 Go AI scope / 5 个已退役 scope），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
 
-> 状态：2026-11-07 用户追加「独立部署与扩展」要求后的实现说明（已同步 Phase 1 收口指针）。平台代码在 [`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，业务底座仍是 Go `/api/v1`；本文不替代 [任务书](AI_PLATFORM_TASKBOOK.md)、[ADR-0056](adr/0056-独立AI接入平台架构.md) 与 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。
+> 本文说明独立 AI 工具平台的进程边界、配置、版本兼容与运行安全；协议以 [api/openapi.yaml](../api/openapi.yaml) 为准，决策见 [ADR-0056](adr/0056-独立AI接入平台架构.md) / [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)，边界与任务族约定见 [AI_PLATFORM_TASKBOOK](AI_PLATFORM_TASKBOOK.md)。
 
 ## 1. 形态与进程边界
 
@@ -11,74 +11,72 @@
 
 | 形态 | 入口 | 用途 | 启动/停止 |
 |---|---|---|---|
-| CLI | `python -X utf8 tools/ai_maintenance/cli.py ...` | 人工/脚本/批处理调用；`catalog`/`tools`/`tool call`/`playbook` | 单次进程，结束即停 |
+| CLI | `python -X utf8 tools/ai_maintenance/cli.py ...`（仓根短入口 `qai`/`qai.cmd`） | 人工/脚本/批处理调用；`version`/`tools list`/`task`/`run`/`tool call`/`admin task` | 单次进程，结束即停 |
 | MCP stdio | `python -X utf8 tools/ai_maintenance/mcp_server.py` | 外部 AI 客户端通过 stdin/stdout JSON-RPC 调用 | 由 MCP 客户端启动，EOF 即停 |
 
-- HTTP 接入只保留扩展能力（未来可选），本轮不实现独立网络服务；Web/PC/Android 继续直连 Go API。**Go 侧**已提供 AI 客户端管理（`/api/v1/ai-clients`）、审计查询（`/api/v1/ai-audit`）与外部执行器通道（`/api/v1/maintenance/executor`），它们属于 Go 服务，不是 AI 平台监听端口。
-- AI 平台不写 SQLite/TXT、不复制领域规则；所有业务读写走 Go `/api/v1`，长任务复用 Go 维护任务账本（不建第二套任务系统）。
-- PC/NAS Go 服务独立运行；Android 已收口为纯客户端（原内嵌 Go 服务与设备结果包 Worker 已随 Phase 1 退役，不再承载后台设备结果包应用）。
+- 远程 HTTP/Streamable MCP 尚未实现（后续独立范围）；Web/Desktop/Android 继续直连 Go API。**Go 侧**提供 AI 客户端管理（`/api/v1/ai-clients`、`/api/v1/ai-clients/clean-retired-scopes`）与审计查询（`/api/v1/ai-audit`），均仅限管理员会话访问。
+- AI 平台不直写 SQLite/TXT、不复制领域规则；所有业务读写均经 Go `/api/v1` 与 `aiauth` scope 强制校验。
+- PC/NAS Go 服务独立运行；Android 已收口为纯客户端（原内嵌 Go 服务与设备结果包 Worker 已随 Phase 1 退役）。
 
 ## 2. 配置
 
-全部通过环境变量/本地文件，不写入仓库：
+全部通过环境变量/本地忽略文件注入，严禁写入仓库或日志：
 
 | 变量 | 说明 |
 |---|---|
-| `QIMENG_API_BASE` | Go 服务 origin（本机/局域网/NAS）；远程必须 https 或既有隧道 |
-| `QIMENG_API_TOKEN` | 受信执行端持有的凭据；优先使用专用 AI 客户端令牌（`/api/v1/ai-clients` 或 `qimeng ai-client` 生成）而非管理员 Bearer |
-| `QIMENG_AI_GRANTED_PERMISSIONS` | 工具/原语层权限收窄（未配置=全部声明权限，兼容旧 CLI）；含 `local.files.write`、`local.device` |
-| `QIMENG_AI_DISABLED_TOOLS` / `QIMENG_AI_READONLY` | 工具或原语禁用/只读开关；只读模式阻止全部副作用工具与原语 |
-| `QIMENG_AI_OPENAPI` / `QIMENG_AI_RULES` | 排障时覆盖 OpenAPI/规则源路径 |
-| `QIMENG_AI_LOCK_DIR` | media.organize 锁目录（受限沙箱可指向可写目录） |
-| `QIMENG_AI_READ_ROOTS` | 本地只读授权根（逗号/分号分隔绝对路径）；未显式授权的目录默认拒绝，模型传参不能扩大授权 |
-| `QIMENG_AI_WRITE_ROOTS` | 本地写入授权根；读根与写根分开，写操作不能借读根落盘；工作根/`.test-temp/`/`build/` 始终可读写 |
-| `QIMENG_AI_MEDIA_ROOTS` | media.organize.prepare scan 模式允许只读扫描的媒体/维护根（同时计入读根；未配置时拒绝扫描） |
-| `QIMENG_AI_STORAGES` | 逻辑存储 `storageId=绝对路径`（分号/逗号分隔）；storage 根本身即读授权，写入还需加入 `QIMENG_AI_WRITE_ROOTS`；`files.*` 用它生成/解析 fileRef |
-| `QIMENG_AI_RATE_LIMIT_PER_MINUTE` | 单 AI 客户端每分钟请求上限（默认 600；0=关闭限流；服务端 config `ai.rate_limit_per_minute`） |
-| `QIMENG_AI_RATE_LIMIT_BURST` | 令牌桶突发容量（默认 120；须为正整数；服务端 config `ai.rate_limit_burst`） |
+| `QIMENG_API_BASE` | Go 服务 origin（本机/局域网/NAS）；HTTP 仅限回环/私网，远程必须 HTTPS 或既有隧道 |
+| `QIMENG_API_TOKEN` | 受信执行端持有的凭据；优先使用最小 scope 的专用 AI 客户端令牌（`/api/v1/ai-clients` 或 `qimeng ai-client` 生成），避免长期使用管理员 Bearer |
+| `QIMENG_AI_GRANTED_PERMISSIONS` | 本地工具/原语层权限白名单（未配置默认仅 `{"read"}`；写入须显式授予） |
+| `QIMENG_AI_DISABLED_TOOLS` / `QIMENG_AI_READONLY` | 按工具 ID 禁用或一刀切只读开关；只读模式阻止全部副作用工具与原语 |
+| `QIMENG_AI_OPENAPI` / `QIMENG_AI_RULES` | 排障时覆盖 OpenAPI / 规则源路径 |
+| `QIMENG_AI_LOCK_DIR` | 整理锁目录（受限沙箱可指向可写目录） |
+| `QIMENG_AI_READ_ROOTS` | 本地只读授权根（逗号/分号分隔绝对路径）；未显式授权目录默认拒绝，模型传参不能扩大授权 |
+| `QIMENG_AI_WRITE_ROOTS` | 本地写入授权根；与读根分开授权，写操作不能借读根落盘 |
+| `QIMENG_AI_MEDIA_ROOTS` | 允许只读内容扫描的媒体根（同时计入读根；未配置时拒绝扫描） |
+| `QIMENG_AI_STORAGES` | 逻辑存储 `storageId=绝对路径`（分号/逗号分隔）；storage 根本身即读授权，写入仍需加入 `QIMENG_AI_WRITE_ROOTS`；`files.browse` 用它生成/解析 `fileRef` |
+| `QIMENG_AI_STATE_DIR` / `QIMENG_AI_TASK_ID` | 执行端私有状态根（`resultRef`/`artifactRef`/预算账本）与跨 CLI/MCP 共享预算 ID |
+| `QIMENG_AI_RATE_LIMIT_PER_MINUTE` | Go 服务端单 AI 客户端每分钟请求上限（默认 600；`0` 关闭限流；config `ai.rate_limit_per_minute`） |
+| `QIMENG_AI_RATE_LIMIT_BURST` | Go 服务端令牌桶突发容量（默认 120；须为正整数；config `ai.rate_limit_burst`） |
 
-- 工具发现默认走 `platform.context`（按任务/领域取相关工具、Schema 摘要、规则节与 playbook）或 `platform.catalog`（精简目录）→ `platform.tool.describe`（按需 Schema/示例）→ `platform.rules`/`platform.playbook`（按需规则/模板），不一次性加载完整规则包。
-- 本地未入库文件：`files.storages` → `files.search` 返回 `fileRef`/相对路径/分页游标，后续 `media.probe`/`file.hash`/recipe 原语复用；不向模型返回物理绝对路径。已入库资产/作者/标签/业务关联仍只走 Go `/api/v1`；本地工具不得修改业务状态或建立第二份事实。
-- `QIMENG_AI_MCP_DOMAINS` 只收窄业务工具，全部 `platform.*` 与 `files.storages` 发现元工具始终可见；标准 MCP 客户端仍可能加载完整 `tools/list`，过滤只减少暴露面，不是上下文节省保证。
-- 工具状态拆分为 registered / implemented / contract / runtime / locallyAuthorized / serverVerified；`serverVerified=false` 表示服务端 scope 未在本地验证，最终权限仍由 Go 强制。
-- MCP 客户端配置示例见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md) 的 MCP 节；示例只含占位符，不写入真实 token。
+- 工具发现遵循两层漏斗：优先调用 `guide(scene)` 加载单场景隔离清单（11 场景、单次 ≤2,048 B UTF-8），再直接调用 19 个高内聚工具；大结果 `resultRef` 与研究图片 `artifactRef` 统一经 `read_ref` 分页续读。
+- 本地未入库文件：`files.browse` 返回 `fileRef` / 相对路径 / 分页游标与 `likelyIncomplete` 完整性标注，不向模型暴露物理绝对路径；已入库资产/作者/标签/关联仍只走 Go `/api/v1`。
+- `QIMENG_AI_MCP_DOMAINS` 只收窄业务工具暴露面，安全发现元工具（当前为 `guide`、`read_ref`、`files.browse`、`health.check`；`mcp_server.py` 仍保留历史前缀兼容判断）保持可见；标准 MCP 客户端仍可能拉取 `tools/list`，过滤仅降低暴露面而非权限边界。
+- 诊断与日志（`OBS-3`/`OBS-4`）：`health.check` 支持按需挂载 `includeDiagnostics`（`GET /api/v1/system/diagnostics`）、`includeServerLogs`（`GET /api/v1/system/logs`）与 `includeClientLogs`（`GET /api/v1/client-logs`），老服务端返回 404/403/5xx 时优雅降级为 `available=false`；MCP `logLimit` 默认 50 / 上限 200，且 `includeClientLogs=true` 不允许 `logLevel="debug"`。
+- MCP 客户端占位配置示例见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md#6-mcp-stdio-适配器配置)。
 
 ## 3. 版本与兼容
 
 | 版本 | 来源 | 兼容规则 |
 |---|---|---|
-| `platformVersion` | AI 工具包 | 平台自身发布版本，独立升级 |
-| `toolContractVersion` | AI 工具包 | 工具契约；计划绑定，变化即旧计划失效 |
-| `rulesVersion` | `rules.json` | 规则版本；计划绑定，变化即旧计划失效 |
-| `openapiSha256` | 目标 Go 实例 | 只做来源/构建追踪；单个工具按端点+方法+字段独立核对，不因无关协议变化全部失效 |
-| Go API 版本 | `/api/v1/system/status` 等 | 只增协议优先；AI 平台按工具能力核对降级，不猜测旧参数 |
+| `platformVersion` (`3.0.0`) | `versions.py` | 工具包发行版本，独立升级 |
+| `toolContractVersion` (`4.0.0`) | `versions.py` | 工具 ID/Schema/错误契约版本；变化后旧计划按 `PLAN_VERSION_MISMATCH` 拒绝 |
+| `rulepackVersion` (`2026-12-14.1`) | `rules.json` / `versions.py` | 规则包版本；变化后须按新规则重新预演/构建 |
+| `openapiSha256` | 目标 Go 实例 | 仅用于来源/构建追踪；单工具按端点+方法+字段独立核对兼容性 |
+| Go API 版本 | `/api/v1/instance` / `/api/v1/system/status` | 只增协议优先；AI 平台按工具能力核对降级，不猜测旧参数 |
 
-- 升级 AI 工具包：替换 `tools/ai_maintenance/` 后运行 `version`/`catalog` 自检；不需要重新构建三端。
-- 当前工具包版本（Phase 1 `P1-4` 收口）：`platformVersion` `2.0.0`、`toolContractVersion` `3.0.0`、`rulesVersion` `2026-11-30.1`，共 54 个注册工具（含 `platform.context`/`platform.recipe`、`files.storages`/`files.search`、`asset.ingest.local.prepare/asset.ingest.local`、`research.work`/`platform.artifact.read`、`maintenance.*` 等；已移除已退役的 `backup.export`、`device.apply.*`、`device.info/push/pull`）。版本以 `version` 输出与 `rules.json` 为准。
-- 升级 Go：先发布协议与实现，再按需更新 AI 工具包；工具会按 `openapiSha256`/能力核对报告 `supported/unavailable/incompatible`。
-- 工具新增/废弃：只增 ToolSpec + 实现模块；废弃用 `deprecated/replacedBy`，精简目录默认隐藏，执行返回 `TOOL_DEPRECATED`。
+- 升级 AI 工具包：替换 `tools/ai_maintenance/`（或可移植分发包）后运行 `qai version` / `qai tools list` 自检；无需重建三端。
+- 升级 Go：先发布协议与实现，再按需更新 AI 工具包；旧工具包与新服务端间通过逐工具端点/字段核对报告可用性。
+- 工具变更：新增/废弃仅在注册表与对应实现维护；普通写工具一步直执行并支持 `dryRun=true`，仅 `asset.trash`、`duplicate.manage(merge)`、`author.upsert(merge)` 三项高危写强制 `confirm=true`。
 
-## 4. 运行与安全
+## 4. 运行、并发取消与安全
 
-- token 只注入可信执行端进程环境，不进入模型上下文/工具参数/日志；AI 平台输出对 token 做脱敏兜底。
-- 工具层权限检查（`QIMENG_AI_GRANTED_PERMISSIONS`）只是本地收窄；**最终权限由 Go 强制**。日常接入应使用专用 AI 客户端令牌（scope 最小化），管理员 Bearer 仅用于人工管理；风险背景见 ADR-0056 §5、ADR-0057 与 `rules.json toolCatalog.permissions.adminBearerRisk`。
-- AI 客户端管理（创建/列表/撤销/轮换）只接受**管理员会话**；AI bearer 即使持有 `admin` scope 也返回 403 `FORBIDDEN_SCOPE`。明文 token 只在创建/轮换响应出现一次，服务端只存哈希；撤销/轮换经约 5s 内存缓存窗口传播到其他进程。
-- 按客户端限流（令牌桶，默认 600/min、burst 120）超限返回 429 `RATE_LIMITED` + `Retry-After`；限流状态在进程内，多实例部署不共享配额（当前单实例形态）。
-- 外部执行器只能经 `/api/v1/maintenance/executor` 领取任务，必须携带 claim 返回的 `leaseToken`；暂停/取消/终态/租约过期或被重领后旧 token 一律 409 `LEASE_LOST`，不得继续写入。`maintenance.execute` 不授予其他业务写权限。
-- 高风险操作（删除/不可逆覆盖/恢复）仍走计划/确认/回读；低风险维护可在授权 scope 内自动执行。
-- 审计：AI 工具输出结构化步骤/回读/错误码；Go 侧 `ai_audit` 记录 AI 写请求（含被拒绝）的客户端/动作/状态/请求 ID，并可用 `GET /api/v1/ai-audit` 查询；管理员请求不写。
-- 禁止：任意 SQL、无边界文件访问、任意 shell/服务器命令；特殊管理能力只能通过明确管理功能或受限执行环境。
+- **凭据与脱敏**：token 仅注入可信执行端进程环境，不进入模型上下文/工具参数/日志；输出与子进程研究脚本自动脱敏/剥离 `QIMENG_API_*` 且 `shell=False`。
+- **双层授权**：工具层 `QIMENG_AI_GRANTED_PERMISSIONS`（默认仅 `read`）只是本地收窄；**最终权限由 Go `aiauth` 强制**（15 个活跃 scope 见 [AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md#42-现行-scope-清单15-个活跃--5-个已退役)，未映射写请求默认 403 `FORBIDDEN_SCOPE`）。管理员 Bearer 仅用于人工管理，风险背景见 [ADR-0056](adr/0056-独立AI接入平台架构.md) §5 与 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。
+- **AI 客户端管理与退役 scope 清理（`OBS-5`）**：创建/列表/撤销/轮换与 `POST /api/v1/ai-clients/clean-retired-scopes` 均**仅接受管理员会话**（AI Bearer 即使持 `admin` scope 也返回 403 `FORBIDDEN_SCOPE`）。明文 token 仅在创建/轮换响应出现一次，服务端只存哈希；撤销/轮换经约 5s 内存缓存窗口传播。存量库加载 `scopes_json` 时自动剥离 5 个已退役 scope 并记 Warn；管理员可先以 `{dryRun: true}` 调用 `clean-retired-scopes` 预览，确认后幂等清理（纯退役客户端仅在显式 `revokeRetiredOnly=true` 且非 `dryRun` 时撤销、绝不删行）。
+- **限流**：按 AI 客户端进程内令牌桶（默认 600/min、burst 120），超限返回 429 `RATE_LIMITED` + `Retry-After`；多实例部署不共享配额。
+- **并发与取消**：MCP stdio 收到 `tools/call` 后在独立线程执行，主循环继续读取 stdin 以响应 `notifications/cancelled`；只读工具取消可立即返回 `-32800`，**有副作用工具被取消时不提前返回**（防止“已取消”与实际继续写入产生不确定状态）。副作用写入中断后不自动重放，由可信端 CLI `admin task status/list/reconcile/renew` 基于只读回读核销。
+- **审计**：Go 侧 `ai_audit` 记录 AI 写请求（含被拒绝）的客户端/方法/路径/动作/状态/请求 ID（仅元数据、不记正文），管理员会话经 `GET /api/v1/ai-audit` 查询。
+- **禁止**：任意 SQL、无边界文件访问、任意 shell/服务器命令；`8420` 真库严禁测试写入。
 
 ## 5. 部署形态（未来 NAS）
 
-- NAS 上 Go 服务是稳定业务底座，AI 平台可独立安装目录、独立升级/回滚，不要求容器化或插件市场。
-- NAS 场景可把 MCP/CLI 放在受信执行端（如 NAS 本机或运维机），通过 `QIMENG_API_BASE` 指向 NAS Go 服务；长期常驻/远程 AI 接入属于后续阶段，需要凭据隔离与网络边界评审。
-- PC 与 Android 保持独立运行方式；手机端仅在后台上传/设备结果包执行等明确能力上参与，不要求完整 AI 执行器。
+- NAS 上 Go 服务作为稳定业务底座；AI 平台可独立安装目录、独立升级/回滚，不要求容器化或插件市场。
+- NAS 场景可把 CLI / stdio MCP 放在受信执行端（如 NAS 本机或运维机），通过 `QIMENG_API_BASE` 指向 NAS Go 服务（同机入库还需在**服务端进程**配置 `QIMENG_INGEST_LOCAL_ROOTS`）；长期常驻或远程 AI 接入属于后续独立范围，须另行评审凭据隔离与网络边界。
+- PC 与 Android 保持独立运行；Android 为纯客户端，不承载服务端或本地 AI 执行器。
 
-## 6. 本轮未实现 / 待验证
+## 6. 当前未实现 / 待验证边界
 
-- HTTP 独立服务、常驻守护进程、系统服务/容器编排未实现（用户明确本轮不急于实现）。
-- 真实 AI 客户端（Codex/Claude 等）接入、真实 Go 实例联调、安装到 PC/手机、NAS 硬件验收均未执行。
-- AI 客户端 HTTP 管理、审计查询与按客户端限流已于 2026-11-08 落地；仍缺管理 UI、多实例共享限流与按执行器并发配额。外部执行器通道已交付，但只做过 Go 侧测试，未接真实执行器/真机/NAS 联调。
-- 本地文件发现/fileRef 只做过隔离合成测试（60 文件、3 层、真实 1 秒 mp4）与 Windows 本机路径检查；未在真实媒体目录、网络文件系统、跨卷复制、NAS 或多用户权限下验收。stateless cursor 在 20000 条目扫描上限处只能提示收窄，不能保证翻完超大目录；ffprobe/ffmpeg 外部进程读取仍有检查后换链窗口。
-- 版本升到 1.4.1 后，旧工具包生成的计划会按 `PLAN_VERSION_MISMATCH` 被拒绝；需用当前工具包重新 prepare。
+- 远程 Streamable HTTP MCP、OAuth、常驻守护进程、容器编排、Web AI 客户端管理 UI、动作级确认 token 与多实例共享限流均未实现。
+- 真实 NAS 硬件验收、网络文件系统/跨卷复制/多用户权限下的 `fileRef` 验收尚未完成；stateless cursor 在扫描上限处仅提示收窄。
+- `ffprobe`/`ffmpeg` 外部子进程读取本地媒体时仍存在检查后换链窗口（TOCTOU 理论边界）。
+- PR #89（`OBS-3`/`4`/`5`）/ PR #90 的云端 CI 凭证与 8420/真机装机回归待补验（见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)）。
