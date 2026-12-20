@@ -273,7 +273,7 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 - **搜索语义**：共享 Go 搜索层对「名称 + 合同编号」按独立数字段匹配，`(n)` 定位组图页码；非数字关键词保持既有文件名/文件夹/标签/作者/角色/出处多字段子串搜索；Web/Android 使用同一 API 语义，客户端不重复实现匹配规则。
 - **研究边界**：本地历史探针退役；Go provider/Lens 网关为可选能力且默认关闭；不为 Fake-IP 放行地址段、不放宽 SSRF、不新增默认外网抓取；Lens sidecar 未使用不自动运行。外部 AI 自身联网研究优先，结果只通过受控业务工具写入。
 
-实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：独立 AI 工具层现已演进至 `3.0.0 / 4.0.0 / 2026-12-14.1`（19 工具 + 11 场景 `guide(scene)`），原 Go 维护 worker 与设备结果包通道已分别于 Phase 5 / Phase 1 退役；现行边界与工具契约见 [AI 平台现行任务书](AI_PLATFORM_TASKBOOK.md) 与 [工具手册](../tools/ai_maintenance/README.md)，PR #89 补齐日志/诊断与自愈引导后待补 CI 凭证与装机验收，真实新模型盲测、NAS 执行器与真机整理仍待现场验收。
+实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：独立 AI 工具层现已演进至 `3.0.0 / 4.0.0 / 2026-12-20.1`（19 工具 + 11 场景 `guide(scene)`），原 Go 维护 worker 与设备结果包通道已分别于 Phase 5 / Phase 1 退役；现行边界与工具契约见 [AI 平台现行任务书](AI_PLATFORM_TASKBOOK.md) 与 [工具手册](../tools/ai_maintenance/README.md)，真实新模型盲测、NAS 执行器与真机整理仍待现场验收。
 
 ### 维护任务账本与设备结果包（历史表保留，代码与端点已退役）
 

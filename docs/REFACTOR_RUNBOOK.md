@@ -68,11 +68,11 @@
 | 字段 | 当前值 |
 |---|---|
 | **当前阶段** | **Phase 1–7 与 PR #88–#90 均已合入 `master@bbc0eb50`（schema `0029`，主干 CI 全绿）；当前正在 `feat/backlog-20261220` 以 Swarm 并行推进 §8 仓内全部需求（`BL-MCP-1/2/3/5/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 §8.7 清理）** |
-| **当前活跃分支 / PR** | `feat/backlog-20261220`（基于 `master@bbc0eb50`，已完成 40 份对齐 `.md` 文档基线提交；主工作区既有 3 个未跟踪文件 `server/console-buffer-20261207.txt`、`inv2.json`、`server/.zcode-server.pid` 保持原位不动） |
-| **最近一次 `master` 基线** | **`bbc0eb50`**（PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 主干 CI/出包均已全绿并回填入下表；schema **`0029`**） |
-| **当前活跃子代理** | Wave 1 即将派发：`go-core`（`Neon 高`）+ `mcp-ops`（`Helium 极高`） |
-| **当前已占用的最新 Migration** | `0029_asset_perceptual_hash`（随 PR #83 合入 `master@b8a8f9fb`；本轮 `BL-DUP-3` 将新增 **`0030_duplicate_ignores`**） |
-| **下一跳动作 / 换班接手点** | 1) Wave 1（`go-core` + `mcp-ops`）落盘合入后，合批触发单次云端 `codegen.yml` 回收 `api/sdk.lock` 与 `store/db/`；2) Wave 2（`web-desktop` + `android-dev`，`Helium 极高`）并行交付前端/桌面/Android 端；3) `verifier`（`Neon 高`）独立只读终审 + 云端四工作流全绿后汇报合入 |
+| **当前活跃分支 / PR** | `feat/backlog-20261220`（已合入 Wave 1 `mcp-ops`/`go-core` + `BL-PORT-1` + 云端 `codegen` [`50601050380`](https://github.com/Surtr42u/qimeng-media/actions/runs/50601050380) + Wave 2 `web-desktop`/`android-dev`，进入独立只读审查与云端 CI 验收；主工作区既有 3 个未跟踪文件保持原位不动） |
+| **最近一次 `master` 基线** | **`bbc0eb50`**（PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 主干 CI/出包均已全绿；本轮分支 schema **`0030`**） |
+| **当前活跃子代理** | Wave 3 独立只读审查 `verifier`（`Neon 高`） |
+| **当前已占用的最新 Migration** | `0030_duplicate_ignores`（本轮 `feat/backlog-20261220` 新增；历史 `0001`–`0029` 零改动；下一可用编号：**`0031`**） |
+| **下一跳动作 / 换班接手点** | 盯齐 PR 云端四工作流（`ci.yml`/`docs.yml`/`security.yml`/`ai-api-pilot.yml`）全绿与 `verifier` 0 缺陷清零 → 回写最终 SHA 与 CI Run URL → 请示合入 `master` 并出包装机验收 |
 
 ### 2.2 全阶段模块化进度总表
 
@@ -265,7 +265,7 @@
 
 > **定位与现状对齐**：本节汇总 2026-12-19 用户实测反馈（基于 `master@bbc0eb50` 核查源码，PR #89 `a72ff788` 与 PR #90 `bbc0eb50` 已合入），**专门先把“实际痛点、代码根因、用户拍板口径与未定选型”写清楚，避免后续 AI 误解需求或描述漂移**。除非下方标注「已拍板」，其余技术方案均标为「待选型」，需在正式派发编码前确认。
 >
-> **状态**：全部为 `TODO（待选型/待排期）`；不夹带入已结项阶段，也不改动现行 §3 冻结裁决；若新增数据库表或字段，须从 Migration **`0030`** 起连续只增。
+> **状态**：仓内全部待办（`BL-MCP-1/2/3/5(本仓)/6`、`BL-DUP-1/2/3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1`、§8.7 全部 6 项及 2026-12-20 用户追加的 **`BL-PORT-1` 端口占用/保留段自动切换空闲随机端口**）已在 `feat/backlog-20261220` 实现完毕（schema **`0030`**），当前状态 **`REVIEW / CI_PENDING`**（待独立只读审查与云端 CI 全绿后合入）；仓外 `shiguang-bot` 仓库项（`BL-MCP-4`、`bot_recent_groups`）不在本仓范围。
 
 ### 8.1 总览表（按域归属）
 

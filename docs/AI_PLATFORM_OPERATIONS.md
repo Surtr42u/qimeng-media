@@ -1,7 +1,7 @@
 # 独立 AI 平台：部署、升级与运行边界
 
 > [!NOTE]
-> **现状对齐说明（2026-12-19，对齐 `master@bbc0eb50` / schema `0029` / PR #89 `a72ff788`）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-14.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，15 个活跃 Go AI scope / 5 个已退役 scope），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
+> **现状对齐说明（2026-12-20，对齐 schema `0030`）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-20.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，15 个活跃 Go AI scope / 5 个已退役 scope），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)。
 
 > 本文说明独立 AI 工具平台的进程边界、配置、版本兼容与运行安全；协议以 [api/openapi.yaml](../api/openapi.yaml) 为准，决策见 [ADR-0056](adr/0056-独立AI接入平台架构.md) / [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)，边界与任务族约定见 [AI_PLATFORM_TASKBOOK](AI_PLATFORM_TASKBOOK.md)。
 
@@ -40,8 +40,8 @@
 
 - 工具发现遵循两层漏斗：优先调用 `guide(scene)` 加载单场景隔离清单（11 场景、单次 ≤2,048 B UTF-8），再直接调用 19 个高内聚工具；大结果 `resultRef` 与研究图片 `artifactRef` 统一经 `read_ref` 分页续读。
 - 本地未入库文件：`files.browse` 返回 `fileRef` / 相对路径 / 分页游标与 `likelyIncomplete` 完整性标注，不向模型暴露物理绝对路径；已入库资产/作者/标签/关联仍只走 Go `/api/v1`。
-- `QIMENG_AI_MCP_DOMAINS` 只收窄业务工具暴露面，安全发现元工具（当前为 `guide`、`read_ref`、`files.browse`、`health.check`；`mcp_server.py` 仍保留历史前缀兼容判断）保持可见；标准 MCP 客户端仍可能拉取 `tools/list`，过滤仅降低暴露面而非权限边界。
-- 诊断与日志（`OBS-3`/`OBS-4`）：`health.check` 支持按需挂载 `includeDiagnostics`（`GET /api/v1/system/diagnostics`）、`includeServerLogs`（`GET /api/v1/system/logs`）与 `includeClientLogs`（`GET /api/v1/client-logs`），老服务端返回 404/403/5xx 时优雅降级为 `available=false`；MCP `logLimit` 默认 50 / 上限 200，且 `includeClientLogs=true` 不允许 `logLevel="debug"`。
+- `QIMENG_AI_MCP_DOMAINS` 只收窄业务工具暴露面，安全发现元工具（`guide`、`read_ref`、`files.browse`、`health.check`）保持可见；标准 MCP 客户端仍可能拉取 `tools/list`，过滤仅降低暴露面而非权限边界。
+- 诊断与日志（`OBS-3`/`OBS-4`/`BL-MCP-1`/`BL-DIAG-1`）：`health.check` 默认轻量核验服务端与本机存储根并输出脱敏 `localIngestReady`/`localIngestWarnings`，并支持按需挂载 `includeDiagnostics`（`GET /api/v1/system/diagnostics`）、`includeServerLogs`（`GET /api/v1/system/logs`）、`includeClientLogs`（`GET /api/v1/client-logs`）及 `includeDiagnosticBundles`/`diagnosticBundleId`（`GET /api/v1/diagnostics/bundles*`，自动封顶 `limit<=100`），老服务端返回 404/403/5xx 时优雅降级为 `available=false`。
 - MCP 客户端占位配置示例见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md#6-mcp-stdio-适配器配置)。
 
 ## 3. 版本与兼容
@@ -50,7 +50,7 @@
 |---|---|---|
 | `platformVersion` (`3.0.0`) | `versions.py` | 工具包发行版本，独立升级 |
 | `toolContractVersion` (`4.0.0`) | `versions.py` | 工具 ID/Schema/错误契约版本；变化后旧计划按 `PLAN_VERSION_MISMATCH` 拒绝 |
-| `rulepackVersion` (`2026-12-14.1`) | `rules.json` / `versions.py` | 规则包版本；变化后须按新规则重新预演/构建 |
+| `rulepackVersion` (`2026-12-20.1`) | `rules.json` / `versions.py` | 规则包版本；变化后须按新规则重新预演/构建 |
 | `openapiSha256` | 目标 Go 实例 | 仅用于来源/构建追踪；单工具按端点+方法+字段独立核对兼容性 |
 | Go API 版本 | `/api/v1/instance` / `/api/v1/system/status` | 只增协议优先；AI 平台按工具能力核对降级，不猜测旧参数 |
 
@@ -79,4 +79,4 @@
 - 远程 Streamable HTTP MCP、OAuth、常驻守护进程、容器编排、Web AI 客户端管理 UI、动作级确认 token 与多实例共享限流均未实现。
 - 真实 NAS 硬件验收、网络文件系统/跨卷复制/多用户权限下的 `fileRef` 验收尚未完成；stateless cursor 在扫描上限处仅提示收窄。
 - `ffprobe`/`ffmpeg` 外部子进程读取本地媒体时仍存在检查后换链窗口（TOCTOU 理论边界）。
-- PR #89（`OBS-3`/`4`/`5`）/ PR #90 的云端 CI 凭证与 8420/真机装机回归待补验（见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)）。
+- PR #89（`OBS-3`/`4`/`5`）/ PR #90 已合入 `master@bbc0eb50` 并取得云端 CI 全绿，8420 PC、真机 `NX721J` 与 Windows 桌面壳待随本轮发包装机回归（见 [REFACTOR_RUNBOOK](REFACTOR_RUNBOOK.md)）。
