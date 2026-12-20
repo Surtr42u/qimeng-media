@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { DuplicateGroup, DuplicateGroupItem, MergeDuplicatesResult } from '@/api/generated'
 import {
+  buildExactCompareItem,
   buildMergeConfirmDescription,
+  buildSimilarCompareItem,
   canSelectAsKeep,
   createMergeIdempotencyKey,
+  duplicateIgnorePairKey,
   formatBrowseDuration,
   formatDuplicateTimestamp,
   formatMergeResultSummary,
   isCrossKindItem,
   mergeSelectionReclaimableBytes,
+  normalizeDuplicateIgnoreList,
   reconcileGroupSelection,
   selectKeepAsset,
   shortSha256,
@@ -169,5 +173,41 @@ describe('重复文件体检纯函数与 D-11 隔离规则', () => {
     expect(summary.metrics[1]).toContain('2 份')
     expect(summary.metrics[2]).toContain('1 条')
     expect(summary.warnings).toEqual(['字幕 ja 语言已存在，保留主资产轨道'])
+  })
+
+  it('忽略列表规范化、成对键有序化与对比项映射稳定（BL-DUP-2/3）', () => {
+    expect(normalizeDuplicateIgnoreList(null)).toEqual({ total: 0, items: [] })
+    expect(normalizeDuplicateIgnoreList({ total: -1, items: 'bad' })).toEqual({ total: 0, items: [] })
+    const keyAB = duplicateIgnorePairKey({
+      scope: 'exact',
+      assetA: { assetId: 'a' },
+      assetB: { assetId: 'b' },
+    })
+    const keyBA = duplicateIgnorePairKey({
+      scope: 'exact',
+      assetA: { assetId: 'b' },
+      assetB: { assetId: 'a' },
+    })
+    expect(keyAB).toBe('exact:a:b')
+    expect(keyBA).toBe('exact:a:b')
+
+    const exactItem = buildExactCompareItem(makeItem({ assetId: 'n1', fileName: 'a.jpg' }), 'f'.repeat(64), true)
+    expect(exactItem.badgeLabel).toBe('主保留项')
+    expect(exactItem.contentSha256).toBe('f'.repeat(64))
+
+    const similarItem = buildSimilarCompareItem(
+      {
+        ...makeItem({ assetId: 's1', fileName: 'b.jpg' }),
+        width: 1920,
+        height: 1080,
+        contentSha256: null,
+        thumbUrl: '/api/v1/assets/s1/thumb',
+        dhashDistance: 2,
+        phashDistance: 4,
+      },
+      false,
+    )
+    expect(similarItem.thumbUrl).toBe('/api/v1/assets/s1/thumb')
+    expect(similarItem.badgeLabel).toBe('dHash 2 · pHash 4')
   })
 })

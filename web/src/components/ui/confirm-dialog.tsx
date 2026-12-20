@@ -1,4 +1,7 @@
 import { AlertDialog } from 'radix-ui'
+import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
+import { blockWindowMaximize } from '@/lib/desktop-window'
+import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 import { cn } from '@/lib/utils'
 
 /**
@@ -38,11 +41,25 @@ export function ConfirmDialog({
   onConfirm,
   onOpenChange,
 }: ConfirmDialogProps) {
+  // BL-NAV-1：接入统一 LIFO 关闭栈；busy 期间消费 Esc 不关闭也不穿透到下层弹层/页面
+  useOverlayDismiss(open, () => {
+    blockWindowMaximize()
+    if (!busy) onOpenChange?.(false)
+    return true
+  })
+
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="confirm-overlay" />
-        <AlertDialog.Content className="confirm-panel">
+        <AlertDialog.Content
+          className="confirm-panel"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissTopOverlay()
+          }}
+        >
           <AlertDialog.Title className="confirm-title">{title}</AlertDialog.Title>
           <AlertDialog.Description className="confirm-desc">{description}</AlertDialog.Description>
           <div className="confirm-actions">

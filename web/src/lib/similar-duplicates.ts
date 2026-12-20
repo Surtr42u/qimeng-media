@@ -23,10 +23,14 @@ export const SIMILAR_DUPLICATES_PAGE_LIMIT = 30
 /** 单次服务端聚类的候选资产上限（与 api/openapi.yaml SimilarDuplicateGroupList.truncated 50,000 上限同步） */
 export const SIMILAR_DUPLICATES_SCAN_CAP = 50_000
 
-/** 重复文件体检双标签页键（与 URL ?tab=exact|similar 同步） */
+/** 重复文件体检三标签页键（与 URL ?tab=exact|similar|ignored 同步） */
 export const DUPLICATES_TAB_EXACT = 'exact'
 export const DUPLICATES_TAB_SIMILAR = 'similar'
-export type DuplicatesTab = typeof DUPLICATES_TAB_EXACT | typeof DUPLICATES_TAB_SIMILAR
+export const DUPLICATES_TAB_IGNORED = 'ignored'
+export type DuplicatesTab =
+  | typeof DUPLICATES_TAB_EXACT
+  | typeof DUPLICATES_TAB_SIMILAR
+  | typeof DUPLICATES_TAB_IGNORED
 
 /** 相似图候选媒体类型筛选：全部 / 图片 / 动图 / 视频 */
 export type SimilarMediaTypeFilter = 'all' | MediaType
@@ -98,7 +102,9 @@ export const DEFAULT_SIMILAR_FILTERS: SimilarDuplicatesFilterState = {
 
 /** 解析 URL ?tab 参数（缺省或未知值回落至 exact 同指纹标签页） */
 export function parseDuplicatesTab(raw: string | null): DuplicatesTab {
-  return raw === DUPLICATES_TAB_SIMILAR ? DUPLICATES_TAB_SIMILAR : DUPLICATES_TAB_EXACT
+  if (raw === DUPLICATES_TAB_SIMILAR) return DUPLICATES_TAB_SIMILAR
+  if (raw === DUPLICATES_TAB_IGNORED) return DUPLICATES_TAB_IGNORED
+  return DUPLICATES_TAB_EXACT
 }
 
 /** 更新 URL ?tab 参数，同时保留 from=service 等既有来源查询参数 */

@@ -132,12 +132,18 @@ export function isAssetDetailPath(pathname: string): boolean {
 }
 
 /**
- * F5 / D-20 / D-21 叠加组底衬列表身份键集合（pathname 即键）。列表页入叠加组时在此登记，
+ * F5 / D-20 / D-21 / BL-DUP-1 叠加组底衬列表身份键集合（pathname 即键）。列表页入叠加组时在此登记，
  * 并同步 AssetOverlayGroupLayout 的槽位条件渲染（两处缺一即白屏/回落错误列表）。
  * 带路径参数的列表（collection/:kind/:name、ranks/:rank）不在此静态集合内，
  * 本身依赖 URL 驱动态，各自通过 location.state 传 { ids, index }（不含 backdrop）支持批次翻图。
  */
-const OVERLAY_LIST_PATHS: readonly string[] = [HOME_PATH, ALBUMS_PATH, MINE_PATH, SEARCH_PATH]
+const OVERLAY_LIST_PATHS: readonly string[] = [
+  HOME_PATH,
+  ALBUMS_PATH,
+  MINE_PATH,
+  SEARCH_PATH,
+  MAINTENANCE_DUPLICATES_PATH,
+]
 
 /**
  * pathname → 叠加组列表身份键（键=pathname 本身，与详情侧 readBackdropKey

@@ -1,41 +1,21 @@
-import { useLayoutEffect, useRef } from 'react'
-import { useLocation, useNavigate, useNavigationType } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
+import { performAppBack } from '@/lib/navigation-back'
 import { HOME_PATH } from '@/lib/route-keys'
 
-/** 仅保存壳内可确认的历史键，限制长会话内存；不依赖浏览器全局历史长度或 Router 私有 state。 */
-const MAX_BACK_ENTRIES = 64
-
-/** 首页是返回终点；直达/刷新后的未知前序历史回落首页，不退出应用。 */
+/**
+ * 侧栏返回（BL-NAV-1）：与 AppShell、管理子页、编辑页、榜单页及桌面壳侧键
+ * 共享 lib/navigation-back.ts 单源历史栈。首页是返回终点；直达/刷新无前序历史时
+ * 显式回落首页（与现有 e2e 契约一致），不退出应用。
+ */
 export function useSidebarBack() {
-  const location = useLocation()
-  const navigationType = useNavigationType()
+  const { pathname, search, state } = useLocation()
   const navigate = useNavigate()
-  const history = useRef({ keys: [location.key], index: 0 })
+  const atHome = pathname === HOME_PATH
 
-  useLayoutEffect(() => {
-    const current = history.current
-    if (location.pathname === HOME_PATH) {
-      history.current = { keys: [location.key], index: 0 }
-    } else if (current.keys[current.index] !== location.key) {
-      if (navigationType === 'PUSH') {
-        const keys = [...current.keys.slice(0, current.index + 1), location.key].slice(-MAX_BACK_ENTRIES)
-        history.current = { keys, index: keys.length - 1 }
-      } else if (navigationType === 'REPLACE') {
-        current.keys[current.index] = location.key
-      } else {
-        const index = current.keys.indexOf(location.key)
-        history.current = index < 0 ? { keys: [location.key], index: 0 } : { ...current, index }
-      }
-    }
-  }, [location.key, location.pathname, navigationType])
-
-  const atHome = location.pathname === HOME_PATH
   return {
     atHome,
     back() {
-      if (atHome) return
-      if (history.current.index > 0) void navigate(-1)
-      else void navigate(HOME_PATH, { replace: true })
+      performAppBack({ navigate, pathname, search, state, fallbackPath: HOME_PATH })
     },
   }
 }

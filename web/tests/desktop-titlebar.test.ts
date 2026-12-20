@@ -39,3 +39,76 @@ describe('Web 与桌面窗口动作兼容', () => {
     }
   })
 })
+
+function setupNavSandbox(options: { withAppNav?: boolean; activeTag?: string; contentEditable?: boolean } = {}) {
+  const calls: string[] = []
+  const handlers = new Map<string, (event: unknown) => void>()
+  const windowObj: Record<string, unknown> = {
+    history: {
+      back: () => calls.push('history.back'),
+      forward: () => calls.push('history.forward'),
+    },
+  }
+  if (options.withAppNav) {
+    windowObj.__QIMENG_NAV_BACK__ = () => calls.push('app.back')
+    windowObj.__QIMENG_NAV_FORWARD__ = () => calls.push('app.forward')
+  }
+  const activeElement = options.activeTag
+    ? { tagName: options.activeTag, isContentEditable: Boolean(options.contentEditable) }
+    : undefined
+  vm.runInNewContext(script, {
+    window: windowObj,
+    document: {
+      activeElement,
+      addEventListener: (type: string, handler: (event: unknown) => void) => handlers.set(type, handler),
+    },
+  })
+  return { calls, handlers }
+}
+
+describe('桌面壳鼠标侧键与 Alt+方向键导航（BL-NAV-1）', () => {
+  it('优先调用 Web 统一导航契约并阻断默认动作', () => {
+    const { calls, handlers } = setupNavSandbox({ withAppNav: true })
+    let backPrevented = false
+    let fwdPrevented = false
+    handlers.get('mouseup')?.({
+      button: 3,
+      preventDefault: () => { backPrevented = true },
+      stopPropagation() {},
+    })
+    handlers.get('mouseup')?.({
+      button: 4,
+      preventDefault: () => { fwdPrevented = true },
+      stopPropagation() {},
+    })
+    expect(backPrevented).toBe(true)
+    expect(fwdPrevented).toBe(true)
+    expect(calls).toEqual(['app.back', 'app.forward'])
+  })
+
+  it('老服务端无全局导航钩子时回退 history.back/forward', () => {
+    const { calls, handlers } = setupNavSandbox({ withAppNav: false })
+    handlers.get('mouseup')?.({ button: 3, preventDefault() {}, stopPropagation() {} })
+    handlers.get('keydown')?.({
+      key: 'ArrowRight', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
+      target: { tagName: 'DIV', isContentEditable: false },
+      preventDefault() {}, stopPropagation() {},
+    })
+    expect(calls).toEqual(['history.back', 'history.forward'])
+  })
+
+  it('输入框或 contenteditable 内不抢 Alt+方向键', () => {
+    for (const target of [
+      { tagName: 'INPUT', isContentEditable: false },
+      { tagName: 'TEXTAREA', isContentEditable: false },
+      { tagName: 'DIV', isContentEditable: true },
+    ]) {
+      const { calls, handlers } = setupNavSandbox({ withAppNav: true })
+      handlers.get('keydown')?.({
+        key: 'ArrowLeft', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
+        target, preventDefault() {}, stopPropagation() {},
+      })
+      expect(calls).toEqual([])
+    }
+  })
+})

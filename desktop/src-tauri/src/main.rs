@@ -36,6 +36,59 @@ const MAIN_WINDOW_MIN_WIDTH: f64 = 900.0;
 const MAIN_WINDOW_MIN_HEIGHT: f64 = 600.0;
 /// 改地址的兜底入口：`绮梦影库 --setup` 直接进设置窗
 const SETUP_FLAG: &str = "--setup";
+/// 临时覆盖本次运行服务器地址（BL-PORT-1 自动切端口由启动脚本传入，绝不覆写 server.json）
+const SERVER_URL_FLAG: &str = "--server-url";
+const SERVER_URL_FLAG_PREFIX: &str = "--server-url=";
+
+/// 启动命令行参数解析结果（纯数据，便于单测）。
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LaunchArgs {
+    force_setup: bool,
+    server_url_override: Option<String>,
+}
+
+/// 解析启动参数（不含 argv[0]）：
+/// - `--setup`：强制打开设置窗；
+/// - `--server-url <url>` 或 `--server-url=<url>`：经 `normalize_server_url` 校验，非法值忽略。
+fn parse_launch_args<I, S>(args: I) -> LaunchArgs
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut parsed = LaunchArgs::default();
+    let mut iter = args.into_iter();
+    while let Some(raw_arg) = iter.next() {
+        let arg = raw_arg.as_ref();
+        if arg == SETUP_FLAG {
+            parsed.force_setup = true;
+        } else if arg == SERVER_URL_FLAG {
+            if let Some(value) = iter.next() {
+                let v = value.as_ref();
+                if v == SETUP_FLAG {
+                    parsed.force_setup = true;
+                } else if let Ok(normalized) = normalize_server_url(v) {
+                    parsed.server_url_override = Some(normalized);
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix(SERVER_URL_FLAG_PREFIX) {
+            if let Ok(normalized) = normalize_server_url(value) {
+                parsed.server_url_override = Some(normalized);
+            }
+        }
+    }
+    parsed
+}
+
+/// 解析本次运行生效的服务器地址（命令行临时覆盖优先于已保存配置，非法值安全回退）。
+fn resolve_initial_server_url(
+    override_url: Option<&str>,
+    config_url: Option<&str>,
+) -> Option<tauri::Url> {
+    override_url
+        .and_then(|u| normalize_server_url(u).ok())
+        .and_then(|u| u.parse().ok())
+        .or_else(|| config_url.and_then(|u| u.parse().ok()))
+}
 /// 主窗口无边框注入脚本（B 站同款：去系统边框，Web UI 顶栏即标题栏，见 titlebar.js 头注）
 const TITLEBAR_INJECT: &str = include_str!("titlebar.js");
 const TRAY_ID_OPEN_MAIN: &str = "tray-open-main";
@@ -294,9 +347,14 @@ fn main() {
             }
         })
         .setup(|app| {
-            // 配置里的地址即使被手工改坏也安全退化：parse 失败按未配置走设置窗
+            // 命令行 --server-url 仅作用于本次运行（不覆写 server.json）；非法值自动回退配置/设置窗
             let dir = app.path().app_config_dir()?;
-            let initial = load_config(&dir).and_then(|cfg| cfg.server_url.parse().ok());
+            let launch_args = parse_launch_args(std::env::args().skip(1));
+            let config_url = load_config(&dir).map(|cfg| cfg.server_url);
+            let initial = resolve_initial_server_url(
+                launch_args.server_url_override.as_deref(),
+                config_url.as_deref(),
+            );
             // clone：initial 稍后还要在本闭包里判断走主窗还是设置窗，Mutex 入库会移走所有权
             app.manage(ServerState(Mutex::new(initial.clone())));
 
@@ -306,8 +364,7 @@ fn main() {
 
             // App 无 Deref<AppHandle> 实现，窗口辅助函数统一收 &AppHandle，经 handle() 转换
             let handle = app.handle();
-            let force_setup = std::env::args().any(|arg| arg == SETUP_FLAG);
-            if force_setup {
+            if launch_args.force_setup {
                 open_setup_window(handle)?;
             } else if let Some(server) = initial {
                 open_main_window(handle, &server)?;
@@ -327,4 +384,84 @@ fn main() {
             tauri::RunEvent::Exit => diag::trace("event_loop_exit"),
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_launch_args_supports_setup_and_server_url_forms() {
+        assert_eq!(
+            parse_launch_args(["--setup"]),
+            LaunchArgs {
+                force_setup: true,
+                server_url_override: None,
+            }
+        );
+        assert_eq!(
+            parse_launch_args(["--server-url", "127.0.0.1:28420/"]),
+            LaunchArgs {
+                force_setup: false,
+                server_url_override: Some("http://127.0.0.1:28420".to_string()),
+            }
+        );
+        assert_eq!(
+            parse_launch_args(["--server-url=http://127.0.0.1:28421/"]),
+            LaunchArgs {
+                force_setup: false,
+                server_url_override: Some("http://127.0.0.1:28421".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_launch_args_ignores_invalid_or_missing_server_url() {
+        assert_eq!(
+            parse_launch_args(["--server-url", "ftp://127.0.0.1:8420"]),
+            LaunchArgs::default()
+        );
+        assert_eq!(
+            parse_launch_args(["--server-url=http://127.0.0.1:8420/subpath"]),
+            LaunchArgs::default()
+        );
+        assert_eq!(parse_launch_args(["--server-url"]), LaunchArgs::default());
+        assert_eq!(
+            parse_launch_args(["--server-url", "--setup"]),
+            LaunchArgs {
+                force_setup: true,
+                server_url_override: None,
+            }
+        );
+        assert_eq!(
+            parse_launch_args(["--server-url", "http://127.0.0.1:28422", "--server-url", "ftp://bad"]),
+            LaunchArgs {
+                force_setup: false,
+                server_url_override: Some("http://127.0.0.1:28422".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_initial_server_url_prefers_valid_override_without_losing_fallback() {
+        let overridden = resolve_initial_server_url(
+            Some("http://127.0.0.1:28420"),
+            Some("http://192.0.2.8:8420"),
+        );
+        assert_eq!(
+            overridden.as_ref().map(|u| u.as_str()),
+            Some("http://127.0.0.1:28420/")
+        );
+
+        let fallback = resolve_initial_server_url(
+            Some("ftp://invalid"),
+            Some("http://192.0.2.8:8420"),
+        );
+        assert_eq!(
+            fallback.as_ref().map(|u| u.as_str()),
+            Some("http://192.0.2.8:8420/")
+        );
+
+        assert!(resolve_initial_server_url(None, None).is_none());
+    }
 }

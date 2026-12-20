@@ -28,6 +28,7 @@ B 站桌面客户端同款形态的薄壳：本体 UI 由 Go 服务端（默认 
 
 - 托盘右键 → 「切换服务器地址」
 - 带参数启动：`绮梦影库 --setup`（兜底入口，直接进设置窗）
+- 带临时地址启动：`绮梦影库 --server-url http://127.0.0.1:<port>`（亦兼容 `--server-url=<url>`；由 `_server-common.cmd desktop` 自动切端口时传入，经 `normalize_server_url` 校验后仅作用于本次运行与 `ServerState`，**不覆写**已保存 `server.json`，非法值忽略并回退既有配置/设置窗）
 - 手工改上面那个 `server.json`（删掉它 = 回到首次启动流程）
 
 ## 开发
@@ -85,6 +86,8 @@ desktop/
 ## 跨仓契约：Web TopBar ↔ titlebar.js
 
 主窗口无边框（decorations=false），窗口按钮由 `web/src/components/shell/TopBar.tsx` 渲染，`titlebar.js` 以 `data-qimeng-window-action` 的 minimize/maximize/close 值分派动作，拖动区标记 `data-qimeng-titlebar`。未知新动作不回退文案，避免误触发。样式类和中文 title 不再是新壳的主分派协议。
+
+导航侧键与快捷键（`BL-NAV-1`）：`titlebar.js` 捕获监听鼠标侧键返回（`button === 3`）/前进（`button === 4`，`mouseup` 阻断默认防 WebView2 双退）及 `Alt+ArrowLeft` / `Alt+ArrowRight`（输入框/`textarea`/`select`/`[contenteditable]` 内不抢快捷键），优先调用 `window.__QIMENG_NAV_BACK__()` / `window.__QIMENG_NAV_FORWARD__()`（老服务端无挂载时回退 `window.history.back()/forward()`）。
 
 兼容期：新壳继续识别旧 Web 的 `button.win-btn` + 中文 title + header；新 Web 保留这些旧属性，兼容未更新的旧壳。两端尚未全部部署前仍不得修改旧 title/header。双向注释互指；`web/tests/desktop-titlebar.test.ts` 执行实际注入脚本，验证文案独立、新壳读旧 Web、未知动作拒绝和旧壳所需属性保留。自动化不替代原生窗口验收。
 

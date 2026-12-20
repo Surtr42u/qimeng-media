@@ -84,9 +84,10 @@
 - **上传工作台（双端）**：按位置/可选作者关联/添加文件/任务结果分卡，作者关联默认折叠不丢草稿；仅向已知启用库入队，未确认已有作者身份的自由输入阻止入队。Web 同卡提供重复策略 `duplicatePolicy`（`skip` 默认 / `allow` / `reject`），命中跳过时提示且不改写已有资产或写归档副本；清理已结束任务不删媒体；刷新重选文件校验名称/大小/mtime；持久化失败明示风险并可仅重试本地存储。
 - **Android 归档上传**：保留 SAF（先预览改名再传）与系统分享（直传）；归档一键上传确认框明示 PC/NAS 确认入库后删除手机归档副本（回环调试地址保留；文件变化/清理失败保留并提示，不重传）；单任务取消持久化成功后展示“已取消”且不级联取消后续任务。
 - **数据管理与整理**：Web 上传与已入库整理（`/app/maintenance/files/browse`，200 条手动续页、批量仅作用于已加载项）分离；上传/作者管理小返回按 `from` 参数回到来源工作区。库注册与扫描分步记账，停用/移除先确认影响；来源词表/镜像读取失败不开放保存并带未保存离开保护；Android 词表维护直连 `/api/v1/sources/custom-groups` 并以**客户端草稿修订号**（`readGeneration` 请求代际 + 本地 `draftRevision`，非服务端乐观锁）保护保存后静默回读。
-- **重复文件体检（Web `/app/maintenance/duplicates`，可从服务与维护或数据管理进入）**：顶部提供「同指纹重复（SHA-256）」与「相似图候选（dHash/pHash）」双标签页并同步 URL `?tab=exact|similar`（保 `from=service`，支持左右/`Home`/`End` 键盘切换）：
+- **重复文件体检（Web `/app/maintenance/duplicates`，可从服务与维护或数据管理进入）**：已纳入 `AssetOverlayGroupLayout` 叠加组保态（`BL-DUP-1`），顶部提供「同指纹重复（SHA-256）」「相似图候选（dHash/pHash）」「已允许（忽略列表）」三标签页并同步 URL `?tab=exact|similar|ignored`（保 `from=service`，支持左右/`Home`/`End` 键盘切换）。进入详情时透传 `{ ids, index, backdrop: '/app/maintenance/duplicates' }` 与查询串（`BL-DUP-2`），支持组内上一件/下一件连续翻看与返回保滚动/筛选/页数；卡片提供受管「并排对比」弹层（接入 LIFO 关闭栈）与「允许整组（忽略）」，成员超过 2 项时非锚点行提供「仅允许此对」，「已允许」页支持作用域筛选与一键「撤销允许」（`BL-DUP-3`）：
   - **同指纹重复（D-11）**：按非空 SHA-256 分组展示可回收空间、库类型筛选、统计与外挂字幕摘要；**严禁跨 `library.kind`（常规↔COS）合并**，混合组仅允许同类型子集合并；合并须人工单选主保留项并二次确认，带幂等键，副本移入回收站。
   - **相似图候选（Phase 6 D-13 只读审阅）**：展示 `PerceptualHashProgress` 补算进度（含算法版本、待算与缺 1024px 缩略图计数）及超 50,000 上限截断警示；支持库类型、媒体类型、三档预设（严格 `d≤4,p≤6` / 标准 `d≤8,p≤10` / 宽松 `d≤12,p≤14`）与 `includeExact` 开关，`limit=30` 有界分页；组卡展示汉明距离范围、跨库类型只读警示、推荐保留锚点置顶+「建议保留」徽章、直出 1024px 签名 `thumbUrl`、分辨率/体积/短 SHA-256/统计与外挂字幕（D-19）；严禁自动删重或跨指纹合并，提供「查看详情 / 替换原件」与同 SHA-256 组一键跳转「同指纹重复」引导。
+  - **已允许（忽略列表，BL-DUP-3）**：只影响体检展示，绝不修改或删除真实资产；任意一方无损替换递增 `content_version` 或删除后自动失效，撤销允许后立即恢复命中。
 - **资料目录边界（Phase 1 收口）**：Web「作者资料与归档」仅保留「作者 TXT」与「上传归档」两项（兼容 `当前/作者资料` 与旧平铺目录，不再做跨端 `qimeng_backup.json` 同步）；Android 仅保留独立的「上传归档文件夹」与「作者 TXT 导入」（跨端备份与设备结果包入口已退役）。
 
 ---
@@ -96,7 +97,7 @@
 > 代码入口：Web [`SettingsPage.tsx`](../web/src/pages/SettingsPage.tsx) / [`MaintenancePage.tsx`](../web/src/pages/MaintenancePage.tsx) / [`StorageDetailsPage.tsx`](../web/src/pages/StorageDetailsPage.tsx) / [`ClientErrorsPage.tsx`](../web/src/pages/ClientErrorsPage.tsx)；Android `feature/settings` / `feature/manage` / `feature/login`。
 
 - **设置页**：Web 界面与推荐偏好按内容宽度并排，保存/退出位于推荐偏好卡下方并与左卡底对齐；保存期间允许继续编辑，响应仅确认对应修订不覆盖新草稿；扫描自动/手动切换立即提交，单文件业务大小上限与冗余缩略图清晰度档位均已撤下，不展示快照调度卡。Android 外观页纵向单选并保留返回滚动位，推荐偏好弹层常驻状态区防选项跳动。
-- **Web 维护页**：紧凑仪表盘（流量卡只消费 `appRxBytes/appTxBytes` 整 B/s；内容指纹补算卡 `SystemStatus.hashBackfill` 与感知哈希补算卡 `SystemStatus.phashBackfill` 并排展示进度、限速/算法版本、待算与缺缩略图计数；常用维护入口）；存储明细与客户端完整异常日志各自独立子页；原 `local-sync`（Phase 1）与「维护任务中心」（Phase 5 `D-02`）已拆除。
+- **Web 维护页**：紧凑仪表盘（流量卡只消费 `appRxBytes/appTxBytes` 整 B/s；内容指纹补算卡 `SystemStatus.hashBackfill` 与感知哈希补算卡 `SystemStatus.phashBackfill` 并排展示进度、限速/算法版本、待算与缺缩略图计数；常用维护入口）；存储明细与客户端异常/自动诊断包（`/app/maintenance/client-errors` 默认展示「异常日志」，切换「自动诊断包」支持按触发原因/设备型号筛选、查看脱敏内存摘要与滚动 `events` 时间线及纯前端 Blob 下载 JSON）各自独立子页；原 `local-sync`（Phase 1）与「维护任务中心」（Phase 5 `D-02`）已拆除。
 - **Android 缓存与数据管理**：按入库与整理 / 词表与关联 / 缓存与同步分组；缓存管理页分卡展示本机缩略图缓存（512MB–10GB + 预取进度 + 清空）与原图临时缓存（关闭 / 512MB–4GB + 独立清空，视频绝不落盘），保留离线事件待传计数与手动补传。
 - **Android 登录与切服**：纯客户端连接模式，优先探测最近 5 个成功地址再广播 IPv4 局域网，单候选自动填入、多候选供选，手填收在备用且不被迟到发现覆盖；已登录支持主/备地址（LAN ↔ Tailscale）无感自动切网（详见 [Android 登录与局域网连接](../android/README.md#登录与局域网连接)）。
 
@@ -104,9 +105,9 @@
 
 ## 桌面壳与端特有契约
 
-- **Web 侧栏返回**：以首页为终点并停用，仅回退壳内确认的历史条目（直达/刷新回首页），不干扰浏览器原生后退。
+- **Web 统一返回与弹层关闭栈（BL-NAV-1）**：`ImageViewer`、`FullscreenTransition`、`VideoPlayer` 网页全屏、`ConfirmDialog` 与并排对比弹层共享 `overlay-dismiss` LIFO 关闭栈；`Esc`、侧栏返回与桌面壳侧键/快捷键统一遵循「先关最顶层弹层 → 壳内历史 `navigate(-1)` → 显式逻辑父路由兜底」（首页为终点，侧栏直达回落首页）；`ManagePageHeader` 未显式传 `backTo` 且有壳内历史时真返回（保留 `origin` 链接兜底），`AssetEditPage` 与 `RanksPage` 同走统一返回；叠加组底衬（含重复体检页）及普通列表 `POP` 返回均保留滚动位。
 - **Android 导航与桥接**：常驻层与跳板路由隔离 Tab 状态，悬浮胶囊底栏空白区消费触摸防穿透；复杂自绘 View 经 `AndroidView` 桥接属 ADR-0014 例外须记交付清单，禁搬旧 Kotlin 页面；职责定位见 [Android 维护定位](../android/README.md#维护定位)。
-- **Tauri 桌面壳**：共享 Web UI 与 ArtPlayer（ADR-0036 libmpv 已废弃）；修改 Web `TopBar` 必须核对 [desktop/README](../desktop/README.md) 的 `titlebar.js` 动作属性与旧壳兼容契约。
+- **Tauri 桌面壳**：共享 Web UI 与 ArtPlayer（ADR-0036 libmpv 已废弃）；修改 Web `TopBar` 必须核对 [desktop/README](../desktop/README.md) 的 `titlebar.js` 动作属性、鼠标侧键/`Alt+←/→` 导航契约与旧壳兼容契约。
 
 ## 验证与维护
 

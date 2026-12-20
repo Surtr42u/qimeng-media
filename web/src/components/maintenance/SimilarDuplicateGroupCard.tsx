@@ -4,10 +4,20 @@
  * 严禁自动删除，严禁对不同 SHA-256 资产触发合并接口。
  */
 import { useMemo } from 'react'
-import { AlertTriangle, CopyCheck } from 'lucide-react'
+import { AlertTriangle, CheckCheck, Columns2, CopyCheck } from 'lucide-react'
 import type { SimilarDuplicateGroup } from '@/api/generated'
 import { Pill } from '@/components/ui/pill'
-import { DUPLICATE_KIND_LABELS, shortSha256 } from '@/lib/duplicates'
+import {
+  DUPLICATE_KIND_LABELS,
+  buildSimilarCompareItem,
+  shortSha256,
+  type DuplicateCompareItem,
+} from '@/lib/duplicates'
+import {
+  MAINTENANCE_DUPLICATES_PATH,
+  assetDetailNavState,
+  buildAssetNavContext,
+} from '@/lib/route-keys'
 import {
   findSharedExactSha256,
   formatSimilarGroupDistanceSummary,
@@ -17,14 +27,28 @@ import { SimilarDuplicateAssetRow } from './SimilarDuplicateAssetRow'
 
 export function SimilarDuplicateGroupCard({
   group,
+  ignoreBusy,
   onSwitchToExact,
+  onCompare,
+  onAllowGroup,
+  onAllowPair,
 }: {
   group: SimilarDuplicateGroup
+  ignoreBusy: boolean
   onSwitchToExact: () => void
+  onCompare: (items: DuplicateCompareItem[], title: string) => void
+  onAllowGroup: (assetIds: string[]) => void
+  onAllowPair: (assetIdA: string, assetIdB: string) => void
 }) {
   const orderedItems = useMemo(() => sortSimilarGroupItems(group), [group])
   const sharedExactHashes = useMemo(() => findSharedExactSha256(group.items), [group.items])
   const sharedExactSet = useMemo(() => new Set(sharedExactHashes), [sharedExactHashes])
+  const navContext = useMemo(
+    () => buildAssetNavContext(orderedItems.map((entry) => ({ id: entry.assetId }))),
+    [orderedItems],
+  )
+  const pairAnchorId = orderedItems[0]?.assetId ?? null
+  const showPairIgnore = orderedItems.length > 2 && pairAnchorId !== null
 
   return (
     <section
@@ -78,6 +102,13 @@ export function SimilarDuplicateGroupCard({
               item={item}
               isRecommendedKeep={item.assetId === group.recommendedKeepAssetId}
               isSharedExactSha={Boolean(sha && sharedExactSet.has(sha))}
+              navState={assetDetailNavState(navContext, item.assetId, MAINTENANCE_DUPLICATES_PATH)}
+              ignoreBusy={ignoreBusy}
+              onAllowPair={
+                showPairIgnore && pairAnchorId !== null && item.assetId !== pairAnchorId
+                  ? () => onAllowPair(pairAnchorId, item.assetId)
+                  : undefined
+              }
             />
           )
         })}
@@ -85,8 +116,34 @@ export function SimilarDuplicateGroupCard({
 
       <footer className="dup-group-footer">
         <span className="dup-group-selection-note">
-          只读审阅：不同指纹的相似图不会自动删除或直接合并，请点成员「查看详情 / 替换原件」核对后人工处理
+          只读审阅：不同指纹的相似图不会自动删除或直接合并，请核对画质后人工处理或允许忽略
         </span>
+        <div className="dup-group-actions">
+          {orderedItems.length >= 2 && (
+            <button
+              className="pill"
+              type="button"
+              onClick={() => {
+                const compareItems = orderedItems.map((item) =>
+                  buildSimilarCompareItem(item, item.assetId === group.recommendedKeepAssetId),
+                )
+                onCompare(compareItems, `并排对比 · 相似组 #${group.groupId.slice(0, 8)}`)
+              }}
+            >
+              <Columns2 aria-hidden="true" />
+              并排对比
+            </button>
+          )}
+          <button
+            className="pill"
+            type="button"
+            disabled={ignoreBusy || orderedItems.length < 2}
+            onClick={() => onAllowGroup(orderedItems.map((item) => item.assetId))}
+          >
+            <CheckCheck aria-hidden="true" />
+            允许整组（忽略）
+          </button>
+        </div>
       </footer>
     </section>
   )
