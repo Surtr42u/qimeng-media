@@ -5,12 +5,14 @@
 ## 现行基线与结项状态（2026-12-21）
 
 - **全轮重构与仓内待办已结项**：Phase 1–7、PR #88–#90 与 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（含 `BL-MCP-*`、`BL-DUP-1~3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 `BL-PORT-1`）均已全绿合入 **`master@061ef641`**（schema **`0030`**，`0001`–`0030` 只增不改，下一可用编号 **`0031`**），随后合入 `vite 8.3.4 → 8.4.4` 补丁修复上游 `npm-vulnerabilities (web)` 告警。原重构总控书已退役归档至 [REFACTOR-RUNBOOK-ARCHIVE-20261221](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)，各项长期规则已归位对应权威专题。
-- **在途加固与下一步**：[PR #95](https://github.com/Surtr42u/qimeng-media/pull/95)（Wave 1：Go 优雅关服并发收敛、SQLite/快照 `0600` 与备份目录 `0700` 加固、4 个零引用旧 AI 脚本清理、`QIMENG_RUNTIME_ENDPOINT_FILE` 与启动器联合探活）代码头 `ccd9f533` 已取得 `ci`/`security`/`ai-api-pilot` 云端全绿与独立只读终审放行，待补齐 `docs.yml` 后合入；本机 PC/桌面壳/真机 `NX721J` 已装运行包仍保持 `061ef641`（待按需更新，勿将 PR #95 误记为已合入/已装机）。Wave 2（AI 工具层瘦身与 `duplicate_ignores` 对齐）进行中。
-- **剩余非阻断事项**：
-  1. **日常使用回归**：PC/Web、Windows 桌面壳与真机 `NX721J` 新功能交互回归，以及早期未验项（离线 `restore-snapshot` 实机演练、真实 FlClash 代理外部查询、蜂窝↔Wi-Fi 实网切网）；
-  2. **`OBS-2`（已拍板延后）**：Android 偶发视频卡死不再单独阻塞人工复现，依托新版 APK 内置 `BL-DIAG-1` 自动诊断上报在日后若复现时留存现场证据后再修（采证参考见 [OBSERVABILITY](OBSERVABILITY.md#稳定性基线与现场取证参考)）；
-  3. **Phase 2b 延后收口**：移除缩略图过渡字段 `size` / `thumbUrlMd`，待双端稳定运行新版后再执行；
-  4. **仓外与未来硬件**：仓外 `shiguang-bot` 仓库按需另行处理 `BL-MCP-4` / `bot_recent_groups`；未来购置 NAS 硬件后另行完成 Docker/静态包部署与掉电/权限验收。
+- **在途加固与下一步**：
+  - **Wave 1（[PR #95](https://github.com/Surtr42u/qimeng-media/pull/95)，分支 `chore/post-refactor-hardening-w1`）**：Go 优雅关服并发收敛、SQLite/快照 `0600` 与备份目录 `0700` 加固、4 个零引用旧 AI 脚本清理（1,260 行）、`QIMENG_RUNTIME_ENDPOINT_FILE` 与启动器联合探活；代码头 `ccd9f533` 已取得 `ci`/`security`/`ai-api-pilot` 云端全绿与独立只读终审放行，待补齐 `docs.yml` 后合入 `master`。
+  - **Wave 2（分支 `chore/wave2-ai-maintainability`，规则包 `2026-12-21.1`）**：AI 工具层两轮累计净清理 **2,840 行**死代码（Wave 1 删除 4 个零引用旧脚本 1,260 行 + Wave 2 清理 6 文件死代码净减 1,580 行）、3 大超长模块（`package.py`/`tools_research_work.py`/`twitter_engine.py`）Facade 拆分并新增 5 个子模块、`duplicate.manage` 对齐 `duplicate_ignores`（`ignores`/`ignore`/`unignore`，写操作仅限管理员会话）、2 处过时提示/死链修复及 3 项轻量防漂移守卫；源码已合入本地分支，待 Wave 2 云端 CI 验收（本机 PC/桌面壳/真机 `NX721J` 已装运行包仍保持 `master@061ef641`，勿将 PR #95 或 Wave 2 误记为已合入 `master` / 已装机）。
+- **剩余非阻断事项（后续可选优化与续接清单）**：
+  1. **`tools/ai_maintenance/` 剩余大文件与 `TEST_ONLY` 旧符号（按需迁移清理）**：超长模块 `recipes.py`（1,778 行）、`media_naming.py`（1,625 行）、`model_output.py`（1,190 行）与仅旧单测调用符号（`tools_author.author_create`/`_author_snapshot`、`tools_media.media_organize_prepare`、`catalog.platform_tool_describe`/`platform_rules`），后续改动对应配方/命名/输出逻辑或迁移旧单测时按需拆分/清理；
+  2. **Phase 2b 延后收口**：移除缩略图过渡字段 `size` / `thumbUrlMd`，待双端稳定运行新版后再执行；
+  3. **Android/Web 播放器大文件与 `OBS-2`（已拍板延后）**：`BiliPlayerView.kt` 与 `video-player.tsx` 待 `OBS-2` 实证触发再顺手拆分；Android 偶发视频卡死不再单独阻塞人工复现，依托新版 APK 内置 `BL-DIAG-1` 自动诊断包留存现场证据后再修（采证参考见 [OBSERVABILITY](OBSERVABILITY.md#稳定性基线与现场取证参考)）；
+  4. **仓外、日常回归与未来硬件验收**：仓外 `shiguang-bot` 按需另行处理 `BL-MCP-4` / `bot_recent_groups`；日常三端交互回归（PC/Web、Windows 桌面壳、真机 `NX721J`）、真实 FlClash 代理外部查询、蜂窝↔Wi-Fi 实网切网与离线 `restore-snapshot` 实机演练；未来购置 NAS 硬件后另行完成 Docker/静态包部署、掉电与 `0600`/`0700` 挂载卷权限实机复验。
 - **主工作区未跟踪文件保护**：`inv2.json`、`server/.zcode-server.pid`、`server/console-buffer-20261207.txt` 为本机现场未跟踪文件，提交时一律使用显式 `git add <files>`，**严禁 `git add -A` 或覆盖删除**。
 
 ## 1. 当前使用形态
@@ -23,7 +25,7 @@
 | Web / PWA | 由 PC 服务端托管 `web/dist`（统一窗口全屏、统一返回/LIFO 弹层栈、搜索与重复体检叠加保态/成对允许/并排对比、自动诊断包查阅） |
 | Android 纯客户端 | 轻量纯客户端 APK，支持局域网自动发现、最近 5 地址记忆、LAN ↔ Tailscale 主备自动切换、1:1 原图直出与自动诊断包上报（见 [android/README](../android/README.md)） |
 | 桌面连接壳 | Tauri 2 薄壳加载同源 Web UI（保存前匿名探活 `/api/v1/instance`、完整 origin 守卫、侧键/`Alt+←/→` 返回与 `--server-url` 端口跟随，见 [desktop/README](../desktop/README.md)） |
-| 外部 AI 工具平台 | 本机 CLI / stdio MCP（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，`3.0.0 / 4.0.0 / 2026-12-20.1`，19 工具 + 11 场景 `guide(scene)`）；凭据走独立 AI client token + scope 审计 |
+| 外部 AI 工具平台 | 本机 CLI / stdio MCP（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，`3.0.0 / 4.0.0 / 2026-12-21.1`，19 工具 + 11 场景 `guide(scene)`）；凭据走独立 AI client token + scope 审计 |
 
 ## 2. 当前源码、运行包与验证边界
 
