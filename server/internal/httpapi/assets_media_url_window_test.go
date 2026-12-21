@@ -71,17 +71,20 @@ func TestSignedMediaURLSameWindowByteIdentical(t *testing.T) {
 
 	s.now = func() time.Time { return at(10, 23, 0) }
 	origA := s.signedMediaURL(origPath)
-	thumbA := s.thumbURL(assetID, "lg")
+	thumbA := s.thumbURL(assetID, "v5")
 
 	s.now = func() time.Time { return at(11, 59, 59) } // 同窗口另一时刻
 	origB := s.signedMediaURL(origPath)
-	thumbB := s.thumbURL(assetID, "lg")
+	thumbB := s.thumbURL(assetID, "v5")
 
 	if origA != origB {
 		t.Fatalf("同窗 origUrl 应逐字节恒定:\n%s\n%s", origA, origB)
 	}
 	if thumbA != thumbB {
 		t.Fatalf("同窗 thumbUrl 应逐字节恒定:\n%s\n%s", thumbA, thumbB)
+	}
+	if !strings.HasPrefix(thumbA, mediaPathThumb+assetID+"?exp=") || !strings.Contains(thumbA, "&v=v5") || strings.Contains(thumbA, "size=") {
+		t.Fatalf("thumbUrl 应为无 size= 的规范单档形态: %s", thumbA)
 	}
 
 	s.now = func() time.Time { return at(12, 0, 1) } // 跨入下一窗口

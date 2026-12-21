@@ -11,16 +11,16 @@ import (
 // 列表网格与详情预览各自命中、互不失效。
 type Size int
 
-// 预设档位与单档规范像素（D-05 Phase 2a）。
+// 预设档位与单档规范像素（D-05 策略 v5）。
 // 为什么仍以像素值进缓存键：像素值是缩略图的真实身份，调整配置像素 = 新键 = 新文件
 // （旧文件自然成为孤儿，交给对账清理），HTTP ETag 的 immutable 语义保持简洁。
 // 自策略 v5 起全库统一生成唯一 1024px 单档（SizeDefault）；SizeSmall/SizeGrid/SizePreview
-// 保留为历史档位常量用于旧布局清理与过渡期兼容映射——Generator 会在归一化层把所有
-// 请求档位映射到 CanonicalSize()（默认 SizeDefault=1024），不重复落盘或占用多份预算。
+// 保留为历史档位常量用于旧布局清理与历史缓存对账——Generator 会在归一化层把所有
+// 尺寸映射到 CanonicalSize()（默认 SizeDefault=1024），不重复落盘或占用多份预算。
 const (
-	SizeSmall   Size = 256  // 历史小网格档（openapi size=sm，v5 起归一化至 SizeDefault）
-	SizeGrid    Size = 512  // 历史网格档（openapi size=md，v5 起归一化至 SizeDefault）
-	SizePreview Size = 1024 // 历史大图档（openapi size=lg，v5 起与 SizeDefault 一致）
+	SizeSmall   Size = 256  // 历史小网格档（原 size=sm，v5 起归一化至 SizeDefault，保留供旧布局清理）
+	SizeGrid    Size = 512  // 历史网格档（原 size=md，v5 起归一化至 SizeDefault，保留供旧布局清理）
+	SizePreview Size = 1024 // 历史大图档（原 size=lg，v5 起与 SizeDefault 一致，保留供旧布局清理）
 	SizeDefault Size = 1024 // v5 单档规范像素（LongSide 未配置时的唯一落盘像素）
 )
 

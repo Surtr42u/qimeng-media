@@ -252,7 +252,7 @@ func (s *Server) duplicateIgnoreListToGen(src mediawrite.DuplicateIgnoreListResu
 }
 
 func (s *Server) duplicateIgnoreAssetToGen(it mediawrite.DuplicateIgnoreAssetSummary) gen.DuplicateIgnoreAssetSummary {
-	thumb := s.thumbURL(it.AssetID, canonicalThumbQuerySize, s.thumbs.RepresentationVersion(it.SizeBytes, it.Mtime))
+	thumb := s.thumbURL(it.AssetID, s.thumbs.RepresentationVersion(it.SizeBytes, it.Mtime))
 	return gen.DuplicateIgnoreAssetSummary{
 		AssetId:        it.AssetID,
 		LibraryId:      it.LibraryID,
@@ -324,7 +324,7 @@ func (s *Server) similarDuplicateGroupListToGen(src mediawrite.SimilarDuplicateG
 		}
 		items := make([]gen.SimilarDuplicateGroupItem, 0, len(g.Items))
 		for _, it := range g.Items {
-			thumb := s.thumbURL(it.AssetID, canonicalThumbQuerySize, s.thumbs.RepresentationVersion(it.SizeBytes, it.Mtime))
+			thumb := s.thumbURL(it.AssetID, s.thumbs.RepresentationVersion(it.SizeBytes, it.Mtime))
 			items = append(items, gen.SimilarDuplicateGroupItem{
 				AssetId:           it.AssetID,
 				LibraryId:         it.LibraryID,

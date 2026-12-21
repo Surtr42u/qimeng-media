@@ -106,7 +106,7 @@ class MediaDetailFastCache internal constructor(
         val snapshot = getFreshDetailLocked(serverBaseUrl, assetId, currentFreshness)
         if (snapshot != null) {
             return PreviewMediaHint(
-                thumbUrl = snapshot.thumbUrl ?: snapshot.thumbUrlMd,
+                thumbUrl = snapshot.thumbUrl,
                 origUrl = snapshot.origUrl,
                 mediaType = snapshot.mediaType,
             )

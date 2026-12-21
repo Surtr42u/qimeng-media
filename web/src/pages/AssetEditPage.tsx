@@ -284,7 +284,7 @@ export default function AssetEditPage() {
             <h3>资产信息</h3>
             <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
               <img
-                src={detail.thumbUrl ?? detail.thumbUrlMd ?? ''}
+                src={detail.thumbUrl ?? ''}
                 alt={detail.fileName ?? ''}
                 style={{ width: THUMB_SIZE_PX, height: THUMB_SIZE_PX, objectFit: 'cover', borderRadius: 8 }}
               />

@@ -21,9 +21,9 @@ import coil3.request.Options
  *
  * 键稳定性依据：直链 path 含资产 id（`/media/thumb/<uuid>`、`/media/orig/<uuid>`），
  * 资产内容不变则 path 不变——剥掉随时间轮换的 `exp`/`sig` 后即为稳定键。
- * **`size` 与内容版本 `v` 必须保留在键里**：服务端缩略图 size 档（sm/md/lg）是普通
- * query 参数（`assets_media_url.go thumbURL`），不在 path 里——全部剥光会让
- * 同资产不同尺寸缩略图键碰撞（命中错尺寸的缓存条目）。
+ * **表示版本 `v` 及其他非轮换参数必须保留在键里**：单档 1024px 策略 v5 下服务端签发
+ * `/media/thumb/<uuid>?exp=...&sig=...&v=...`（`assets_media_url.go thumbURL`），
+ * 保留 `v` 与所有非轮换参数可确保原件/策略版本更新时立即切换缓存键，同时避免误碰撞。
  */
 object SignedMediaCacheKeys {
 
@@ -51,7 +51,7 @@ object SignedMediaCacheKeys {
     /**
      * 由签名直链推导稳定缓存键（纯函数，行为由单元测试锁定）：
      * - 剥掉 scheme/host（换地址访问同实例复用同一缓存，第三百六十五笔）与 query 中
-     *   随响应轮换的 `exp`/`sig`；其余参数（`size` 等）原样保留、顺序不变；
+     *   随响应轮换的 `exp`/`sig`；其余非轮换参数（如 `v` 等）原样保留、顺序不变；
      * - 非签名家族（path 不含 [MEDIA_PATH_PREFIX]）、非 http(s) 协议、空/blank
      *   输入 → null（调用方交回 Coil 默认键逻辑，异常输入安全兜底）。
      */
