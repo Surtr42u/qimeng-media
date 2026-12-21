@@ -53,15 +53,13 @@ export default function RanksPage() {
   const contentRank = useRankings(segment.period, MAX_PAGE_SIZE)
   const tagsQuery = useStatsTopTags(segment.trends, STATS_RANK_LIMIT)
   const authorsQuery = useStatsTopAuthors(segment.trends, STATS_RANK_LIMIT)
-  const tags = tagsQuery.data ?? []
-  const authors = authorsQuery.data ?? []
   const active = key === RANK_CONTENT ? contentRank : key === RANK_TAGS ? tagsQuery : authorsQuery
 
   // 标签/作者行加工口径单源在 lib/rank-rows.ts（DOMAIN_RULES 口径）；完整榜单页按协议上限展示
   const contentItems = useMemo(() => contentRank.data ?? [], [contentRank.data])
   const contentNav = useMemo(() => buildAssetNavContext(contentItems), [contentItems])
-  const tagRows = useMemo(() => tagRankRows(tags), [tags])
-  const authorRows = useMemo(() => authorRankRows(authors), [authors])
+  const tagRows = useMemo(() => tagRankRows(tagsQuery.data ?? []), [tagsQuery.data])
+  const authorRows = useMemo(() => authorRankRows(authorsQuery.data ?? []), [authorsQuery.data])
 
   return (
     <div className="page personal-workspace data-workspace" id="page-ranks">
