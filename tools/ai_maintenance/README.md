@@ -62,7 +62,7 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 | 变量 | 用途与约束 |
 |---|---|
 | `QIMENG_API_BASE` / `QIMENG_API_TOKEN` | 必填 origin（`http` 仅限回环/私网，远程走 `https`/隧道；配置 `QIMENG_RUNTIME_ENDPOINT_FILE` 时 `QIMENG_API_BASE` 可留空或设为 `auto`）与独立 AI 客户端 Bearer token（推荐用 `qimeng ai-client create` 按最小 scope 签发，见 [SECURITY](../../docs/SECURITY.md#独立-ai-客户端凭据scope-与审计adr-0057-p1p22026-11-08)） |
-| `QIMENG_RUNTIME_ENDPOINT_FILE` | 可选；指向 Go 服务端生成的 `runtime-endpoint.json`，仅在 `QIMENG_API_BASE` 未设或为 `auto` 时安全只读本机 `http` 回环地址（仅普通文件、拒符号链接/reparse point、≤16 KiB、报错仅含变量名不泄路径；`client.py`、`package.py doctor` 与 `task_controls.py` 未设/`auto` 分支同源，显式 `QIMENG_API_BASE` 优先），解决 `BL-PORT-1` 自动切端口后 AI 工具断连 |
+| `QIMENG_RUNTIME_ENDPOINT_FILE` | 可选；指向 Go 服务端生成的 `runtime-endpoint.json`，仅在 `QIMENG_API_BASE` 未设或为 `auto` 时安全只读本机 `http` 回环地址（仅普通文件、拒符号链接/reparse point、≤16 KiB、报错仅含变量名不泄路径；`client.py`、`package.py doctor` 与 `task_controls.py` 未设/`auto` 分支同源，显式 `QIMENG_API_BASE` 优先），解决 `BL-PORT-1` 自动切端口后 AI 工具断连。无 `QIMENG_AI_TASK_ID` 的纯内存会话预算在端点文件暂不可用（如停服期间）时放行 MCP `tools/list` 与离线工具；持久化账本、授权核验与网络请求仍严格 fail-closed，且 `renew` 按需重读最新端点防重启端口漂移 |
 | `QIMENG_AI_READONLY` / `QIMENG_AI_GRANTED_PERMISSIONS` / `QIMENG_AI_DISABLED_TOOLS` | 本地一刀切只读、最小权限白名单（未配默认仅 `read`，看见工具 ≠ 有权执行）与按 ID 禁用 |
 | `QIMENG_AI_STORAGES` / `QIMENG_AI_READ_ROOTS` / `QIMENG_AI_WRITE_ROOTS` / `QIMENG_AI_MEDIA_ROOTS` | 逻辑存储（`storageId=绝对路径`，兼作读授权）与严格分离的本地读写/扫描授权根；拒绝 `..`、符号链接/junction 与仓库源码树 |
 | `QIMENG_AI_STATE_DIR` / `QIMENG_AI_TASK_ID` / `QIMENG_AI_AUTHORIZATION_FILE` | 私有状态根（存 `resultRef`/`artifactRef`/预算账本）、跨 CLI/MCP 共享预算 ID 与可选可信任务授权文件 |
