@@ -37,7 +37,7 @@ TASK_ALIASES: dict = {
     "asset.rename": {"extraTools": ("asset.query", "asset.organize")},
     "media.batch": {"playbook": "media.organize"},
     "media.organize": {"playbook": "media.organize"},
-    "author.cleanup": {"playbook": "author.cleanup"},
+    "author.cleanup": {"playbook": "author.profile"},
     "author.profile": {"playbook": "author.profile"},
 }
 
@@ -495,7 +495,7 @@ def _resolve_context_task(task, domain, playbooks: dict, recipe_map=None):
             tool_ids = [spec.id for spec in registry.TOOLS if spec.domain == domain]
     if not tool_ids and not playbook_name and not target_domain:
         raise errors.invalid_input(
-            "需要提供 task 或 domain（如 media.organize、author.cleanup、author.profile）",
+            "需要提供 task 或 domain（如 media.organize、duplicates.cleanup、author.profile）",
             details={
                 "availableDomains": list(AVAILABLE_DOMAINS),
                 "availablePlaybooks": sorted(playbooks.keys()),

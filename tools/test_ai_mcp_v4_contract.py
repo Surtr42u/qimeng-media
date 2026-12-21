@@ -1,4 +1,4 @@
-"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-20.1）MCP 契约与 §19/§20/§21/OBS/BL-MCP 核心单测。
+"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-21.1）MCP 契约与 §19/§20/§21/OBS/BL-MCP 核心单测。
 
 覆盖：
 - 精确 19 工具清单、tools/list 体积与估算 token ≤ 4,500、零 unavailable 噪音、严格版本锁；
@@ -114,8 +114,9 @@ class _StubClient:
     def put(self, path, json_body=None, timeout=None):
         return self._resolve(self.put_map, "PUT", path, json_body)
 
-    def delete(self, path):
-        return self._resolve(self.delete_map, "DELETE", path, None)
+    def delete(self, path, query=None, timeout=None):
+        extra = dict(query) if query is not None else None
+        return self._resolve(self.delete_map, "DELETE", path, extra)
 
     def get_bytes(self, path, timeout=None):
         return self._resolve(self.raw_get_map, "GET_BYTES", path, None)
@@ -129,8 +130,8 @@ class V4ContractAndBudgetTests(unittest.TestCase):
     def test_exact_19_tools_versions_and_zero_unavailable_noise(self):
         self.assertEqual("3.0.0", versions.PLATFORM_VERSION)
         self.assertEqual("4.0.0", versions.TOOL_CONTRACT_VERSION)
-        self.assertEqual("2026-12-20.1", versions.RULES_VERSION)
-        self.assertEqual("2026-12-20.1", versions.RULEPACK_VERSION)
+        self.assertEqual("2026-12-21.1", versions.RULES_VERSION)
+        self.assertEqual("2026-12-21.1", versions.RULEPACK_VERSION)
         self.assertEqual(list(EXPECTED_19_TOOLS), registry.tool_ids())
         self.assertEqual(19, len(registry.TOOLS))
         for retired in (
@@ -162,7 +163,7 @@ class V4ContractAndBudgetTests(unittest.TestCase):
         rules = rulepack.load_rules(RULES)
         self.assertEqual("3.0.0", rules["platform"]["platformVersion"])
         self.assertEqual("4.0.0", rules["platform"]["toolContractVersion"])
-        self.assertEqual("2026-12-20.1", rules["rulepackVersion"])
+        self.assertEqual("2026-12-21.1", rules["rulepackVersion"])
         self.assertEqual([], rulepack.consistency_problems(rules))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -225,6 +226,43 @@ class V4ContractAndBudgetTests(unittest.TestCase):
             ("duplicate.manage", {"action": "similar", "limit": 20}),
             registry.resolve_alias("duplicate.similar", {"limit": 20}),
         )
+        # Wave 2: duplicate.manage 支持 ignores / ignore / unignore 及别名映射
+        self.assertEqual(
+            [],
+            schema.validate({"action": "ignores", "scope": "similar", "limit": 50, "offset": 0}, dup_schema),
+        )
+        self.assertEqual(
+            [],
+            schema.validate(
+                {
+                    "action": "ignore",
+                    "scope": "exact",
+                    "assetIds": ["a1", "a2"],
+                    "pairs": [{"assetIdA": "a1", "assetIdB": "a3"}],
+                    "dryRun": True,
+                },
+                dup_schema,
+            ),
+        )
+        self.assertEqual(
+            [],
+            schema.validate(
+                {"action": "unignore", "scope": "similar", "assetIdA": "a1", "assetIdB": "a2", "dryRun": True},
+                dup_schema,
+            ),
+        )
+        self.assertEqual(
+            ("duplicate.manage", {"action": "ignores", "scope": "exact"}),
+            registry.resolve_alias("duplicate.ignores", {"scope": "exact"}),
+        )
+        self.assertEqual(
+            ("duplicate.manage", {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a2"]}),
+            registry.resolve_alias("duplicate.ignore", {"scope": "exact", "assetIds": ["a1", "a2"]}),
+        )
+        self.assertEqual(
+            ("duplicate.manage", {"action": "unignore", "scope": "similar", "assetIdA": "a1", "assetIdB": "a2"}),
+            registry.resolve_alias("duplicate.unignore", {"scope": "similar", "assetIdA": "a1", "assetIdB": "a2"}),
+        )
 
 
 class GuideScenesAndTgBoundaryTests(unittest.TestCase):
@@ -237,7 +275,7 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B: {len(raw)}")
             self.assertFalse(card.get("truncated", False), f"{scene} unexpectedly truncated")
             self.assertEqual(scene, card["scene"])
-            self.assertEqual("2026-12-20.1", card["rulesVersion"])
+            self.assertEqual("2026-12-21.1", card["rulesVersion"])
 
     def test_scene_aliases_and_unknown_scene(self):
         cases = (
@@ -256,6 +294,8 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             ("去重", "duplicates"),
             ("similar", "duplicates"),
             ("相似图", "duplicates"),
+            ("ignore", "duplicates"),
+            ("忽略", "duplicates"),
             ("头像", "author"),
         )
         for alias, expected in cases:
@@ -321,6 +361,8 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertIn("1024px", joined)
             self.assertIn("严禁自动删重", joined)
             self.assertIn("跨 SHA-256", joined)
+            self.assertIn("action='ignores'", joined)
+            self.assertIn("action='ignore'", joined)
 
 
 class EnvPathsRedactionTests(unittest.TestCase):
@@ -1356,6 +1398,283 @@ class DuplicateSimilarReviewTests(unittest.TestCase):
         self.assertTrue(unconfirmed_merge["isError"])
         self.assertEqual("CONFIRM_REQUIRED", unconfirmed_merge["structuredContent"]["error"])
         self.assertIn("preview", unconfirmed_merge["structuredContent"]["details"])
+
+
+class DuplicateIgnoresTests(unittest.TestCase):
+    """Wave 2：duplicate.manage 对齐 PR #92 duplicate_ignores（ignores / ignore / unignore）。"""
+
+    def test_ignores_ignore_unignore_forwarding_and_dry_run(self):
+        client = _StubClient(
+            get_map={"/api/v1/duplicates/ignores": {"total": 1, "items": [{"scope": "exact"}]}},
+            post_map={"/api/v1/duplicates/ignores": {"scope": "exact", "createdOrUpdated": 3}},
+            delete_map={"/api/v1/duplicates/ignores": None},
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+
+        # 1) ignores 默认与带 scope 过滤
+        res_default = tools_duplicates.duplicate_manage(ctx, {"action": "ignores"})
+        self.assertEqual("ignores", res_default["action"])
+        self.assertEqual(1, res_default["total"])
+        self.assertEqual(("GET", "/api/v1/duplicates/ignores", {"limit": 50, "offset": 0}), client.calls[0])
+
+        tools_duplicates.duplicate_manage(ctx, {"action": "ignores", "scope": "similar", "limit": 200, "offset": 10})
+        self.assertEqual(
+            ("GET", "/api/v1/duplicates/ignores", {"limit": 200, "offset": 10, "scope": "similar"}),
+            client.calls[1],
+        )
+
+        # 2) ignore dryRun=true 不发起网络写入
+        dry_ignore = tools_duplicates.duplicate_manage(
+            ctx,
+            {"action": "ignore", "scope": "exact", "assetIds": [" a1 ", "a2", "a3"], "dryRun": True},
+        )
+        self.assertEqual("ignore", dry_ignore["action"])
+        self.assertEqual("dry_run", dry_ignore["status"])
+        self.assertTrue(dry_ignore["dryRun"])
+        self.assertEqual({"scope": "exact", "assetIds": ["a1", "a2", "a3"]}, dry_ignore["request"])
+        self.assertEqual(2, len(client.calls))
+
+        # 3) ignore 实际写入（assetIds 与 pairs）
+        applied_ignore = tools_duplicates.duplicate_manage(
+            ctx,
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a2", "a3"]},
+        )
+        self.assertEqual("ignore", applied_ignore["action"])
+        self.assertEqual("applied", applied_ignore["status"])
+        self.assertEqual(3, applied_ignore["createdOrUpdated"])
+        self.assertEqual(
+            ("POST", "/api/v1/duplicates/ignores", {"scope": "exact", "assetIds": ["a1", "a2", "a3"]}),
+            client.calls[2],
+        )
+
+        tools_duplicates.duplicate_manage(
+            ctx,
+            {"action": "ignore", "scope": "similar", "pairs": [{"assetIdA": " a1 ", "assetIdB": "a2"}]},
+        )
+        self.assertEqual(
+            (
+                "POST",
+                "/api/v1/duplicates/ignores",
+                {"scope": "similar", "pairs": [{"assetIdA": "a1", "assetIdB": "a2"}]},
+            ),
+            client.calls[3],
+        )
+
+        # 4) unignore dryRun=true 与实际撤销
+        dry_unignore = tools_duplicates.duplicate_manage(
+            ctx,
+            {"action": "unignore", "scope": "similar", "assetIdA": "a1", "assetIdB": "a2", "dryRun": True},
+        )
+        self.assertEqual("unignore", dry_unignore["action"])
+        self.assertEqual("dry_run", dry_unignore["status"])
+        self.assertEqual({"scope": "similar", "assetIdA": "a1", "assetIdB": "a2"}, dry_unignore["request"])
+        self.assertEqual(4, len(client.calls))
+
+        applied_unignore = tools_duplicates.duplicate_manage(
+            ctx,
+            {"action": "unignore", "scope": "exact", "assetIdA": " a1 ", "assetIdB": " a2 "},
+        )
+        self.assertEqual(
+            {"action": "unignore", "status": "applied", "scope": "exact", "assetIdA": "a1", "assetIdB": "a2"},
+            applied_unignore,
+        )
+        self.assertEqual(
+            ("DELETE", "/api/v1/duplicates/ignores", {"scope": "exact", "assetIdA": "a1", "assetIdB": "a2"}),
+            client.calls[4],
+        )
+
+        # 5) 非对象响应报错 INTERNAL_ERROR
+        bad_get = _StubClient(get_map={"/api/v1/duplicates/ignores": []})
+        with self.assertRaises(errors.ToolError) as caught:
+            tools_duplicates.duplicate_manage(ToolContext(client=bad_get, rules={}, env={}), {"action": "ignores"})
+        self.assertEqual("INTERNAL_ERROR", caught.exception.code)
+
+        bad_post = _StubClient(post_map={"/api/v1/duplicates/ignores": []})
+        with self.assertRaises(errors.ToolError) as caught:
+            tools_duplicates.duplicate_manage(
+                ToolContext(client=bad_post, rules={}, env={}),
+                {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a2"]},
+            )
+        self.assertEqual("INTERNAL_ERROR", caught.exception.code)
+
+    def test_ignores_ignore_unignore_reject_invalid_inputs_without_network(self):
+        client = _StubClient()
+        ctx = ToolContext(client=client, rules={}, env={})
+        bad_payloads = (
+            {"action": "ignores", "scope": "unknown"},
+            {"action": "ignores", "limit": 0},
+            {"action": "ignores", "limit": 201},
+            {"action": "ignores", "limit": True},
+            {"action": "ignores", "offset": -1},
+            {"action": "ignore", "assetIds": ["a1", "a2"]},
+            {"action": "ignore", "scope": "bad", "assetIds": ["a1", "a2"]},
+            {"action": "ignore", "scope": "exact"},
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1"]},
+            {"action": "ignore", "scope": "exact", "assetIds": [f"a{i}" for i in range(51)]},
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a1"]},
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1", "   "]},
+            {"action": "ignore", "scope": "exact", "pairs": []},
+            {"action": "ignore", "scope": "exact", "pairs": [{"assetIdA": "a1", "assetIdB": "a1"}]},
+            {"action": "ignore", "scope": "exact", "pairs": [{"assetIdA": "", "assetIdB": "a2"}]},
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a2"], "dryRun": "true"},
+            {"action": "unignore", "assetIdA": "a1", "assetIdB": "a2"},
+            {"action": "unignore", "scope": "bad", "assetIdA": "a1", "assetIdB": "a2"},
+            {"action": "unignore", "scope": "exact", "assetIdA": "a1", "assetIdB": ""},
+            {"action": "unignore", "scope": "exact", "assetIdA": "a1", "assetIdB": "a1"},
+            {"action": "unignore", "scope": "exact", "assetIdA": "a1", "assetIdB": "a2", "dryRun": 1},
+        )
+        for payload in bad_payloads:
+            with self.assertRaises(errors.ToolError, msg=f"payload={payload!r}") as caught:
+                tools_duplicates.duplicate_manage(ctx, payload)
+            self.assertEqual("INVALID_INPUT", caught.exception.code, f"payload={payload!r}")
+        self.assertEqual([], client.calls)
+
+    def test_ignores_mcp_readonly_policy_delete_query_and_403_passthrough(self):
+        dup_spec = registry.get("duplicate.manage")
+        self.assertEqual(("read", True, False, True), registry.effective_policy(dup_spec, {"action": "ignores"}))
+        self.assertEqual(("asset.write", False, True, True), registry.effective_policy(dup_spec, {"action": "ignore"}))
+        self.assertEqual(("asset.write", False, True, True), registry.effective_policy(dup_spec, {"action": "unignore"}))
+        self.assertFalse(registry.is_unconfirmed_preview(dup_spec, {"action": "ignores"}))
+        self.assertFalse(registry.is_unconfirmed_preview(dup_spec, {"action": "ignore"}))
+        self.assertFalse(registry.is_unconfirmed_preview(dup_spec, {"action": "unignore"}))
+
+        recorded: list[tuple[str, str, dict]] = []
+        mode = {"forbid_writes": False}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def _send_json(self, code: int, payload: dict):
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = urlparse.urlsplit(self.path)
+                if parsed.path == "/api/v1/duplicates/ignores":
+                    recorded.append(("GET", parsed.path, urlparse.parse_qs(parsed.query)))
+                    self._send_json(200, {"total": 0, "items": []})
+                    return
+                self._send_json(404, {"code": "NOT_FOUND"})
+
+            def do_POST(self):
+                parsed = urlparse.urlsplit(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if parsed.path == "/api/v1/duplicates/ignores":
+                    recorded.append(("POST", parsed.path, body))
+                    if mode["forbid_writes"]:
+                        self._send_json(403, {"code": "FORBIDDEN_SCOPE", "message": "admin session required"})
+                        return
+                    self._send_json(200, {"scope": body.get("scope", "exact"), "createdOrUpdated": 1})
+                    return
+                self._send_json(404, {"code": "NOT_FOUND"})
+
+            def do_DELETE(self):
+                parsed = urlparse.urlsplit(self.path)
+                if parsed.path == "/api/v1/duplicates/ignores":
+                    recorded.append(("DELETE", parsed.path, urlparse.parse_qs(parsed.query)))
+                    if mode["forbid_writes"]:
+                        self._send_json(403, {"code": "FORBIDDEN_SCOPE", "message": "admin session required"})
+                        return
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                self._send_json(404, {"code": "NOT_FOUND"})
+
+        srv, base_url = _start_loopback_stub(Handler)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        # 1) read 权限 + READONLY=1：ignores 无需 confirm 放行；ignore/unignore 被 TOOL_DISABLED 拦截
+        ro_server = _make_mcp_server({
+            "QIMENG_API_BASE": base_url,
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "read",
+            "QIMENG_AI_READONLY": "1",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        })
+        ign_list = _call_mcp_tool(ro_server, "duplicate.manage", {"action": "ignores", "scope": "exact"})
+        self.assertFalse(ign_list["isError"], ign_list)
+        self.assertEqual("ignores", ign_list["structuredContent"]["result"]["action"])
+        self.assertEqual(("GET", "/api/v1/duplicates/ignores", {"limit": ["50"], "offset": ["0"], "scope": ["exact"]}), recorded[0])
+
+        for write_args in (
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a2"]},
+            {"action": "unignore", "scope": "exact", "assetIdA": "a1", "assetIdB": "a2"},
+        ):
+            blocked = _call_mcp_tool(ro_server, "duplicate.manage", write_args)
+            self.assertTrue(blocked["isError"])
+            self.assertEqual("TOOL_DISABLED", blocked["structuredContent"]["error"])
+
+        # 2) 非 READONLY 但仅 read 权限：ignore/unignore 返 PERMISSION_DENIED
+        read_perm_server = _make_mcp_server({
+            "QIMENG_API_BASE": base_url,
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "read",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        })
+        for write_args in (
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a2"]},
+            {"action": "unignore", "scope": "exact", "assetIdA": "a1", "assetIdB": "a2"},
+        ):
+            denied = _call_mcp_tool(read_perm_server, "duplicate.manage", write_args)
+            self.assertTrue(denied["isError"])
+            self.assertEqual("PERMISSION_DENIED", denied["structuredContent"]["error"])
+
+        # 3) 授予 asset.write 权限：dryRun 零写请求；正常管理员会话直执行（免 confirm）且 DELETE 正确编码 query
+        rw_server = _make_mcp_server({
+            "QIMENG_API_BASE": base_url,
+            "QIMENG_API_TOKEN": "unit-loopback-bearer-001",
+            "QIMENG_AI_GRANTED_PERMISSIONS": "read,asset.write",
+            "QIMENG_AI_MCP_DISCOVERY": "full",
+        })
+        dry_res = _call_mcp_tool(
+            rw_server,
+            "duplicate.manage",
+            {"action": "ignore", "scope": "similar", "assetIds": ["a1", "a2"], "dryRun": True},
+        )
+        self.assertFalse(dry_res["isError"], dry_res)
+        self.assertEqual("dry_run", dry_res["structuredContent"]["result"]["status"])
+        self.assertEqual(1, len(recorded))
+
+        ok_ignore = _call_mcp_tool(
+            rw_server,
+            "duplicate.manage",
+            {"action": "ignore", "scope": "exact", "assetIds": ["a1", "a2"]},
+        )
+        self.assertFalse(ok_ignore["isError"], ok_ignore)
+        self.assertEqual("applied", ok_ignore["structuredContent"]["result"]["status"])
+
+        ok_unignore = _call_mcp_tool(
+            rw_server,
+            "duplicate.manage",
+            {"action": "unignore", "scope": "exact", "assetIdA": "a1", "assetIdB": "a2"},
+        )
+        self.assertFalse(ok_unignore["isError"], ok_unignore)
+        self.assertEqual("applied", ok_unignore["structuredContent"]["result"]["status"])
+        self.assertEqual(
+            ("DELETE", "/api/v1/duplicates/ignores", {"scope": ["exact"], "assetIdA": ["a1"], "assetIdB": ["a2"]}),
+            recorded[-1],
+        )
+
+        # 4) 服务端 403 FORBIDDEN_SCOPE（AI 凭据调用写路径）自然透传 + nextAction
+        mode["forbid_writes"] = True
+        for write_args in (
+            {"action": "ignore", "scope": "exact", "assetIds": ["a3", "a4"]},
+            {"action": "unignore", "scope": "exact", "assetIdA": "a3", "assetIdB": "a4"},
+        ):
+            forb = _call_mcp_tool(rw_server, "duplicate.manage", write_args)
+            self.assertTrue(forb["isError"])
+            self.assertEqual("FORBIDDEN_SCOPE", forb["structuredContent"]["code"])
+            self.assertEqual(
+                errors.recovery_hint_for_code("FORBIDDEN_SCOPE"),
+                forb["structuredContent"]["nextAction"],
+            )
 
 
 class ObsHealthDiagnosticsTests(unittest.TestCase):
@@ -2706,7 +3025,14 @@ class Wave1BMcpBacklogAndCleanupTests(unittest.TestCase):
             by_id["asset.trash"]["actionPermissions"],
         )
         self.assertEqual(
-            {"list": "read", "similar": "read", "merge": "asset.write"},
+            {
+                "list": "read",
+                "similar": "read",
+                "merge": "asset.write",
+                "ignores": "read",
+                "ignore": "asset.write",
+                "unignore": "asset.write",
+            },
             by_id["duplicate.manage"]["actionPermissions"],
         )
         self.assertIn("library.write", rules["permissions"]["toolPermissions"]["asset.upload"])

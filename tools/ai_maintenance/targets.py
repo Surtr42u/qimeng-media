@@ -14,8 +14,6 @@ from __future__ import annotations
 import os
 import shutil
 
-TARGETS_VERSION = "2.0.0"
-
 TARGETS = {
     "pc": {
         "label": "Windows/macOS/Linux 主机（当前 PC 过渡形态）",

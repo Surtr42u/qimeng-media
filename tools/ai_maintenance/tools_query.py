@@ -26,27 +26,6 @@ _ASSET_MEDIA_TYPES = ("image", "animated_image", "video")
 _SOURCE_ORIGINS = ("inferred", "explicit")
 
 
-def project_context(ctx, payload: dict) -> dict:
-    """本地生成规则包；不联网、不需要 token。"""
-    from . import rulepack
-
-    openapi_path = payload.get("openapiPath") or None
-    rules_path = payload.get("rulesPath") or None
-    pack = rulepack.build_rulepack(openapi_path=openapi_path, rules_path=rules_path)
-    if payload.get("markdown"):
-        return {"format": "markdown", "markdown": rulepack.render_markdown(pack)}
-    return {"format": "json", "context": pack}
-
-
-def health_check(ctx, payload: dict) -> dict:
-    path = "/api/v1/readyz" if payload.get("ready") else "/api/v1/healthz"
-    return ctx.client.get(path)
-
-
-def library_query(ctx, payload: dict) -> list:
-    return ctx.client.get("/api/v1/libraries")
-
-
 def _bool_query(value, name: str) -> str | None:
     if value is None:
         return None
@@ -180,16 +159,6 @@ def _author_id(payload: dict) -> str:
     if len(value) > 512 or any(ord(ch) < 32 for ch in value):
         raise errors.invalid_input("作者 ID 非法")
     return value
-
-
-def author_profile_read(ctx, payload: dict) -> dict:
-    author_id = _author_id(payload)
-    return ctx.client.get("/api/v1/authors/" + parse.quote(author_id, safe="") + "/profile")
-
-
-def author_sources_read(ctx, payload: dict) -> dict:
-    author_id = _author_id(payload)
-    return ctx.client.get("/api/v1/authors/" + parse.quote(author_id, safe="") + "/sources")
 
 
 def _author_detail(ctx, author_id: str, *, include_sources: bool) -> dict:

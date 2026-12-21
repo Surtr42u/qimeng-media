@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import ast
 import copy
 import dataclasses
 import io
@@ -446,6 +447,55 @@ class RuleConsistencyTest(unittest.TestCase):
         for item in problems:
             self.assertTrue(item["path"])
             self.assertIn(item["severity"], ("error", "warning", "info"))
+
+    def test_no_orphan_tools_modules(self):
+        pkg_dir = ROOT / "tools" / "ai_maintenance"
+        handler_mods = {
+            spec.handler_ref.split(":", 1)[0].split(".")[-1]
+            for spec in registry.TOOLS
+            if spec.handler_ref
+        }
+        imported_mods: set[str] = set()
+        for py_file in pkg_dir.glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        mod = alias.name.split(".")[-1]
+                        if mod != py_file.stem:
+                            imported_mods.add(mod)
+                elif isinstance(node, ast.ImportFrom):
+                    if node.module:
+                        mod = node.module.split(".")[-1]
+                        if mod != py_file.stem:
+                            imported_mods.add(mod)
+                    for alias in node.names:
+                        if alias.name != py_file.stem:
+                            imported_mods.add(alias.name)
+        orphans = [
+            py_file.name
+            for py_file in sorted(pkg_dir.glob("tools_*.py"))
+            if py_file.stem not in handler_mods and py_file.stem not in imported_mods
+        ]
+        self.assertEqual([], orphans, f"发现孤儿 tools_*.py 模块：{orphans}")
+
+    def test_all_registered_tools_supported_by_real_openapi(self):
+        document = local_config().document()
+        self.assertEqual(19, len(registry.TOOLS))
+        for spec in registry.TOOLS:
+            status = registry.tool_status(spec, document)
+            self.assertEqual("supported", status["status"], f"{spec.id}: {status}")
+
+    def test_task_aliases_playbooks_exist_in_rules(self):
+        rules = rulepack.load_rules(RULES)
+        playbooks = rules.get("playbooks") or {}
+        for alias, target in catalog.TASK_ALIASES.items():
+            if "playbook" in target:
+                self.assertIn(
+                    target["playbook"],
+                    playbooks,
+                    f"TASK_ALIASES[{alias!r}] 指向不存在的 playbook: {target['playbook']!r}",
+                )
 
 
 class CliMcpParityTest(unittest.TestCase):
