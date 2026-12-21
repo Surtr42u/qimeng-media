@@ -174,9 +174,13 @@ def _is_loopback_host(host: str) -> bool:
     if normalized == "localhost":
         return True
     try:
-        return ipaddress.ip_address(normalized).is_loopback
+        address = ipaddress.ip_address(normalized)
     except ValueError:
         return False
+    # Python 3.13+ 将 ::ffff:127.0.0.1 的 is_loopback 判为 True；端点发现仅接受纯 IPv4/IPv6 回环且不含 zone ID。
+    if getattr(address, "ipv4_mapped", None) is not None or getattr(address, "scope_id", None):
+        return False
+    return address.is_loopback
 
 
 def _read_regular_bounded_bytes(path: str, max_bytes: int) -> bytes:
