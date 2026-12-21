@@ -87,7 +87,7 @@ internal suspend fun loadOriginalImagePipeline(
 ): OriginalImageLoadOutcome {
     val initialRoute = resolveOriginalRenderRoute(asset.mediaType, asset.width, asset.height)
     val stableKey = SignedMediaCacheKeys.stableKey(url) ?: url
-    val thumbUrl = (asset.thumbUrl ?: asset.thumbUrlMd)?.takeIf { it.isNotBlank() && it != url }
+    val thumbUrl = asset.thumbUrl?.takeIf { it.isNotBlank() && it != url }
 
     if (initialRoute == OriginalImageRenderRoute.HARDWARE_BITMAP ||
         initialRoute == OriginalImageRenderRoute.ANIMATED

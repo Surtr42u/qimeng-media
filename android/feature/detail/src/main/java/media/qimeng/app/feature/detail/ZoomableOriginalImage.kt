@@ -177,7 +177,7 @@ internal fun ZoomableOriginalImage(
         val url = asset.origUrl ?: return@LaunchedEffect
         val thumbLoader = SingletonImageLoader.get(context)
         val originalLoader = originalAccess?.imageLoader ?: thumbLoader
-        val thumbUrl = (asset.thumbUrl ?: asset.thumbUrlMd)?.takeIf { it.isNotBlank() && it != url }
+        val thumbUrl = asset.thumbUrl?.takeIf { it.isNotBlank() && it != url }
 
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {

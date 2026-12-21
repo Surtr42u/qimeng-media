@@ -587,11 +587,10 @@ paths:
         "403": { description: 签名无效或过期 }
   /media/thumb/{assetId}:
     get:
-      summary: 缩略图（生成策略见 DOMAIN_RULES §11；缓存 immutable，缓存键含 size）
+      summary: 缩略图（单档 1024px 策略 v5，生成策略见 DOMAIN_RULES §11；带当前 v 可 immutable）
       security: []
       parameters:
         - { $ref: "#/components/parameters/AssetId" }
-        - { name: size, in: query, schema: { type: string, enum: [sm, md, lg], default: md }, description: 网格/列表/大图三档（缓存键组成部分）；像素档位单一来源 server/internal/thumbnail/cachekey.go 的 SizeSmall/SizeGrid/SizePreview 常量（md 档像素由 Thumbnail 配置 LongSide 决定，未配置回落 SizeGrid），改动双同步 }
         - { name: v, in: query, schema: { type: string }, description: 缩略图表示版本（原件 size/mtime、策略、格式及配置）；新 URL 恒带此值。过期版本返回 410 no-store；缺省兼容旧客户端但须重新验证缓存 }
         - { name: exp, in: query, required: true, schema: { type: integer } }
         - { name: sig, in: query, required: true, schema: { type: string } }
@@ -1816,7 +1815,7 @@ paths:
     get:
       summary: 缩略图覆盖进度（已覆盖资产数 / 启用库资产总数，2026-09-15 批；2026-10-04 分子口径修正）
       description: |
-        缓存进度页轮询用。分子 = 已有 md 预生成档缩略图的资产数（逐资产判定，
+        缓存进度页轮询用。分子 = 已有当前规范单档（默认 1024px）缩略图的资产数（逐资产判定，
         与预热回填候选同源，按扫描元数据指向的当前表示检查缓存；旧版本、孤儿
         及其他尺寸不进分子）。分母 = 启用库资产总数。按资产 ID 分批读取，
         复用近期回填快照及进程内 30s TTL 缓存，库变更通知使快照失效。
@@ -2992,7 +2991,6 @@ components:
               type: array
               description: '外挂字幕轨（仅视频资产、且字幕目录存在匹配文件时返回；缺省/空 = 无外挂字幕，客户端继续用内嵌字幕）。每条一个语言（同语言多格式服务端已按 ass > ssa > srt > vtt > sub > sbv > lrc > smi 取一条）；语言已规范成 BCP 47，label/isDefault 由服务端给定。目录约定、编码归一与解析规则见 GET /media/sub/{assetId}'
               items: { $ref: "#/components/schemas/AssetSubtitle" }
-            thumbUrlMd:   { type: string, description: '签名缩略图直链兼容别名（Phase 2 D-05 起全站统一为 1024px 单档策略 v5，与 thumbUrl 指向同一规范 1024px 缩略图表示，保留字段仅为兼容既有客户端，待双端稳定后统一清理）' }
             contentSha256:    { type: [string, "null"], description: '原件内容 SHA-256（64 位小写 hex；存量后台补算未完成时为 null）' }
             contentVersion:   { type: integer, format: int64, minimum: 1, description: '原件内容乐观锁版本号（初始 1，每次无损替换递增；供 POST /assets/{assetId}/replace 强校验）' }
             duplicateSkipped: { type: boolean, description: '仅上传通道返回：duplicatePolicy=skip 命中同指纹时为 true（未落盘/未新建资产）' }
@@ -4053,7 +4051,7 @@ components:
       required: [totalAssets, thumbsOnDisk]
       properties:
         totalAssets: { type: integer, description: 启用库资产总数（分母，与预热回填候选同口径） }
-        thumbsOnDisk: { type: integer, description: 已有 md 预生成档缩略图的资产数（分子，2026-10-04 起；与预热候选同口径逐资产判定，孤儿文件不进分子） }
+        thumbsOnDisk: { type: integer, description: 已有当前规范单档（默认 1024px）缩略图的资产数（分子，2026-10-04 起；与预热候选同口径逐资产判定，孤儿文件不进分子） }
 
     InstanceInfo:
       type: object

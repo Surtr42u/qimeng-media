@@ -193,9 +193,9 @@ func openThumbContent(path string, maxBuffered int64) (io.ReadSeeker, [sha256.Si
 // context 同步生成）在手机单机形态被实测证伪：3 分钟 765 次「context canceled」
 // 全部白干、6341 资产仅 256 张落盘，客户端每次回看都重新生成（慢一拍+卡顿）。
 // 新语义：客户端活着且生成完成 → 本次直接回图；已取消 → 404 占位（连接已断
-// 无观感差异），生成落盘后下次请求命中缓存。缓存响应 immutable：缓存键 =
-// SHA-256(策略:assetId:尺寸:表示版本)，表示版本包含原件 size/mtime、格式和配置；
-// 强 ETag 另校验实际输出字节。旧版本 410，缺版本 URL 须重验证（ADR-0040）。
+// 无观感差异），生成落盘后下次请求命中缓存。单档 1024px 策略 v5 下缓存响应 immutable：
+// 磁盘缓存键 = SHA-256(策略:assetId:规范像素:表示版本)，表示版本包含原件 size/mtime、
+// 格式和配置；强 ETag 另校验实际输出字节。旧版本 410，缺版本 URL 须重验证（ADR-0040）。
 func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, assetID gen.AssetId, params gen.GetMediaThumbAssetIdParams) {
 	s.touchForeground()
 	row, err := s.q.GetAssetWithLibrary(r.Context(), assetID.String())
@@ -214,10 +214,7 @@ func (s *Server) GetMediaThumbAssetId(w http.ResponseWriter, r *http.Request, as
 		writeErr(w, http.StatusGone, codeNotFound, "缩略图版本已过期，请刷新列表")
 		return
 	}
-	size := s.thumbSize(gen.Md) // openapi 默认 md
-	if params.Size != nil {
-		size = s.thumbSize(*params.Size)
-	}
+	size := s.thumbs.CanonicalSize()
 	abs := filepath.Join(row.RootPath, filepath.FromSlash(row.RelPath))
 	if !filing.PathWithinRoot(row.RootPath, abs) {
 		s.logger.Error("资产相对路径越界，已拦截", "assetId", row.AssetID)

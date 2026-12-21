@@ -9,24 +9,35 @@ import org.junit.Test
  * [SignedMediaCacheKeys.stableKey] 行为锁定（任务U10-5 缓存键漂移根治；
  * 第三百六十五笔：键再剥 scheme/host——同实例换地址复用同一缓存）。
  *
- * 用例 URL 形态与服务端实际生成一致（`assets_media_url.go signedMediaURL`）：
- * `<base>/media/thumb/<uuid>?exp=<unix秒>&sig=<hex>&size=<sm|md|lg>`、
- * `<base>/media/orig/<uuid>?exp=..&sig=..`。
+ * 用例 URL 形态与服务端实际生成一致（`assets_media_url.go signedMediaURL`/`thumbURL`）：
+ * `<base>/media/thumb/<uuid>?exp=<unix秒>&sig=<hex>&v=<表示版本>`、
+ * `<base>/media/orig/<uuid>?exp=..&sig=..[&v=..]`。
  */
 class SignedMediaCacheKeysTest {
     @Test
     fun `内容版本变化更换稳定键而签名轮换仍复用`() {
-        val base = "http://example.test/media/thumb/a?size=md&v=one"
-        assertEquals(SignedMediaCacheKeys.stableKey("$base&exp=1&sig=x"), SignedMediaCacheKeys.stableKey("$base&exp=2&sig=y"))
-        assertNotEquals(SignedMediaCacheKeys.stableKey(base), SignedMediaCacheKeys.stableKey(base.replace("v=one", "v=two")))
+        val base = "http://example.test/media/thumb/a"
+        assertEquals(
+            SignedMediaCacheKeys.stableKey("$base?exp=1&sig=x&v=one"),
+            SignedMediaCacheKeys.stableKey("$base?exp=2&sig=y&v=one"),
+        )
+        assertEquals(
+            "/media/thumb/a?v=one",
+            SignedMediaCacheKeys.stableKey("$base?exp=1&sig=x&v=one"),
+        )
+        assertNotEquals(
+            SignedMediaCacheKeys.stableKey("$base?exp=1&sig=x&v=one"),
+            SignedMediaCacheKeys.stableKey("$base?exp=1&sig=x&v=two"),
+        )
     }
 
     // ---- 核心口径：同 path 不同 sig/exp → 同键（漂移免疫） ----
 
     @Test
     fun `缩略图URL仅exp与sig轮换时键稳定`() {
-        val first = "http://192.0.2.8:8420/media/thumb/550e8400-e29b-41d4?exp=1000000000&sig=aaaa&size=md"
-        val second = "http://192.0.2.8:8420/media/thumb/550e8400-e29b-41d4?exp=1000002000&sig=bbbb&size=md"
+        val first = "http://192.0.2.8:8420/media/thumb/550e8400-e29b-41d4?exp=1000000000&sig=aaaa&v=v5hash"
+        val second = "http://192.0.2.8:8420/media/thumb/550e8400-e29b-41d4?exp=1000002000&sig=bbbb&v=v5hash"
+        assertEquals("/media/thumb/550e8400-e29b-41d4?v=v5hash", SignedMediaCacheKeys.stableKey(first))
         assertEquals(SignedMediaCacheKeys.stableKey(first), SignedMediaCacheKeys.stableKey(second))
     }
 
@@ -41,10 +52,10 @@ class SignedMediaCacheKeysTest {
 
     @Test
     fun `同实例换地址同资产同键`() {
-        val viaUsb = SignedMediaCacheKeys.stableKey("http://127.0.0.1:8420/media/thumb/a?exp=1&sig=x&size=md")
-        val viaWifi = SignedMediaCacheKeys.stableKey("http://192.0.2.8:8420/media/thumb/a?exp=2&sig=y&size=md")
+        val viaUsb = SignedMediaCacheKeys.stableKey("http://127.0.0.1:8420/media/thumb/a?exp=1&sig=x&v=ver1")
+        val viaWifi = SignedMediaCacheKeys.stableKey("http://192.0.2.8:8420/media/thumb/a?exp=2&sig=y&v=ver1")
         assertEquals(viaWifi, viaUsb)
-        assertEquals("/media/thumb/a?size=md", viaUsb)
+        assertEquals("/media/thumb/a?v=ver1", viaUsb)
     }
 
     @Test
@@ -55,19 +66,18 @@ class SignedMediaCacheKeysTest {
         )
     }
 
-    // ---- size 维度不碰撞：剥签名但保留 size ----
+    // ---- 非轮换参数不碰撞：剥签名但保留其他非轮换 query 参数 ----
 
     @Test
-    fun `同资产不同尺寸缩略图键互异且size保留`() {
+    fun `同资产不同非轮换查询参数键互异且原样保留`() {
         val base = "http://10.0.2.2:8421/media/thumb/550e8400-e29b-41d4?exp=1&sig=x"
-        val sm = SignedMediaCacheKeys.stableKey("$base&size=sm")!!
-        val md = SignedMediaCacheKeys.stableKey("$base&size=md")!!
-        val lg = SignedMediaCacheKeys.stableKey("$base&size=lg")!!
-        // size 参数原样保留在键尾（与服务端 query 形态一致，避免错尺寸命中）
-        assertEquals("/media/thumb/550e8400-e29b-41d4?size=md", md)
-        assertNotEquals(sm, md)
-        assertNotEquals(md, lg)
-        assertNotEquals(sm, lg)
+        val variantA = SignedMediaCacheKeys.stableKey("$base&v=a")!!
+        val variantB = SignedMediaCacheKeys.stableKey("$base&v=b")!!
+        val withExtra = SignedMediaCacheKeys.stableKey("$base&v=a&fmt=webp")!!
+        assertEquals("/media/thumb/550e8400-e29b-41d4?v=a", variantA)
+        assertEquals("/media/thumb/550e8400-e29b-41d4?v=a&fmt=webp", withExtra)
+        assertNotEquals(variantA, variantB)
+        assertNotEquals(variantA, withExtra)
     }
 
     // ---- 不同 path → 不同键 ----
@@ -104,11 +114,11 @@ class SignedMediaCacheKeysTest {
 
     @Test
     fun `exp与sig位置不同仍剥净且未知参数保序`() {
-        val stripped = SignedMediaCacheKeys.stableKey("http://h/media/thumb/a?size=md&exp=1&sig=x&v=2")
-        assertEquals("/media/thumb/a?size=md&v=2", stripped)
+        val stripped = SignedMediaCacheKeys.stableKey("http://h/media/thumb/a?fmt=webp&exp=1&sig=x&v=2")
+        assertEquals("/media/thumb/a?fmt=webp&v=2", stripped)
         assertEquals(
-            SignedMediaCacheKeys.stableKey("http://h/media/thumb/a?exp=1&sig=x&size=md"),
-            SignedMediaCacheKeys.stableKey("http://h/media/thumb/a?size=md&exp=1&sig=x"),
+            SignedMediaCacheKeys.stableKey("http://h/media/thumb/a?exp=1&sig=x&v=2"),
+            SignedMediaCacheKeys.stableKey("http://h/media/thumb/a?v=2&exp=1&sig=x"),
         )
     }
 

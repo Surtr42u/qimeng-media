@@ -13,9 +13,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"qimeng-media/server/internal/auth"
-	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/store"
-	"qimeng-media/server/internal/thumbnail"
 )
 
 // mediaURLExpiry 计算签名直链 exp 的窗口对齐上界（ADR-0027）。
@@ -42,8 +40,8 @@ func mediaURLExpiry(now time.Time, ttl time.Duration) int64 {
 
 // signedMediaURL 生成带 exp/sig 的签名直链（auth 包协议）。
 // path 必须与校验侧 r.URL.Path 同形态——纯路径（不含查询串），uuid 与
-// hex 签名字符集不含需转义的字符，两形态天然一致。查询参数（如 thumb
-// 的 size）不参与签名：size 属于缓存选择而非授权面，签名始终只锚定路径。
+// hex 签名字符集不含需转义的字符，两形态天然一致。查询参数（如表示版本 v）
+// 不参与签名：签名始终只锚定路径。
 // exp 走窗口对齐（mediaURLExpiry，ADR-0027）：签名消息构造与验签侧
 // （auth 包）零改动，只改 exp 数值的取法。
 func (s *Server) signedMediaURL(path string) string {
@@ -52,16 +50,10 @@ func (s *Server) signedMediaURL(path string) string {
 	return path + "?exp=" + strconv.FormatInt(exp, 10) + "&sig=" + sig
 }
 
-// canonicalThumbQuerySize 是 Phase 2a 单档 1024px 下服务端统一签发的 size 查询值
-// （沿用 OpenAPI 默认枚举值 md，不改协议）：列表网格、排行榜与详情的 thumbUrl / thumbUrlMd
-// 全部下发完全相同的 URL，确保浏览器与 Android Coil 跨页 100% 复用同一份缓存且老包零闪烁。
-const canonicalThumbQuerySize = "md"
-
-// thumbURL 生成缩略图签名直链（size 作为普通查询参数附在签名之后）。
-// 过渡期（D-05 Phase 2a）服务端统一以 canonicalThumbQuerySize 下发；客户端即使传
-// sm/md/lg 或省略 size，服务端也在 thumbSize 归一化层映射到同一 1024px 单档缓存。
-func (s *Server) thumbURL(assetID, size string, content ...string) string {
-	url := s.signedMediaURL(mediaPathThumb+assetID) + "&size=" + size
+// thumbURL 生成单档 1024px 策略 v5 的缩略图签名直链（/media/thumb/{assetId}?exp=...&sig=...[&v=...]）。
+// 全站列表、排行榜、相似聚类与详情统一签发完全相同的 URL，确保浏览器与移动端跨页 100% 复用同一份缓存。
+func (s *Server) thumbURL(assetID string, content ...string) string {
+	url := s.signedMediaURL(mediaPathThumb + assetID)
 	if len(content) > 0 {
 		url += "&v=" + content[0]
 	}
@@ -77,13 +69,6 @@ func (s *Server) origURL(assetID string, contentVersion int64) string {
 		url += "&v=" + strconv.FormatInt(contentVersion, 10)
 	}
 	return url
-}
-
-// thumbSize 把 openapi size 枚举（sm/md/lg 或缺省）全部归一到唯一规范尺寸
-// （Generator.CanonicalSize()，默认 1024px，D-05 Phase 2a）：确保同一资产无论请求
-// 哪个历史档位都命中同一份磁盘缓存、同一单飞组与同一格表示预算。
-func (s *Server) thumbSize(_ gen.GetMediaThumbAssetIdParamsSize) thumbnail.Size {
-	return s.thumbs.CanonicalSize()
 }
 
 // parseStoreTime 解析库内时间戳文本；失败返回零值（脏数据不炸接口）。

@@ -876,14 +876,11 @@ func TestAssetDetail(t *testing.T) {
 	if d.OrigUrl == nil || !strings.HasPrefix(*d.OrigUrl, "/media/orig/"+a.id+"?exp=") {
 		t.Fatalf("origUrl 不符：%v", d.OrigUrl)
 	}
-	// Phase 2a 单档 1024px 兼容（D-05）：列表 thumbUrl、详情 thumbUrl 与 thumbUrlMd
-	// 必须完全一致（老包 VideoStage.kt 按 thumbUrl != thumbUrlMd 控制二次切换，
-	// 且移动端 SignedMediaCacheKeys 保留 size= 参数，同链避免重复缓存两份）。
-	if d.ThumbUrl == nil || !strings.Contains(*d.ThumbUrl, "size=md") || !strings.Contains(*d.ThumbUrl, "&v=") {
+	// 单档 1024px 策略 v5（D-05 Phase 2b）：列表与详情 thumbUrl 必须完全一致，
+	// 均包含 /media/thumb/ 与 &v=，且不再签发历史 size= 参数。
+	if d.ThumbUrl == nil || !strings.HasPrefix(*d.ThumbUrl, "/media/thumb/"+a.id+"?exp=") ||
+		!strings.Contains(*d.ThumbUrl, "&v=") || strings.Contains(*d.ThumbUrl, "size=") {
 		t.Fatalf("thumbUrl 不符合单档规范形态：%v", d.ThumbUrl)
-	}
-	if d.ThumbUrlMd == nil || *d.ThumbUrlMd != *d.ThumbUrl {
-		t.Fatalf("thumbUrlMd 必须与 thumbUrl 完全相同：%v vs %v", d.ThumbUrlMd, d.ThumbUrl)
 	}
 	listResp := env.do(t, "GET", "/api/v1/assets?limit=10", "")
 	var listPage gen.AssetPage
@@ -1039,12 +1036,10 @@ func TestMediaThumbGenerated(t *testing.T) {
 		t.Fatalf("If-None-Match 期望 304，得到 %d", resp.StatusCode)
 	}
 
-	// Phase 2a 单档 1024px 兼容映射（D-05）：sm/md/lg 及缺省 size 必须命中同一份磁盘缓存与相同 ETag。
-	for _, sizeParam := range []string{"size=sm", "size=lg", ""} {
-		altURL := strings.Replace(*detail.ThumbUrl, "&size=md", "", 1)
-		if sizeParam != "" {
-			altURL += "&" + sizeParam
-		}
+	// 单档 1024px 策略 v5（D-05 Phase 2b）：无 size 主请求与携带历史冗余 size query 的请求
+	// 都必须命中同一份规范 1024px 磁盘缓存与相同 ETag。
+	for _, sizeParam := range []string{"size=sm", "size=md", "size=lg"} {
+		altURL := *detail.ThumbUrl + "&" + sizeParam
 		altResp, err := http.Get(env.ts.URL + altURL)
 		if err != nil {
 			t.Fatalf("请求 %q 失败: %v", sizeParam, err)

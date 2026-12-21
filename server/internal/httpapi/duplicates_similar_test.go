@@ -144,8 +144,10 @@ func TestHTTPSimilarDuplicatesCrossKindSubtitlesAndValidation(t *testing.T) {
 	if !imgGroup.CrossKind || imgGroup.RecommendedKeepAssetId != a1.Id.String() || len(imgGroup.Items) != 2 {
 		t.Fatalf("跨 kind 图片相似组异常: %+v", imgGroup)
 	}
-	if !strings.Contains(imgGroup.Items[0].ThumbUrl, "/media/thumb/") || !strings.Contains(imgGroup.Items[0].ThumbUrl, "&size=md&v=") {
-		t.Fatalf("thumbUrl 未复用 v5 签名构造: %q", imgGroup.Items[0].ThumbUrl)
+	if !strings.Contains(imgGroup.Items[0].ThumbUrl, "/media/thumb/") ||
+		!strings.Contains(imgGroup.Items[0].ThumbUrl, "&v=") ||
+		strings.Contains(imgGroup.Items[0].ThumbUrl, "size=") {
+		t.Fatalf("thumbUrl 未复用 v5 单档签名构造: %q", imgGroup.Items[0].ThumbUrl)
 	}
 	if imgGroup.Items[0].DhashDistance != 0 || imgGroup.Items[1].DhashDistance != 2 || imgGroup.Items[1].PhashDistance != 1 {
 		t.Fatalf("相似距离字段异常: %+v", imgGroup.Items)
@@ -263,7 +265,7 @@ func TestMediaThumbNotifyOnlyOnLazyGeneration(t *testing.T) {
 		t.Fatalf("GetAsset(%s) 失败: %v", targetID, err)
 	}
 	version := env.s.thumbs.RepresentationVersion(row.SizeBytes, row.Mtime)
-	thumbPath := env.s.thumbs.VersionedPath(row.AssetID, env.s.thumbSize(gen.Md), version)
+	thumbPath := env.s.thumbs.VersionedPath(row.AssetID, env.s.thumbs.CanonicalSize(), version)
 	if _, statErr := os.Stat(thumbPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("首次请求前缩略图不应已落盘: path=%s err=%v", thumbPath, statErr)
 	}
