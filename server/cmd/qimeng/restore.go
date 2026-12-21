@@ -42,6 +42,9 @@ const (
 	restoreTimeLayout = "20060102-150405"
 	// restoreDataDirMode 是首次创建目标数据目录时的权限（与 main.go 创建 DataDir 一致）。
 	restoreDataDirMode fs.FileMode = 0o755
+	// restoreDBFileMode 是恢复落盘的主库文件与保护性旧库备份的权限（仅属主可读写，
+	// 与 store 包主库/快照 0600 边界一致）。
+	restoreDBFileMode fs.FileMode = 0o600
 	// maxPreRestoreCollisionRetries 同秒多次恢复时的保护性备份序号重试上限。
 	maxPreRestoreCollisionRetries = 100
 )
@@ -309,17 +312,30 @@ func swapIntoTargetDB(stagedPath string, paths resolvedRestorePaths, now time.Ti
 		if err := os.Rename(paths.TargetDBPath, preRestorePath); err != nil {
 			return "", cleanupStagedOnFailure(fmt.Errorf("保护性备份已有数据库到 %s 失败: %w", preRestorePath, err), stagedPath)
 		}
+		tightenRestoreFilePermission(preRestorePath, logger)
 	}
 
 	if err := removeSQLiteSidecars(paths.TargetDBPath); err != nil {
 		rbErr := rollbackPreRestore(preRestorePath, paths.TargetDBPath, logger)
 		return "", errors.Join(cleanupStagedOnFailure(err, stagedPath), rbErr)
 	}
+	// 转正前显式将已关闭句柄的暂存库收紧为 0600，确保落地后的 qimeng.db 全链路一致。
+	tightenRestoreFilePermission(stagedPath, logger)
 	if err := os.Rename(stagedPath, paths.TargetDBPath); err != nil {
 		rbErr := rollbackPreRestore(preRestorePath, paths.TargetDBPath, logger)
 		return "", errors.Join(cleanupStagedOnFailure(fmt.Errorf("原子落盘新数据库 %s 失败: %w", paths.TargetDBPath, err), stagedPath), rbErr)
 	}
 	return preRestorePath, nil
+}
+
+// tightenRestoreFilePermission 尽力将恢复落盘或保护性备份的数据库文件收紧为 0600；
+// 文件系统不支持时仅记 Warn 降级，不阻断离线恢复流程。
+func tightenRestoreFilePermission(path string, logger *slog.Logger) {
+	if err := os.Chmod(path, restoreDBFileMode); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if logger != nil {
+			logger.Warn("收紧恢复数据库文件权限失败（已降级继续）", "path", path, "mode", restoreDBFileMode, "error", err)
+		}
+	}
 }
 
 // stageSnapshotCopy 把源快照流式复制到目标数据目录内的独占临时文件并 Sync 落盘，
