@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -74,6 +75,10 @@ type Handler struct {
 	// connGauge 活跃连接数回调（WithConnectionGauge 注入；nil = 不回调）。
 	// events 包不感知指标实现，装配层经它单点接线。
 	connGauge func(int64)
+	// shutdownOnce/shutdownCh 控制 SSE 优雅关停：关闭后所有活跃流立即退出，
+	// 新接入直接返回 503 EVENTS_SHUTDOWN（独立于 Bus.Close，供 http.Server.Shutdown 前调用）。
+	shutdownOnce sync.Once
+	shutdownCh   chan struct{}
 }
 
 // Option Handler 配置项。
@@ -119,11 +124,12 @@ func WithLogger(l *slog.Logger) Option {
 // NewHandler 创建 SSE handler。bus 为事件来源，opts 可覆盖版本/上限/心跳/日志。
 func NewHandler(bus *Bus, opts ...Option) *Handler {
 	h := &Handler{
-		bus:       bus,
-		logger:    slog.Default(),
-		version:   "dev",
-		maxConns:  DefaultMaxConns,
-		heartbeat: DefaultHeartbeat,
+		bus:        bus,
+		logger:     slog.Default(),
+		version:    "dev",
+		maxConns:   DefaultMaxConns,
+		heartbeat:  DefaultHeartbeat,
+		shutdownCh: make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -137,6 +143,29 @@ func (h *Handler) ActiveConnections() int {
 		return 0
 	}
 	return int(h.conns.Load())
+}
+
+// Shutdown 通知所有活跃 SSE 连接立即结束流并拒绝后续新接入。
+// 幂等、并发安全；供组合根在 http.Server.Shutdown 之前调用，避免长连接拖满关服超时。
+func (h *Handler) Shutdown() {
+	if h == nil || h.shutdownCh == nil {
+		return
+	}
+	h.shutdownOnce.Do(func() {
+		close(h.shutdownCh)
+	})
+}
+
+func (h *Handler) isShuttingDown() bool {
+	if h == nil || h.shutdownCh == nil {
+		return false
+	}
+	select {
+	case <-h.shutdownCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // notifyConns 把当前活跃连接数推给装配期注册的 gauge 回调（绝对值 Set，
@@ -164,8 +193,14 @@ func setSSEFrameDeadline(w http.ResponseWriter) {
 }
 
 // ServeHTTP 处理 GET /api/v1/events（SSE 流）。
-// 生命周期：占坑（并发计数）→ 校验 → 订阅 → 首帧（retry+hello）→ 事件循环 → defer 清理。
+// 生命周期：关停检查 → 占坑（并发计数）→ 校验 → 订阅 → 首帧（retry+hello）→ 事件循环 → defer 清理。
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 已进入关停阶段时直接拒绝，不占连接槽也不触发 gauge 抖动。
+	if h.isShuttingDown() {
+		h.writeError(w, http.StatusServiceUnavailable,
+			codeEventsShutdown, "事件服务已关闭")
+		return
+	}
 	// 先占坑再校验：占坑-检查-回退三步保证并发下计数不超卖也不漏减。
 	if n := h.conns.Add(1); n > h.maxConns {
 		h.conns.Add(-1)
@@ -183,6 +218,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		h.writeError(w, http.StatusInternalServerError,
 			codeNoStreamSupport, "当前响应不支持流式写入")
+		return
+	}
+
+	// 二次检查收窄"过初检后、进订阅前恰好触发 Shutdown"的竞态窗口。
+	if h.isShuttingDown() {
+		h.writeError(w, http.StatusServiceUnavailable,
+			codeEventsShutdown, "事件服务已关闭")
 		return
 	}
 
@@ -224,7 +266,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Last-Event-ID 续传不适用（错过的进度由前端重新拉取兜底）。
 	var id uint64
 	for {
+		if h.isShuttingDown() {
+			return
+		}
 		select {
+		case <-h.shutdownCh:
+			// 服务端优雅关停：立即结束流，由 defer 链关闭订阅并归还连接计数
+			return
 		case <-r.Context().Done():
 			// 客户端断开：defer 链完成清理（关订阅、退连接计数）
 			return
