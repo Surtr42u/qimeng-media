@@ -4,6 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -110,7 +114,35 @@ const pageCacheKiB = 32000
 const (
 	maxOpenConns = 6
 	maxIdleConns = 2
+	// dbFileMode 是 SQLite 主库、-wal/-shm 伴生文件与热备快照文件的统一权限
+	// （仅服务端属主可读写，防止同机/NAS 多用户环境下库内容与凭据哈希暴露）。
+	dbFileMode fs.FileMode = 0o600
 )
+
+// isInMemoryDBPath 判断传入 Open 的路径是否为 SQLite 内存库（无落盘文件，跳过 chmod）。
+func isInMemoryDBPath(path string) bool {
+	trimmed := strings.TrimSpace(path)
+	return trimmed == "" || trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory")
+}
+
+// tightenFilePermission 将指定路径权限收紧为 dbFileMode（0600）；
+// 文件不存在时静默忽略，文件系统不支持或报错时记录 Warn 降级而不阻断流程
+// （兼容 Windows 与部分忽略 POSIX 权限位的 NAS 挂载卷）。
+func tightenFilePermission(path string) {
+	if err := os.Chmod(path, dbFileMode); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("store: 收紧数据库文件权限失败（已降级继续）", "path", path, "mode", dbFileMode, "error", err)
+	}
+}
+
+// tightenDBPermissions 收紧 SQLite 主库文件及已存在的 -wal/-shm 伴生文件权限至 0600。
+func tightenDBPermissions(path string) {
+	if isInMemoryDBPath(path) {
+		return
+	}
+	for _, target := range []string{path, path + "-wal", path + "-shm"} {
+		tightenFilePermission(target)
+	}
+}
 
 func Open(path string) (*sql.DB, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=cache_size(-%d)&_txlock=immediate",
@@ -127,6 +159,7 @@ func Open(path string) (*sql.DB, error) {
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("store: 连接数据库 %s: %w", path, errors.Join(err, db.Close()))
 	}
+	tightenDBPermissions(path)
 	return db, nil
 }
 

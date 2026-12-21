@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -178,5 +179,32 @@ func TestVerifySnapshotSHA256MismatchAndOptional(t *testing.T) {
 	verified, digest, err := VerifySnapshotSHA256(dest)
 	if err != nil || verified || digest != "" {
 		t.Fatalf("无 sidecar 时 VerifySnapshotSHA256 = (%v, %q, %v), 期望 (false, \"\", nil)", verified, digest, err)
+	}
+}
+
+// TestVacuumIntoSetsStrictPermissions 验证快照本体与 .sha256 sidecar 在 POSIX 平台下
+// 均落盘为 0600 权限，且在 Windows 平台正常完成快照与校验。
+func TestVacuumIntoSetsStrictPermissions(t *testing.T) {
+	conn := newTestConn(t)
+	dest := filepath.Join(t.TempDir(), "snap-perm.db")
+
+	if err := VacuumInto(conn, dest); err != nil {
+		t.Fatalf("VacuumInto 失败: %v", err)
+	}
+	if err := VerifySnapshotIntegrity(dest); err != nil {
+		t.Fatalf("快照完整性校验失败: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不使用 POSIX 文件权限位，已验证快照生成与完整性校验")
+	}
+
+	for _, p := range []string{dest, dest + SnapshotSHA256Suffix} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("Stat(%s) 失败: %v", p, err)
+		}
+		if got := info.Mode().Perm(); got != dbFileMode {
+			t.Fatalf("快照产物 %s 权限 = %#o, want %#o", p, got, dbFileMode)
+		}
 	}
 }

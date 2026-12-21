@@ -58,9 +58,9 @@ const snapshotTempSuffix = ".tmp"
 // sidecarSHA256Suffix 语义一致，两处注释互指）。
 const SnapshotSHA256Suffix = ".sha256"
 
-// snapshotSidecarMode 是 .sha256 sidecar 文件权限（仅服务端属主可读写，
-// 与密钥/数据库隐私边界及 gosec G306 一致）。
-const snapshotSidecarMode fs.FileMode = 0o600
+// snapshotSidecarMode 是 .sha256 sidecar 文件权限，与主库/快照本体共用 dbFileMode（0600，
+// 仅服务端属主可读写，符合数据库隐私边界与 gosec G306）。
+const snapshotSidecarMode = dbFileMode
 
 // sha256HexLength 是标准 SHA-256 十六进制摘要字符长度（32 字节 = 64 hex）。
 const sha256HexLength = 64
@@ -108,6 +108,9 @@ func vacuumInto(db *sql.DB, destPath string, renameFn func(string, string) error
 	if _, err := db.Exec("VACUUM INTO ?", tmpPath); err != nil {
 		return cleanupOnFailure(fmt.Errorf("store: VACUUM INTO 快照 %s: %w", destPath, err), tmpPath)
 	}
+	// VACUUM INTO 新建的临时快照按进程 umask 创建（常见 0644）；转正前立即收紧为 0600，
+	// 保证快照本体与 .sha256 sidecar 具备一致的属主只读写边界。
+	tightenFilePermission(tmpPath)
 	if err := VerifySnapshotIntegrity(tmpPath); err != nil {
 		return cleanupOnFailure(fmt.Errorf("store: 快照完整性校验未通过 %s: %w", destPath, err), tmpPath)
 	}

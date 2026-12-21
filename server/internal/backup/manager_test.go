@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -495,5 +496,42 @@ func TestListAndOpenExcludeTempAndSidecar(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].Name != info.Name {
 		t.Fatalf("List 应仅含已转正快照 %q, 得到 %+v", info.Name, list)
+	}
+}
+
+// TestCreateTightensBackupDirPermission 验证备份目录新建与存量宽权限目录在 Create 后
+// 均收紧为 0700（Windows 跳过 POSIX 权限位断言但保留正常创建行为验证）。
+func TestCreateTightensBackupDirPermission(t *testing.T) {
+	freshDir := filepath.Join(t.TempDir(), "fresh-backups")
+	mFresh, _ := newTestManager(t, freshDir, 3, fakeSnapshot(t))
+	if _, err := mFresh.Create(context.Background()); err != nil {
+		t.Fatalf("新建目录 Create 失败: %v", err)
+	}
+
+	existingDir := filepath.Join(t.TempDir(), "legacy-backups")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
+		t.Fatalf("创建存量测试目录失败: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(existingDir, 0o755); err != nil {
+			t.Fatalf("设置存量测试目录 0755 失败: %v", err)
+		}
+	}
+	mLegacy, _ := newTestManager(t, existingDir, 3, fakeSnapshot(t))
+	if _, err := mLegacy.Create(context.Background()); err != nil {
+		t.Fatalf("存量目录 Create 失败: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不使用 POSIX 目录权限位，已验证备份目录创建与快照落盘")
+	}
+	for _, dir := range []string{freshDir, existingDir} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("Stat(%s) 失败: %v", dir, err)
+		}
+		if got := info.Mode().Perm(); got != backupDirMode {
+			t.Fatalf("备份目录 %s 权限 = %#o, want %#o", dir, got, backupDirMode)
+		}
 	}
 }

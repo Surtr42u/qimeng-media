@@ -40,6 +40,9 @@ const timeLayout = "20060102-150405"
 // 语义一致，两处注释互指；backup 包不依赖 store，保持分层解耦）。
 const sidecarSHA256Suffix = ".sha256"
 
+// backupDirMode 是备份快照目录权限（仅服务端属主可进入与读写，与数据库/快照 0600 边界一致）。
+const backupDirMode fs.FileMode = 0o700
+
 // nameRe 编译一次全局复用（List/Delete/Open/Create 轮转判定共用）。
 var nameRe = regexp.MustCompile(snapshotNamePattern)
 
@@ -167,8 +170,13 @@ func (m *Manager) Create(ctx context.Context) (Info, error) {
 		// 服务端自产名字过不了自家白名单 = 格式漂移事故，直接报错暴露。
 		return Info{}, fmt.Errorf("backup: 生成的快照名 %q 未过白名单 %s", name, snapshotNamePattern)
 	}
-	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+	if err := os.MkdirAll(m.dir, backupDirMode); err != nil {
 		return Info{}, fmt.Errorf("backup: 创建备份目录 %s: %w", m.dir, err)
+	}
+	// 存量升级目录可能仍为 0755，MkdirAll 不改已有目录权限；尽力收紧至 0700，
+	// 不支持 POSIX 权限的文件系统仅记 Warn 降级不阻断快照。
+	if err := os.Chmod(m.dir, backupDirMode); err != nil {
+		m.logger.Warn("backup: 收紧备份目录权限失败（已降级继续）", "dir", m.dir, "mode", backupDirMode, "error", err)
 	}
 	dest := filepath.Join(m.dir, name)
 	if err := m.snapshot(ctx, dest); err != nil {
