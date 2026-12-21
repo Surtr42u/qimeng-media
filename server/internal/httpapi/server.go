@@ -554,3 +554,11 @@ func (s *Server) GetApiV1Healthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) GetApiV1Events(w http.ResponseWriter, r *http.Request) {
 	s.sse.ServeHTTP(w, r)
 }
+
+// ShutdownSSE 通知所有活跃 SSE 长连接立即退出并拒绝后续新接入（幂等），
+// 供组合根在 http.Server.Shutdown 之前调用，避免活跃 SSE 拖满关服超时。
+func (s *Server) ShutdownSSE() {
+	if s.sse != nil {
+		s.sse.Shutdown()
+	}
+}

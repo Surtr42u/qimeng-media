@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -331,4 +333,106 @@ func TestSSELibraryChangedMetadataOnlyPayload(t *testing.T) {
 		"event: library.changed\ndata: null\nid: 4\n\n"; got != want {
 		t.Fatalf("非 MetadataOnly 范围广播帧逐字节不符:\n got  %q\n want %q", got, want)
 	}
+}
+
+func TestSSEShutdownClosesActiveStreamsAndRejectsNew(t *testing.T) {
+	bus := NewBus(nil, 0)
+	defer bus.Close()
+
+	var gauge atomic.Int64
+	gauge.Store(-1)
+	h := NewHandler(bus, WithHeartbeat(time.Hour), WithConnectionGauge(func(n int64) {
+		gauge.Store(n)
+	}))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, r1 := sseGet(t, srv, ctx)
+	readFrame(t, r1) // retry
+	readFrame(t, r1) // hello
+
+	_, r2 := sseGet(t, srv, ctx)
+	readFrame(t, r2) // retry
+	readFrame(t, r2) // hello
+
+	if got := h.ActiveConnections(); got != 2 {
+		t.Fatalf("活跃连接数 = %d, want 2", got)
+	}
+	if got := bus.SubscriberCount(); got != 2 {
+		t.Fatalf("总线订阅数 = %d, want 2", got)
+	}
+
+	// 仅调用 Handler.Shutdown（此时 bus 仍未 Close），活跃连接应立即结束流并释放计数与订阅。
+	start := time.Now()
+	h.Shutdown()
+	for i, r := range []*bufio.Reader{r1, r2} {
+		if _, err := r.ReadString('\n'); err != io.EOF {
+			t.Fatalf("连接 %d 在 Shutdown 后应读到 EOF，得到 err = %v", i+1, err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("Shutdown 释放活跃 SSE 耗时过长: %v", elapsed)
+	}
+
+	waitFor(t, "SSE 连接计数归零", func() bool { return h.ActiveConnections() == 0 })
+	waitFor(t, "总线订阅数归零", func() bool { return bus.SubscriberCount() == 0 })
+	waitFor(t, "SSE gauge 归零", func() bool { return gauge.Load() == 0 })
+
+	// 关停后新接入必须直接返回 503 EVENTS_SHUTDOWN，且不增加连接计数或订阅数。
+	resp, err := http.Get(srv.URL + "/api/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("关停后状态码 = %d, want 503", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	var body struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != codeEventsShutdown {
+		t.Fatalf("code = %q, want %q", body.Code, codeEventsShutdown)
+	}
+	if body.Message == "" {
+		t.Fatal("message 不应为空")
+	}
+	if got := h.ActiveConnections(); got != 0 {
+		t.Fatalf("拒绝新连接后活跃连接数 = %d, want 0", got)
+	}
+	if got := bus.SubscriberCount(); got != 0 {
+		t.Fatalf("拒绝新连接后总线订阅数 = %d, want 0", got)
+	}
+}
+
+func TestSSEShutdownIdempotentAndConcurrent(t *testing.T) {
+	// nil 接收者安全无操作。
+	var nilHandler *Handler
+	nilHandler.Shutdown()
+
+	bus := NewBus(nil, 0)
+	defer bus.Close()
+	h := NewHandler(bus, WithHeartbeat(time.Hour))
+
+	// 顺序与并发重复调用均应幂等且不 panic。
+	h.Shutdown()
+	h.Shutdown()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.Shutdown()
+		}()
+	}
+	wg.Wait()
 }
