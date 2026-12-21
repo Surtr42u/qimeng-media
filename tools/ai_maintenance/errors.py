@@ -638,8 +638,8 @@ def source_in_library_root(message: str = "源文件位于媒体库根内，禁�
         category="usage",
         exit_code=2,
         recovery=(
-            "库内文件已建索引，移动/改名走 media.organize.apply 或 asset.rename；"
-            "删除走回收站。只有库根之外的源文件才用 asset.ingest.local。"
+            "库内文件已建索引，移动/改名走 asset.organize；"
+            "删除走回收站。只有库根之外的源文件才用 asset.ingest(mode='local')。"
         ),
         details=details,
         mutation_rejected=True,

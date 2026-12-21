@@ -43,10 +43,6 @@ def _find(items: list, trash_id: str):
     return None
 
 
-def trash_list(ctx: ToolContext, payload: dict) -> list:
-    return _trash_items(ctx)
-
-
 def trash_restore(ctx: ToolContext, payload: dict) -> dict:
     trash_id = _trash_id(payload)
     before = _trash_items(ctx)

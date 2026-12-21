@@ -416,8 +416,8 @@ class ApiClient:
         req = request.Request(self._url(path, query), data=stream, method="POST", headers=headers)
         return send(self.opener, req, token=self.token, timeout=self.timeout)
 
-    def delete(self, path: str, timeout: float | None = None):
-        req = request.Request(self._url(path), method="DELETE", headers=self._headers())
+    def delete(self, path: str, query: dict | None = None, timeout: float | None = None):
+        req = request.Request(self._url(path, query), method="DELETE", headers=self._headers())
         return send(self.opener, req, token=self.token,
                     timeout=self.timeout if timeout is None else timeout)
 
