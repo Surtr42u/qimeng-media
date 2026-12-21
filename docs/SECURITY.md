@@ -109,13 +109,13 @@
 
 - **Host 校验（DNS rebinding 防御）**：最外层中间件默认只放行 IPv4/IPv6 字面量、`localhost` 与空 Host（HTTP/1.0），其余 403 `INVALID_PARAM`；域名访问（如 Tailscale MagicDNS）须显式加入 `trusted_hosts` / `QIMENG_TRUSTED_HOSTS`（`host_check_test.go` 锁定伪 IP 域名拒绝）。
 - **桌面壳探活、临时地址参数与 origin 守卫（P3-4 / BL-PORT-1）**：设置窗锁定 CSP `connect-src ipc: http://ipc.localhost` 且服务端零 CORS；保存前 Rust 侧匿名探活 `/api/v1/instance`（5s/禁重定向/64 KiB/校验 `instanceId`），失败不覆盖配置；主窗支持可选命令行 `--server-url <url>` 仅作本次会话临时地址（经同款 `normalize_server_url` 校验且绝不覆写 `server.json`，非法值忽略回退）；主窗与受管子窗均按完整 origin `(scheme, host, port_or_known_default)` 守卫，切服关闭全部旧服子窗。
-- **局域网发现（UDP 18421）与 PC 端口自动回退（BL-PORT-1）**：仅通配 IPv4 监听时开放，96 字节定长请求、小包单播回应、仅私网/链路本地/回环来源、限速 20 次/秒、无状态表增长、不含任何业务/路径/凭据数据；回包未经认证，**仅作登录页候选，严禁用于已登录会话切服**（详见 [server/README](../server/README.md#局域网发现)）。`QIMENG_PORT_AUTO_FALLBACK` 默认关闭（仅 PC 启动脚本开启），回退时绑定 OS 空闲端口并把真实绑定端口接入局域网发现；`<DataDir>/runtime-endpoint.json` 经 `os.Root` 原子以 `0600` 写入并在退出时按 PID 属主清理，仅含本机端口/PID 元信息，不含任何凭据或路径隐私。
+- **局域网发现（UDP 18421）与 PC 端口自动回退（BL-PORT-1）**：仅通配 IPv4 监听时开放，96 字节定长请求、小包单播回应、仅私网/链路本地/回环来源、限速 20 次/秒、无状态表增长、不含任何业务/路径/凭据数据；回包未经认证，**仅作登录页候选，严禁用于已登录会话切服**（详见 [server/README](../server/README.md#局域网发现)）。`QIMENG_PORT_AUTO_FALLBACK` 默认关闭（仅 PC 启动脚本开启），回退时绑定 OS 空闲端口并把真实绑定端口接入局域网发现；`<DataDir>/runtime-endpoint.json` 经 `os.Root` 原子以 `0600` 写入并在退出时按 PID 属主清理，仅含本机端口/PID 元信息，不含任何凭据或路径隐私；AI 工具层通过可选 `QIMENG_RUNTIME_ENDPOINT_FILE`（配合 `QIMENG_API_BASE` 未设或 `auto`）读取该文件时仅接受普通文件（拒符号链接/reparse point、校验 dev/ino、≤`16 KiB`），仅放行 `http` 回环地址（`localhost` / 回环 IP），校验失败 fail-closed 且报错仅含变量名不泄路径或文件内容。
 
 ---
 
 ## 备份快照与作者总表镜像
 
-- **数据库热备快照**：快照含 argon2id 口令哈希与全库数据（高密级，放 `DataDir/backups/`，异地传输自行加密）；`/api/v1/backups*` 需 Bearer、文件名严格匹配 `^qimeng-\d{8}-\d{6}\.db$` 并经 `os.Root` 锚定；`DELETE` 直接物理删快照；扫描自噬防线自动排除 DataDir；在线无恢复端点，离线恢复见 [RESTORE](RESTORE.md#新环境恢复步骤)。SQLite 默认 `WAL/FULL`（ADR-0048）优先保已提交行为数据，但仍不替代独立副本。
+- **数据库热备快照与文件权限**：SQLite 主库及已存在的 `-wal`/`-shm` 伴生文件（`store.Open`）、热备快照本体与 `.sha256` sidecar（`VACUUM INTO` 转正前）、离线恢复落盘库与 `pre-restore` 保护备份（`restore-snapshot`）均收紧至 `0600`，`DataDir/backups/` 目录在创建及每次快照时收紧至 `0700`（不支持 POSIX 权限的挂载卷或 Windows 仅记 Warn 降级不阻断；未来 NAS 实机挂载权限待复验）。快照含 argon2id 口令哈希与全库数据（高密级，放 `DataDir/backups/`，异地传输自行加密）；`/api/v1/backups*` 需 Bearer、文件名严格匹配 `^qimeng-\d{8}-\d{6}\.db$` 并经 `os.Root` 锚定；`DELETE` 直接物理删快照；扫描自噬防线自动排除 DataDir；在线无恢复端点，离线恢复见 [RESTORE](RESTORE.md#新环境恢复步骤)。SQLite 默认 `WAL/FULL`（ADR-0048）优先保已提交行为数据，但仍不替代独立副本。
 - **作者总表镜像（ADR-0023，唯一例外写点）**：`PUT /api/v1/authors/mirror` 需 Bearer 且仅接受绝对路径（默认空=关闭）；**配置后服务端具备向该路径原子覆写 UTF-8 文本的能力（高权限原语）**，路径须仅指向本机 TXT 文件、严禁指向脚本/配置/`authorized_keys`；单向尽力而为（失败记 Warn 不回滚业务）。
 - **Web 浏览器本地维护目录**：仅操作当前 origin 明确授权的 `DirectoryHandle`（IndexedDB 事务 complete 确认），上传归档副本同名拒覆盖；原手机内嵌两代维护目录与跨端 `qimeng_backup.json` 已于 Phase 1 退役。
 

@@ -30,6 +30,7 @@
 - **作者与查询要点**：AI 作者检索走 `GET /api/v1/authors/query`（keyset 分页，默认 20 / 上限 100）；`creatorprofile` 复用 `kv_settings` + 独立版本墓碑（`0021`/`0022`），HTML 解析用官方 `golang.org/x/net/html` tokenizer，离线头像仅在 `GET /profile/avatar` 返回（见 [作者 API](../docs/api/authors.md#作者公开档案与维护)、[SECURITY](../docs/SECURITY.md#作者公开资料出站访问)、[迁移专题](../docs/domain/migration.md#作者公开档案)）；列表/推荐/热榜查询策略见 [筛选专题](../docs/domain/filtering.md#查询执行策略与性能边界)、[推荐专题](../docs/domain/recommendation.md#16-输入装载策略与性能边界) 与 [统计专题](../docs/domain/statistics.md#热榜查询策略与性能边界)。
 - **推荐共享计算与流控**：推荐共享冷算最多接纳 `min(2, GOMAXPROCS)` 个不同键，完成后移出登记再发完成信号（失败/超预算不缓存，见 [推荐后处理](../docs/domain/recommendation.md#14-排序后处理既有机制必须保留)），关服前 `CloseRecommendCache` 收齐。
 - **库文件指标刷新与流量计数**：`mediawrite` 单 worker 在变更后 1 秒合并刷新库指标（3 秒超时、无变更不轮询，关服收齐）；HTTP 入口单 `Server` 原子累计正文 `appRxBytes/appTxBytes`（见 [监控](../docs/OBSERVABILITY.md#影库服务流量范围)）。
+- **优雅关服顺序**：`signal.NotifyContext` 前移并统一挂接富化自愈重算与全部后台任务；收到退出信号后先调用 `ShutdownSSE()` 立即释放活跃 SSE 长连接并拒绝新接入（503 `EVENTS_SHUTDOWN`），再限时执行 `http.Server.Shutdown`（`10s` 超时则记 Warn 并强制断开剩余连接），随后 `CloseRecommendCache()`，再依次以独立新鲜 `10s` 超时收敛作者公开资料维护、媒体库扫描调度、富化自愈重算、缩略图及图片尺寸回填、存量 SHA-256 补算与感知哈希补算（超时记 Warn 不死等），最后关闭缩略图工作池、在途上传会话、事件总线、库指标并按 PID 属主清理 `runtime-endpoint.json`，最终关数据库与结构化日志。
 - **纯函数与包边界门禁（D-14）**：`recommend`/`stats`/`sourcematcher`/`authoring` 严守零 IO 纯算法边界，`perceptualhash` 仅允许纯内存/图像标准库与 `golang.org/x/image/webp`，由 `internal/architecture/purity_test.go`、`author_tx_boundaries_test.go`（`httpapi` 全包零事务）及 `server/.golangci.yml` `depguard` 强制；包整理按维护收益务实收口，不作无意义大搬移。
 - **缩略图、内网直出与后台让路（D-22）**：`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测、256 预算、缺失尺寸补算与 `os.Root` 孤儿对账详规见 [缩略图专题](../docs/domain/thumbnails.md#回填与并发) 与 [图片尺寸后台准备](../docs/domain/thumbnails.md#图片尺寸后台准备)；`httpapi/media.go` 对 ≤ `8 MiB` 常规缩略图单次读盘算强 ETag（保留 `ADR-0040` 原件 `os.Stat` 二次版本复核），`origURL` 在 `contentVersion > 0` 时附 `&v=content_version`（**严守 `ADR-0027` `private, max-age=<ttl>`，禁改 1 年 `immutable`**）；`bgbudget` 协调 P0 前台、P1 缩略图预热（5s 活跃窗降并发 1）与 P2 SHA-256 / 感知哈希单并发限速补算（10s 活跃窗让路），并支持 `scanner` 在 5s 前台活跃窗内温和步进让路；Linux/NAS 宿主机 `tcp_slow_start_after_idle = 0` 调优见 [deploy/README](../deploy/README.md)。
 
@@ -78,7 +79,7 @@
 
 ## Windows 启动端口预检
 
-Hyper-V/WSL2/Docker 的 `winnat` 会动态预留含 `8420` 的 TCP 端口段导致 `WSAEACCES`。`_server-common.cmd` 启服前优先探测 `<DataDir>/runtime-endpoint.json` 或首选端口的 `/readyz`（复用已在运行的健康后端，防同库双实例），未运行时以 `-AutoFallback -PortFile <temp>` 调用 `tools/ensure-listen-port.ps1`（需 PowerShell 7.1+ `pwsh`，不回退 5.1）并向服务端注入 `QIMENG_PORT_AUTO_FALLBACK=1`：
+Hyper-V/WSL2/Docker 的 `winnat` 会动态预留含 `8420` 的 TCP 端口段导致 `WSAEACCES`。`_server-common.cmd` 启服前（防双启）与桌面模式等就绪时均优先探测 `<DataDir>/runtime-endpoint.json` 或首选端口，须同时通过 `/readyz`（200）与 `/api/v1/instance`（200 且 JSON 含非空字符串 `instanceId` 与 `version`，禁重定向）联合核验后方认定为运行中的绮梦后端（防止误判占端口的其他服务、避免同库双实例），未运行时以 `-AutoFallback -PortFile <temp>` 调用 `tools/ensure-listen-port.ps1`（需 PowerShell 7.1+ `pwsh`，不回退 5.1）并向服务端注入 `QIMENG_PORT_AUTO_FALLBACK=1`：
 
 - **自动回退模式（`-AutoFallback`，PC 启动器默认）**：首选端口可用则直接沿用；若被占用或命中 `winnat` 保留段，**不杀进程、不停止 `winnat`**，自动在 `18422..48420` 抽样选择避开 `18421` 与保留段的空闲端口写入 `-PortFile` 并退出 `0`；服务端监听成功后同步把真实地址传给局域网 UDP 发现（`18421`），原子落盘 `<DataDir>/runtime-endpoint.json`（优雅关闭仅在 `pid` 匹配时清理），`desktop` 模式下非 `8420` 时向桌面壳透传 `--server-url http://127.0.0.1:<port>`。
 - **严格预检模式（不传 `-AutoFallback`，保留全部原有退出码）**：检查 `QIMENG_LISTEN`（默认 8420）：
