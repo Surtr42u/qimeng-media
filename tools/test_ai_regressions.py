@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unittest
 
-from ai_maintenance import errors, plans, tools_media
+from ai_maintenance import errors, media_naming, plans, tools_media, tools_organize
 from ai_maintenance.runtime import ToolContext
 
 MEDIA_FAMILY = "守望先锋 朱诺"
@@ -18,6 +18,7 @@ class _FakeClient:
         self.assets_page = assets_page
         self.libraries = libraries
         self.seen = []
+        self.posts = []
 
     def get(self, path, query=None):
         self.seen.append((path, dict(query or {})))
@@ -27,49 +28,68 @@ class _FakeClient:
             return self.assets_page
         raise AssertionError("unexpected path: " + path)
 
+    def post(self, path, json_body=None, timeout=None):
+        self.posts.append((path, dict(json_body or {})))
+        return {"applied": len((json_body or {}).get("items") or []), "failed": 0, "items": []}
+
 
 class MediaDirectoryTest(unittest.TestCase):
     RAW = ["browser_a.png", "browser_b.png"]
 
-    def assets_page(self):
-        items = [{"id": "old-1", "fileName": f"{MEDIA_FAMILY} 1.png"},
-                 {"id": "raw-1", "fileName": self.RAW[0]},
-                 {"id": "raw-2", "fileName": self.RAW[1]}]
-        return {"items": items, "nextCursor": None}
+    def current_names(self):
+        return [f"{MEDIA_FAMILY} 1.png", *self.RAW]
 
     def groups(self):
         return [{"family": MEDIA_FAMILY,
                  "files": [{"name": name} for name in self.RAW],
                  "confidence": 1.0, "confirmed": True}]
 
-    def test_subdirectory_filter_is_sent_to_server(self):
-        client = _FakeClient(self.assets_page(), [{"id": "lib-1", "name": "合成库"}])
-        ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={}, target="127.0.0.1:18080", rulepack_version="2026-12-06.1")
-        result = tools_media.media_organize_prepare(
-            ctx, {"libraryId": "lib-1", "directory": "合集/朱诺", "groups": self.groups()})
-        queries = [q for p, q in client.seen if p == "/api/v1/assets"]
-        self.assertEqual("合集/朱诺", queries[0]["directory"])
-        self.assertEqual([2], result["plan"]["impact"]["workNumbers"])
-        self.assertEqual("合集/朱诺", result["plan"]["target"]["directory"])
+    def test_subdirectory_filter_and_plan_directory(self):
+        self.assertEqual("合集/朱诺", tools_media._directory({"directory": "合集/朱诺"}))
+        plan = media_naming.prepare_plan(
+            self.groups(), self.current_names(),
+            instance="127.0.0.1:18080", library={"id": "lib-1", "name": "合成库"},
+            directory="合集/朱诺")
+        self.assertEqual([2], plan["impact"]["workNumbers"])
+        self.assertEqual("合集/朱诺", plan["target"]["directory"])
 
-    def test_root_directory_sends_empty_string_and_keeps_files_without_relpath(self):
-        client = _FakeClient(self.assets_page(), [{"id": "lib-1", "name": "合成库"}])
-        ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={}, target="127.0.0.1:18080", rulepack_version="2026-12-06.1")
-        result = tools_media.media_organize_prepare(
-            ctx, {"libraryId": "lib-1", "groups": self.groups()})
-        queries = [q for p, q in client.seen if p == "/api/v1/assets"]
-        self.assertEqual("", queries[0]["directory"])
-        self.assertEqual([2], result["plan"]["impact"]["workNumbers"])
+        client = _FakeClient({"items": [], "nextCursor": None}, [{"id": "lib-1", "name": "合成库"}])
+        ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={},
+                          target="127.0.0.1:18080", rulepack_version="2026-12-21.1")
+        result = tools_organize.asset_organize(
+            ctx, {"assetId": "raw-1", "targetDirectory": "合集/朱诺", "dryRun": True})
+        self.assertEqual("dry_run", result["status"])
+        self.assertEqual("合集/朱诺", client.posts[0][1]["items"][0]["targetDirectory"])
 
-    def test_invalid_directory_is_rejected_before_any_listing(self):
-        client = _FakeClient(self.assets_page(), [{"id": "lib-1", "name": "合成库"}])
-        ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={}, target="127.0.0.1:18080", rulepack_version="2026-12-06.1")
+    def test_root_directory_normalizes_to_empty_string(self):
+        self.assertEqual("", tools_media._directory({}))
+        plan = media_naming.prepare_plan(
+            self.groups(), self.current_names(),
+            instance="127.0.0.1:18080", library={"id": "lib-1", "name": "合成库"})
+        self.assertEqual([2], plan["impact"]["workNumbers"])
+        self.assertEqual("", plan["target"]["directory"])
+
+        client = _FakeClient({"items": [], "nextCursor": None}, [{"id": "lib-1", "name": "合成库"}])
+        ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={},
+                          target="127.0.0.1:18080", rulepack_version="2026-12-21.1")
+        result = tools_organize.asset_organize(
+            ctx, {"assetId": "raw-1", "targetDirectory": "", "dryRun": True})
+        self.assertEqual("dry_run", result["status"])
+        self.assertEqual("", client.posts[0][1]["items"][0]["targetDirectory"])
+
+    def test_invalid_directory_is_rejected_before_any_call(self):
+        client = _FakeClient({"items": [], "nextCursor": None}, [{"id": "lib-1", "name": "合成库"}])
+        ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={},
+                          target="127.0.0.1:18080", rulepack_version="2026-12-21.1")
         for value in ("../escape", "/abs/path", "C:\\media", "a//b", "a/./b"):
             with self.assertRaises(errors.ToolError) as caught:
-                tools_media.media_organize_prepare(
-                    ctx, {"libraryId": "lib-1", "directory": value, "groups": self.groups()})
+                tools_media._directory({"directory": value})
             self.assertEqual("INVALID_INPUT", caught.exception.code)
-        self.assertFalse([p for p, _ in client.seen if p == "/api/v1/assets"])
+            with self.assertRaises(errors.ToolError) as caught:
+                tools_organize.asset_organize(
+                    ctx, {"assetId": "raw-1", "targetDirectory": value, "dryRun": True})
+            self.assertEqual("INVALID_INPUT", caught.exception.code)
+        self.assertEqual([], client.posts)
 
 
 class PlanInstanceBindingTest(unittest.TestCase):

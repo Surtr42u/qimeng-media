@@ -113,10 +113,16 @@ class CatalogDiscoveryTest(unittest.TestCase):
         self.assertEqual("INVALID_INPUT", raised.exception.code)
 
     def test_describe_returns_schema_examples_and_rules_excerpt(self):
-        from ai_maintenance import catalog as catalog_mod
-        ctx = local_ctx()
-        described = catalog_mod.platform_tool_describe(ctx, {"toolId": "asset.organize"})
-        tool = described["tool"]
+        config = local_config()
+        spec = registry.get("asset.organize")
+        self.assertIsNotNone(spec)
+        tool = registry.describe_spec(
+            spec,
+            config.document(),
+            rules=config.rules,
+            granted_permissions=config.granted_permissions,
+            env={},
+        )
         self.assertEqual("media", tool["domain"])
         self.assertIn("inputSchema", tool)
         self.assertTrue(tool["examples"])
@@ -124,9 +130,7 @@ class CatalogDiscoveryTest(unittest.TestCase):
         self.assertIn("mediaNaming", tool["rulesExcerpt"])
         self.assertTrue(tool["implementationAvailable"])
         self.assertTrue(tool["goApiRequirements"])
-        with self.assertRaises(errors.ToolError) as raised:
-            catalog_mod.platform_tool_describe(ctx, {"toolId": "no.such"})
-        self.assertEqual("UNKNOWN_TOOL", raised.exception.code)
+        self.assertIsNone(registry.get("no.such"))
 
     def test_playbook_list_get_and_unknown(self):
         from ai_maintenance import catalog as catalog_mod
@@ -172,19 +176,23 @@ class CatalogDiscoveryTest(unittest.TestCase):
         from ai_maintenance import catalog as catalog_mod
         catalog = catalog_mod.platform_catalog(local_ctx(), {})
         self.assertEqual("platform.playbook", catalog["discovery"]["playbook"])
+        self.assertEqual("guide(scene)", catalog["discovery"]["guide"])
+        self.assertEqual("tools/list", catalog["discovery"]["schema"])
+        self.assertNotIn("describeTool", catalog["discovery"])
+        self.assertNotIn("rules", catalog["discovery"])
 
     def test_rules_on_demand(self):
-        from ai_maintenance import catalog as catalog_mod
+        from ai_maintenance import catalog as catalog_mod, guides
         config = local_config()
         ctx = local_ctx(config)
-        payload = catalog_mod.platform_rules(ctx, {"domain": "media"})
+        card = guides.render_guide("organize", rules=config.rules)
+        self.assertEqual(config.rulepack_version, card["rulesVersion"])
+        payload = catalog_mod.platform_context(ctx, {"domain": "media"})
         self.assertEqual(config.rulepack_version, payload["rulepackVersion"])
-        self.assertIn("mediaNaming", payload["sections"])
-        self.assertNotIn("authorActions", payload["sections"])
-        single = catalog_mod.platform_rules(ctx, {"sections": ["permissions"]})
-        self.assertEqual(["permissions"], list(single["sections"].keys()))
+        self.assertIn("permissions", payload["rules"])
+        self.assertNotIn("authorActions", payload["rules"])
         with self.assertRaises(errors.ToolError) as raised:
-            catalog_mod.platform_rules(ctx, {"sections": ["noSuchSection"]})
+            catalog_mod.platform_context(ctx, {"domain": "noSuchDomain"})
         self.assertEqual("INVALID_INPUT", raised.exception.code)
 
     def test_rules_change_reflected_without_full_load(self):
@@ -200,8 +208,8 @@ class CatalogDiscoveryTest(unittest.TestCase):
             ctx = local_ctx(config)
             catalog = catalog_mod.platform_catalog(ctx, {})
             self.assertEqual("2099-01-01.1", catalog["rulepackVersion"])
-            rules = catalog_mod.platform_rules(ctx, {"sections": ["permissions"]})
-            self.assertEqual("2099-01-01.1", rules["rulepackVersion"])
+            context = catalog_mod.platform_context(ctx, {"domain": "system"})
+            self.assertEqual("2099-01-01.1", context["rulepackVersion"])
         finally:
             temp.unlink(missing_ok=True)
 
@@ -285,12 +293,12 @@ class LazyLoadingAndRegistryTest(unittest.TestCase):
 
         def work(_index):
             catalog = catalog_mod.platform_catalog(ctx, {})
-            rules = catalog_mod.platform_rules(ctx, {"sections": ["permissions"]})
-            return catalog["toolCount"], sorted(rules["sections"].keys())
+            context = catalog_mod.platform_context(ctx, {"domain": "system"})
+            return catalog["toolCount"], "permissions" in context["rules"]
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(work, range(24)))
-        expected = (len(registry.TOOLS), ["permissions"])
+        expected = (len(registry.TOOLS), True)
         self.assertTrue(all(item == expected for item in results))
 
 

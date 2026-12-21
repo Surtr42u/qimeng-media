@@ -13,7 +13,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from ai_maintenance import errors, media_naming, media_scan, tools_media
+from ai_maintenance import errors, media_naming, media_scan
 from ai_maintenance.runtime import ToolContext
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,18 +180,17 @@ class MediaScanTest(unittest.TestCase):
         with temp_dir_context() as root:
             (root / "x.png").write_bytes(b"x")
             env = self._env([root])
+            with self.assertRaises(errors.ToolError) as caught:
+                media_scan.build_scan_plan(
+                    {"scan": {"libraryId": "lib-1", "perceptualLimit": 0}}, env=env)
+            self.assertEqual("INVALID_INPUT", caught.exception.code)
 
-            class FakeClient:
-                def get(self, path, query=None):
-                    self.last = (path, query)
-                    return [{"id": "lib-1", "name": "合成库", "rootPath": str(root)}]
-
-            ctx = ToolContext(client=FakeClient(), env=env, rules={"mediaOrganize": {}})
-            result = tools_media.media_organize_prepare(
-                ctx, {"scan": {"libraryId": "lib-1", "perceptualLimit": 0}})
-            self.assertEqual("content-scan", result["diagnostics"]["mode"])
-            self.assertEqual("lib-1", result["plan"]["roots"]["source"]["libraryId"])
-            self.assertEqual(1, result["plan"]["impact"]["sourceFileCount"])
+            plan = media_scan.build_scan_plan(
+                {"scan": {"root": str(root), "libraryId": "lib-1", "perceptualLimit": 0}},
+                env=env,
+            )
+            self.assertEqual("lib-1", plan["roots"]["source"]["libraryId"])
+            self.assertEqual(1, plan["impact"]["sourceFileCount"])
 
 
 class NamingWorkflowFixTest(unittest.TestCase):

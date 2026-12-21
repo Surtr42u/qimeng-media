@@ -14,8 +14,8 @@ TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
 from ai_maintenance import (errors, media_primitives, mcp_server,  # noqa: E402
-                            pathguard, recipes, registry, targets, tools_author,
-                            tools_query)
+                            pathguard, recipes, registry, targets,
+                            tools_author_v2, tools_query)
 
 
 class _FakeClient:
@@ -279,16 +279,22 @@ class AuthorToolTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(errors.ToolError):
                 tools_query.author_query(ctx, payload)
 
-    def test_author_create_requires_confirm_and_reads_back(self):
+    def test_author_create_dry_run_and_reads_back(self):
         client = _FakeClient(authors=[{"id": "a1", "displayName": "Alice", "type": "regular",
-                                       "fileCount": 0}], created={"id": "a1"})
+                                       "fileCount": 0}],
+                             created={"id": "a1", "displayName": "Alice", "type": "regular"})
         ctx = type("Ctx", (), {"client": client})()
-        with self.assertRaises(errors.ToolError) as caught:
-            tools_author.author_create(ctx, {"displayName": "Alice", "confirm": False})
-        self.assertEqual("NOT_CONFIRMED", caught.exception.code)
-        result = tools_author.author_create(ctx, {"displayName": "Alice", "confirm": True})
-        self.assertEqual("a1", result["authorId"])
+        preview = tools_author_v2.author_upsert(
+            ctx, {"action": "create", "displayName": "Alice", "dryRun": True})
+        self.assertEqual("dry_run", preview["status"])
+        self.assertEqual([], client.posts)
+        result = tools_author_v2.author_upsert(
+            ctx, {"action": "create", "displayName": "Alice"})
+        self.assertEqual("applied", result["status"])
+        self.assertEqual("a1", result["author"]["id"])
         self.assertEqual([("/api/v1/authors", {"displayName": "Alice"})], client.posts)
+        queried = tools_query.author_query(ctx, {"q": "Alice"})
+        self.assertEqual("a1", queried["items"][0]["id"])
 
 
 class TargetTests(unittest.TestCase):

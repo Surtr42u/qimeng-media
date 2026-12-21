@@ -1,15 +1,10 @@
-"""作者链共享辅助与遗留单测入口。
+"""作者链共享辅助（供 tools_author_v2.py 与 task_admin.py 复用）。
 
-- 共享辅助（供 tools_author_v2.py 与 task_admin.py 复用）：
-  `PROFILE_FIELDS`/`X_PROFILE_FIELDS`、`_read_authors`、`_authors_index`、
-  `_author_or_fail`、`_author_id`、`_normalize_profile`、`_flat_view`、
-  `_merge_profile`、`_diff_profile`、`_submission`。
-- `author_create` 与 `_author_snapshot` 仅作既有配方单测兼容保留。
+提供 `PROFILE_FIELDS` / `X_PROFILE_FIELDS` 与作者列表索引、档案归一/合并/比较/提交载荷构造。
 """
 from __future__ import annotations
 
-from . import errors, validation
-from .runtime import ToolContext
+from . import errors
 
 PROFILE_FIELDS = ("nickname", "biography", "avatarUrl", "homepageUrl", "evidenceUrls",
                   "status", "autoRefresh", "feedUrl", "trackUpdates")
@@ -48,16 +43,6 @@ def _author_id(payload: dict, key: str = "authorId") -> str:
     if len(value) > 512 or any(ord(ch) < 32 for ch in value):
         raise errors.invalid_input(f"{key} 非法")
     return value
-
-
-def _author_snapshot(author: dict) -> dict:
-    return {
-        "id": author.get("id"),
-        "displayName": author.get("displayName"),
-        "type": author.get("type"),
-        "fileCount": author.get("fileCount"),
-        "followed": author.get("followed"),
-    }
 
 
 def _normalize_profile(profile) -> dict:
@@ -165,38 +150,3 @@ def _submission(normalized: dict) -> dict:
     if isinstance(normalized.get("xProfile"), dict):
         body["xProfile"] = dict(normalized["xProfile"])
     return body
-
-
-# --------------------------------------------------------------------------- #
-# 新建作者（既有配方单测兼容保留）
-# --------------------------------------------------------------------------- #
-
-def author_create(ctx: ToolContext, payload: dict) -> dict:
-    """POST /authors：按名新建或复用常规作者（只建作者行，不写 TXT/不关联文件）。"""
-    if payload.get("confirm") is not True:
-        raise errors.not_confirmed("author.create")
-    display_name = payload.get("displayName")
-    problems = validation.validate_author_name(display_name)
-    if problems:
-        raise errors.invalid_input("作者名校验失败", details=problems)
-    created = ctx.client.post("/api/v1/authors", {"displayName": display_name})
-    if not isinstance(created, dict) or not isinstance(created.get("id"), str):
-        raise errors.internal_error("新建作者响应缺少 id")
-    author_id = created["id"]
-    index = _authors_index(ctx.client)
-    author = index.get(author_id)
-    if author is None:
-        raise errors.readback_mismatch("新建作者未出现在作者列表", {"authorId": author_id})
-    return {
-        "status": "applied",
-        "tool": "author.create",
-        "summary": "已按名新建或复用作者（未写 TXT、未关联文件）",
-        "authorId": author_id,
-        "author": _author_snapshot(author),
-        "readback": {
-            "authorId": author_id,
-            "displayName": author.get("displayName"),
-            "type": author.get("type"),
-            "fileCount": author.get("fileCount"),
-        },
-    }
