@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[json_parent],
     )
     task_context.add_argument("--task", metavar="TASK",
-                              help="任务名/playbook/领域/工具 ID，如 media.organize、author.cleanup、author.profile")
+                              help="任务名/playbook/领域/工具 ID，如 media.organize、duplicates.cleanup、author.profile")
     task_context.add_argument("--domain", metavar="DOMAIN",
                               help="领域过滤：author/media/research/system")
     task_context.add_argument("--no-schemas", action="store_true", help="不返回工具 Schema 摘要")

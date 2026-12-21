@@ -1,27 +1,18 @@
-"""media.organize.prepare / apply 适配层。
+"""媒体目录规范化辅助与遗留 media.organize.prepare 兼容层。
 
-命名算法唯一实现在 media_naming.py（组图作品编号与页序号、分组、校验、锁与
-回读报告）；本模块只做三件事，不复制命名规则：
-1. 从正式 API 读取目标目录现状（有界翻页 GET /assets）；
-2. 调用命名引擎生成/校验计划；
-3. apply 按 plan_steps 逐步 POST /api/v1/assets/{assetId}/move，并回读文件名。
-
-引擎缺失时本模块报告「未安装实现模块」，registry 会把工具标为 planned，
-绝不假装执行。
+- `_directory` 被 `tools_ingest_v2.py` 与 `tools_organize.py` 生产复用；
+- `media_organize_prepare` 保留供既有内容扫描/命名规划单测回归（实际整理写入已收敛到
+  `asset.organize` / Go `POST /api/v1/assets/batch-organize`）。
 """
 from __future__ import annotations
 
 import re
-import tempfile
-from urllib import parse
 
-from . import client as http_client
-from . import errors, plans
+from . import errors
 from .runtime import ToolContext
 
 MAX_LIST_PAGES = 20
 ASSET_PAGE_LIMIT = 200
-LOCK_SUBDIR = "qimeng-ai-media-locks"
 
 
 def engine_module():
@@ -31,10 +22,6 @@ def engine_module():
         return media_naming
     except ImportError:
         return None
-
-
-def engine_available() -> bool:
-    return engine_module() is not None
 
 
 def engine_version() -> str:
@@ -259,136 +246,3 @@ def media_organize_prepare(ctx: ToolContext, payload: dict) -> dict:
             "服务端同名自动改名视为冲突终止，不得当作命名成功。",
         ],
     }}
-
-
-def _resolve_lock_dir(ctx: ToolContext) -> str:
-    env = ctx.env or {}
-    override = env.get("QIMENG_AI_LOCK_DIR")
-    base = override or tempfile.gettempdir()
-    return base.rstrip("/\\") + "/" + LOCK_SUBDIR
-
-
-def media_organize_apply(ctx: ToolContext, payload: dict) -> dict:
-    module = _require_engine()
-    plan = payload.get("plan")
-    if not isinstance(plan, dict):
-        raise errors.plan_invalid("plan 必须是对象")
-    if plan.get("mode") == "content-scan" or plan.get("schemaVersion") == "content-scan/1":
-        raise errors.tool_not_implemented(
-            "media.organize.apply",
-            "本地内容扫描计划为只读建议；受控合并尚未实现（apply planned）")
-    if payload.get("confirm") is not True:
-        raise errors.not_confirmed("media.organize.apply")
-    target = plan.get("target") if isinstance(plan.get("target"), dict) else {}
-    plan_instance = str(target.get("instance") or "")
-    if plan_instance != str(ctx.target):
-        raise errors.precondition_failed(
-            "命名计划绑定的目标实例与当前连接实例不一致，拒绝跨实例执行",
-            {"reason": "instance_mismatch",
-             "planInstance": plan_instance, "currentInstance": str(ctx.target)})
-    library_value = target.get("library")
-    if isinstance(library_value, dict):
-        library_id = _library_id({"libraryId": library_value.get("id")})
-    else:
-        library_id = _library_id({"libraryId": library_value})
-    directory = _directory({"directory": target.get("directory", "")})
-    if not isinstance(plan.get("planFingerprint"), str) or not plan.get("planFingerprint"):
-        raise errors.plan_invalid("plan 缺少 planFingerprint，必须由 prepare 生成")
-    # 并发约束（任务书 §6.6 第 5 条）：同一目标实例+库的 apply 串行化，
-    # 防止两批并发各自通过前置校验后分配出重复/跳号的作品编号。锁只保护
-    # “锁内取现状→校验→逐步移动→回读”，不跨请求持锁；锁目录可由
-    # QIMENG_AI_LOCK_DIR 覆盖（默认系统临时目录下的 qimeng-ai-media-locks）。
-    lock_dir = _resolve_lock_dir(ctx)
-    library_payload = {"id": library_id}
-    if isinstance(library_value, dict) and isinstance(library_value.get("name"), str):
-        library_payload["name"] = library_value["name"]
-    locks = _engine_call(module, "命名引擎并发锁初始化",
-                        lambda: module.SerializedLocks(lock_dir, ctx.target, library_payload))
-    _engine_call(module, "命名引擎并发锁获取", locks.acquire)
-    try:
-        # 锁内重新取现状并校验（双检）：等待锁期间目录可能已被其他批次改变。
-        current_files = _list_library_files(ctx, library_id, directory)
-        validation = _engine_call(
-            module, "命名引擎 validate_plan",
-            lambda: module.validate_plan(plan, sorted(current_files), confirmed=True))
-        if not isinstance(validation, dict):
-            raise errors.internal_error("命名引擎 validate_plan 返回非法结构")
-        if not validation.get("ok"):
-            details = validation.get("errors") or []
-            codes = {item.get("code") for item in details if isinstance(item, dict)}
-            if "needs_confirmation" in codes:
-                raise errors.not_confirmed("media.organize.apply")
-            if "plan_fingerprint_mismatch" in codes:
-                raise errors.ToolError(
-                    "PLAN_FINGERPRINT_MISMATCH",
-                    "命名计划指纹不一致：计划内容已被修改，必须重新 prepare",
-                    category="plan", exit_code=1,
-                    recovery="重新调用 media.organize.prepare 生成新计划；禁止修改计划后执行。",
-                    details=details)
-            if "stale_precondition" in codes:
-                raise errors.precondition_failed(
-                    "目标目录现状在 prepare 后已变化，必须重新规划", details=details)
-            raise errors.precondition_failed("命名计划校验失败，必须重新规划", details=details)
-        steps = _engine_call(module, "命名引擎 plan_steps", lambda: module.plan_steps(plan))
-        executed: list[dict] = []
-        total = len(steps)
-        failure: tuple[str, str] | None = None
-        for step in steps:
-            name = step.get("sourceName")
-            asset_id = step.get("assetId") or current_files.get(name)
-            if not isinstance(asset_id, str):
-                executed.append({"index": step.get("index"), "status": "failed",
-                                 "error": "unknown_source", "sourceName": name})
-                failure = ("failed", "无法按文件名解析 assetId；请重新规划。")
-                break
-            body = step.get("body") if isinstance(step.get("body"), dict) else {
-                "targetDir": step.get("targetDir") or directory,
-                "newName": step.get("targetName"),
-            }
-            try:
-                ctx.client.post("/api/v1/assets/" + parse.quote(asset_id, safe="") + "/move",
-                                json_body=body)
-            except http_client.HTTPStatusError as exc:
-                executed.append({"index": step.get("index"), "assetId": asset_id,
-                                 "sourceName": name, "targetName": step.get("targetName"),
-                                 "status": "failed", "httpStatus": exc.status, "error": exc.body})
-                committed = sum(1 for item in executed if item.get("status") == "committed")
-                failure = ("partial" if committed else "failed",
-                           "服务端拒绝（HTTP 错误）；停止后续移动并保留已执行步骤。")
-                break
-            executed.append({"index": step.get("index"), "assetId": asset_id,
-                             "sourceName": name, "targetName": step.get("targetName"),
-                             "status": "committed"})
-        # 无论成败都尝试回读（失败诊断也保留实际文件名），回读不可用不掩盖失败步骤。
-        report = None
-        try:
-            after_files = _list_library_files(ctx, library_id, directory)
-            report = _engine_call(
-                module, "命名引擎 readback_report",
-                lambda: module.readback_report(plan, sorted(after_files),
-                                               committed_steps=executed))
-        except errors.ToolError:
-            if failure is None:
-                raise
-        if failure is not None:
-            status, message = failure
-            if isinstance(report, dict):
-                message += " 回读：" + ("一致" if report.get("ok") else "不一致（见 readback）")
-        elif isinstance(report, dict) and not report.get("ok", True):
-            status = "failed"
-            message = "回读不一致（含服务端自动改名/缺文件/多余文件）；按冲突终止处理。"
-        else:
-            status = "applied"
-            message = "全部移动已提交，回读一致。"
-        return {
-            "status": status,
-            "tool": "media.organize.apply",
-            "planFingerprint": plan.get("planFingerprint"),
-            "idempotencyKey": plan.get("idempotencyKey"),
-            "executedSteps": executed,
-            "stepCount": total,
-            "readback": report,
-            "summary": message,
-        }
-    finally:
-        locks.release()

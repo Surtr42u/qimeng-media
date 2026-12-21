@@ -1,9 +1,12 @@
-"""重复资产管理：duplicate.manage（list 同指纹只读体检 / similar 视觉相似只读审阅 / merge 高危事务合并）。
+"""重复资产管理：duplicate.manage（list / similar / merge / ignores / ignore / unignore）。
 
-设计（Phase 4 D-11 + Phase 5 D-18 + Phase 6 D-13）：
+设计（Phase 4 D-11 + Phase 5 D-18 + Phase 6 D-13 + PR #92 duplicate_ignores）：
 - list：调用 GET /api/v1/duplicates，返回同 SHA-256 重复组、字幕摘要与 crossKind/mergeable 提示；
 - similar：严格只读，调用 GET /api/v1/duplicates/similar，基于 1024px 缩略图 dHash/pHash 返回视觉相似
   候选分组与推荐保留锚点，仅引导人工对比/替换原件，绝不自动删除或绕过 merge 的同 SHA-256 限制；
+- ignores：严格只读（AI read scope 放行），调用 GET /api/v1/duplicates/ignores 分页查询当前有效成对忽略；
+- ignore / unignore：可逆（支持 dryRun=true，不改资产本体与关联，仅影响体检展示），服务端仅限管理员会话
+  （AI 凭据自然透传 403 FORBIDDEN_SCOPE + nextAction）；分别调用 POST / DELETE /api/v1/duplicates/ignores；
 - merge：高危写操作，未传 confirm=true 时先读预览并返回 CONFIRM_REQUIRED（绝不落盘）；
   确认后调用 POST /api/v1/duplicates/merge，副本移入回收站并随迁不冲突字幕，透传
   409 CROSS_LIBRARY_KIND_MERGE_FORBIDDEN / CONTENT_HASH_MISMATCH / IDEMPOTENCY_CONFLICT。
@@ -15,14 +18,19 @@ from urllib.parse import quote
 from . import client as http_client, errors
 from .runtime import ToolContext
 
-# 以下上限与 api/openapi.yaml（/api/v1/duplicates、/api/v1/duplicates/similar、/api/v1/duplicates/merge）双向同步
+# 以下上限与 api/openapi.yaml（/api/v1/duplicates*）双向同步
 MAX_DUPLICATE_LIST_LIMIT = 200
 DEFAULT_SIMILAR_LIST_LIMIT = 30
 MAX_SIMILAR_LIST_LIMIT = 100
 MAX_PERCEPTUAL_DISTANCE = 20
 MAX_MERGE_ASSETS = 100
+MAX_IGNORE_LIST_LIMIT = 200
+MIN_IGNORE_ASSET_IDS = 2
+MAX_IGNORE_ASSET_IDS = 50
+MAX_IGNORE_PAIRS = 100
 _DUPLICATE_LIBRARY_KINDS = ("normal", "cos")
 _SIMILAR_MEDIA_TYPES = ("image", "animated_image", "video")
+_IGNORE_SCOPES = ("exact", "similar")
 
 
 def _asset_summary_best_effort(ctx: ToolContext, asset_id: str) -> dict:
@@ -40,6 +48,33 @@ def _asset_summary_best_effort(ctx: ToolContext, asset_id: str) -> dict:
     except (http_client.HTTPStatusError, http_client.NetworkError, http_client.ResponseError):
         pass
     return {"assetId": asset_id}
+
+
+def _clean_asset_id(value, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise errors.invalid_input(f"{label} 必须是非空字符串")
+    val = value.strip()
+    if len(val) > 512 or any(ord(ch) < 32 for ch in val):
+        raise errors.invalid_input(f"{label} 非法")
+    return val
+
+
+def _ignore_scope(payload: dict, *, required: bool) -> str | None:
+    scope = payload.get("scope")
+    if scope is None:
+        if required:
+            raise errors.invalid_input("scope 必须是 exact 或 similar")
+        return None
+    if not isinstance(scope, str) or scope not in _IGNORE_SCOPES:
+        raise errors.invalid_input("scope 必须是 exact 或 similar")
+    return scope
+
+
+def _dry_run_flag(payload: dict) -> bool:
+    dry_run = payload.get("dryRun")
+    if dry_run is not None and type(dry_run) is not bool:
+        raise errors.invalid_input("dryRun 必须是布尔值")
+    return dry_run is True
 
 
 def _action_list(ctx: ToolContext, payload: dict) -> dict:
@@ -121,6 +156,98 @@ def _action_similar(ctx: ToolContext, payload: dict) -> dict:
     return {"action": "similar", **data}
 
 
+def _action_ignores(ctx: ToolContext, payload: dict) -> dict:
+    scope = _ignore_scope(payload, required=False)
+    limit = payload.get("limit", 50)
+    offset = payload.get("offset", 0)
+    if type(limit) is not int or not 1 <= limit <= MAX_IGNORE_LIST_LIMIT:
+        raise errors.invalid_input(f"limit 必须在 1..{MAX_IGNORE_LIST_LIMIT}")
+    if type(offset) is not int or offset < 0:
+        raise errors.invalid_input("offset 必须是 ≥0 的整数")
+    query: dict[str, object] = {"limit": limit, "offset": offset}
+    if scope is not None:
+        query["scope"] = scope
+    data = ctx.client.get("/api/v1/duplicates/ignores", query)
+    if not isinstance(data, dict):
+        raise errors.internal_error("已忽略重复记录列表响应不是对象")
+    return {"action": "ignores", **data}
+
+
+def _action_ignore(ctx: ToolContext, payload: dict) -> dict:
+    scope = _ignore_scope(payload, required=True)
+    dry_run = _dry_run_flag(payload)
+    raw_asset_ids = payload.get("assetIds")
+    raw_pairs = payload.get("pairs")
+    if raw_asset_ids is None and raw_pairs is None:
+        raise errors.invalid_input("ignore 必须提供 assetIds（2..50 项）或 pairs（1..100 对）")
+
+    body: dict[str, object] = {"scope": scope}
+    if raw_asset_ids is not None:
+        if not isinstance(raw_asset_ids, list) or not MIN_IGNORE_ASSET_IDS <= len(raw_asset_ids) <= MAX_IGNORE_ASSET_IDS:
+            raise errors.invalid_input(
+                f"assetIds 必须是 {MIN_IGNORE_ASSET_IDS}..{MAX_IGNORE_ASSET_IDS} 项的数组"
+            )
+        cleaned_ids: list[str] = []
+        for pos, item in enumerate(raw_asset_ids):
+            val = _clean_asset_id(item, f"assetIds[{pos}]")
+            if val in cleaned_ids:
+                raise errors.invalid_input("assetIds 不能有重复项")
+            cleaned_ids.append(val)
+        body["assetIds"] = cleaned_ids
+
+    if raw_pairs is not None:
+        if not isinstance(raw_pairs, list) or not 1 <= len(raw_pairs) <= MAX_IGNORE_PAIRS:
+            raise errors.invalid_input(f"pairs 必须是 1..{MAX_IGNORE_PAIRS} 项的数组")
+        cleaned_pairs: list[dict[str, str]] = []
+        for pos, pair in enumerate(raw_pairs):
+            if not isinstance(pair, dict):
+                raise errors.invalid_input(f"pairs[{pos}] 必须是对象")
+            asset_a = _clean_asset_id(pair.get("assetIdA"), f"pairs[{pos}].assetIdA")
+            asset_b = _clean_asset_id(pair.get("assetIdB"), f"pairs[{pos}].assetIdB")
+            if asset_a == asset_b:
+                raise errors.invalid_input(f"pairs[{pos}] 中 assetIdA 与 assetIdB 不能相同")
+            cleaned_pairs.append({"assetIdA": asset_a, "assetIdB": asset_b})
+        body["pairs"] = cleaned_pairs
+
+    if dry_run:
+        return {
+            "action": "ignore",
+            "status": "dry_run",
+            "dryRun": True,
+            "request": body,
+        }
+
+    result = ctx.client.post("/api/v1/duplicates/ignores", json_body=body)
+    if not isinstance(result, dict):
+        raise errors.internal_error("创建重复忽略响应不是对象")
+    return {"action": "ignore", "status": "applied", **result}
+
+
+def _action_unignore(ctx: ToolContext, payload: dict) -> dict:
+    scope = _ignore_scope(payload, required=True)
+    dry_run = _dry_run_flag(payload)
+    asset_a = _clean_asset_id(payload.get("assetIdA"), "assetIdA")
+    asset_b = _clean_asset_id(payload.get("assetIdB"), "assetIdB")
+    if asset_a == asset_b:
+        raise errors.invalid_input("assetIdA 与 assetIdB 不能相同")
+    query = {"scope": scope, "assetIdA": asset_a, "assetIdB": asset_b}
+    if dry_run:
+        return {
+            "action": "unignore",
+            "status": "dry_run",
+            "dryRun": True,
+            "request": query,
+        }
+    ctx.client.delete("/api/v1/duplicates/ignores", query=query)
+    return {
+        "action": "unignore",
+        "status": "applied",
+        "scope": scope,
+        "assetIdA": asset_a,
+        "assetIdB": asset_b,
+    }
+
+
 def _action_merge(ctx: ToolContext, payload: dict) -> dict:
     keep_id = payload.get("keepAssetId")
     merge_ids = payload.get("mergeAssetIds")
@@ -167,12 +294,18 @@ def _action_merge(ctx: ToolContext, payload: dict) -> dict:
 
 
 def duplicate_manage(ctx: ToolContext, payload: dict) -> dict:
-    """重复资产统一入口：list（同指纹）/ similar（视觉相似只读）/ merge（同指纹合并）。"""
+    """重复资产统一入口：list / similar / ignores / ignore / unignore / merge。"""
     action = str(payload.get("action") or "list").strip()
     if action == "list":
         return _action_list(ctx, payload)
     if action == "similar":
         return _action_similar(ctx, payload)
+    if action == "ignores":
+        return _action_ignores(ctx, payload)
+    if action == "ignore":
+        return _action_ignore(ctx, payload)
+    if action == "unignore":
+        return _action_unignore(ctx, payload)
     if action == "merge":
         return _action_merge(ctx, payload)
-    raise errors.invalid_input("action 必须是 list、similar 或 merge")
+    raise errors.invalid_input("action 必须是 list、similar、ignores、ignore、unignore 或 merge")

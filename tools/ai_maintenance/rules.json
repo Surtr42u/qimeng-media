@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-12-20.1",
-  "rulepackVersion": "2026-12-20.1",
+  "rulesVersion": "2026-12-21.1",
+  "rulepackVersion": "2026-12-21.1",
   "platform": {
     "platformVersion": "3.0.0",
     "toolContractVersion": "4.0.0",
@@ -225,7 +225,8 @@
         "视觉相似审阅：调 duplicate.manage(action='similar') 基于 1024px 缩略图 dHash/pHash 只读查看视觉相似候选，仅引导人工对比或替换原件，严禁自动删重或跨 SHA-256 合并。",
         "同 kind 铁律：仅允许同 library.kind 资产合并（normal↔normal 或 cos↔cos）；跨 kind（normal↔cos）仅只读提示，服务端强制拒绝合并。",
         "高危确认与权限红线：duplicate.manage(action='merge', keepAssetId=..., mergeAssetIds=[...], confirm=true) 须先展示预览获确认且仅限管理员会话（AI 客户端凭据 fail-closed 返 403 FORBIDDEN_SCOPE）。",
-        "合并事务效果：保留主资产合并浏览事件与标签，其余副本安全移入回收站（可经 asset.trash(restore) 恢复），不冲突外挂字幕自动随迁，冲突留 warnings 绝不覆盖。"
+        "合并事务效果：保留主资产合并浏览事件与标签，其余副本安全移入回收站（可经 asset.trash(restore) 恢复），不冲突外挂字幕自动随迁，冲突留 warnings 绝不覆盖。",
+        "成对忽略：duplicate.manage(action='ignores') 只读查有效忽略列表（AI read 放行）；action='ignore'/'unignore'（支持 dryRun=true）标记或撤销同组/成对忽略，仅限管理员会话（AI 凭据 403），仅影响体检展示、不改动资产。"
       ]
     },
     "author": {
@@ -256,7 +257,8 @@
       "duplicate.manage": {
         "endpoints": [
           {"method": "GET", "path": "/api/v1/duplicates"},
-          {"method": "GET", "path": "/api/v1/duplicates/similar"}
+          {"method": "GET", "path": "/api/v1/duplicates/similar"},
+          {"method": "GET", "path": "/api/v1/duplicates/ignores"}
         ],
         "implementationStatus": "implemented"
       }
@@ -323,7 +325,20 @@
         "implementationStatus": "implemented"
       },
       "duplicate.manage": {
-        "endpoint": "POST /api/v1/duplicates/merge",
+        "endpoints": [
+          {
+            "method": "POST",
+            "path": "/api/v1/duplicates/merge"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/duplicates/ignores"
+          },
+          {
+            "method": "DELETE",
+            "path": "/api/v1/duplicates/ignores"
+          }
+        ],
         "implementationStatus": "implemented"
       },
       "author.upsert": {
@@ -724,9 +739,12 @@
         "actionPermissions": {
           "list": "read",
           "similar": "read",
-          "merge": "asset.write"
+          "merge": "asset.write",
+          "ignores": "read",
+          "ignore": "asset.write",
+          "unignore": "asset.write"
         },
-        "note": "list/similar 为 read；同指纹合并 merge 需 asset.write+confirm=true 且仅限管理员会话（AI 凭据 403）"
+        "note": "list/similar/ignores 为 read；merge（需 confirm=true）与 ignore/unignore（可逆，支持 dryRun）需 asset.write 且仅限管理员会话（AI 凭据 403）"
       },
       {
         "id": "author.query",
