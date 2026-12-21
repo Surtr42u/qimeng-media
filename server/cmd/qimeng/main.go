@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -394,6 +395,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	// signal.NotifyContext：Ctrl+C / SIGTERM 时 ctx 取消，主流程与全部后台任务同步进入优雅关闭。
+	// 前移到富化自愈重算之前，使自愈与后续扫描/回填共用同一生命周期根。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	// 富化引擎版本自愈重算（DOMAIN_RULES §4）：引擎升级后存量资产的富化结果
 	// 不会随扫描自然刷新（size+mtime 未变即跳过重 ingest），kv 版本标记落后
 	// 时在后台对全部常规库重算一次。goroutine 起它是因为大库重算可能数十秒，
@@ -401,11 +407,13 @@ func main() {
 	// goroutine 内单点记录。
 	// 后台任务统一走 safego（panic 兜底）：单个任务崩溃只留错误日志，
 	// 不终止整个服务进程（2026-10-17 可靠性加固）。
+	selfHealDone := make(chan struct{})
 	safego.Go(logger, "富化自愈重算", func() {
+		defer close(selfHealDone)
 		// 返回错误是这里唯一的失败信号（方法内部只记进度日志，个别错误
 		// 路径不落日志），因此在此单点记录（Q6：后台任务错误明确单点，
 		// 不依赖被调方留痕假设）。重算幂等，失败下个启动周期自然重试。
-		if err := scan.SelfHealEnrichmentIfNeeded(context.Background()); err != nil {
+		if err := scan.SelfHealEnrichmentIfNeeded(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Warn("富化自愈重算失败（不影响启动，幂等可重试）", "error", err)
 		}
 	})
@@ -444,11 +452,8 @@ func main() {
 		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
-	// signal.NotifyContext：Ctrl+C / SIGTERM 时 ctx 取消，主流程进入优雅关闭。
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	creatorDone := make(chan struct{})
 	safego.Go(logger, "作者公开资料维护", func() { defer close(creatorDone); creatorProfiles.Run(ctx) })
-	defer stop()
 	closeDiscovery, discoveryErr := landiscovery.Start(actualListen, logger)
 	if discoveryErr != nil {
 		logger.Warn("局域网发现不可用，仍可手动填写地址", "error", discoveryErr)
@@ -465,7 +470,9 @@ func main() {
 
 	// 动态管理库监听与轮询兜底；事件新增/删除/改名合并后整库对账，
 	// 保留移动身份；后台全扫跨库串行，避免启动时争抢磁盘与大快照内存。
+	scanDone := make(chan struct{})
 	safego.Go(logger, "媒体库扫描调度", func() {
+		defer close(scanDone)
 		if err := scan.Start(ctx, scanner.BackgroundOptions{
 			PollInterval: cfg.Scanner.PollInterval, WatchEnabled: cfg.Scanner.WatchEnabled,
 		}); err != nil && ctx.Err() == nil {
@@ -513,37 +520,23 @@ func main() {
 		logger.Info("收到退出信号，开始优雅关闭")
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		// 出现 SSE 长连接（或其它未返回的 handler）时 Shutdown 会等满
-		// shutdownTimeout 后返回 context.DeadlineExceeded（2026-10-17 修复）：
-		// 旧实现在这里 os.Exit(1)，会跳过下方全部清理（工作池/上传分片/总线/
-		// 数据库），并让常态化的"有客户端在线时退出"变成异常退出码。改为
-		// Warn + 强制 Close 断开剩余连接后继续清理——数据安全由 SQLite 事务
-		// 与 WAL 保证，清理失败只是一次性遗留（下轮清扫兜底），不应阻断退出。
-		logger.Warn("优雅关闭超时，强制断开剩余连接后继续清理", "error", err)
-		if cerr := srv.Close(); cerr != nil {
-			logger.Warn("强制关闭 HTTP 服务失败", "error", cerr)
-		}
-	}
-	// 工作池先收：等在途缩略图任务排空；再关总线让 SSE 订阅者收流结束，
-	// 最后关库连接——顺序反了会出现"关库后任务/总线还在投递"的竞态窗口。
+	// 先释放所有活跃 SSE 长连接并拒绝新接入，再停 HTTP 服务：
+	// 避免有浏览器/App 连着 /api/v1/events 时每次正常关服都被拖满 shutdownTimeout。
+	apiSrv.ShutdownSSE()
+	shutdownHTTPServer(logger, srv, shutdownTimeout)
+
+	// 先关闭推荐共享计算，再让 6 个无相互依赖的后台扫描/自愈/回填任务并发共享同一个
+	// 新鲜 shutdownTimeout 收敛（与 HTTP 优雅关闭合计 ≤20s，留出容器 30s SIGKILL 余量），
+	// 随后依次关缩略图工作池、上传会话、事件总线与库指标，最后关数据库连接。
 	apiSrv.CloseRecommendCache()
-	<-creatorDone
-	if err := apiSrv.WaitThumbnailWarmup(shutdownCtx); err != nil {
-		logger.Warn("等待缩略图及图片尺寸回填退出超时", "error", err)
-	}
-	hashWaitCtx, hashWaitCancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	if err := hashBackfill.Wait(hashWaitCtx); err != nil {
-		logger.Warn("等待存量 SHA-256 补算退出超时", "error", err)
-	}
-	hashWaitCancel()
-	phashWaitCtx, phashWaitCancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	if err := phashBackfill.Wait(phashWaitCtx); err != nil {
-		logger.Warn("等待感知哈希后台补算退出超时", "error", err)
-	}
-	phashWaitCancel()
+	waitAllWithTimeout(logger, shutdownTimeout,
+		shutdownWaitTask{name: "作者公开资料维护", wait: waitDone(creatorDone)},
+		shutdownWaitTask{name: "媒体库扫描调度", wait: waitDone(scanDone)},
+		shutdownWaitTask{name: "富化自愈重算", wait: waitDone(selfHealDone)},
+		shutdownWaitTask{name: "缩略图及图片尺寸回填", wait: apiSrv.WaitThumbnailWarmup},
+		shutdownWaitTask{name: "存量 SHA-256 补算", wait: hashBackfill.Wait},
+		shutdownWaitTask{name: "感知哈希后台补算", wait: phashBackfill.Wait},
+	)
 	thumbs.Close()
 	// 在途上传会话与临时分片文件的关停清理（ADR-0028）：尽力而为，删不掉
 	// 的遗留由下轮孤儿清理兜底；须在 HTTP 已 Shutdown（无在途 PATCH）后执行。
@@ -559,6 +552,62 @@ func main() {
 	logger.Info("已完全退出")
 	if err := logStore.Close(); err != nil {
 		bootLogger.Warn("关闭结构化日志文件失败", "error", err)
+	}
+}
+
+// shutdownHTTPServer 限时优雅关闭 HTTP 服务；遇未返回的长连接超时后记录告警并强制
+// Close 剩余连接，确保后续工作池、上传分片、总线与数据库清理继续执行而不阻断退出。
+func shutdownHTTPServer(logger *slog.Logger, srv *http.Server, timeout time.Duration) {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		if logger != nil {
+			logger.Warn("优雅关闭超时，强制断开剩余连接后继续清理", "error", err)
+		}
+		if cerr := srv.Close(); cerr != nil && logger != nil {
+			logger.Warn("强制关闭 HTTP 服务失败", "error", cerr)
+		}
+	}
+}
+
+// shutdownWaitTask 描述关服阶段需要限时等待退出的单个后台任务。
+type shutdownWaitTask struct {
+	name string
+	wait func(context.Context) error
+}
+
+// waitAllWithTimeout 为一组相互独立的后台任务分配同一个新鲜超时上下文并发等待退出：
+// 单个任务超时或失败仅独立记 Warn 不阻塞其他任务，避免多任务串行叠加突破容器 30s 强杀预算，
+// 也防止复用已过期的关服上下文。
+func waitAllWithTimeout(logger *slog.Logger, timeout time.Duration, tasks ...shutdownWaitTask) {
+	waitCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for _, task := range tasks {
+		if task.wait == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(t shutdownWaitTask) {
+			defer wg.Done()
+			if err := t.wait(waitCtx); err != nil && logger != nil {
+				logger.Warn("等待后台任务退出超时或失败", "task", t.name, "error", err)
+			}
+		}(task)
+	}
+	wg.Wait()
+}
+
+// waitDone 将完成通知通道适配为 waitAllWithTimeout 所需的上下文等待函数。
+func waitDone(done <-chan struct{}) func(context.Context) error {
+	return func(ctx context.Context) error {
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 

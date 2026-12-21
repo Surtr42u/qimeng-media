@@ -30,13 +30,6 @@ rem Dev-mode passwordless login (user agreement: local daily use
 rem stays passwordless; see docs/HANDOVER.md user agreements).
 rem MUST be off for production/remote deployment (docs/SECURITY.md "Dev mode").
 set QIMENG_AUTH_DEV_MODE=1
-rem Local-folder auto-sync channel (ADR-0030, enabled 2026-10-11 at user
-rem request): server polls <root>\<library-name>\ and imports media into
-rem that library (source file MOVES away on success; failed files stay and
-rem retry); root-level *.txt is imported as an author fragment (keep) and
-rem moved to .synced\. Empty root = idle. Keep repo-relative (no username
-rem in this tracked file - AGENTS.md rule 14).
-set QIMENG_LOCAL_SYNC_ROOT=%~dp0local-sync
 rem Pin the SPA dist path to this checkout: the default is relative to the
 rem server working directory, but a stale process started from elsewhere
 rem would silently fall back to the embedded M1 page. Absolute here keeps
@@ -122,7 +115,7 @@ call :ensure_binary
 if errorlevel 1 exit /b 1
 rem Repeated shortcut clicks must reuse the healthy backend, not start a
 rem second process against the same data directory and listening port.
-rem Probes runtime-endpoint.json first, then preferred port /readyz.
+rem Probes runtime-endpoint.json first, then preferred port (/readyz + /api/v1/instance).
 call :detect_running_backend
 if not errorlevel 1 (
     set "QIMENG_BACKEND_READY_URL=http://127.0.0.1:!QIMENG_ACTIVE_PORT!/readyz"
@@ -203,11 +196,12 @@ echo [ERROR] Cloud-built backend is missing. Ask AI to deploy the PC bundle.
 exit /b 1
 
 rem Probe <DataDir>\runtime-endpoint.json first, then preferred port (from
-rem QIMENG_LISTEN or default 8420) via /readyz. Exits 0 and sets
+rem QIMENG_LISTEN or default 8420) via /readyz and /api/v1/instance (must
+rem return non-empty string instanceId and version). Exits 0 and sets
 rem QIMENG_ACTIVE_PORT when a healthy Qimeng backend is already running.
 :detect_running_backend
 set "DETECTED_PORT="
-for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$ports=New-Object System.Collections.Generic.List[int]; $ep=Join-Path $env:QIMENG_DATA_DIR 'runtime-endpoint.json'; if(Test-Path -LiteralPath $ep){ try{ $j=ConvertFrom-Json (Get-Content -LiteralPath $ep -Raw); $p=[int]$j.port; if($p -ge 1 -and $p -le 65535){ $ports.Add($p) } }catch{} }; $pref=8420; $lv=$env:QIMENG_LISTEN; if(-not [string]::IsNullOrWhiteSpace($lv)){ $lv=$lv.Trim(); if($lv -match '^(\d{1,5})$' -or $lv -match ':(\d{1,5})$'){ $cand=[int]$Matches[1]; if($cand -ge 1 -and $cand -le 65535){ $pref=$cand } } }; if(-not $ports.Contains($pref)){ $ports.Add($pref) }; foreach($p in $ports){ try{ $r=Invoke-WebRequest -UseBasicParsing ('http://127.0.0.1:'+$p+'/readyz') -TimeoutSec 2; if($r.StatusCode -eq 200){ Write-Output $p; exit 0 } }catch{} }; exit 1"`) do set "DETECTED_PORT=%%p"
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$ports=New-Object System.Collections.Generic.List[int]; $ep=Join-Path $env:QIMENG_DATA_DIR 'runtime-endpoint.json'; if(Test-Path -LiteralPath $ep){ try{ $j=ConvertFrom-Json (Get-Content -LiteralPath $ep -Raw); $p=[int]$j.port; if($p -ge 1 -and $p -le 65535){ $ports.Add($p) } }catch{} }; $pref=8420; $lv=$env:QIMENG_LISTEN; if(-not [string]::IsNullOrWhiteSpace($lv)){ $lv=$lv.Trim(); if($lv -match '^(\d{1,5})$' -or $lv -match ':(\d{1,5})$'){ $cand=[int]$Matches[1]; if($cand -ge 1 -and $cand -le 65535){ $pref=$cand } } }; if(-not $ports.Contains($pref)){ $ports.Add($pref) }; foreach($p in $ports){ try{ $r=Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 ('http://127.0.0.1:'+$p+'/readyz') -TimeoutSec 2; if($r.StatusCode -eq 200){ $ir=Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 ('http://127.0.0.1:'+$p+'/api/v1/instance') -TimeoutSec 2; if($ir.StatusCode -eq 200){ $inst=ConvertFrom-Json $ir.Content; if(($inst.instanceId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($inst.instanceId)) -and ($inst.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($inst.version))){ Write-Output $p; exit 0 } } } }catch{} }; exit 1"`) do set "DETECTED_PORT=%%p"
 if defined DETECTED_PORT (
     set "QIMENG_ACTIVE_PORT=!DETECTED_PORT!"
     exit /b 0
@@ -215,10 +209,10 @@ if defined DETECTED_PORT (
 exit /b 1
 
 rem Wait up to 60s for the newly started desktop backend and capture the
-rem final port from runtime-endpoint.json or active port /readyz probe.
+rem final port from runtime-endpoint.json or active port (/readyz + /api/v1/instance).
 :wait_desktop_backend
 set "READY_PORT="
-for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$ep=Join-Path $env:QIMENG_DATA_DIR 'runtime-endpoint.json'; $basePort=[int]$env:QIMENG_ACTIVE_PORT; for($i=0;$i -lt 120;$i++){ $cands=New-Object System.Collections.Generic.List[int]; if(Test-Path -LiteralPath $ep){ try{ $j=ConvertFrom-Json (Get-Content -LiteralPath $ep -Raw); $p=[int]$j.port; if($p -ge 1 -and $p -le 65535){ $cands.Add($p) } }catch{} }; if(-not $cands.Contains($basePort)){ $cands.Add($basePort) }; foreach($p in $cands){ try{ $r=Invoke-WebRequest -UseBasicParsing ('http://127.0.0.1:'+$p+'/readyz') -TimeoutSec 2; if($r.StatusCode -eq 200){ Write-Output $p; exit 0 } }catch{} }; Start-Sleep -Milliseconds 500 }; exit 1"`) do set "READY_PORT=%%p"
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$ep=Join-Path $env:QIMENG_DATA_DIR 'runtime-endpoint.json'; $basePort=[int]$env:QIMENG_ACTIVE_PORT; for($i=0;$i -lt 120;$i++){ $cands=New-Object System.Collections.Generic.List[int]; if(Test-Path -LiteralPath $ep){ try{ $j=ConvertFrom-Json (Get-Content -LiteralPath $ep -Raw); $p=[int]$j.port; if($p -ge 1 -and $p -le 65535){ $cands.Add($p) } }catch{} }; if(-not $cands.Contains($basePort)){ $cands.Add($basePort) }; foreach($p in $cands){ try{ $r=Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 ('http://127.0.0.1:'+$p+'/readyz') -TimeoutSec 2; if($r.StatusCode -eq 200){ $ir=Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 ('http://127.0.0.1:'+$p+'/api/v1/instance') -TimeoutSec 2; if($ir.StatusCode -eq 200){ $inst=ConvertFrom-Json $ir.Content; if(($inst.instanceId -is [string]) -and (-not [string]::IsNullOrWhiteSpace($inst.instanceId)) -and ($inst.version -is [string]) -and (-not [string]::IsNullOrWhiteSpace($inst.version))){ Write-Output $p; exit 0 } } } }catch{} }; Start-Sleep -Milliseconds 500 }; exit 1"`) do set "READY_PORT=%%p"
 if defined READY_PORT (
     set "QIMENG_ACTIVE_PORT=!READY_PORT!"
     exit /b 0

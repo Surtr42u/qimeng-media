@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -405,5 +406,50 @@ func TestRestoreSnapshotValidationErrors(t *testing.T) {
 				t.Fatalf("用例 %s 期望报错，实际成功", tc.name)
 			}
 		})
+	}
+}
+
+// TestRestoreSnapshotSetsStrictDBPermissions 验证离线恢复落盘的 qimeng.db 及保护性旧库备份
+// 在 POSIX 平台下均为 0600 权限，同时保持跨平台正常恢复行为。
+func TestRestoreSnapshotSetsStrictDBPermissions(t *testing.T) {
+	lib1 := t.TempDir()
+	lib2 := t.TempDir()
+	snapPath := createSeededSnapshot(t, lib1, lib2)
+
+	dataDir := t.TempDir()
+	oldDB := filepath.Join(dataDir, restoreDBFileName)
+	if err := os.WriteFile(oldDB, []byte("legacy-old-db"), 0o644); err != nil {
+		t.Fatalf("写入前置旧库失败: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(oldDB, 0o644); err != nil {
+			t.Fatalf("设置旧库 0644 失败: %v", err)
+		}
+	}
+
+	res, err := executeRestoreSnapshot(context.Background(), restoreOptions{
+		SnapshotPath: snapPath,
+		DataDir:      dataDir,
+	}, func() time.Time {
+		return time.Date(2026, 12, 21, 15, 0, 0, 0, time.Local)
+	}, testRestoreLogger())
+	if err != nil {
+		t.Fatalf("executeRestoreSnapshot 失败: %v", err)
+	}
+	if res.PreRestorePath == "" {
+		t.Fatal("已有旧库时应生成保护性备份路径")
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不使用 POSIX 文件权限位，已验证离线恢复与旧库备份行为")
+	}
+	for _, p := range []string{res.TargetDBPath, res.PreRestorePath} {
+		info, statErr := os.Stat(p)
+		if statErr != nil {
+			t.Fatalf("Stat(%s) 失败: %v", p, statErr)
+		}
+		if got := info.Mode().Perm(); got != restoreDBFileMode {
+			t.Fatalf("恢复产物 %s 权限 = %#o, want %#o", p, got, restoreDBFileMode)
+		}
 	}
 }

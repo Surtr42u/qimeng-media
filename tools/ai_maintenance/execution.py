@@ -188,22 +188,11 @@ def disabled_reason(spec: registry.ToolSpec, config: RuntimeConfig, payload=None
 
 
 def _client_context(spec: registry.ToolSpec, env) -> ToolContext:
-    base = env.get("QIMENG_API_BASE", "")
-    token = env.get("QIMENG_API_TOKEN", "")
-    missing = [name for name, value in (("QIMENG_API_BASE", base), ("QIMENG_API_TOKEN", token))
-               if not value]
-    if missing:
-        raise errors.configuration_error("缺少环境变量：" + ", ".join(missing))
     try:
-        validated = http_client.validate_base_url(base)
+        validated, token = http_client.read_config(env)
     except http_client.ConfigError as exc:
         raise errors.configuration_error(str(exc)) from None
-    if len(token) > http_client.TOKEN_MAX_LENGTH or any(ord(ch) < 32 for ch in token):
-        raise errors.configuration_error("QIMENG_API_TOKEN 非法：含控制字符或过长")
-    if token != token.strip():
-        raise errors.configuration_error("QIMENG_API_TOKEN 首尾不能有空白")
-    client = http_client.ApiClient(validated, token, timeout=spec.timeout_seconds)
-    return client
+    return http_client.ApiClient(validated, token, timeout=spec.timeout_seconds)
 
 
 # 未决写入的服务端自检白名单（2026-11-28 死锁修复）：这些工具的 identity 足以
@@ -252,15 +241,12 @@ def _resolve_pending_writes(config, env):
     entries = config.budget.pending_side_effects()
     if not entries:
         return [], []
-    base = env.get("QIMENG_API_BASE", "")
-    token = env.get("QIMENG_API_TOKEN", "")
     client = None
-    if base and token:
-        try:
-            client = http_client.ApiClient(http_client.validate_base_url(base), token,
-                                           timeout=PENDING_PROBE_TIMEOUT_SECONDS)
-        except (http_client.ConfigError, ValueError):
-            client = None
+    try:
+        base, token = http_client.read_config(env)
+        client = http_client.ApiClient(base, token, timeout=PENDING_PROBE_TIMEOUT_SECONDS)
+    except (http_client.ConfigError, ValueError):
+        client = None
     resolved, unresolved = [], []
     for entry in entries:
         if entry.get("tool") not in PENDING_PROBE_TOOLS or client is None:

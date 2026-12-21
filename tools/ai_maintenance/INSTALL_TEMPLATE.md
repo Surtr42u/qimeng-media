@@ -31,7 +31,7 @@ research_kit：{{RESEARCH_KIT_STATUS}}。额外分发文档：{{DOCS_STATUS}}。
 | 依赖 | 要求 | 检查/配置 |
 | --- | --- | --- |
 | Python | 3.13 或更高，只用标准库 | `python -X utf8 tools/ai_maintenance/cli.py version` |
-| 服务端地址 | `QIMENG_API_BASE`，形如 `http://127.0.0.1:<PORT>` 或 HTTPS origin | 不能带子路径、查询、片段或用户信息；HTTP 仅限回环/私有地址 |
+| 服务端地址 | `QIMENG_API_BASE`，形如 `http://127.0.0.1:<PORT>` 或 HTTPS origin；或设为 `auto` 并配合 `QIMENG_RUNTIME_ENDPOINT_FILE` | 不能带子路径、查询、片段或用户信息；HTTP 仅限回环/私有地址；端点文件仅接受 ≤16 KiB 普通文件（拒符号链接）且仅允许 `http` 回环地址 |
 | 凭据 | `QIMENG_API_TOKEN`，建议使用最小权限 AI 客户端 token | 只从环境变量注入，不写入命令行参数、配置样例或日志 |
 | 实例可达 | 显式 `--online` 时检查 `/api/v1/healthz` 与 `/api/v1/readyz` | 只读 GET；不打印 token，不写业务数据 |
 
@@ -123,7 +123,8 @@ MCP stdio 宿主配置占位示例（不要写入真实 token）：
 
 | 环境变量 | 归属场景 | 占位示例 | 用途与脱敏边界 |
 | --- | --- | --- | --- |
-| `QIMENG_API_BASE` | 必填基础 | `http://127.0.0.1:<PORT>` | Go 服务端 HTTP(S) origin（不含路径/查询/用户信息） |
+| `QIMENG_API_BASE` | 必填基础（或与端点文件配合） | `http://127.0.0.1:<PORT>` 或 `auto` | Go 服务端 HTTP(S) origin（不含路径/查询/用户信息）；显式 URL 始终优先，未设或设为 `auto` 时可选读取 `QIMENG_RUNTIME_ENDPOINT_FILE` |
+| `QIMENG_RUNTIME_ENDPOINT_FILE` | 可选端口发现 | `<DATA_DIR>/runtime-endpoint.json` | 配合端口自动回退使用；仅读取 ≤16 KiB 普通文件（拒绝符号链接），仅允许 `http` 回环地址（`127.0.0.1` / `localhost` / `[::1]`），错误消息不回显路径或文件内容 |
 | `QIMENG_API_TOKEN` | 必填基础 | `<AI_CLIENT_TOKEN>` | 最小权限 AI 客户端 Bearer Token（绝不打印或入库） |
 | `QIMENG_AI_STATE_DIR` | 状态与续读 | `<PRIVATE_STATE_DIR>` | 私有执行端状态根（`read_ref` 续读、预算账本等） |
 | `QIMENG_AI_GRANTED_PERMISSIONS` | 权限门禁 | `read` 或最小写权限列表 | 未配置时仅授予 `read`；写入须显式授权 |

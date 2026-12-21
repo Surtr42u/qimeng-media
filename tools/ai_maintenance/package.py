@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
-import ipaddress
 import json
 import os
 import re
@@ -30,7 +29,6 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
-import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -43,7 +41,7 @@ if __package__ in (None, ""):  # 支持 python tools/ai_maintenance/package.py �
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = "ai_maintenance"
 
-from . import versions
+from . import client as http_client, versions
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_ROOT.parents[1]
@@ -760,40 +758,6 @@ def verify_bundle(bundle: str | Path) -> dict:
 # 依赖诊断
 # --------------------------------------------------------------------------- #
 
-def _api_base_problem(value: str) -> str:
-    text = value.strip()
-    if not text:
-        return "QIMENG_API_BASE 未设置"
-    if text != value:
-        return "QIMENG_API_BASE 首尾不能有空白"
-    try:
-        parts = urllib.parse.urlsplit(text)
-    except ValueError:
-        return "QIMENG_API_BASE 不是合法 URL"
-    if parts.scheme not in ("http", "https"):
-        return "QIMENG_API_BASE 必须是 http(s) origin"
-    if parts.username or parts.password:
-        return "QIMENG_API_BASE 不能包含用户名或口令"
-    if parts.path not in ("", "/") or parts.query or parts.fragment:
-        return "QIMENG_API_BASE 只能是 origin，不能带子路径、查询或片段"
-    try:
-        host = parts.hostname
-        parts.port
-    except ValueError:
-        return "QIMENG_API_BASE 端口非法"
-    if not host:
-        return "QIMENG_API_BASE 缺少主机名"
-    if parts.scheme == "http":
-        try:
-            address = ipaddress.ip_address(host)
-            trusted = address.is_loopback or address.is_private
-        except ValueError:
-            trusted = host == "localhost" or host.endswith(".localhost")
-        if not trusted:
-            return "http 仅允许回环或私有地址；远程请用 https 或既有隧道"
-    return ""
-
-
 def _token_problem(value: str) -> str:
     if not value:
         return "QIMENG_API_TOKEN 未设置"
@@ -1089,13 +1053,28 @@ def doctor(bundle: str | Path | None = None, *, online: bool = False,
             add("recipes.load", "base", "ok", "RECIPES_OK",
                 f"{len(items)} 个 recipe 可加载")
 
-    base_value = str(source_env.get("QIMENG_API_BASE") or "")
-    token_value = str(source_env.get("QIMENG_API_TOKEN") or "")
+    base_value = str(source_env.get(http_client.API_BASE_ENV) or "")
+    stripped_base = base_value.strip()
+    endpoint_value = str(source_env.get(http_client.RUNTIME_ENDPOINT_FILE_ENV) or "").strip()
+    token_value = str(source_env.get(http_client.API_TOKEN_ENV) or "")
     api_ok = True
-    base_problem = _api_base_problem(base_value)
+    resolved_base = ""
+    using_endpoint_file = (not stripped_base or stripped_base.lower() == "auto") and bool(endpoint_value)
+    if stripped_base and stripped_base.lower() != "auto" and stripped_base != base_value:
+        base_problem = "QIMENG_API_BASE 首尾不能有空白"
+    else:
+        try:
+            resolved_base = http_client.resolve_api_base(source_env)
+        except http_client.ConfigError as exc:
+            base_problem = str(exc)
+        else:
+            base_problem = "" if resolved_base else "QIMENG_API_BASE 未设置"
     if base_problem:
         add("api.base", "base", "error", "API_BASE_INVALID", base_problem)
         api_ok = False
+    elif using_endpoint_file:
+        add("api.base", "base", "ok", "API_BASE_OK",
+            "QIMENG_RUNTIME_ENDPOINT_FILE 已解析（未显示路径或地址）")
     else:
         add("api.base", "base", "ok", "API_BASE_OK",
             "QIMENG_API_BASE 已配置（未显示值）")
@@ -1267,7 +1246,7 @@ def doctor(bundle: str | Path | None = None, *, online: bool = False,
     capabilities = {
         "api": {
             "status": "configured" if api_ok else "unavailable",
-            "reason": "" if api_ok else "缺少或非法的 QIMENG_API_BASE / QIMENG_API_TOKEN",
+            "reason": "" if api_ok else "缺少或非法的 QIMENG_API_BASE（或 QIMENG_RUNTIME_ENDPOINT_FILE）/ QIMENG_API_TOKEN",
         },
         "research.local": {
             "status": ("available" if local_available
@@ -1289,7 +1268,7 @@ def doctor(bundle: str | Path | None = None, *, online: bool = False,
         else:
             online_report = {}
             for name, path in (("healthz", "/api/v1/healthz"), ("readyz", "/api/v1/readyz")):
-                result = _online_get(base_value, token_value, path)
+                result = _online_get(resolved_base, token_value, path)
                 online_report[name] = result
                 if result["ok"]:
                     add("online." + name, "online", "ok", "ONLINE_OK",

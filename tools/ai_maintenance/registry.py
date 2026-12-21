@@ -17,6 +17,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import client as http_client
 from . import errors, openapi, versions
 
 _HANDLER_CACHE: dict[str, object] = {}
@@ -949,9 +950,20 @@ def _runtime_status(spec: ToolSpec, env) -> str:
             available = False
         return RUNTIME_READY if available else RUNTIME_MISSING_DEPENDENCY
     if spec.network:
-        missing = [name for name in ("QIMENG_API_BASE", "QIMENG_API_TOKEN")
-                   if not str(source.get(name, "") or "").strip()]
-        return RUNTIME_UNCONFIGURED if missing else RUNTIME_READY
+        has_token = bool(str(source.get(http_client.API_TOKEN_ENV) or "").strip())
+        base_raw = str(source.get(http_client.API_BASE_ENV) or "").strip()
+        if base_raw and base_raw.lower() != "auto":
+            has_base = True
+        else:
+            endpoint_raw = str(source.get(http_client.RUNTIME_ENDPOINT_FILE_ENV) or "").strip()
+            if endpoint_raw:
+                try:
+                    has_base = bool(http_client.resolve_api_base(source))
+                except http_client.ConfigError:
+                    has_base = False
+            else:
+                has_base = False
+        return RUNTIME_READY if (has_base and has_token) else RUNTIME_UNCONFIGURED
     return RUNTIME_READY
 
 

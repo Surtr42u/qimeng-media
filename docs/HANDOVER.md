@@ -5,6 +5,7 @@
 ## 现行基线与结项状态（2026-12-21）
 
 - **全轮重构与仓内待办已结项**：Phase 1–7、PR #88–#90 与 [PR #92](https://github.com/Surtr42u/qimeng-media/pull/92)（含 `BL-MCP-*`、`BL-DUP-1~3`、`BL-NAV-1`、`BL-AND-1`、`BL-DIAG-1` 与 `BL-PORT-1`）均已全绿合入 **`master@061ef641`**（schema **`0030`**，`0001`–`0030` 只增不改，下一可用编号 **`0031`**），随后合入 `vite 8.3.4 → 8.4.4` 补丁修复上游 `npm-vulnerabilities (web)` 告警。原重构总控书已退役归档至 [REFACTOR-RUNBOOK-ARCHIVE-20261221](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)，各项长期规则已归位对应权威专题。
+- **在途加固与下一步**：[PR #95](https://github.com/Surtr42u/qimeng-media/pull/95)（Wave 1：Go 优雅关服并发收敛、SQLite/快照 `0600` 与备份目录 `0700` 加固、4 个零引用旧 AI 脚本清理、`QIMENG_RUNTIME_ENDPOINT_FILE` 与启动器联合探活）代码头 `ccd9f533` 已取得 `ci`/`security`/`ai-api-pilot` 云端全绿与独立只读终审放行，待补齐 `docs.yml` 后合入；本机 PC/桌面壳/真机 `NX721J` 已装运行包仍保持 `061ef641`（待按需更新，勿将 PR #95 误记为已合入/已装机）。Wave 2（AI 工具层瘦身与 `duplicate_ignores` 对齐）进行中。
 - **剩余非阻断事项**：
   1. **日常使用回归**：PC/Web、Windows 桌面壳与真机 `NX721J` 新功能交互回归，以及早期未验项（离线 `restore-snapshot` 实机演练、真实 FlClash 代理外部查询、蜂窝↔Wi-Fi 实网切网）；
   2. **`OBS-2`（已拍板延后）**：Android 偶发视频卡死不再单独阻塞人工复现，依托新版 APK 内置 `BL-DIAG-1` 自动诊断上报在日后若复现时留存现场证据后再修（采证参考见 [OBSERVABILITY](OBSERVABILITY.md#稳定性基线与现场取证参考)）；

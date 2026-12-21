@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1022,5 +1024,124 @@ func TestTimestampFormats(t *testing.T) {
 	zone := time.FixedZone("CST", 8*3600)
 	if d := FormatDay(time.Date(2026, 8, 22, 23, 30, 0, 0, zone)); d != "2026-08-22" {
 		t.Errorf("FormatDay = %q, want 2026-08-22（本地时区日界）", d)
+	}
+}
+
+// TestOpenTightensDBPermissions 验证 Open 跳过内存库路径，且在 POSIX 平台下将主库文件与
+// 已存在的 -wal/-shm 伴生文件收紧为 0600。
+func TestOpenTightensDBPermissions(t *testing.T) {
+	// 跨平台行为：内存库路径跳过 chmod 且正常可用。
+	memConn, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:) 失败: %v", err)
+	}
+	defer func() { _ = memConn.Close() }()
+	var one int
+	if err := memConn.QueryRow("SELECT 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("内存库查询失败: one=%d err=%v", one, err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "qimeng.db")
+	conn1, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("首次 Open 文件库失败: %v", err)
+	}
+	defer func() { _ = conn1.Close() }()
+	// 执行一次真实写入以触发 WAL/SHM 伴生文件创建。
+	if _, err := conn1.Exec("CREATE TABLE perm_check (id INTEGER PRIMARY KEY); INSERT INTO perm_check(id) VALUES (1);"); err != nil {
+		t.Fatalf("初始化测试表失败: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不使用 POSIX 文件权限位，已验证跨平台打开与写入行为")
+	}
+
+	assertMode := func(path string) {
+		t.Helper()
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			t.Fatalf("Stat(%s) 失败: %v", path, statErr)
+		}
+		if got := info.Mode().Perm(); got != dbFileMode {
+			t.Fatalf("文件 %s 权限 = %#o, want %#o", path, got, dbFileMode)
+		}
+	}
+
+	// 新建主库及已产生的伴生文件应为 0600。
+	assertMode(dbPath)
+	for _, sidecar := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		if _, statErr := os.Stat(sidecar); statErr == nil {
+			assertMode(sidecar)
+		}
+	}
+
+	// 模拟存量宽权限（0644）库及已存在的 WAL/SHM，重新 Open 必须全部收紧回 0600。
+	targets := []string{dbPath}
+	for _, sidecar := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		if _, statErr := os.Stat(sidecar); statErr == nil {
+			targets = append(targets, sidecar)
+		}
+	}
+	for _, p := range targets {
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatalf("放宽测试文件 %s 权限失败: %v", p, err)
+		}
+	}
+	conn2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("二次 Open 文件库失败: %v", err)
+	}
+	defer func() { _ = conn2.Close() }()
+
+	for _, p := range targets {
+		assertMode(p)
+	}
+
+	// 确定性锁定三文件（主库 + -wal + -shm）全覆盖收紧契约。
+	dummyBase := filepath.Join(t.TempDir(), "dummy.db")
+	dummyTargets := []string{dummyBase, dummyBase + "-wal", dummyBase + "-shm"}
+	for _, p := range dummyTargets {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatalf("创建模拟文件 %s 失败: %v", p, err)
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatalf("放宽模拟文件 %s 权限失败: %v", p, err)
+		}
+	}
+	tightenDBPermissions(dummyBase)
+	for _, p := range dummyTargets {
+		assertMode(p)
+	}
+}
+
+func TestIsInMemoryDBPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"", true},
+		{"   ", true},
+		{":memory:", true},
+		{":memory:?cache=shared", true},
+		{"file::memory:", true},
+		{"file::memory:?cache=shared", true},
+		{"file:memdb1?mode=memory&cache=shared", true},
+		{"file:memdb1?cache=shared&mode=memory", true},
+		{"file:memdb1?mode=memory#frag", true},
+		{"memdb1?mode=memory", true},
+		{"/data/qimeng.db", false},
+		{"/data/mode=memory.db", false},
+		{"/data/mode=memory/qimeng.db", false},
+		{"/data/mode=memory/qimeng.db?cache=shared", false},
+		{"file:/data/qimeng.db?xmode=memory", false},
+		{"file:/data/qimeng.db?mode=memory2", false},
+		{"file:/data/qimeng.db?mode=rwc", false},
+		{":memory:backup.db", false},
+		{"file::memory:backup.db", false},
+	}
+	for _, tc := range cases {
+		if got := isInMemoryDBPath(tc.path); got != tc.want {
+			t.Errorf("isInMemoryDBPath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
 	}
 }
