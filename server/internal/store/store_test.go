@@ -1113,3 +1113,35 @@ func TestOpenTightensDBPermissions(t *testing.T) {
 		assertMode(p)
 	}
 }
+
+func TestIsInMemoryDBPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"", true},
+		{"   ", true},
+		{":memory:", true},
+		{":memory:?cache=shared", true},
+		{"file::memory:", true},
+		{"file::memory:?cache=shared", true},
+		{"file:memdb1?mode=memory&cache=shared", true},
+		{"file:memdb1?cache=shared&mode=memory", true},
+		{"file:memdb1?mode=memory#frag", true},
+		{"memdb1?mode=memory", true},
+		{"/data/qimeng.db", false},
+		{"/data/mode=memory.db", false},
+		{"/data/mode=memory/qimeng.db", false},
+		{"/data/mode=memory/qimeng.db?cache=shared", false},
+		{"file:/data/qimeng.db?xmode=memory", false},
+		{"file:/data/qimeng.db?mode=memory2", false},
+		{"file:/data/qimeng.db?mode=rwc", false},
+		{":memory:backup.db", false},
+		{"file::memory:backup.db", false},
+	}
+	for _, tc := range cases {
+		if got := isInMemoryDBPath(tc.path); got != tc.want {
+			t.Errorf("isInMemoryDBPath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}

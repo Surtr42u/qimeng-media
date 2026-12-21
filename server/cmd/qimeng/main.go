@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -524,15 +525,18 @@ func main() {
 	apiSrv.ShutdownSSE()
 	shutdownHTTPServer(logger, srv, shutdownTimeout)
 
-	// 依次限时收敛推荐共享计算与各后台扫描/自愈/回填任务，再关缩略图工作池、
-	// 上传会话、事件总线与库指标，最后关数据库连接——防止关库后仍有在途查询或事件投递。
+	// 先关闭推荐共享计算，再让 6 个无相互依赖的后台扫描/自愈/回填任务并发共享同一个
+	// 新鲜 shutdownTimeout 收敛（与 HTTP 优雅关闭合计 ≤20s，留出容器 30s SIGKILL 余量），
+	// 随后依次关缩略图工作池、上传会话、事件总线与库指标，最后关数据库连接。
 	apiSrv.CloseRecommendCache()
-	waitWithTimeout(logger, "作者公开资料维护", shutdownTimeout, waitDone(creatorDone))
-	waitWithTimeout(logger, "媒体库扫描调度", shutdownTimeout, waitDone(scanDone))
-	waitWithTimeout(logger, "富化自愈重算", shutdownTimeout, waitDone(selfHealDone))
-	waitWithTimeout(logger, "缩略图及图片尺寸回填", shutdownTimeout, apiSrv.WaitThumbnailWarmup)
-	waitWithTimeout(logger, "存量 SHA-256 补算", shutdownTimeout, hashBackfill.Wait)
-	waitWithTimeout(logger, "感知哈希后台补算", shutdownTimeout, phashBackfill.Wait)
+	waitAllWithTimeout(logger, shutdownTimeout,
+		shutdownWaitTask{name: "作者公开资料维护", wait: waitDone(creatorDone)},
+		shutdownWaitTask{name: "媒体库扫描调度", wait: waitDone(scanDone)},
+		shutdownWaitTask{name: "富化自愈重算", wait: waitDone(selfHealDone)},
+		shutdownWaitTask{name: "缩略图及图片尺寸回填", wait: apiSrv.WaitThumbnailWarmup},
+		shutdownWaitTask{name: "存量 SHA-256 补算", wait: hashBackfill.Wait},
+		shutdownWaitTask{name: "感知哈希后台补算", wait: phashBackfill.Wait},
+	)
 	thumbs.Close()
 	// 在途上传会话与临时分片文件的关停清理（ADR-0028）：尽力而为，删不掉
 	// 的遗留由下轮孤儿清理兜底；须在 HTTP 已 Shutdown（无在途 PATCH）后执行。
@@ -566,17 +570,36 @@ func shutdownHTTPServer(logger *slog.Logger, srv *http.Server, timeout time.Dura
 	}
 }
 
-// waitWithTimeout 为单个后台任务分配独立的新鲜超时上下文并等待其退出；
-// 超时或失败仅记 Warn 不死等，避免单任务卡死阻断后续资源关闭，也防止复用已过期的关服上下文。
-func waitWithTimeout(logger *slog.Logger, name string, timeout time.Duration, fn func(context.Context) error) {
-	waitCtx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	if err := fn(waitCtx); err != nil && logger != nil {
-		logger.Warn("等待后台任务退出超时或失败", "task", name, "error", err)
-	}
+// shutdownWaitTask 描述关服阶段需要限时等待退出的单个后台任务。
+type shutdownWaitTask struct {
+	name string
+	wait func(context.Context) error
 }
 
-// waitDone 将完成通知通道适配为 waitWithTimeout 所需的上下文等待函数。
+// waitAllWithTimeout 为一组相互独立的后台任务分配同一个新鲜超时上下文并发等待退出：
+// 单个任务超时或失败仅独立记 Warn 不阻塞其他任务，避免多任务串行叠加突破容器 30s 强杀预算，
+// 也防止复用已过期的关服上下文。
+func waitAllWithTimeout(logger *slog.Logger, timeout time.Duration, tasks ...shutdownWaitTask) {
+	waitCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for _, task := range tasks {
+		if task.wait == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(t shutdownWaitTask) {
+			defer wg.Done()
+			if err := t.wait(waitCtx); err != nil && logger != nil {
+				logger.Warn("等待后台任务退出超时或失败", "task", t.name, "error", err)
+			}
+		}(task)
+	}
+	wg.Wait()
+}
+
+// waitDone 将完成通知通道适配为 waitAllWithTimeout 所需的上下文等待函数。
 func waitDone(done <-chan struct{}) func(context.Context) error {
 	return func(ctx context.Context) error {
 		select {
