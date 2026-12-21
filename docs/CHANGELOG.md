@@ -1,3 +1,13 @@
+## docs(repo): 登记 PR #98 主干合入（master@dbc84433）与 PC / 真机 NX721J 双端云端更新台账（2026-12-21 第七百六十四笔）
+
+执行 AI：Gemini Neon（超高思考强度，PR #98 主干合入、云端双端出包、PC 服务端与真机覆盖装机及交接台账收口）
+
+- **PR #98 终版合入凭证补录（不改写历史正文）**：[PR #98](https://github.com/Surtr42u/qimeng-media/pull/98) 终版 `80e3f4de` 取得四条云端工作流 **17/17 全绿**（`ci` [`50812222682`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222682) 7/7 ✓、`docs` [`50812222821`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222821) 2/2 ✓、`security` [`50812222738`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222738) 7/7 ✓、`ai-api-pilot` [`50812222683`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222683) 1/1 ✓）并合入 **`master@dbc84433`**；主干推送复验 `ci` [`50815165831`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815165831) ✓、`docs` [`50815165980`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815165980) ✓、`security` [`50815166036`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815166036) ✓ 全绿，GitHub Dependabot 开放告警归 **`0`**。
+- **双端云端出包与本机/真机装机（`master@dbc84433`，schema `0030`）**：
+  - **PC 服务端 + Web**：云端 `build-pc` [`50815198722`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815198722) ✓；逐文件校验 `release-manifest.json` 全部 **123 项** SHA-256/字节数及 `openapiSha256`/`sdkLockSha256`/`-version`（`0.2.3+dbc84433`，`modified=false`）；备份 `061ef641` 程序与 `web/dist` 至 `build/prev-061ef641/`，只读核验 `qimeng.db`（`integrity_check = ok`，`schema_migrations = (30, 0)`）；脱离终端会话常驻启动于 `:8420` 并跨会话复验 `/readyz`、`/api/v1/instance` 与 `/` 均返回 `200`。
+  - **Android 真机（`NX721J`）**：云端 `build-apk` [`50815208334`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815208334) ✓（`assembleRelease` + 单测 + `lintRelease` 全过）；已通过 USB ADB 显式匹配真机 `NX721J` 保留数据覆盖安装（`app-release.apk` `11,616,984` 字节，`versionCode=39`，`versionName=0.2.3`，`Success`，未触碰 `emulator-5554`）。
+- **验证与边界**：纯文档台账更新，零业务代码改动；本地已跑 `python -X utf8 tools/check_docs.py`（0 错）与 `python -X utf8 tools/check_privacy.py --mode staged`；未向 `8420` 真库写入任何测试数据，未触碰 `emulator-5554` 及主工作区未跟踪文件。
+
 ## refactor(api,server,web,app,tools,docs): Phase 2b 缩略图协议收口、Wave 3 AI 工具层拆分精简与 Web 依赖安全告警修复（2026-12-21 第七百六十三笔）
 
 执行 AI：Gemini Neon（超高思考强度，主控协调、分支集成、ADR-0056 `_meta.domain` 校准、云端 `codegen.yml` 回收与权威文档同步）+ Gemini Neon（高思考强度，Phase 2b 跨端收口与 Web 依赖告警子代理）+ Gemini Helium（极高思考强度，Wave 3 AI 工具层三大模块拆分、遗留单测符号清理与 `tools/list` 体积压缩子代理）
