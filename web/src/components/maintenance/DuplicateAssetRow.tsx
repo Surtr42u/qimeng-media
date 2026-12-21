@@ -20,14 +20,11 @@ import { assetDetailWithSearch, type OverlayDetailState } from '@/lib/route-keys
 
 function DuplicateAssetThumb({ item }: { item: DuplicateGroupItem }) {
   const ref = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(false)
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true)
-      return
-    }
+    if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {

@@ -6,7 +6,8 @@
  * - GET /api/v1/diagnostics/bundles 与 /{bundleId}：独立磁盘轮转脱敏诊断包（BL-DIAG-1）。
  */
 
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useCallback } from 'react'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   getApiV1ClientLogs,
   getDiagnosticBundle,
@@ -71,11 +72,26 @@ export function useDiagnosticBundles(params: DiagnosticBundlesQueryParams, enabl
   })
 }
 
-/** 按 bundleId 拉取完整脱敏诊断包详情（仅展开或下载时启用）。 */
+function diagnosticBundleDetailQueryOptions(bundleId: string) {
+  return {
+    queryKey: [...DIAGNOSTIC_BUNDLES_QUERY_KEY, 'detail', bundleId] as const,
+    queryFn: () => unwrapSdkResult(getDiagnosticBundle({ path: { bundleId } })),
+  }
+}
+
+/** 按 bundleId 拉取完整脱敏诊断包详情（仅展开时启用）。 */
 export function useDiagnosticBundleDetail(bundleId: string | null) {
   return useQuery({
-    queryKey: [...DIAGNOSTIC_BUNDLES_QUERY_KEY, 'detail', bundleId ?? ''],
+    ...diagnosticBundleDetailQueryOptions(bundleId ?? ''),
     enabled: Boolean(bundleId),
-    queryFn: () => unwrapSdkResult(getDiagnosticBundle({ path: { bundleId: bundleId ?? '' } })),
   })
+}
+
+/** 返回按 bundleId 异步拉取完整脱敏诊断包详情的回调（供点击下载复用，共享 Query 缓存与同飞去重）。 */
+export function useFetchDiagnosticBundleDetail() {
+  const queryClient = useQueryClient()
+  return useCallback(
+    (bundleId: string) => queryClient.fetchQuery(diagnosticBundleDetailQueryOptions(bundleId)),
+    [queryClient],
+  )
 }

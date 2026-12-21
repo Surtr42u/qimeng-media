@@ -9,13 +9,10 @@ function AvatarImage({ authorId, initial }: { authorId: string; initial: string 
 /** 仅为视口附近的作者挂载图片查询；离开视口释放Blob和object URL。 */
 export function AuthorAvatar({ authorId, name }: { authorId: string; name: string }) {
   const ref = useRef<HTMLSpanElement>(null)
-  const [visible, setVisible] = useState(false)
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
   const initial = Array.from(name)[0] ?? '作'
   useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true)
-      return
-    }
+    if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
       entries => setVisible(entries.some(entry => entry.isIntersecting)),
       { rootMargin: '80px' },

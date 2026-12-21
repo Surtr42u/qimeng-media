@@ -3,7 +3,7 @@
  * 仅展示服务端已脱敏并轮转留存的诊断包摘要、内存水位与滚动 events 时间线，
  * 支持一键纯前端 Blob 下载 JSON（组件不直调 API，全部收口 hooks/use-client-logs.ts）。
  */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Activity, Download } from 'lucide-react'
 import { toast } from 'sonner'
 import type { DiagnosticBundleDetail, DiagnosticBundleSummary } from '@/api/generated'
@@ -11,7 +11,11 @@ import { ManageQueryError } from '@/components/manage/ManagePageHeader'
 import { EmptyState } from '@/components/ui/empty-state'
 import { LoadingHint } from '@/components/ui/loading-hint'
 import { Pill } from '@/components/ui/pill'
-import { useDiagnosticBundleDetail, useDiagnosticBundles } from '@/hooks/use-client-logs'
+import {
+  useDiagnosticBundleDetail,
+  useDiagnosticBundles,
+  useFetchDiagnosticBundleDetail,
+} from '@/hooks/use-client-logs'
 import { batchFailureReason } from '@/lib/batch'
 import {
   DIAGNOSTIC_TRIGGER_LABELS,
@@ -109,7 +113,7 @@ export function DiagnosticBundlesPanel({ enabled }: { enabled: boolean }) {
   const [deviceDraft, setDeviceDraft] = useState('')
   const [deviceFilter, setDeviceFilter] = useState('')
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [downloadTargetId, setDownloadTargetId] = useState<string | null>(null)
+  const [downloadingId, setDownloadingId] = useState<string | null>(null)
 
   const listQuery = useDiagnosticBundles(
     {
@@ -118,33 +122,30 @@ export function DiagnosticBundlesPanel({ enabled }: { enabled: boolean }) {
     },
     enabled,
   )
-  const activeDetailId = downloadTargetId ?? expandedId
-  const detailQuery = useDiagnosticBundleDetail(enabled ? activeDetailId : null)
-
-  useEffect(() => {
-    if (!downloadTargetId) return
-    if (detailQuery.data?.bundleId === downloadTargetId) {
-      triggerJsonDownload(detailQuery.data)
-      toast.success('已开始下载脱敏诊断包 JSON')
-      setDownloadTargetId(null)
-    } else if (detailQuery.isError) {
-      toast.error(`诊断包下载失败：${batchFailureReason(detailQuery.error)}`)
-      setDownloadTargetId(null)
-    }
-  }, [downloadTargetId, detailQuery.data, detailQuery.isError, detailQuery.error])
+  const detailQuery = useDiagnosticBundleDetail(enabled ? expandedId : null)
+  const fetchBundleDetail = useFetchDiagnosticBundleDetail()
 
   const handleToggleExpand = (bundleId: string): void => {
     setExpandedId((prev) => (prev === bundleId ? null : bundleId))
   }
 
-  const handleDownload = (bundle: DiagnosticBundleSummary): void => {
+  const handleDownload = async (bundle: DiagnosticBundleSummary): Promise<void> => {
     if (detailQuery.data?.bundleId === bundle.bundleId) {
       triggerJsonDownload(detailQuery.data)
       toast.success('已开始下载脱敏诊断包 JSON')
       return
     }
     setExpandedId(bundle.bundleId)
-    setDownloadTargetId(bundle.bundleId)
+    setDownloadingId(bundle.bundleId)
+    try {
+      const detail = await fetchBundleDetail(bundle.bundleId)
+      triggerJsonDownload(detail)
+      toast.success('已开始下载脱敏诊断包 JSON')
+    } catch (error) {
+      toast.error(`诊断包下载失败：${batchFailureReason(error)}`)
+    } finally {
+      setDownloadingId((current) => (current === bundle.bundleId ? null : current))
+    }
   }
 
   const items = listQuery.data?.items ?? []
@@ -258,11 +259,11 @@ export function DiagnosticBundlesPanel({ enabled }: { enabled: boolean }) {
                     <button
                       className="pill dup-inline-action"
                       type="button"
-                      disabled={downloadTargetId === bundle.bundleId}
-                      onClick={() => handleDownload(bundle)}
+                      disabled={downloadingId === bundle.bundleId}
+                      onClick={() => { void handleDownload(bundle) }}
                     >
                       <Download aria-hidden="true" />
-                      {downloadTargetId === bundle.bundleId ? '准备中…' : '下载 JSON'}
+                      {downloadingId === bundle.bundleId ? '准备中…' : '下载 JSON'}
                     </button>
                   </div>
                 </header>
@@ -280,9 +281,9 @@ export function DiagnosticBundlesPanel({ enabled }: { enabled: boolean }) {
                 {expanded && (
                   <BundleDetailSection
                     detail={isTargetDetail ? detailQuery.data : undefined}
-                    isLoading={detailQuery.isLoading && activeDetailId === bundle.bundleId}
-                    isError={detailQuery.isError && activeDetailId === bundle.bundleId}
-                    isFetching={detailQuery.isFetching && activeDetailId === bundle.bundleId}
+                    isLoading={detailQuery.isLoading && expandedId === bundle.bundleId}
+                    isError={detailQuery.isError && expandedId === bundle.bundleId}
+                    isFetching={detailQuery.isFetching && expandedId === bundle.bundleId}
                     onRetry={() => { void detailQuery.refetch() }}
                   />
                 )}
