@@ -1,13 +1,9 @@
 """可执行 recipe：任务卡、能力核对、逐步执行、断点续跑与产物落盘。
 
-设计（2026-11-10，AI API 统一编排层）：
-- recipe 是 JSON 数据，只引用已注册工具或本模块原语；不内嵌命令、不复制算法。
-- 默认上下文只返回任务卡（约 2–4KB）；执行到某步才加载该工具 Schema。
-- 每步产物写入运行目录（JSON + sha256），模型只拿到有界摘要与下一步。
-- 写入步骤必须经过 gate + `--yes`；工具自身仍保留 confirm/plan 指纹校验。
-- target（pc/nas）能力先核对；缺 ffmpeg 等直接拒绝并给
-  环境变量提示，不跑到一半才失败。
-- 新增编排 = 新增 recipes/*.json（必要时加一个原语），不改 CLI/MCP 入口。
+实现按无环 Facade 拆分：
+- ``recipes_primitives.py``：原语实现、策略声明与 ``RunContext``；
+- ``recipes_validate.py``：recipe 加载、结构/权限校验与模板条件求值；
+- 本模块保留运行时执行、摘要裁剪、任务卡与完整公共/测试兼容导出。
 
 用法：
   python -X utf8 tools/ai_maintenance/cli.py task author.discover
@@ -22,942 +18,76 @@ import os
 import re
 import secrets
 import time
-from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import (errors, execution, fileref, media_primitives,
-               pathguard, plans, registry, safefile, schema, targets)
+from . import (errors, execution, fileref, media_primitives, pathguard, plans,
+               recipes_primitives as _primitives,
+               recipes_validate as _validate, registry, safefile, schema,
+               targets)
 
-RECIPE_SCHEMA_VERSION = 1
+RECIPE_SCHEMA_VERSION = _validate.RECIPE_SCHEMA_VERSION
 RECIPE_ENGINE_VERSION = "1.1.0"
-RECIPE_DIR = Path(__file__).resolve().parent / "recipes"
+RECIPE_DIR = _validate.RECIPE_DIR
 MAX_SUMMARY_CHARS = 2000
 MAX_STEP_OUTPUT_BYTES = 8 << 20
-_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,80}$")
-_STEP_ID_RE = re.compile(r"^[a-z][A-Za-z0-9_-]{0,60}$")
-_KNOWN_CAPABILITIES = set(targets.CAPABILITY_HINTS)
-
-
-class RecipeError(RuntimeError):
-    def __init__(self, message: str, *, code: str = "RECIPE_ERROR", details=None):
-        super().__init__(message)
-        self.code = code
-        self.details = details or {}
-
-
-class RecipeInputError(RecipeError):
-    def __init__(self, message: str, details=None):
-        super().__init__(message, code="RECIPE_INPUT_INVALID", details=details)
-
-
-# --------------------------------------------------------------------------- #
-# 原语
-# --------------------------------------------------------------------------- #
-
-def _ctx_env(ctx: "RunContext") -> dict:
-    """原语使用的路径环境；直接构造 RunContext({}, dir) 时只授权该 run 目录。"""
-    return ctx.path_env
-
-
-def _input_path(payload: dict, ctx: "RunContext", *, path_key: str = "path",
-                ref_key: str = "fileRef", kind: str | None = None,
-                mode: str = "read", must_exist: bool = True) -> Path:
-    return fileref.resolve_input(
-        payload.get(path_key), payload.get(ref_key), env=_ctx_env(ctx), mode=mode,
-        must_exist=must_exist, kind=kind or path_key)
-
-
-def _local_file(payload: dict, key: str, ctx: "RunContext", *,
-                ref_key: str = "") -> Path:
-    return _input_path(payload, ctx, path_key=key, ref_key=ref_key or (key + "Ref"),
-                       kind=key, mode="read", must_exist=True)
-
-
-def _local_dir(payload: dict, key: str, ctx: "RunContext") -> Path:
-    return pathguard.resolve_local_path(payload.get(key), env=_ctx_env(ctx),
-                                        must_exist=False, kind=key, mode="write")
-
-
-def _primitive_media_scan(payload: dict, ctx: "RunContext") -> dict:
-    """本地内容扫描（只读）；不需要 API，供 media.batch 的第一步使用。"""
-    from . import media_scan
-    scan = payload.get("scan")
-    if not isinstance(scan, dict):
-        raise RecipeInputError("media.scan 需要 scan 对象")
-    if scan.get("libraryId"):
-        raise RecipeInputError(
-            "media.scan 只接受 root；库根扫描需要 API，请直接调用 media.organize.prepare")
-    plan = media_scan.build_scan_plan({"scan": scan}, env=_ctx_env(ctx),
-                                      cache=not ctx.read_only)
-    return {"plan": plan}
-
-
-def _primitive_media_probe(payload: dict, ctx: "RunContext") -> dict:
-    path_value = payload.get("path")
-    ref_value = payload.get("fileRef")
-    source = _input_path(payload, ctx, kind="媒体文件")
-    extension = source.suffix.lower()
-    kind = str(payload.get("kind") or "")
-    if not kind:
-        kind = "video" if extension in {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v",
-                                        ".wmv", ".flv", ".mpg", ".mpeg", ".ts"} else "image"
-    if kind not in ("image", "video"):
-        raise RecipeInputError("kind 只能是 image/video")
-    record = media_primitives.perceptual_record(source, kind, env=_ctx_env(ctx),
-                                                cache=not ctx.read_only)
-    result = {"kind": kind, **record}
-    if ref_value not in (None, "") and path_value in (None, ""):
-        # 只回逻辑引用，不把物理绝对路径放进模型上下文。
-        result["fileRef"] = ref_value
-        result["name"] = source.name
-    else:
-        result["path"] = str(source)
-    if payload.get("frames"):
-        out_dir = pathguard.resolve_local_path(
-            payload.get("frameDir") or str(ctx.run_dir / "frames" / ctx.current_step),
-            env=_ctx_env(ctx), must_exist=False, kind="frameDir", mode="write")
-        percentages = media_primitives.parse_percentages(payload.get("frames"))
-        result["frameFiles"] = media_primitives.extract_frames(
-            source, out_dir, percentages=percentages, kind=kind, env=_ctx_env(ctx),
-            cache=not ctx.read_only)
-    return result
-
-
-def _primitive_media_fingerprint(payload: dict, ctx: "RunContext") -> dict:
-    path_value = payload.get("path")
-    ref_value = payload.get("fileRef")
-    source = _input_path(payload, ctx, kind="文件")
-    algorithms = payload.get("algorithms") or ["md5", "sha256", "dhash64"]
-    if not isinstance(algorithms, list) or not algorithms:
-        raise RecipeInputError("algorithms 必须是非空数组")
-    root = pathguard.root_for_path(source, mode="read", env=_ctx_env(ctx))
-    result = {"bytes": source.stat().st_size}
-    if ref_value not in (None, "") and path_value in (None, ""):
-        result["fileRef"] = ref_value
-        result["name"] = source.name
-    else:
-        result["path"] = str(source)
-    if "md5" in algorithms:
-        result["md5"], _ = pathguard.md5_file(source, root=root)
-    if "sha256" in algorithms:
-        result["sha256"], _ = pathguard.sha256_file(source, root=root)
-    if "dhash64" in algorithms:
-        record = media_primitives.perceptual_record(source, "image", env=_ctx_env(ctx),
-                                                    cache=not ctx.read_only)
-        result["dhash64"] = (record.get("frames") or [None])[0]
-        result["dhashStatus"] = record.get("status")
-    return result
-
-
-def _primitive_media_contact_sheet(payload: dict, ctx: "RunContext") -> dict:
-    out_dir = _local_dir(payload, "outDir", ctx)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    columns = int(payload.get("columns") or 4)
-    title = str(payload.get("title") or "")
-    sheets = []
-    entries = payload.get("entries")
-    if isinstance(entries, list) and entries:
-        normalized = []
-        for index, entry in enumerate(entries, 1):
-            if not isinstance(entry, dict):
-                raise RecipeInputError("entries 项必须是对象")
-            source = _input_path(entry, ctx, path_key="path", ref_key="fileRef",
-                                 kind="entries.path", mode="read", must_exist=True)
-            normalized.append({"path": str(source), "label": entry.get("label") or source.name})
-        target = out_dir / (str(payload.get("name") or "contact-sheet") + ".png")
-        result = media_primitives.build_contact_sheet(normalized, target, columns=columns,
-                                                      title=title, env=_ctx_env(ctx))
-        return {"status": "ok", "sheets": result.get("sheets") or []}
-    root_value = payload.get("root")
-    group_sheets = payload.get("sheets")
-    if not isinstance(group_sheets, list) or not group_sheets:
-        raise RecipeInputError("需要 entries，或 root+sheets（来自 media.organize.prepare 的 contactSheets）")
-    root = pathguard.resolve_media_path(root_value, env=_ctx_env(ctx),
-                                        kind="contactSheet.root", mode="read")
-    for sheet in group_sheets:
-        if not isinstance(sheet, dict):
-            continue
-        files = sheet.get("files") if isinstance(sheet.get("files"), list) else []
-        normalized = []
-        for item in files:
-            rel = item.get("relPath") if isinstance(item, dict) else None
-            if not isinstance(rel, str):
-                continue
-            source = (root / rel).resolve()
-            try:
-                source.relative_to(root)
-            except ValueError:
-                raise RecipeInputError("contactSheet.relPath 越出扫描根") from None
-            pathguard.authorize_existing(source, mode="read", env=_ctx_env(ctx),
-                                         kind="contactSheet.relPath")
-            if not source.is_file():
-                continue
-            normalized.append({"path": str(source),
-                               "label": f"{sheet.get('label') or ''} #{item.get('order') or ''} "
-                                        f"{source.name}".strip()})
-        if not normalized:
-            continue
-        name = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]+", "_", str(sheet.get("label") or "sheet"))[:60]
-        target = out_dir / (name + ".png")
-        result = media_primitives.build_contact_sheet(normalized, target, columns=columns,
-                                                      title=str(sheet.get("label") or ""),
-                                                      env=_ctx_env(ctx))
-        sheets.extend(result.get("sheets") or [])
-    return {"status": "ok" if sheets else "empty", "sheets": sheets}
-
-
-def _primitive_file_hash(payload: dict, ctx: "RunContext") -> dict:
-    return _primitive_media_fingerprint(payload, ctx)
-
-
-def _transfer_target(item: dict, index: int, ctx: "RunContext") -> Path:
-    target_value = item.get("target")
-    target_ref = item.get("targetFileRef")
-    if target_value not in (None, "") and target_ref not in (None, ""):
-        raise RecipeInputError(f"items[{index}] 不能同时提供 target 与 targetFileRef")
-    if target_ref not in (None, ""):
-        return fileref.resolve_ref(target_ref, env=_ctx_env(ctx), mode="write")
-    return pathguard.resolve_local_path(target_value, env=_ctx_env(ctx),
-                                        must_exist=False, mode="write",
-                                        kind=f"items[{index}].target")
-
-
-class _SameFileError(RuntimeError):
-    """源与目标指向同一底层文件（同路径/硬链接）。"""
-
-
-class _VerifyError(RuntimeError):
-    """临时文件复制后大小或 SHA-256 与源不一致。"""
-
-
-def _same_file_content(source: Path, target: Path, ctx: "RunContext") -> bool:
-    if not target.is_file():
-        return False
-    try:
-        if source.stat().st_size != target.stat().st_size:
-            return False
-        source_root = pathguard.root_for_path(source, mode="read", env=_ctx_env(ctx))
-        target_root = pathguard.root_for_path(target, mode="write", env=_ctx_env(ctx))
-        source_hash, _ = pathguard.sha256_file(source, root=source_root)
-        target_hash, _ = pathguard.sha256_file(target, root=target_root)
-    except (OSError, errors.ToolError):
-        return False
-    return source_hash == target_hash
-
-
-def _target_sha256(target: Path, ctx: "RunContext") -> str:
-    root = pathguard.root_for_path(target, mode="write", env=_ctx_env(ctx))
-    return pathguard.sha256_file(target, root=root)[0]
-
-
-def _transfer_view(item: dict, source: Path, target: Path) -> dict:
-    """返回给模型的条目视图：fileRef 输入不回显物理绝对路径。"""
-    view: dict = {"targetName": target.name}
-    if item.get("sourceFileRef") not in (None, ""):
-        view["sourceFileRef"] = item["sourceFileRef"]
-        view["sourceName"] = source.name
-    else:
-        view["source"] = str(source)
-    if item.get("targetFileRef") not in (None, ""):
-        view["targetFileRef"] = item["targetFileRef"]
-    else:
-        view["target"] = str(target)
-    return view
-
-
-def _copy_to_temp(source: Path, target: Path) -> tuple[Path, int, str]:
-    """把源复制到目标同目录临时文件，校验 size/SHA-256 后返回。
-
-    源以文件描述符打开，并用 fstat 与目标 stat 比较 dev/ino，避免"检查后
-    源被换成目标硬链接"导致覆盖前截断；本函数不发布目标。
-    """
-    temp = safefile.new_temp_path(target)
-    try:
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-        descriptor = os.open(source, flags)
-        with os.fdopen(descriptor, "rb") as source_handle, temp.open("wb") as output:
-            source_stat = os.fstat(source_handle.fileno())
-            source_identity = (int(source_stat.st_dev), int(source_stat.st_ino),
-                               int(source_stat.st_size), int(source_stat.st_mtime_ns))
-            if target.exists():
-                try:
-                    target_stat = target.stat()
-                except OSError:
-                    target_stat = None
-                if target_stat is not None and source_stat.st_ino and target_stat.st_ino \
-                        and (int(source_stat.st_dev), int(source_stat.st_ino)) == (
-                            int(target_stat.st_dev), int(target_stat.st_ino)):
-                    raise _SameFileError("源与目标是同一文件（或硬链接）")
-            hasher = hashlib.sha256()
-            total = 0
-            while True:
-                chunk = source_handle.read(1 << 20)
-                if not chunk:
-                    break
-                output.write(chunk)
-                hasher.update(chunk)
-                total += len(chunk)
-            output.flush()
-            try:
-                os.fsync(output.fileno())
-            except OSError:
-                pass
-            end_stat = os.fstat(source_handle.fileno())
-            end_identity = (int(end_stat.st_dev), int(end_stat.st_ino),
-                            int(end_stat.st_size), int(end_stat.st_mtime_ns))
-            if end_identity != source_identity:
-                raise _VerifyError("复制期间源文件发生变化")
-        try:
-            # 只保留时间戳，不复制只读/权限位：避免临时文件变成只读后无法替换或清理。
-            os.utime(temp, ns=(int(source_stat.st_atime_ns),
-                               int(source_stat.st_mtime_ns)))
-        except OSError:
-            pass
-        temp_hash, temp_size = pathguard.sha256_file(temp)
-        if temp_size != total or temp_hash != hasher.hexdigest():
-            raise _VerifyError("临时文件大小或 SHA-256 与源不一致")
-        return temp, total, temp_hash
-    except BaseException:
-        safefile.cleanup(temp)
-        raise
-
-
-def _primitive_media_transfer(payload: dict, ctx: "RunContext") -> dict:
-    """按显式 items 复制文件到目标路径；只复制不删除，默认拒绝覆盖。
-
-    - 源与目标同路径/硬链接一律拒绝（overwrite 也不能绕过）；
-    - 覆盖时先写同目录临时文件并校验，再原子替换；失败保留旧目标；
-    - `allowIdenticalReuse=True` 仅由 recipe 恢复执行注入：目标已存在且 sha256
-      与源一致时记为 alreadyPresent 跳过；内容不一致仍 TARGET_EXISTS。
-    """
-    items = payload.get("items")
-    if not isinstance(items, list) or not items:
-        raise RecipeInputError("media.transfer 需要非空 items")
-    overwrite = bool(payload.get("overwrite"))
-    allow_identical_reuse = bool(payload.get("allowIdenticalReuse"))
-    completed = []
-    failed = []
-    total = 0
-    for index, item in enumerate(items):
-        if not isinstance(item, dict):
-            raise RecipeInputError(f"items[{index}] 必须是对象")
-        source = fileref.resolve_input(
-            item.get("source"), item.get("sourceFileRef"), env=_ctx_env(ctx),
-            mode="read", must_exist=True, kind=f"items[{index}].source")
-        target = _transfer_target(item, index, ctx)
-        view = _transfer_view(item, source, target)
-        if safefile.same_file_identity(source, target):
-            failed.append({**view, "code": "SOURCE_TARGET_SAME"})
-            continue
-        if target.exists() and not overwrite:
-            if allow_identical_reuse and _same_file_content(source, target, ctx):
-                completed.append({**view, "bytes": target.stat().st_size,
-                                  "sha256": _target_sha256(target, ctx),
-                                  "alreadyPresent": True})
-                continue
-            failed.append({**view, "code": "TARGET_EXISTS"})
-            continue
-        try:
-            temp, copied_bytes, source_hash = _copy_to_temp(source, target)
-        except _SameFileError:
-            failed.append({**view, "code": "SOURCE_TARGET_SAME"})
-            continue
-        except _VerifyError:
-            failed.append({**view, "code": "VERIFY_MISMATCH"})
-            continue
-        except OSError as exc:
-            failed.append({**view, "code": "COPY_FAILED",
-                           "message": type(exc).__name__})
-            continue
-        try:
-            if overwrite:
-                safefile.publish_replace(temp, target)
-            else:
-                safefile.publish_no_replace(temp, target)
-        except FileExistsError:
-            safefile.cleanup(temp)
-            if allow_identical_reuse and _same_file_content(source, target, ctx):
-                completed.append({**view, "bytes": target.stat().st_size,
-                                  "sha256": _target_sha256(target, ctx),
-                                  "alreadyPresent": True})
-                continue
-            failed.append({**view, "code": "TARGET_EXISTS"})
-            continue
-        except OSError as exc:
-            safefile.cleanup(temp)
-            failed.append({**view, "code": "PUBLISH_FAILED",
-                           "message": type(exc).__name__})
-            continue
-        total += copied_bytes
-        completed.append({**view, "bytes": copied_bytes, "sha256": source_hash})
-    status = "ok" if not failed else ("partial" if completed else "failed")
-    return {"status": status,
-            "copied": completed, "failed": failed, "bytes": total,
-            "completedCount": len(completed), "failedCount": len(failed),
-            "alreadyPresent": sum(1 for item in completed if item.get("alreadyPresent"))}
-
-
-def _primitive_select_first(payload: dict, ctx: "RunContext") -> dict:
-    values = payload.get("values")
-    if not isinstance(values, list) or not values:
-        raise RecipeInputError("select.first 需要非空 values")
-    for value in values:
-        if value not in (None, "", [], {}):
-            return {"value": value}
-    return {"value": None}
-
-
-PRIMITIVES = {
-    "media.scan": _primitive_media_scan,
-    "media.probe": _primitive_media_probe,
-    "media.fingerprint": _primitive_media_fingerprint,
-    "media.contact_sheet": _primitive_media_contact_sheet,
-    "media.transfer": _primitive_media_transfer,
-    "file.hash": _primitive_file_hash,
-    "select.first": _primitive_select_first,
-}
-
-@dataclass(frozen=True)
-class PrimitiveSpec:
-    """原语的执行策略声明（不是 ToolSpec，不注册进工具注册表）。"""
-
-    id: str
-    version: str = "1.0.0"
-    description: str = ""
-    permission: str = "read"
-    read_only: bool = True
-    side_effects: bool = False
-    requires_confirmation: bool = False
-    timeout_seconds: float = 300.0
-    runtime_checks: tuple = ()
-
-
-PRIMITIVE_SPECS: dict[str, PrimitiveSpec] = {
-    "media.scan": PrimitiveSpec(
-        "media.scan", description="本地内容扫描（只读）：md5/dHash64、去重候选、序号建议、对齐与拼图计划",
-        permission="read", read_only=True, side_effects=False,
-        runtime_checks=("扫描根必须在 QIMENG_AI_MEDIA_ROOTS/读授权根内", "跳过符号链接/junction"),
-    ),
-    "media.probe": PrimitiveSpec(
-        "media.probe", version="1.1.0",
-        description="ffprobe 元数据 + dHash64；可选按百分比抽帧（含 frames 时写盘）",
-        permission="read", read_only=True, side_effects=False,
-        runtime_checks=("输入文件只读；fileRef 或 path 二选一",
-                        "含 frames 时按条件副作用处理：需要 local.files.write 与写根，只读模式拒绝"),
-    ),
-    "media.fingerprint": PrimitiveSpec(
-        "media.fingerprint", description="md5/sha256/dHash64 内容指纹（缓存）",
-        permission="read", read_only=True, side_effects=False,
-    ),
-    "media.contact_sheet": PrimitiveSpec(
-        "media.contact_sheet", description="按组生成带标签拼图，供人工目检",
-        permission="local.files.write", read_only=False, side_effects=True,
-        requires_confirmation=False,
-        runtime_checks=("输出目录必须是写授权根", "entries 文件只读"),
-    ),
-    "media.transfer": PrimitiveSpec(
-        "media.transfer", version="1.1.0",
-        description="按显式 items 复制文件到目标路径，sha256 回读；默认拒绝覆盖/同文件",
-        permission="local.files.write", read_only=False, side_effects=True,
-        requires_confirmation=True,
-        runtime_checks=("源只读、目标写授权；同路径/硬链接拒绝",
-                        "覆盖写同目录临时文件并校验后原子替换，失败保留旧目标",
-                        "恢复时目标一致可 alreadyPresent 跳过"),
-    ),
-    "file.hash": PrimitiveSpec(
-        "file.hash", description="文件 md5/sha256/dHash64",
-        permission="read", read_only=True, side_effects=False,
-    ),
-    "select.first": PrimitiveSpec(
-        "select.first", description="取第一个非空值（用于已有 ID / 新建 ID / 查重命中的优先级选择）",
-        permission="read", read_only=True, side_effects=False,
-    ),
-}
-
-PRIMITIVE_SUMMARY = {key: spec.description for key, spec in PRIMITIVE_SPECS.items()}
-
-
-def effective_primitive_spec(primitive_id: str, payload) -> PrimitiveSpec:
-    """按实际输入计算原语策略：media.probe 含 frames 时是写盘操作。
-
-    纯元数据/dHash 仍是 read/只读；只有确实抽帧才提升为 local.files.write。
-    不把普通媒体查询整体升级为高权限写操作。
-    """
-    spec = PRIMITIVE_SPECS[primitive_id]
-    if primitive_id == "media.probe" and isinstance(payload, dict) and payload.get("frames"):
-        return replace(spec, permission="local.files.write", read_only=False,
-                       side_effects=True, requires_confirmation=False,
-                       runtime_checks=tuple(spec.runtime_checks) + (
-                           "本次含 frames：写帧文件需要 local.files.write 与写授权根",))
-    return spec
-
-
-def _step_permission(step: dict) -> str:
-    """recipe 静态权限需求；含 frames 的 probe 按写权限保守计算。"""
-    if "tool" in step:
-        spec = registry.get(step["tool"])
-        return spec.permission if spec is not None else ""
-    primitive_id = step.get("primitive")
-    if primitive_id == "media.probe" and isinstance(step.get("input"), dict) \
-            and "frames" in step["input"]:
-        return "local.files.write"
-    spec = PRIMITIVE_SPECS.get(primitive_id) if primitive_id else None
-    return spec.permission if spec is not None else ""
-
-
-# --------------------------------------------------------------------------- #
-# 加载与校验
-# --------------------------------------------------------------------------- #
-
-def _read_json(path: Path) -> dict:
-    try:
-        with path.open("r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except OSError:
-        raise RecipeError("无法读取 recipe 文件", code="RECIPE_IO", details={"name": path.name}) from None
-    except ValueError as exc:
-        raise RecipeError("recipe 不是合法 JSON", code="RECIPE_INVALID",
-                          details={"name": path.name, "error": str(exc)}) from None
-
-
-def recipe_dir(env=None) -> Path:
-    override = (env or {}).get("QIMENG_AI_RECIPE_DIR")
-    return Path(override).resolve() if override else RECIPE_DIR
-
-
-def list_recipes(env=None) -> list[dict]:
-    directory = recipe_dir(env)
-    if not directory.is_dir():
-        return []
-    items = []
-    for path in sorted(directory.glob("*.json")):
-        try:
-            recipe = validate_recipe(_read_json(path))
-        except RecipeError as exc:
-            items.append({"id": path.stem, "status": "invalid", "error": str(exc),
-                          "code": exc.code})
-            continue
-        items.append({"id": recipe["id"], "version": recipe["version"],
-                      "title": recipe["title"], "whenToUse": recipe["whenToUse"],
-                      "targets": recipe.get("targets") or [],
-                      "requires": recipe.get("requires") or [],
-                      "status": "ok"})
-    return items
-
-
-def get_recipe(recipe_id: str, env=None) -> dict:
-    if not isinstance(recipe_id, str) or not _ID_RE.match(recipe_id):
-        raise RecipeError("recipe id 非法", code="RECIPE_INVALID")
-    path = recipe_dir(env) / (recipe_id + ".json")
-    if not path.is_file():
-        # 允许按文件名（含连字符）查找，id 仍是权威。
-        matches = [item for item in recipe_dir(env).glob("*.json")
-                   if item.stem == recipe_id]
-        if not matches:
-            raise RecipeError("未知 recipe：" + recipe_id, code="RECIPE_UNKNOWN",
-                              details={"available": [item["id"] for item in list_recipes(env)
-                                                     if item.get("status") == "ok"]})
-        path = matches[0]
-    return validate_recipe(_read_json(path))
-
-
-def _collect_step_refs(value) -> list[str]:
-    references = []
-    if isinstance(value, dict):
-        for item in value.values():
-            references.extend(_collect_step_refs(item))
-    elif isinstance(value, list):
-        for item in value:
-            references.extend(_collect_step_refs(item))
-    elif isinstance(value, str) and value.startswith("$steps."):
-        rest = value[len("$steps."):]
-        step_id = rest.partition(".")[0]
-        if step_id:
-            references.append(step_id)
-    return references
-
-
-def _fill_defaults(inputs: dict, input_schema: dict) -> dict:
-    result = dict(inputs)
-    properties = input_schema.get("properties") if isinstance(input_schema, dict) else None
-    if isinstance(properties, dict):
-        for name, spec in properties.items():
-            if name not in result:
-                result[name] = spec.get("default") if isinstance(spec, dict) else None
-    return result
-
-
-def validate_recipe(recipe: dict) -> dict:
-    if not isinstance(recipe, dict):
-        raise RecipeError("recipe 必须是对象", code="RECIPE_INVALID")
-    for key in ("schemaVersion", "id", "version", "title", "whenToUse", "inputs", "steps"):
-        if key not in recipe:
-            raise RecipeError("recipe 缺少字段：" + key, code="RECIPE_INVALID")
-    if recipe["schemaVersion"] != RECIPE_SCHEMA_VERSION:
-        raise RecipeError("不支持的 recipe schemaVersion", code="RECIPE_INVALID",
-                          details={"expected": RECIPE_SCHEMA_VERSION})
-    if not isinstance(recipe["id"], str) or not _ID_RE.match(recipe["id"]):
-        raise RecipeError("recipe.id 非法", code="RECIPE_INVALID")
-    if not isinstance(recipe["inputs"], dict) or recipe["inputs"].get("type") != "object":
-        raise RecipeError("recipe.inputs 必须是 JSON object schema", code="RECIPE_INVALID")
-    steps = recipe["steps"]
-    if not isinstance(steps, list) or not steps:
-        raise RecipeError("recipe.steps 必须是非空数组", code="RECIPE_INVALID")
-    seen = set()
-    for position, step in enumerate(steps):
-        if not isinstance(step, dict):
-            raise RecipeError(f"steps[{position}] 必须是对象", code="RECIPE_INVALID")
-        step_id = step.get("id")
-        if not isinstance(step_id, str) or not _STEP_ID_RE.match(step_id):
-            raise RecipeError(f"steps[{position}].id 非法", code="RECIPE_INVALID")
-        if step_id in seen:
-            raise RecipeError("重复的 step id：" + step_id, code="RECIPE_INVALID")
-        seen.add(step_id)
-        forms = [key for key in ("tool", "primitive", "gate") if step.get(key)]
-        if len(forms) != 1:
-            raise RecipeError(f"step {step_id} 必须且只能有 tool/primitive/gate 之一",
-                              code="RECIPE_INVALID")
-        if "tool" in forms:
-            spec = registry.get(step["tool"])
-            if spec is None:
-                raise RecipeError(f"step {step_id} 引用了未注册工具：{step['tool']}",
-                                  code="RECIPE_INVALID")
-            if spec.planned:
-                raise RecipeError(f"step {step_id} 引用了 planned 工具：{step['tool']}",
-                                  code="RECIPE_INVALID")
-        if "primitive" in forms and step["primitive"] not in PRIMITIVES:
-            raise RecipeError(f"step {step_id} 引用了未知原语：{step['primitive']}",
-                              code="RECIPE_INVALID")
-        condition = step.get("when")
-        if condition is not None:
-            _validate_condition(condition, step_id)
-    declared = {step["id"] for step in steps}
-    for step in steps:
-        for reference in _collect_step_refs(step.get("input")):
-            if reference not in declared:
-                raise RecipeError(
-                    f"step {step['id']} 引用了不存在的步骤：{reference}",
-                    code="RECIPE_INVALID",
-                )
-        for reference in _collect_step_refs(step.get("when")):
-            if reference not in declared:
-                raise RecipeError(
-                    f"step {step['id']}.when 引用了不存在的步骤：{reference}",
-                    code="RECIPE_INVALID",
-                )
-    for index, step in enumerate(steps):
-        if not step.get("gate") or "authorizes" not in step:
-            continue
-        values = step.get("authorizes")
-        if not isinstance(values, list) or not values:
-            raise RecipeError(f"step {step['id']}.authorizes 必须是非空数组",
-                              code="RECIPE_INVALID")
-        seen_authorized: set[str] = set()
-        for value in values:
-            if not isinstance(value, str) or value not in declared:
-                raise RecipeError(
-                    f"step {step['id']}.authorizes 引用了不存在的步骤：{value}",
-                    code="RECIPE_INVALID")
-            if value in seen_authorized:
-                raise RecipeError(
-                    f"step {step['id']}.authorizes 重复引用：{value}",
-                    code="RECIPE_INVALID")
-            seen_authorized.add(value)
-            target_index = next(i for i, item in enumerate(steps) if item["id"] == value)
-            if target_index <= index:
-                raise RecipeError(
-                    f"step {step['id']}.authorizes 只能授权其后的步骤：{value}",
-                    code="RECIPE_INVALID")
-            if steps[target_index].get("gate"):
-                raise RecipeError(
-                    f"step {step['id']}.authorizes 不能授权另一道门禁：{value}",
-                    code="RECIPE_INVALID")
-    for capability in recipe.get("requires") or []:
-        if capability not in _KNOWN_CAPABILITIES:
-            raise RecipeError("未知能力声明：" + str(capability), code="RECIPE_INVALID")
-    for target_name in recipe.get("targets") or []:
-        if target_name not in targets.TARGETS:
-            raise RecipeError("未知 target：" + str(target_name), code="RECIPE_INVALID")
-    for permission in recipe.get("permissions") or []:
-        if permission not in _known_permissions():
-            raise RecipeError("未知权限声明：" + str(permission), code="RECIPE_INVALID")
-    return recipe
-
-
-def _known_permissions() -> frozenset[str]:
-    return (frozenset(registry.PERMISSIONS.keys())
-            | frozenset(spec.permission for spec in PRIMITIVE_SPECS.values()))
-
-
-def _input_lookup(inputs: dict, path: str):
-    """只解析 $inputs 引用；缺失返回 (False, None)，不抛模板错误。"""
-    current = inputs
-    for part in path.split("."):
-        if not part:
-            continue
-        if not isinstance(current, dict) or part not in current:
-            return False, None
-        current = current[part]
-    return True, current
-
-
-def _condition_permission_state(condition, inputs: dict, step_states: dict[str, bool | None]):
-    """按已解析输入估算步骤是否会执行。
-
-    True/False 为确定结果；None 表示依赖尚未执行的 $steps/$run 输出，权限检查
-    必须保守计入。只用于 recipe 启动前的权限预检，不替代运行时 evaluate_condition。
-    """
-    if condition is None:
-        return True
-    if isinstance(condition, str):
-        if condition.startswith("$inputs"):
-            rest = condition[len("$inputs"):].lstrip(".")
-            known, value = _input_lookup(inputs, rest)
-            return bool(value) if known else False
-        if condition.startswith("$steps."):
-            step_id = condition[len("$steps."):].split(".", 1)[0]
-            return False if step_states.get(step_id) is False else None
-        return None
-    if not isinstance(condition, dict) or len(condition) != 1:
-        return None
-    key, value = next(iter(condition.items()))
-    if key in ("notEmpty", "empty", "truthy"):
-        if not isinstance(value, str):
-            return None
-        if value.startswith("$inputs"):
-            rest = value[len("$inputs"):].lstrip(".")
-            known, resolved = _input_lookup(inputs, rest)
-            if not known:
-                return True if key == "empty" else False
-        elif value.startswith("$steps."):
-            step_id = value[len("$steps."):].split(".", 1)[0]
-            if step_states.get(step_id) is False:
-                return True if key == "empty" else False
-            return None
-        else:
-            return None
-        if key == "notEmpty":
-            return resolved not in (None, "", [], {})
-        if key == "empty":
-            return resolved in (None, "", [], {})
-        return bool(resolved)
-    if key in ("equals", "notEquals"):
-        resolved_values = []
-        for item in value:
-            if isinstance(item, str) and item.startswith("$inputs"):
-                rest = item[len("$inputs"):].lstrip(".")
-                known, resolved = _input_lookup(inputs, rest)
-                if not known:
-                    return None
-                resolved_values.append(resolved)
-            elif isinstance(item, str) and (item.startswith("$steps.") or item.startswith("$run.")):
-                return None
-            else:
-                resolved_values.append(item)
-        equal = resolved_values[0] == resolved_values[1]
-        return equal if key == "equals" else not equal
-    if key in ("and", "or"):
-        states = [_condition_permission_state(item, inputs, step_states) for item in value]
-        if key == "and":
-            if any(state is False for state in states):
-                return False
-            if any(state is None for state in states):
-                return None
-            return True
-        if any(state is True for state in states):
-            return True
-        if any(state is None for state in states):
-            return None
-        return False
-    return None
-
-
-def _required_step_permissions(recipe: dict, inputs: dict | None = None) -> dict[str, list[str]]:
-    """收集 recipe 每个 tool/primitive 步骤所需权限（gate 不占权限）。
-
-    传入 inputs 时按步骤条件静态过滤确定不会执行的步骤；依赖 $steps/$run 输出的
-    条件仍按未知保守计入。只做扫描/拼图时不应强迫调用方持有设备推送权限。
-    """
-    required: dict[str, list[str]] = {}
-    step_states: dict[str, bool | None] = {}
-    for step in recipe["steps"]:
-        step_id = step["id"]
-        if inputs is None:
-            state: bool | None = True
-        else:
-            state = _condition_permission_state(step.get("when"), inputs, step_states)
-        step_states[step_id] = state
-        if state is False:
-            continue
-        permission = _step_permission(step)
-        if permission:
-            required.setdefault(permission, []).append(step_id)
-    return required
-
-
-def _validate_condition(condition, step_id: str) -> None:
-    if isinstance(condition, str):
-        if not condition.startswith("$"):
-            raise RecipeError(f"step {step_id}.when 字符串必须以 $ 开头", code="RECIPE_INVALID")
-        return
-    if not isinstance(condition, dict) or len(condition) != 1:
-        raise RecipeError(f"step {step_id}.when 必须是单键对象", code="RECIPE_INVALID")
-    key, value = next(iter(condition.items()))
-    if key in ("notEmpty", "empty", "truthy"):
-        if not isinstance(value, str) or not value.startswith("$"):
-            raise RecipeError(f"step {step_id}.when.{key} 必须是 $ 引用", code="RECIPE_INVALID")
-        return
-    if key in ("equals", "notEquals"):
-        if not isinstance(value, list) or len(value) != 2:
-            raise RecipeError(f"step {step_id}.when.{key} 需要两个值", code="RECIPE_INVALID")
-        return
-    if key in ("and", "or"):
-        if not isinstance(value, list) or not value:
-            raise RecipeError(f"step {step_id}.when.{key} 必须是非空数组", code="RECIPE_INVALID")
-        for item in value:
-            _validate_condition(item, step_id)
-        return
-    raise RecipeError(f"step {step_id}.when 不支持的键：{key}", code="RECIPE_INVALID")
-
-
-# --------------------------------------------------------------------------- #
-# 模板与条件
-# --------------------------------------------------------------------------- #
-
-class RunContext:
-    def __init__(self, env, run_dir: Path, current_step: str = "",
-                 capabilities=None, resuming: bool = False,
-                 read_only: bool = False):
-        self.env = env
-        self.run_dir = run_dir
-        self.current_step = current_step
-        self.capabilities = dict(capabilities or {})
-        self.resuming = bool(resuming)
-        self.read_only = bool(read_only)
-        self._path_env = None
-
-    @property
-    def path_env(self):
-        """路径授权环境。
-
-        正常 recipe 运行传入的是进程环境（非空），按 QIMENG_AI_* 根严格校验。
-        仅当调用方直接构造 `RunContext({}, some_dir)` 做单元级原语调用时，
-        把该 run 目录作为唯一读写根，保持既有直接调用测试的兼容性；真实
-        `run_recipe` 会把空 env 回落到 os.environ，不会进入这个分支。
-        """
-        if self._path_env is None:
-            env = dict(self.env or {})
-            if not env and self.run_dir is not None:
-                root = str(Path(self.run_dir).resolve(strict=False))
-                env["QIMENG_AI_READ_ROOTS"] = root
-                env["QIMENG_AI_WRITE_ROOTS"] = root
-            self._path_env = env
-        return self._path_env
-
-
-def _lookup(value, path: str):
-    current = value
-    for part in path.split("."):
-        if part == "":
-            continue
-        if current is None:
-            return None
-        if isinstance(current, dict):
-            if part not in current:
-                raise RecipeError("模板引用不存在：" + path, code="RECIPE_TEMPLATE")
-            current = current[part]
-        elif isinstance(current, list):
-            try:
-                index = int(part)
-            except ValueError:
-                raise RecipeError("模板引用需要列表下标：" + path, code="RECIPE_TEMPLATE")
-            if not 0 <= index < len(current):
-                raise RecipeError("模板引用下标越界：" + path, code="RECIPE_TEMPLATE")
-            current = current[index]
-        else:
-            raise RecipeError("模板引用无法继续解析：" + path, code="RECIPE_TEMPLATE")
-    return current
-
-
-def _resolve_reference(reference: str, inputs: dict, outputs: dict, ctx: RunContext):
-    if reference.startswith("$inputs"):
-        rest = reference[len("$inputs"):].lstrip(".")
-        return _lookup(inputs, rest) if rest else inputs
-    if reference.startswith("$steps."):
-        rest = reference[len("$steps."):]
-        step_id, separator, path = rest.partition(".output")
-        if not separator:
-            step_id, separator, path = rest.partition(".")
-        # 条件跳过的步骤输出为空；select.first 等步骤据此回退，不把跳过当错误。
-        if step_id not in outputs:
-            return None
-        output = outputs[step_id]
-        path = path.lstrip(".")
-        return _lookup(output, path) if path else output
-    if reference.startswith("$run."):
-        key = reference[len("$run."):]
-        if key == "dir":
-            return str(ctx.run_dir)
-        if key == "artifacts":
-            return str(ctx.run_dir / "artifacts")
-        if key.startswith("capabilities."):
-            return ctx.capabilities.get(key[len("capabilities."):])
-        raise RecipeError("未知 $run 引用：" + key, code="RECIPE_TEMPLATE")
-    raise RecipeError("未知模板引用：" + reference, code="RECIPE_TEMPLATE")
-
-
-def resolve_value(value, inputs: dict, outputs: dict, ctx: RunContext):
-    if isinstance(value, dict):
-        return {key: resolve_value(item, inputs, outputs, ctx) for key, item in value.items()}
-    if isinstance(value, list):
-        return [resolve_value(item, inputs, outputs, ctx) for item in value]
-    if isinstance(value, str) and value.startswith("$"):
-        if value.startswith("$inputs") or value.startswith("$steps.") or value.startswith("$run."):
-            return _resolve_reference(value, inputs, outputs, ctx)
-        raise RecipeError("未知模板引用：" + value, code="RECIPE_TEMPLATE")
-    return value
-
-
-def _resolve_step_input(value, inputs: dict, outputs: dict, ctx: RunContext, *,
-                        omit_none_refs: bool = False):
-    """解析步骤输入；工具步骤中未提供的可选 $inputs/$steps 引用（解析为 None）不作为 null 字段透传。"""
-    if isinstance(value, dict):
-        resolved = {}
-        for key, item in value.items():
-            is_ref = isinstance(item, str) and item.startswith("$")
-            out = _resolve_step_input(item, inputs, outputs, ctx, omit_none_refs=omit_none_refs)
-            if omit_none_refs and is_ref and out is None:
-                continue
-            resolved[key] = out
-        return resolved
-    if isinstance(value, list):
-        return [_resolve_step_input(item, inputs, outputs, ctx, omit_none_refs=omit_none_refs)
-                for item in value]
-    return resolve_value(value, inputs, outputs, ctx)
-
-
-def evaluate_condition(condition, inputs: dict, outputs: dict, ctx: RunContext) -> bool:
-    if isinstance(condition, str):
-        return bool(_resolve_reference(condition, inputs, outputs, ctx))
-    key, value = next(iter(condition.items()))
-    if key == "notEmpty":
-        return _resolve_reference(value, inputs, outputs, ctx) not in (None, "", [], {})
-    if key == "empty":
-        return _resolve_reference(value, inputs, outputs, ctx) in (None, "", [], {})
-    if key == "truthy":
-        return bool(_resolve_reference(value, inputs, outputs, ctx))
-    if key == "equals":
-        return resolve_value(value[0], inputs, outputs, ctx) == resolve_value(
-            value[1], inputs, outputs, ctx)
-    if key == "notEquals":
-        return resolve_value(value[0], inputs, outputs, ctx) != resolve_value(
-            value[1], inputs, outputs, ctx)
-    if key == "and":
-        return all(evaluate_condition(item, inputs, outputs, ctx) for item in value)
-    if key == "or":
-        return any(evaluate_condition(item, inputs, outputs, ctx) for item in value)
-    raise RecipeError("未知条件：" + key, code="RECIPE_INVALID")
+_ID_RE = _validate._ID_RE
+_STEP_ID_RE = _validate._STEP_ID_RE
+_KNOWN_CAPABILITIES = _validate._KNOWN_CAPABILITIES
+
+# Facade 透传：原语与策略声明
+RecipeError = _primitives.RecipeError
+RecipeInputError = _primitives.RecipeInputError
+RunContext = _primitives.RunContext
+_ctx_env = _primitives._ctx_env
+_input_path = _primitives._input_path
+_local_file = _primitives._local_file
+_local_dir = _primitives._local_dir
+_primitive_media_scan = _primitives._primitive_media_scan
+_primitive_media_probe = _primitives._primitive_media_probe
+_primitive_media_fingerprint = _primitives._primitive_media_fingerprint
+_primitive_media_contact_sheet = _primitives._primitive_media_contact_sheet
+_primitive_file_hash = _primitives._primitive_file_hash
+_transfer_target = _primitives._transfer_target
+_SameFileError = _primitives._SameFileError
+_VerifyError = _primitives._VerifyError
+_same_file_content = _primitives._same_file_content
+_target_sha256 = _primitives._target_sha256
+_transfer_view = _primitives._transfer_view
+_copy_to_temp = _primitives._copy_to_temp
+_primitive_select_first = _primitives._primitive_select_first
+PrimitiveSpec = _primitives.PrimitiveSpec
+PRIMITIVE_SPECS = _primitives.PRIMITIVE_SPECS
+PRIMITIVE_SUMMARY = _primitives.PRIMITIVE_SUMMARY
+effective_primitive_spec = _primitives.effective_primitive_spec
+_step_permission = _primitives._step_permission
+
+
+def _primitive_media_transfer(payload: dict, ctx: RunContext) -> dict:
+    # 委派 Facade 当前的 _copy_to_temp，兼容既有单测 patch(recipes, "_copy_to_temp")。
+    return _primitives._primitive_media_transfer(payload, ctx, copy_to_temp=_copy_to_temp)
+
+
+PRIMITIVES = {**_primitives.PRIMITIVES, "media.transfer": _primitive_media_transfer}
+
+# Facade 透传：加载、校验与模板条件求值
+_read_json = _validate._read_json
+recipe_dir = _validate.recipe_dir
+list_recipes = _validate.list_recipes
+get_recipe = _validate.get_recipe
+_collect_step_refs = _validate._collect_step_refs
+_fill_defaults = _validate._fill_defaults
+validate_recipe = _validate.validate_recipe
+_known_permissions = _validate._known_permissions
+_input_lookup = _validate._input_lookup
+_condition_permission_state = _validate._condition_permission_state
+_required_step_permissions = _validate._required_step_permissions
+_validate_condition = _validate._validate_condition
+_lookup = _validate._lookup
+_resolve_reference = _validate._resolve_reference
+resolve_value = _validate.resolve_value
+_resolve_step_input = _validate._resolve_step_input
+evaluate_condition = _validate.evaluate_condition
 
 
 # --------------------------------------------------------------------------- #
@@ -1059,7 +189,7 @@ def _artifact_name(step_id: str) -> str:
 def _new_run_dir(recipe_id: str, state_dir=None, env=None) -> tuple[Path, bool]:
     """返回 (运行目录, 是否需要把该目录登记为本次运行的写根)。
 
-    显式 `--state-dir` 是操作者提供的运行目录（不是模型输入）：未配置授权根时
+    显式 ``--state-dir`` 是操作者提供的运行目录（不是模型输入）：未配置授权根时
     允许使用，但会仅把该目录追加为本进程运行的写根；仓库源码树仍拒绝。
     """
     if state_dir:
@@ -1180,9 +310,9 @@ def _run_step(step: dict, recipe: dict, ctx: RunContext, inputs: dict,
                 details={"step": step["id"], "error": type(exc).__name__},
             ) from None
 
-    return execution.controlled_action(primitive_spec.id, payload, operation,
+    return execution.controlled_action(
+        primitive_spec.id, payload, operation,
         env=ctx.env, config=config, side_effects=primitive_spec.side_effects)
-
 
 
 def _step_version(step: dict) -> str:
@@ -1507,7 +637,7 @@ def run_recipe(recipe_id: str, inputs=None, *, env=None, state_dir=None,
     # 后续步骤若再遇到门禁会再次停下，避免一次 --yes 越过多个人工审核点。
     gate_passed_this_run = False
     try:
-        for index, step in enumerate(recipe["steps"]):
+        for _index, step in enumerate(recipe["steps"]):
             step_id = step["id"]
             record = state["steps"].get(step_id) or {}
             if record.get("status") == "ok":

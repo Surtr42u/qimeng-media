@@ -297,24 +297,41 @@ class PendingWriteRecoveryTests(unittest.TestCase):
 
 class LazyDiscoveryTests(unittest.TestCase):
     def test_long_original_rule_is_readable_beyond_excerpt(self):
-        from ai_maintenance import catalog as catalog_mod
+        from ai_maintenance import catalog as catalog_mod, model_output
         from ai_maintenance.runtime import ToolContext
-        config = execution.load_config({})
-        original = {"text": "规则后半段也必须可读取" * 500}
-        config.rules["syntheticLongRule"] = original
-        ctx = ToolContext(client=None, rules=config.rules, env={})
-        excerpt = catalog_mod.platform_rules(ctx, {"sections": ["syntheticLongRule"]})
-        self.assertTrue(excerpt["truncated"])
-        self.assertIn("continuation", excerpt["sections"]["syntheticLongRule"])
-        fragments = []
-        offset = 0
-        while offset is not None:
-            page = catalog_mod.platform_rules(
-                ctx, {"sections": ["syntheticLongRule"], "offset": offset, "limit": 1000})
-            self.assertLess(len(json.dumps(page, ensure_ascii=False).encode()), 12288)
-            fragments.append(page["fragment"])
-            offset = page["nextOffset"]
-        self.assertEqual(original, json.loads("".join(fragments)))
+        with tempfile.TemporaryDirectory(prefix="qimeng-rule-page-") as tmp:
+            env = {
+                "QIMENG_API_BASE": "http://127.0.0.1:8420",
+                "QIMENG_API_TOKEN": "synthetic-token-rule",
+                "QIMENG_AI_STATE_DIR": tmp,
+            }
+            config = execution.load_config(env)
+            original = {"text": "规则后半段也必须可读取" * 500}
+            config.rules["mediaOrganize"] = original
+            ctx = ToolContext(client=None, rules=config.rules, env=env,
+                              rulepack_version=config.rulepack_version)
+            excerpt = catalog_mod.platform_context(ctx, {"domain": "media"})
+            self.assertTrue(excerpt["truncated"])
+            self.assertIn("mediaOrganize", excerpt["truncatedSections"])
+
+            presented = model_output.present_result(
+                "guide", original, env=env, rulepack_version=config.rulepack_version)
+            self.assertTrue(presented["truncated"])
+            self.assertIn("resultRef", presented)
+            fragments = []
+            cursor = None
+            while True:
+                page = model_output.read_result(
+                    ctx,
+                    {"resultRef": presented["resultRef"], "path": "/text",
+                     "cursor": cursor, "limit": 500},
+                )
+                self.assertLess(len(json.dumps(page, ensure_ascii=False).encode()), 12288)
+                fragments.append(page["value"])
+                cursor = page["nextCursor"]
+                if cursor is None:
+                    break
+            self.assertEqual(original["text"], "".join(fragments))
 
     def test_cold_discovery_is_small_and_requested_tool_is_published(self):
         output = io.StringIO()
@@ -334,10 +351,10 @@ class LazyDiscoveryTests(unittest.TestCase):
         server._publish_discovered("guide", {"tools": ["author.upsert"]})
         self.assertNotIn("author.upsert", {spec.id for spec in server._visible_tools()})
         self.assertIn("read_ref", {spec.id for spec in server._visible_tools()})
-        description = server._scope_discovery_result("platform.tool.describe",
-            {"tool": {"id": "author.upsert", "enabled": True}})
-        self.assertFalse(description["tool"]["exposedInConnection"])
-        self.assertTrue(description["tool"]["disabled"])
+        catalog_view = server._scope_discovery_result("platform.catalog",
+            {"tools": [{"id": "author.upsert", "enabled": True}]})
+        self.assertFalse(catalog_view["tools"][0]["exposedInConnection"])
+        self.assertTrue(catalog_view["tools"][0]["disabled"])
         context = server._scope_discovery_result("platform.context",
             {"tools": [{"id": "author.upsert"}], "next": ["author.upsert"]})
         self.assertEqual([], context["next"])

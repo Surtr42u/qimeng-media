@@ -6,7 +6,7 @@
 3. 任务上下文相关性（media.organize 不返回 author 工具）；
 4. 可用性维度（registered/implemented/contract/runtime/locallyAuthorized/serverVerified）；
 5. 禁用/planned/废弃工具不被 platform.context 的 next 推荐；
-6. platform.rules 点路径读取与未知路径；
+6. platform.playbook / platform.context 按需读取与未知名称拦截；
 7. 截断结果必须显式 truncated；
 8. 工具 Schema 关键字白名单与示例全部通过校验；
 9. 规则引用存在；
@@ -291,38 +291,39 @@ class ContextRelevanceTest(unittest.TestCase):
 
 
 class RuleDotPathAndTruncationTest(unittest.TestCase):
-    def test_dot_path_reads_nested_playbook_and_keeps_key(self):
-        config = local_config()
-        payload = catalog.platform_rules(
-            _Ctx(config.rules),
-            {"sections": ["playbooks.media.organize", "permissions"]})
-        self.assertEqual(["playbooks.media.organize", "permissions"],
-                         list(payload["sections"].keys()))
-        self.assertEqual("media", payload["sections"]["playbooks.media.organize"]["domain"])
-        self.assertFalse(payload["truncated"])
-
-    def test_unknown_and_illegal_paths_are_invalid(self):
+    def test_playbook_and_context_read_valid_entries(self):
         config = local_config()
         ctx = _Ctx(config.rules)
-        for bad in ("playbooks.no.such", "playbooks..media", "a.b.c.d.e",
-                    "playbooks[0]", "  ", "playbooks .media"):
-            with self.assertRaises(errors.ToolError) as caught:
-                catalog.platform_rules(ctx, {"sections": [bad]})
-            self.assertEqual("INVALID_INPUT", caught.exception.code)
+        ctx.document = config.document()
+        playbook = catalog.platform_playbook(ctx, {"name": "media.organize"})
+        self.assertEqual("media", playbook["playbook"]["domain"])
+        self.assertFalse(playbook["truncated"])
+        context = catalog.platform_context(ctx, {"task": "media.organize"})
+        self.assertEqual("media", context["task"]["domain"])
+        self.assertIn("permissions", context["rules"])
+
+    def test_unknown_playbook_and_domain_are_invalid(self):
+        config = local_config()
+        ctx = _Ctx(config.rules)
         with self.assertRaises(errors.ToolError) as caught:
-            catalog.platform_rules(ctx, {"sections": ["noSuchSection"]})
+            catalog.platform_playbook(ctx, {"name": "playbooks.no.such"})
         self.assertEqual("INVALID_INPUT", caught.exception.code)
-        self.assertIn("availableSections", caught.exception.details)
+        self.assertIn("availablePlaybooks", caught.exception.details)
+        with self.assertRaises(errors.ToolError) as caught:
+            catalog.platform_context(ctx, {"domain": "noSuchDomain"})
+        self.assertEqual("INVALID_INPUT", caught.exception.code)
+        self.assertIn("availableDomains", caught.exception.details)
 
     def test_rule_and_playbook_truncation_is_explicit(self):
         big = {"items": [{"index": index, "text": "x" * 40} for index in range(400)]}
-        ctx = _Ctx({"permissions": {}, "big": big,
+        ctx = _Ctx({"permissions": {}, "mediaOrganize": big,
                     "playbooks": {"big": {"domain": "media", "title": "big",
+                                          "ruleSections": ["mediaOrganize"],
                                           "steps": [{"action": "x" * 200} for _ in range(80)]}}})
-        payload = catalog.platform_rules(ctx, {"sections": ["big"]})
-        self.assertTrue(payload["truncated"])
-        self.assertIn("big", payload["truncatedSections"])
-        self.assertTrue(payload["sections"]["big"]["truncated"])
+        context = catalog.platform_context(ctx, {"task": "big"})
+        self.assertTrue(context["truncated"])
+        self.assertIn("mediaOrganize", context["truncatedSections"])
+        self.assertTrue(context["rules"]["mediaOrganize"]["truncated"])
 
         playbook = catalog.platform_playbook(ctx, {"name": "big"})
         self.assertTrue(playbook["truncated"])
@@ -683,13 +684,18 @@ class BoundedOutputTest(unittest.TestCase):
         self.assertLess(catalog_chars * 2, full_chars)
 
     def test_rules_total_limit_marks_truncated(self):
-        rules = {"permissions": {}, "a": "x" * 9000, "b": "y" * 9000,
-                 "c": "z" * 9000}
-        payload = catalog.platform_rules(_Ctx(rules), {"sections": ["a", "b", "c"]})
+        rules = {
+            "permissions": {},
+            "localFiles": "a" * 9000,
+            "mediaOrganize": "b" * 9000,
+            "mediaNaming": "c" * 9000,
+            "workflows": "d" * 9000,
+        }
+        payload = catalog.platform_context(_Ctx(rules), {"domain": "media"})
         self.assertTrue(payload["truncated"])
         self.assertTrue(payload["truncatedSections"])
-        self.assertLessEqual(len(json.dumps(payload["sections"], ensure_ascii=False)),
-                             catalog.RULES_TOTAL_LIMIT + 2000)
+        self.assertLessEqual(len(json.dumps(payload["rules"], ensure_ascii=False)),
+                             catalog.CONTEXT_RULES_LIMIT + 2000)
 
 
 class VersionConsistencyTest(unittest.TestCase):
