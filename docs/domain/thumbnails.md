@@ -23,7 +23,7 @@
 - **类型与抽帧优先级**：`IMAGE` / `ANIMATED_IMAGE(gif)` / `VIDEO`。图片取缩放帧；动图取首帧静帧；视频优先**内嵌封面（`disposition.attached_pic`）** → 无则取 **35% 时长代表帧** → 系统兜底（列表/详情实时渲染用首帧，代表帧专用于预生成缓存）。
 - **黑白极端帧判定**：采样 `100` 像素，**全部** `<15` 判黑、**全部** `>240` 判白（99/100 黑不判黑，保护台标/淡入）；不合格按扩散序 **`35% → 25% → 45% → 15% → 55% → 5% → 65% → 0ms`** 重试（毫秒精度去重，无时长短路 `0ms`）。抽帧策略变更须使旧缓存失效重建。
 - **单档 `v5` 缓存与表示身份（ADR-0040 / D-05）**：
-  - 策略段 **`v5`**：全库唯一生成 `1024px`（`SizeDefault`，可由 `thumbnail.long_side` 覆盖）WebP 质量 **`85`**（缺 `libwebp` 降级 mjpeg `jpegQuality=2`）；过渡期 HTTP `size=sm|md|lg` 全部归一至同一 `1024px` 键与单飞组，列表/详情下发完全相同 URL（`thumbUrl == thumbUrlMd`）；
+  - 策略段 **`v5`**：全库唯一生成 `1024px`（`SizeDefault`，可由 `thumbnail.long_side` 覆盖）WebP 质量 **`85`**（缺 `libwebp` 降级 mjpeg `jpegQuality=2`）；Phase 2b 已彻底移除 HTTP `size` 查询参数与 `AssetDetail.thumbUrlMd` 过渡别名，列表/详情/排行/去重全站统一下发规范直链 `/media/thumb/{assetId}?exp=...&sig=...&v=...` 并直达唯一 `CanonicalSize()` 单档缓存与单飞组；
   - 表示版本由策略、原件 `size+mtime`（毫秒）、输出格式与配置像素导出；磁盘键 `SHA-256(策略:assetId:尺寸:表示版本)`；旧版本请求返 `410` + `no-store`，缺 `v` 返 `private, no-cache`，强 `ETag` 含实际缩略图字节哈希；预取比较 `thumbnailVersion + revision`；
   - **永不按数量上限驱逐有效缓存**；永久删除/清空/到期/删库及重探测联动清理该资产缓存。
 - **全量孤儿缓存对账清理（P2-2）**：限定 `os.OpenRoot(dataDir/thumbs)` 跳符号链接、零触碰原件。三道防误删门禁：① `256/页` 游标全量枚举启用库有效 `v5` 路径（DB 错或取消即中止零删除）；② 实时跳过 `Generator` 在途租约及活跃目录临时件；③ 跳过 `mtime >= snapshotStart - 5m`（`DefaultOrphanMinAge`）的新鲜文件。支持 `EstimateOrphans`（只读）与安全清理，全量回填完成后按 `1h` 冷却周期自动执行。

@@ -1,3 +1,19 @@
+## refactor(api,server,web,app,tools,docs): Phase 2b 缩略图协议收口、Wave 3 AI 工具层拆分精简与 Web 依赖安全告警修复（2026-12-21 第七百六十三笔）
+
+执行 AI：Gemini Neon（超高思考强度，主控协调、分支集成、ADR-0056 `_meta.domain` 校准、云端 `codegen.yml` 回收与权威文档同步）+ Gemini Neon（高思考强度，Phase 2b 跨端收口与 Web 依赖告警子代理）+ Gemini Helium（极高思考强度，Wave 3 AI 工具层三大模块拆分、遗留单测符号清理与 `tools/list` 体积压缩子代理）
+
+- **前序主干合入补录（不改写历史正文）**：[PR #97](https://github.com/Surtr42u/qimeng-media/pull/97) 已全绿合入 **`master@b590b730`**。
+- **Phase 2b 缩略图协议与跨端兼容彻底收口（分支 `chore/phase2b-wave3-closing`，零数据库迁移变化，保持 `v5` 磁盘缓存键公式与旧布局清理不变）**：
+  - **OpenAPI 与三端 SDK**：移除 `api/openapi.yaml` 中 `GET /media/thumb/{assetId}` 的 `size` 查询参数与 `AssetDetail.thumbUrlMd` 过渡兼容别名，更新 `/media/thumb/{assetId}` 与 `/api/v1/thumbnails/progress` 现态描述，并经云端 `codegen.yml`（Run [`50808976757`](https://github.com/Surtr42u/qimeng-media/actions/runs/50808976757)）重生成三端 SDK 并回收更新 `api/sdk.lock`；
+  - **Go 服务端与 Android 版本号**：`server/internal/httpapi/assets_media_url.go` 移除 `canonicalThumbQuerySize`/`thumbSize` 并简化 `thumbURL(assetID, content...)` 统一下发 `/media/thumb/{assetId}?exp=...&sig=...&v=...`，`media.go` 直取 `s.thumbs.CanonicalSize()`，`assets_detail.go` 移除 `ThumbUrlMd` 赋值，全量同步调用点与 `browse_test`/`assets_media_url_window_test`/`duplicates_similar_test`/`round2_regression_test`；`server/internal/buildinfo/android-version-code.txt` 递增 `38 → 39`；
+  - **Web 与 Android 客户端**：`web/src/pages/AssetEditPage.tsx` 移除 `detail.thumbUrlMd` 回退；Android 清理 `AssetDetailModels`/`SdkDetailMappers`/`MediaDetailFastCache`/`OriginalImageLoaderPipeline`/`ZoomableOriginalImage` 与 `VideoStage.kt` 旧双层封面逻辑（删 `VideoPosterLayeringTest.kt`），同步更新 `SignedMediaCacheKeys` 注释与单测、`SdkDetailMappersTest` 及 `DetailViewModelTest`。
+- **Wave 3 `tools/ai_maintenance/` 彻底收官（规则包维持 `2026-12-21.1`）**：
+  - **三大超长模块无环 Facade 拆分**：`recipes.py`（1,778 → 908 行）拆出 `recipes_primitives.py`（511 行）+ `recipes_validate.py`（441 行）；`media_naming.py`（1,625 → 810 行）拆出 `media_naming_parser.py`（662 行）+ `media_naming_locks.py`（236 行）；`model_output.py`（1,190 → 676 行）拆出 `model_output_store.py`（610 行）；5 个新子模块全部同步加入 `package.CORE_REQUIRED`，顶层 import DAG 严格无环且完整保留 monkeypatch 兼容点；
+  - **遗留仅单测符号清理与测试平滑迁移**：移除 `tools_author.py` 的 `author_create`/`_author_snapshot`、`tools_media.py` 的 `media_organize_prepare`（及 7 个零调用私有辅助）与 `catalog.py` 的 `platform_tool_describe`/`platform_rules`，同步修正 `media_scan.py`/`model_output.py`/`mcp_server.py`/`catalog.py` 过时指引，并将 7 份单测平滑迁移至现行公共接口（`author.upsert`、`asset.organize`/`media_naming.prepare_plan`、`media_scan.build_scan_plan`、`guide`/`platform_catalog`/`platform_context`/`model_output`）；
+  - **`tools/list` 体积扩容**：精炼 19 工具顶层与属性描述，同时遵守 ADR-0056 保留每工具 `_meta.domain`（高危 3 工具附加 `requiresConfirmation: true`），紧凑体积由 `15,575 B / 4,450 tokens` 降至 **`13,920 B / 3,977 tokens`**（余量由 `50` 扩至 **`523 tokens`**）。
+- **Web 依赖安全告警修复（Dependabot `#18`/`#19`/`#20`）**：经 `npm update --package-lock-only minimatch terser` 精准更新 `web/package-lock.json`：`minimatch` `11.0.7 → 11.0.20`（`@isaacs/nonrecursive-glob-match` `1.1.0 → 1.1.9`）修复 `GHSA-3924-r96c-gp9w` / `GHSA-c859-jr93-m5j4`，`terser` `5.51.2 → 5.51.4` 修复 `GHSA-6jpm-p5cq-9q44`；`web/package.json` 零改动且 `filelist` 内部 `minimatch` `5.1.9` 未受影响。
+- **同步文档与验证边界**：同步更新 `docs/api/browse.md`、`docs/domain/thumbnails.md`、`docs/CAPABILITY_MAP.md`、`docs/PROJECT_PLAN.md`、`web/README.md`、`tools/ai_maintenance/README.md`、`tools/README.md`、`docs/AI_PLATFORM_TASKBOOK.md`、`docs/HANDOVER.md` 与本记录；本地已跑 `gofmt`、残留扫描、离线 Python 单测（448 项通过）、`check_docs.py`/`check_migrations.py`/`check_privacy.py`；全量三端编译/测试与依赖审计交云端 CI 与独立只读 `verifier` 复验，合入后由云端 `build-pc`/`build-apk` 统一出包更新本机运行包。
+
 ## chore(web,docs): 清理 4 处 React lint 告警、归档 CHANGELOG 2026-12-14 条目并收口 Wave 3 交接（2026-12-21 第七百六十二笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度，主控协调与 PR 集成）+ Gemini Helium（极高思考强度，Swarm polish-w25 Web lint 清理、CHANGELOG 归档与交接同步）

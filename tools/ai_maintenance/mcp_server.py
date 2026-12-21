@@ -83,17 +83,18 @@ def _result_response(request_id, result) -> dict:
 
 def _tool_descriptor(spec: registry.ToolSpec, document, *,
                      granted_permissions=None, env=None) -> dict:
-    # Phase 5 D-18 / Wave 3：仅保留必要 MCP annotations 与高危确认标记，压缩 tools/list 体积。
+    # Phase 5 D-18 / Wave 3：遵守 ADR-0056 保留 _meta.domain 分组字段，仅高危工具附加 requiresConfirmation。
     annotations = {"readOnlyHint": spec.read_only, "destructiveHint": spec.side_effects}
-    descriptor = {
+    meta: dict[str, object] = {"domain": spec.domain}
+    if spec.requires_confirmation:
+        meta["requiresConfirmation"] = True
+    return {
         "name": spec.id,
         "description": spec.description,
         "inputSchema": spec.input_schema,
         "annotations": annotations,
+        "_meta": meta,
     }
-    if spec.requires_confirmation:
-        descriptor["_meta"] = {"requiresConfirmation": True}
-    return descriptor
 
 
 def _is_discovery_meta_tool(tool_id: str) -> bool:

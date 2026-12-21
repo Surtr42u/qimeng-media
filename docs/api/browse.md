@@ -105,9 +105,9 @@ HMAC 签名直链；
 仅 COS 库扫描赋值）。`GET /assets` 与 `GET /recommendations`（含 cosOnly）出口经批量装配填充；
 常规资产与无作品子目录（`作者/文件` 平铺）的 COS 资产为 null——客户端卡片标题优先取本字段、null 回退 fileName（用户口径：COS 卡显示作品文件夹名而非裸文件名）
 
-## 详情缩略图直链 `thumbUrl` 与兼容字段 `thumbUrlMd`
+## 列表与详情统一缩略图直链 `thumbUrl`
 
-（2026-09-18 新增；2026-12-01 D-05 Phase 2a 单档 1024px 兼容收口）：`GET /assets/{id}` 继续同时填充 `thumbUrl` 与 `thumbUrlMd`，但在策略 `v5` 单档 `1024px` 下两者下发**完全相同的规范 URL**（且与列表 `AssetSummary.thumbUrl` 一致，统一 `size=md&v=...`）。既有 Android 客户端按 `thumbUrl != thumbUrlMd` 控制二次切换，同链即可零闪烁兼容且移动端/浏览器缓存不重复存储两份；过渡期 `/media/thumb/{assetId}` 仍兼容接收 `size=sm|md|lg` 及缺省，服务端统一归一到 `1024px` 单档缓存。
+（2026-12-01 D-05 Phase 2a 单档 1024px；2026-12-21 Phase 2b 协议彻底收口）：策略 `v5` 全库统一 `1024px` 单档 WebP 缩略图。`GET /assets/{id}` 仅返回唯一规范字段 `thumbUrl`（过渡兼容别名 `thumbUrlMd` 与 `GET /media/thumb/{assetId}` 的 `size` 查询参数已于 Phase 2b 移除），与列表 `AssetSummary.thumbUrl`、排行及去重接口下发完全一致的规范直链（`/media/thumb/{assetId}?exp=...&sig=...&v=...`），移动端与浏览器跨页 100% 共享同一份缓存且服务端忽略任何历史冗余 `size` 查询参数、恒命中 `CanonicalSize()` 单档缓存。
 
 ## 最近浏览时刻毫秒整型 `lastViewedAt`
 

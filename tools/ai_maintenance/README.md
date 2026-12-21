@@ -7,7 +7,7 @@
 
 ## 1. 架构概览与 19 核心工具
 
-Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强制两段式壳，将工具面收口为 **19 个高内聚工具**（`tools/list` ~15–16 KB）。普通写工具**一步直执行**并支持 `dryRun=true`；仅三项高危操作（`asset.trash`、`duplicate.manage(merge)`、`author.upsert(merge)`）强制 `confirm=true`。
+Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强制两段式壳，将工具面收口为 **19 个高内聚工具**（Wave 3 精炼描述并保留 ADR-0056 `_meta.domain` 后 `tools/list` 紧凑体积为 **`13,920 B / 3,977 tokens`**，距 `4,500 tokens` 硬上限留有 `523 tokens` 余量）。普通写工具**一步直执行**并支持 `dryRun=true`；仅三项高危操作（`asset.trash`、`duplicate.manage(merge)`、`author.upsert(merge)`）强制 `confirm=true`。
 
 | 领域 | 工具（19 个） | 职责摘要 |
 |---|---|---|
@@ -25,9 +25,9 @@ Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强�
 |---|---|---|
 | 规则与版本 | `rules.json`、`versions.py`、`rulepack.py`、`guides.py`、`env_paths.py` | 唯一手写规则源（`2026-12-21.1`）、分离版本常量、11 场景 `guide(scene)` 与 `QIMENG_*` 环境变量脱敏声明 |
 | 协议与执行 | `openapi.py`、`registry.py`、`execution.py`、`plans.py`、`client.py`、`validation.py` | OpenAPI 分块解析与逐工具能力核对、注册表/权限/确认/预算统一 dispatch、唯一安全 HTTP 客户端 |
-| 业务处理器 | `tools_library.py`、`tools_ingest_v2.py`、`tools_organize.py`、`tools_duplicates.py`、`tools_author_v2.py`、`tools_query.py`、`tools_author.py`、`tools_asset.py`、`tools_files.py`、`tools_trash.py`、`tools_research.py`、`tools_research_work.py`、`research_work_urls.py`、`research_work_collector.py`、`twitter_engine.py`、`twitter_store.py`、`twitter_actions.py`、`tools_twitter.py` | 19 个工具处理器、`research.work` URL 解析与采集器子模块、原生 `twitter.archive` 引擎与存储/动作子模块（零 ADB、仅入电脑 COS 库，抓取依赖惰性导入）及兼容层 |
-| 媒体与安全原语 | `media_naming.py`、`media_scan.py`、`media_primitives.py`、`pathguard.py`、`safefile.py`、`fileref.py`、`artifact_ref.py` | 组图编号纯规划引擎、只读内容扫描/抽帧/拼图、读写根与链接/TOCTOU 防护、`fileRef`/`artifactRef` |
-| 入口与分发 | `cli.py`、`mcp_server.py`、`recipes.py`、`task_admin.py`、`package.py`、`package_doctor.py`、`targets.py` | 统一 CLI（仓根 `qai`/`qai.cmd`）、stdio MCP 适配器、配方编排、可信端 `admin task` 恢复与可移植 bundle 打包/健康自检 |
+| 业务处理器 | `tools_library.py`、`tools_ingest_v2.py`、`tools_organize.py`、`tools_duplicates.py`、`tools_author_v2.py`、`tools_query.py`、`tools_author.py`、`tools_asset.py`、`tools_files.py`、`tools_trash.py`、`tools_research.py`、`tools_research_work.py`、`research_work_urls.py`、`research_work_collector.py`、`twitter_engine.py`、`twitter_store.py`、`twitter_actions.py`、`tools_twitter.py`、`tools_media.py` | 19 个工具处理器、`research.work` URL 解析与采集器子模块、原生 `twitter.archive` 引擎与存储/动作子模块（零 ADB、仅入电脑 COS 库，抓取依赖惰性导入）及精简后的共享辅助模块 |
+| 媒体与安全原语 | `media_naming.py`、`media_naming_parser.py`、`media_naming_locks.py`、`media_scan.py`、`media_primitives.py`、`pathguard.py`、`safefile.py`、`fileref.py`、`artifact_ref.py` | 组图编号纯规划引擎（Facade + 解析/索引 + 并发锁子模块）、只读内容扫描/抽帧/拼图、读写根与链接/TOCTOU 防护、`fileRef`/`artifactRef` |
+| 入口与分发 | `cli.py`、`mcp_server.py`、`catalog.py`、`model_output.py`、`model_output_store.py`、`recipes.py`、`recipes_primitives.py`、`recipes_validate.py`、`task_admin.py`、`package.py`、`package_doctor.py`、`targets.py` | 统一 CLI（仓根 `qai`/`qai.cmd`）、stdio MCP 适配器、目录/上下文发现、有界结果脱敏与存储分页、配方编排（Facade + 原语 + 校验子模块）、可信端 `admin task` 恢复与可移植 bundle 打包/健康自检 |
 
 ## 3. 快速上手与常用命令
 
