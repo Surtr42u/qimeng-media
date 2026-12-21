@@ -1,4 +1,4 @@
-# 只在云端 Windows runner 使用合成 HTTP 程序，绝不启动本机真实服务或数据库。
+﻿# 只在云端 Windows runner 使用合成 HTTP 程序，绝不启动本机真实服务或数据库。
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) { throw 'Only run in GitHub Actions' }
 if (Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue) { throw 'Runner test port is occupied' }
@@ -34,6 +34,11 @@ func main() {
     if err := file.Close(); err != nil { log.Fatal(err) }
     http.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
         w.WriteHeader(http.StatusOK)
+    })
+    http.HandleFunc("/api/v1/instance", func(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set("Content-Type", "application/json")
+        w.WriteHeader(http.StatusOK)
+        _, _ = w.Write([]byte(`{"instanceId":"synthetic-launcher-test","version":"0.0.0-test"}`))
     })
     log.Fatal(http.ListenAndServe("127.0.0.1:8420", nil))
 }

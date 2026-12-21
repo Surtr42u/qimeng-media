@@ -30,17 +30,26 @@ ENV_AV_LIBRARY_DIR = "QIMENG_AV_LIBRARY_DIR"
 ENV_AI_STORAGE_ROOTS = "QIMENG_AI_STORAGE_ROOTS"
 ENV_AI_STORAGES = fileref.STORAGES_ENV  # "QIMENG_AI_STORAGES"
 
+# 可选运行时端点发现文件（配合端口自动回退）
+ENV_RUNTIME_ENDPOINT_FILE = "QIMENG_RUNTIME_ENDPOINT_FILE"
+
 
 @dataclass(frozen=True)
 class EnvPathSpec:
     env_var: str
     kind: str  # "file" | "dir" | "roots"
-    group: str  # "twitter" | "tg" | "av" | "storage"
+    group: str  # "api" | "twitter" | "tg" | "av" | "storage"
     purpose: str
     secret: bool = False
 
 
 ENV_PATH_SPECS: tuple[EnvPathSpec, ...] = (
+    EnvPathSpec(
+        env_var=ENV_RUNTIME_ENDPOINT_FILE,
+        kind="file",
+        group="api",
+        purpose="Go 服务端 runtime-endpoint.json（可选，供 QIMENG_API_BASE 未设或为 auto 时自动发现回环端口）",
+    ),
     EnvPathSpec(
         env_var=ENV_TWITTER_COOKIES_FILE,
         kind="file",
