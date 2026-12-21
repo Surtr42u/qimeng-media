@@ -1,7 +1,7 @@
 # 独立 AI 平台：部署、升级与运行边界
 
 > [!NOTE]
-> **现状对齐说明（2026-12-21，对齐 `master@061ef641` / schema `0030`）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-20.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，15 个活跃 Go AI scope / 5 个已退役 scope），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [HANDOVER](HANDOVER.md)。
+> **现状对齐说明（2026-12-21，对齐 `master@061ef641` / schema `0030`）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-21.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，15 个活跃 Go AI scope / 5 个已退役 scope），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [HANDOVER](HANDOVER.md)。
 
 > 本文说明独立 AI 工具平台的进程边界、配置、版本兼容与运行安全；协议以 [api/openapi.yaml](../api/openapi.yaml) 为准，决策见 [ADR-0056](adr/0056-独立AI接入平台架构.md) / [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)，边界与任务族约定见 [AI_PLATFORM_TASKBOOK](AI_PLATFORM_TASKBOOK.md)。
 
@@ -50,7 +50,7 @@
 |---|---|---|
 | `platformVersion` (`3.0.0`) | `versions.py` | 工具包发行版本，独立升级 |
 | `toolContractVersion` (`4.0.0`) | `versions.py` | 工具 ID/Schema/错误契约版本；变化后旧计划按 `PLAN_VERSION_MISMATCH` 拒绝 |
-| `rulepackVersion` (`2026-12-20.1`) | `rules.json` / `versions.py` | 规则包版本；变化后须按新规则重新预演/构建 |
+| `rulepackVersion` (`2026-12-21.1`) | `rules.json` / `versions.py` | 规则包版本；变化后须按新规则重新预演/构建 |
 | `openapiSha256` | 目标 Go 实例 | 仅用于来源/构建追踪；单工具按端点+方法+字段独立核对兼容性 |
 | Go API 版本 | `/api/v1/instance` / `/api/v1/system/status` | 只增协议优先；AI 平台按工具能力核对降级，不猜测旧参数 |
 
