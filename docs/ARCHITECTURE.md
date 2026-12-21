@@ -155,7 +155,7 @@
 ### 5.1 模块边界强制与防漂移（ADR-0010 / ADR-0009 / ADR-0011 / ADR-0019）
 
 **编排下沉（ADR-0019）**：多步业务编排（上传落盘入库、移动先文件后库行、统计事件重建等）必须放在专职编排包（如 `mediawrite`、`authoredit`、`authorimport` 等等价 app 层，不要求固定 `orchestration` 目录），`httpapi` 禁止业务编排，只保留鉴权、参数校验、序列化与对编排入口的一次调用。既有厚 handler 增量迁移；新增多步流一律不得在 httpapi 落地。不引入编排框架，`cmd/qimeng` 仍为唯一组合根。
-**当前迁移与边界收口状态（Phase 7 收口）**：以等价业务包落实编排层，不要求固定 orchestration 目录。Phase 7（`P7-1`）已清空 `httpapi` 包中残余的最后 3 处事务所有权——`engagement.go`（单条浏览事件写入）下沉至 `eventstats`、`tags.go`（资产标签整体替换）下沉至 `mediawrite`、`recommendations.go`（推荐每日展示计数批量记账）下沉至 `recommendfeed`，`httpapi` 全包已实现零 `Begin`/`BeginTx`/`WithTx`（由 `internal/architecture/author_tx_boundaries_test.go` 遍历 `httpapi` 全部非测试 `.go` 文件以 AST 门禁锁定防回流）。服务端包整理守住纯函数零 IO 边界（同步维护 `internal/architecture/purity_test.go` 与 `depguard`），优先合并细碎领域组，不为凑包数制造大范围搬移噪音；`authoredit` / `authorimport` / `mediawrite` / `thumbnailwarmup` / `ranking` / `discovery` / `statsread` 等清晰包界按收益务实保留（原 `D-14`）；原 `deviceapply` / `portablebackup` / `localsync` / `syncchannel` 已随 Phase 1 `P1-2` 退役删除，`maintenance` 队列已于 Phase 5 `P5-3a` 拆除（历史迁移 `0023` 按 ADR-0011 保留）。
+**当前迁移与边界收口状态（Phase 7 收口）**：以等价业务包落实编排层，不要求固定 orchestration 目录。Phase 7（`P7-1`）已清空 `httpapi` 包中残余的最后 3 处事务所有权——`engagement.go`（单条浏览事件写入）下沉至 `eventstats`、`tags.go`（资产标签整体替换）下沉至 `mediawrite`、`recommendations.go`（推荐每日展示计数批量记账）下沉至 `recommendfeed`，`httpapi` 全包已实现零 `Begin`/`BeginTx`/`WithTx`（由 `internal/architecture/author_tx_boundaries_test.go` 遍历 `httpapi` 全部非测试 `.go` 文件以 AST 门禁锁定防回流）。服务端优雅关服先调用 `ShutdownSSE()` 释放活跃 SSE 长连接并拒新接入（503 `EVENTS_SHUTDOWN`），再执行 `http.Server.Shutdown`（`10s` 超时强关），随后并发共享新鲜 `10s` 上下文收敛 6 项后台任务（总上限 ≤`20s`），最后关闭工作池、上传会话、事件总线、库指标与数据库（详见 [server/README](../server/README.md#开发配置与核心工程契约)）。服务端包整理守住纯函数零 IO 边界（同步维护 `internal/architecture/purity_test.go` 与 `depguard`），优先合并细碎领域组，不为凑包数制造大范围搬移噪音；`authoredit` / `authorimport` / `mediawrite` / `thumbnailwarmup` / `ranking` / `discovery` / `statsread` 等清晰包界按收益务实保留（原 `D-14`）；原 `deviceapply` / `portablebackup` / `localsync` / `syncchannel` 已随 Phase 1 `P1-2` 退役删除，`maintenance` 队列已于 Phase 5 `P5-3a` 拆除（历史迁移 `0023` 按 ADR-0011 保留）。
 
 边界不是口头约定，是**三层机器强制**（决策见 ADR-0010）：
 
@@ -261,7 +261,7 @@
 
 ## 11. 数据迁移与表示一致性
 
-SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取提交持久性；连接池新连接和重连均由 DSN 保持。原件/回收站 meta 与 DB 不因此成为跨系统原子事务，真实掉电/设备验证单列。
+SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取提交持久性；连接池新连接和重连均由 DSN 保持。SQLite 主库及已存在的 `-wal`/`-shm` 伴生文件、热备快照本体与 `.sha256`、离线恢复落盘库与 `pre-restore` 保护备份均收紧至 `0600`，`DataDir/backups/` 备份目录收紧至 `0700`（不支持 POSIX 权限的挂载卷或 Windows 降级记 Warn 不阻断；未来 NAS 实机权限待复验）。原件/回收站 meta 与 DB 不因此成为跨系统原子事务，真实掉电/设备验证单列。
 
 原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0030` 与已迁入事件身份原样保留（后续新增从 `0031` 起连续只增），历史跨端规则留档见 [迁移专题](domain/migration.md)。
 

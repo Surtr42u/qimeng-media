@@ -1,3 +1,13 @@
+## fix(server,tools,docs): 第一波重构后加固——优雅关服并发收敛、SQLite/快照 0600 权限、AI 死代码清理与端点自动发现（2026-12-21 第七百六十笔）
+
+执行 AI：Gemini 4 Neon（超高思考强度，主控协调、前置探路与 PR 集成）+ Gemini 4 Neon（高思考强度，Swarm go-shutdown/go-fix-w1 服务端加固与 verifier-w1 独立只读终审）+ Gemini Helium（极高思考强度，Swarm ai-cleanup/docs-sync-w1 死代码清理、端点发现与权威文档同步）
+
+- **交付范围（[PR #95](https://github.com/Surtr42u/qimeng-media/pull/95)，分支 `chore/post-refactor-hardening-w1`，已验证代码头 `ccd9f533`，零 OpenAPI/SQL/Migration 变更）**：
+  - **Go 优雅关服与 SSE 提前释放（`go-shutdown` / `go-fix-w1`）**：`events.Handler` 新增幂等并发安全 `Shutdown()`（退出立即释放活跃 SSE 流，新接入拒 503 `EVENTS_SHUTDOWN`）并经 `httpapi.Server.ShutdownSSE()` 透传；`main.go` 将 `signal.NotifyContext` 前移至富化自愈重算之前，关服先停 SSE 再执行 `http.Server.Shutdown`（`10s`），随后由 `waitAllWithTimeout` 并发共享同一个新鲜 `10s` 上下文收敛 6 项后台任务（总上限 ≤`20s`，满足容器 `30s` 强杀预算）；`shutdown_test.go` 增 `ConnState` 跟踪与局部 `DisableKeepAlives` 传输层根治 `-race` 竞态。
+  - **SQLite / WAL / SHM / 快照 / 恢复 `0600` 与备份目录 `0700` 加固（`go-shutdown` / `go-fix-w1`）**：`store.Open`、`store.VacuumInto`（转正前）、`backup.Manager.Create`（目录 `0700`）与 `restore-snapshot`（落盘主库及 `pre-restore` 保护备份）统一收紧权限，不支持 POSIX 权限的挂载卷或 Windows 仅记 Warn 降级不阻断；收紧 `isInMemoryDBPath` 仅精确匹配 `:memory:`、`file::memory:` 与 `?` 后 `mode=memory` 查询参数，补齐双平台单测。
+  - **AI 工具死代码清理、端点自动发现与 Windows 启动器联合探活（`ai-cleanup`）**：删除 4 个全仓零引用旧模块（`tools_ingest.py`、`tools_ingest_local.py`、`tools_rename.py`、`measure_locator.py`）及 `task_admin.py` 已退役 `maintenance.*` 回读残留与冗余分支；新增可选 `QIMENG_RUNTIME_ENDPOINT_FILE`（`QIMENG_API_BASE` 未设或 `auto` 时安全只读 ≤`16 KiB` 普通文件 `runtime-endpoint.json`，拒符号链接/reparse point、校验 dev/ino、仅放行纯 `http` 回环并拒 IPv4-mapped IPv6/zone ID，报错零路径泄露；纯内存预算停服期放行 MCP `tools/list` 与离线工具，持久账本/授权/网络请求保持 fail-closed 且 `renew` 动态重读最新端点），对齐 `package.py doctor`；清理 `_server-common.cmd` 退役 `QIMENG_LOCAL_SYNC_ROOT` 并将防双启与桌面等就绪改由 `/readyz` + `/api/v1/instance`（禁重定向、非空字符串 `instanceId`/`version`）联合核验，同步更新 `tools/test_windows_launcher.ps1`（去 BOM）。
+- **独立终审、云端实证与现行边界**：独立只读审查 `verifier-w1` 检出并清偿全部问题（IPv4-mapped IPv6 拒绝、停服 MCP 握手与离线工具回归、6 路后台串行 70s→并发 ≤20s、`isInMemoryDBPath` 与冗余分支）后复核确认 **0 缺陷放行**；代码头 `ccd9f533` 取得云端 `ci.yml` [`50749334829`](https://github.com/Surtr42u/qimeng-media/actions/runs/50749334829) **7/7 ✓**、`security.yml` [`50749334837`](https://github.com/Surtr42u/qimeng-media/actions/runs/50749334837) **7/7 ✓**、`ai-api-pilot.yml` [`50749334790`](https://github.com/Surtr42u/qimeng-media/actions/runs/50749334790) **1/1 ✓**；纯文档补齐 `docs/ARCHITECTURE.md`、`tools/README.md`、`docs/HANDOVER.md` 与本记录后由 `docs.yml` 复核全绿。三端运行包仍保持 `061ef641` 待按需更新，未来 NAS 硬件 `0600`/`0700` 实机权限与掉电验收仍待执行。
+
 ## docs(repo): 退役 REFACTOR_RUNBOOK、权威规则归位、现态交接瘦身与 CHANGELOG 分期归档（2026-12-21 第七百五十九笔）
 
 执行 AI：Gemini 4 Neon（超高思考强度，文档退役与权威归位子代理）
