@@ -609,10 +609,15 @@ class SessionBudget:
         self.state = {"startedAt": time.time(), "calls": 0, "observations": {}, "pending": {}}
         self.lock = threading.Lock()
         self.path = None
-        # 尾部斜杠不应生成两个账本；统一复用 client.resolve_api_base 解析回退端点。
-        self.api_base = _resolved_api_base(env)
+        # 仅保留端点解析所需两项环境变量，避免在预算对象中持有 token，同时支持按需重读端口。
+        self._endpoint_env = {
+            http_client.API_BASE_ENV: env.get(http_client.API_BASE_ENV),
+            http_client.RUNTIME_ENDPOINT_FILE_ENV: env.get(http_client.RUNTIME_ENDPOINT_FILE_ENV),
+        }
         task_id = env.get("QIMENG_AI_TASK_ID")
         if task_id:
+            # 持久任务账本必须绑定真实实例身份，端点不可用时 fail-closed。
+            self.api_base = _resolved_api_base(self._endpoint_env)
             state_dir = env.get("QIMENG_AI_STATE_DIR")
             if not state_dir:
                 raise errors.configuration_error("持久任务预算需要 QIMENG_AI_STATE_DIR")
@@ -624,6 +629,13 @@ class SessionBudget:
             self.path = Path(state_dir) / "budgets" / (identity + ".json")
             if self.path.parent.exists() and pathguard.is_linkish(self.path.parent):
                 raise errors.configuration_error("任务预算目录不能是链接")
+        else:
+            # 纯内存预算服务于 MCP tools/list 与离线工具；服务端未启动（端点文件缺失/暂不可用）时
+            # 允许回退为空串，网络调用与授权校验仍各自 fail-closed。
+            try:
+                self.api_base = _resolved_api_base(self._endpoint_env)
+            except errors.ToolError:
+                self.api_base = ""
 
     def _read_state(self):
         """只读加载；不创建/重写状态，不重置任何计数。"""
@@ -886,7 +898,8 @@ class SessionBudget:
     def _renew_authorization_digest(self, authorization_file) -> str:
         grant = _read_grant_file(authorization_file)
         _grant_expiry(grant)
-        _grant_instance_matches(grant, {"QIMENG_API_BASE": self.api_base})
+        # 按需从当前环境重读端点文件，防止长驻 MCP 在服务端重启切端口后仍比对旧 api_base。
+        _grant_instance_matches(grant, self._endpoint_env)
         entries = grant.get("allow")
         if not isinstance(entries, list):
             raise errors.configuration_error("AI 任务授权 allow 必须是数组")

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from ai_maintenance import (
     env_paths,
     errors,
     execution,
+    mcp_server,
     model_output,
     package,
     registry,
@@ -234,6 +236,77 @@ class RuntimeEndpointDiscoveryTests(unittest.TestCase):
                 task_admin._client(bad_env)
             self.assertEqual("CONFIGURATION_ERROR", caught.exception.code)
             self.assertNotIn(str(root), caught.exception.message)
+
+    def test_missing_endpoint_allows_mcp_handshake_and_offline_tools_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing_ep = root / "stopped-runtime-endpoint.json"
+            stopped_env = {
+                client.API_BASE_ENV: "auto",
+                client.RUNTIME_ENDPOINT_FILE_ENV: str(missing_ep),
+                client.API_TOKEN_ENV: TOKEN,
+            }
+            # 服务端未启动（端点文件缺失）时，MCP tools/list 与离线 guide 仍须可用。
+            server = mcp_server.McpServer(env=stopped_env)
+            listing = server._tools_list()
+            self.assertTrue(listing.get("tools"))
+            config = execution.load_config(stopped_env)
+            self.assertEqual("", config.budget.api_base)
+            _spec, guide_result = execution.execute_tool("guide", {"scene": "overview"}, env=stopped_env, config=config)
+            self.assertIsInstance(guide_result, dict)
+
+            # 网络工具与持久化任务预算仍必须 fail-closed 且不泄露路径。
+            with self.assertRaises(errors.ToolError) as net_err:
+                execution.execute_tool("health.check", {}, env=stopped_env, config=config)
+            self.assertEqual("CONFIGURATION_ERROR", net_err.exception.code)
+            self.assertIn(client.RUNTIME_ENDPOINT_FILE_ENV, net_err.exception.message)
+            self.assertNotIn(str(root), net_err.exception.message)
+
+            with self.assertRaises(errors.ToolError) as budget_err:
+                task_controls.SessionBudget({
+                    **stopped_env,
+                    "QIMENG_AI_TASK_ID": "task-stopped",
+                    "QIMENG_AI_STATE_DIR": str(root),
+                })
+            self.assertEqual("CONFIGURATION_ERROR", budget_err.exception.code)
+            self.assertIn(client.RUNTIME_ENDPOINT_FILE_ENV, budget_err.exception.message)
+            self.assertNotIn(str(root), budget_err.exception.message)
+
+    def test_budget_renew_reresolves_rotated_endpoint_port(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ep = self._write_endpoint(root, json.dumps({"localUrl": "http://127.0.0.1:49129"}))
+            env = {
+                client.API_BASE_ENV: "auto",
+                client.RUNTIME_ENDPOINT_FILE_ENV: str(ep),
+                client.API_TOKEN_ENV: TOKEN,
+                "QIMENG_AI_TASK_ID": "task-rotate",
+                "QIMENG_AI_STATE_DIR": str(root),
+            }
+            budget = task_controls.SessionBudget(env)
+            self.assertEqual("http://127.0.0.1:49129", budget.api_base)
+
+            # 模拟服务端重启并回退到新端口：授权必须按最新端点文件比对，而非缓存的旧端口。
+            self._write_endpoint(root, json.dumps({"localUrl": "http://127.0.0.1:49130"}))
+            grant_path = root / "grant.json"
+            grant_path.write_text(json.dumps({
+                "version": 1,
+                "apiBase": "http://127.0.0.1:49129",
+                "expiresAt": time.time() + 60,
+                "allow": [{"tool": "budget.renew"}],
+            }), encoding="utf-8")
+            with self.assertRaises(errors.ToolError) as mismatch:
+                budget._renew_authorization_digest(str(grant_path))
+            self.assertEqual("AUTHORIZATION_MISMATCH", mismatch.exception.code)
+
+            grant_path.write_text(json.dumps({
+                "version": 1,
+                "apiBase": "http://127.0.0.1:49130",
+                "expiresAt": time.time() + 60,
+                "allow": [{"tool": "budget.renew"}],
+            }), encoding="utf-8")
+            digest = budget._renew_authorization_digest(str(grant_path))
+            self.assertEqual(64, len(digest))
 
 
 if __name__ == "__main__":

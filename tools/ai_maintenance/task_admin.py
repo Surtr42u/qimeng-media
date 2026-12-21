@@ -429,8 +429,6 @@ def readback(tool, identity, *, env, evidence=None):
     if handler is None:
         return _result(tool, UNCERTAIN, "unsupported_tool")
     try:
-        if handler is _readback_author_create:
-            return handler(client, identity, evidence)
         return handler(client, identity, evidence)
     except Exception:
         # 任何 HTTP/网络/解析/结构异常都不当作已执行。
