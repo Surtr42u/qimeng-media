@@ -7,7 +7,7 @@
 
 ## 1. 架构概览与 19 核心工具
 
-Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强制两段式壳，将工具面收口为 **19 个高内聚工具**（Wave 3 精炼描述并保留 ADR-0056 `_meta.domain` 后 `tools/list` 紧凑体积为 **`13,920 B / 3,977 tokens`**，距 `4,500 tokens` 硬上限留有 `523 tokens` 余量）。普通写工具**一步直执行**并支持 `dryRun=true`；仅三项高危操作（`asset.trash`、`duplicate.manage(merge)`、`author.upsert(merge)`）强制 `confirm=true`。
+Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强制两段式壳，将工具面收口为 **19 个高内聚工具**（Wave 3 精炼描述并保留 ADR-0056 `_meta.domain` 后 `tools/list` 紧凑体积为 **`13,930 B / 3,980 tokens`**，距 `4,500 tokens` 硬上限留有 `520 tokens` 余量）。普通写工具**一步直执行**并支持 `dryRun=true`；仅三项高危操作（`asset.trash`、`duplicate.manage(merge)`、`author.upsert(merge)`）强制 `confirm=true`。
 
 | 领域 | 工具（19 个） | 职责摘要 |
 |---|---|---|
