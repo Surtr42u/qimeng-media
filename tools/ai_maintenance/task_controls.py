@@ -391,10 +391,23 @@ def _grant_expiry(grant: dict) -> float:
 
 
 def _resolved_api_base(env) -> str:
-    try:
-        return http_client.resolve_api_base(env).rstrip("/")
-    except http_client.ConfigError as exc:
-        raise errors.configuration_error(str(exc)) from None
+    raw_base = str(env.get(http_client.API_BASE_ENV, "") or "")
+    stripped_base = raw_base.strip()
+    if stripped_base and stripped_base.lower() != "auto":
+        # 保留离线账本/授权对显式 QIMENG_API_BASE 的原有规范化语义，不在此额外收紧公网 HTTP 校验；
+        # 实际网络请求仍由 client.ApiClient / validate_base_url 统一拦截。
+        return raw_base.rstrip("/")
+    endpoint_file = str(env.get(http_client.RUNTIME_ENDPOINT_FILE_ENV, "") or "").strip()
+    if endpoint_file:
+        try:
+            return http_client.read_runtime_endpoint_url(endpoint_file).rstrip("/")
+        except http_client.ConfigError as exc:
+            raise errors.configuration_error(str(exc)) from None
+    if stripped_base.lower() == "auto":
+        raise errors.configuration_error(
+            f"{http_client.API_BASE_ENV}=auto 需要同时配置 {http_client.RUNTIME_ENDPOINT_FILE_ENV}"
+        )
+    return ""
 
 
 def _grant_instance_matches(grant: dict, env) -> None:

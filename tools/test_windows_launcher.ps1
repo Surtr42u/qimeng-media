@@ -1,4 +1,4 @@
-﻿# 只在云端 Windows runner 使用合成 HTTP 程序，绝不启动本机真实服务或数据库。
+# 只在云端 Windows runner 使用合成 HTTP 程序，绝不启动本机真实服务或数据库。
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) { throw 'Only run in GitHub Actions' }
 if (Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue) { throw 'Runner test port is occupied' }

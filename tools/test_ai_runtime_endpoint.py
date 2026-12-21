@@ -14,6 +14,7 @@ from ai_maintenance import (
     errors,
     execution,
     model_output,
+    package,
     registry,
     targets,
     task_admin,
@@ -190,7 +191,18 @@ class RuntimeEndpointDiscoveryTests(unittest.TestCase):
             self.assertEqual(registry.RUNTIME_READY, registry._runtime_status(spec, env))
             self.assertTrue(targets.detect(env)["capabilities"]["api"])
             self.assertEqual("http://127.0.0.1:49129", task_controls.SessionBudget(env).api_base)
+            # 显式非私网测试 URL 在离线预算/授权匹配中保留原语义，不被额外拦截。
+            self.assertEqual(
+                "http://example.test:8420",
+                task_controls.SessionBudget({client.API_BASE_ENV: "http://example.test:8420/"}).api_base,
+            )
             self.assertIn("apiInstanceSha256", model_output._binding(env, "1.0.0", "health.check"))
+
+            doctor_ok = package.doctor(env=env)
+            api_check = next(item for item in doctor_ok["checks"] if item["id"] == "api.base")
+            self.assertEqual("ok", api_check["status"])
+            self.assertNotIn(str(ep), json.dumps(api_check, ensure_ascii=False))
+            self.assertNotIn("49129", json.dumps(api_check, ensure_ascii=False))
 
             env_status = env_paths.describe_env_status(env, group="api")
             encoded = json.dumps(env_status, ensure_ascii=False)
@@ -204,6 +216,18 @@ class RuntimeEndpointDiscoveryTests(unittest.TestCase):
                 client.RUNTIME_ENDPOINT_FILE_ENV: str(root / "missing.json"),
                 client.API_TOKEN_ENV: TOKEN,
             }
+            doctor_bad = package.doctor(env=bad_env)
+            bad_api_check = next(item for item in doctor_bad["checks"] if item["id"] == "api.base")
+            self.assertEqual("error", bad_api_check["status"])
+            self.assertIn(client.RUNTIME_ENDPOINT_FILE_ENV, bad_api_check["message"])
+            self.assertNotIn(str(root), bad_api_check["message"])
+            doctor_ws = package.doctor(env={
+                client.API_BASE_ENV: " http://127.0.0.1:8420",
+                client.API_TOKEN_ENV: TOKEN,
+            })
+            ws_check = next(item for item in doctor_ws["checks"] if item["id"] == "api.base")
+            self.assertEqual("error", ws_check["status"])
+            self.assertEqual("QIMENG_API_BASE 首尾不能有空白", ws_check["message"])
             self.assertEqual(registry.RUNTIME_UNCONFIGURED, registry._runtime_status(spec, bad_env))
             self.assertFalse(targets.detect(bad_env)["capabilities"]["api"])
             with self.assertRaises(errors.ToolError) as caught:
