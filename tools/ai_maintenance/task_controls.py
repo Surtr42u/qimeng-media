@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import client as http_client
 from . import errors, pathguard, local_state, plans
 
 STATE_FILE_MAX_BYTES = 8 * 1024 * 1024
@@ -389,8 +390,28 @@ def _grant_expiry(grant: dict) -> float:
     return float(expiry)
 
 
+def _resolved_api_base(env) -> str:
+    raw_base = str(env.get(http_client.API_BASE_ENV, "") or "")
+    stripped_base = raw_base.strip()
+    if stripped_base and stripped_base.lower() != "auto":
+        # 保留离线账本/授权对显式 QIMENG_API_BASE 的原有规范化语义，不在此额外收紧公网 HTTP 校验；
+        # 实际网络请求仍由 client.ApiClient / validate_base_url 统一拦截。
+        return raw_base.rstrip("/")
+    endpoint_file = str(env.get(http_client.RUNTIME_ENDPOINT_FILE_ENV, "") or "").strip()
+    if endpoint_file:
+        try:
+            return http_client.read_runtime_endpoint_url(endpoint_file).rstrip("/")
+        except http_client.ConfigError as exc:
+            raise errors.configuration_error(str(exc)) from None
+    if stripped_base.lower() == "auto":
+        raise errors.configuration_error(
+            f"{http_client.API_BASE_ENV}=auto 需要同时配置 {http_client.RUNTIME_ENDPOINT_FILE_ENV}"
+        )
+    return ""
+
+
 def _grant_instance_matches(grant: dict, env) -> None:
-    if str(grant.get("apiBase", "")).rstrip("/") != str(env.get("QIMENG_API_BASE", "")).rstrip("/"):
+    if str(grant.get("apiBase", "")).rstrip("/") != _resolved_api_base(env):
         raise _failure("AUTHORIZATION_MISMATCH", "任务授权不属于当前服务实例")
 
 
@@ -588,8 +609,8 @@ class SessionBudget:
         self.state = {"startedAt": time.time(), "calls": 0, "observations": {}, "pending": {}}
         self.lock = threading.Lock()
         self.path = None
-        # 尾部斜杠不应生成两个账本；只做无网络的无害规范化。
-        self.api_base = str(env.get("QIMENG_API_BASE", "")).rstrip("/")
+        # 尾部斜杠不应生成两个账本；统一复用 client.resolve_api_base 解析回退端点。
+        self.api_base = _resolved_api_base(env)
         task_id = env.get("QIMENG_AI_TASK_ID")
         if task_id:
             state_dir = env.get("QIMENG_AI_STATE_DIR")

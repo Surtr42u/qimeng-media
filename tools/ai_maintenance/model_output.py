@@ -88,9 +88,11 @@ def _binding(env, rulepack_version: str, tool_id: str) -> dict:
     if not isinstance(tool_id, str) or not tool_id or len(tool_id) > 160:
         raise ModelOutputError("RESULT_CONTEXT_INVALID", "工具标识非法，无法读取本地结果")
     try:
-        origin = client.validate_base_url(str(env.get("QIMENG_API_BASE") or ""))
+        origin = client.resolve_api_base(env)
     except (client.ConfigError, TypeError):
         raise ModelOutputError("RESULT_CONTEXT_INVALID", "缺少有效 API 实例配置，无法读取本地结果") from None
+    if not origin:
+        raise ModelOutputError("RESULT_CONTEXT_INVALID", "缺少有效 API 实例配置，无法读取本地结果")
     token = env.get("QIMENG_API_TOKEN")
     if not isinstance(token, str) or not token or len(token) > client.TOKEN_MAX_LENGTH \
             or any(ord(ch) < 32 for ch in token) or token != token.strip():

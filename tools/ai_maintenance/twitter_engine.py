@@ -355,12 +355,8 @@ def _optional_api_client(ctx) -> Any | None:
     if getattr(ctx, "client", None) is not None:
         return ctx.client
     env = dict(getattr(ctx, "env", None) or {})
-    base = str(env.get("QIMENG_API_BASE") or "").strip()
-    token = str(env.get("QIMENG_API_TOKEN") or "").strip()
-    if not base or not token:
-        return None
     try:
-        validated = http_client.validate_base_url(base)
+        validated, token = http_client.read_config(env)
         return http_client.ApiClient(validated, token, timeout=15.0)
     except Exception:
         return None

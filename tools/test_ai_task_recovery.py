@@ -420,9 +420,11 @@ class RenewTests(unittest.TestCase):
 
 class _StubHandler(BaseHTTPRequestHandler):
     routes = {}
+    requests = []
 
     def do_GET(self):
         parsed = parse.urlsplit(self.path)
+        type(self).requests.append(parsed.path)
         status, payload = type(self).routes.get(
             parsed.path, (404, {"code": "NOT_FOUND", "message": "synthetic"}))
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -454,6 +456,7 @@ class ReadbackTests(unittest.TestCase):
 
     def setUp(self):
         _StubHandler.routes = {}
+        _StubHandler.requests = []
         self.env = {"QIMENG_API_BASE": self.base, "QIMENG_API_TOKEN": TOKEN}
 
     def readback(self, tool, identity, evidence=None):
@@ -601,7 +604,7 @@ class ReadbackTests(unittest.TestCase):
         kept = self.readback("asset.trash", {"assetId": "asset-1"}, {"assetId": "asset-1"})
         self.assertEqual(task_admin.CONFIRMED_NOT_APPLIED, kept["status"])
 
-    def test_author_merge_create_and_maintenance(self):
+    def test_author_merge_create_and_retired_maintenance(self):
         _StubHandler.routes["/api/v1/authors"] = (200, [
             {"id": "target-1", "displayName": "Target", "type": "regular"},
         ])
@@ -614,17 +617,12 @@ class ReadbackTests(unittest.TestCase):
                                 {"authorId": "target-1"})
         self.assertEqual(task_admin.CONFIRMED_APPLIED, created["status"])
 
-        _StubHandler.routes["/api/v1/maintenance/jobs/job-1"] = (200, {
-            "id": "job-1", "status": "applying",
-            "steps": [{"step": "s1", "status": "completed"}],
-        })
-        step = self.readback("maintenance.step.record",
-                             {"jobId": "job-1", "step": "s1", "stepStatus": "completed"},
-                             {"jobId": "job-1"})
-        self.assertEqual(task_admin.CONFIRMED_APPLIED, step["status"])
-        complete = self.readback("maintenance.complete", {"jobId": "job-1"},
-                                 {"jobId": "job-1"})
-        self.assertEqual(task_admin.CONFIRMED_NOT_APPLIED, complete["status"])
+        _StubHandler.requests = []
+        for tool in ("maintenance.complete", "maintenance.step.record", "maintenance.artifact.record"):
+            retired = self.readback(tool, {"jobId": "job-1"}, {"jobId": "job-1"})
+            self.assertEqual(task_admin.UNCERTAIN, retired["status"])
+            self.assertEqual("unsupported_tool", retired["reason"])
+        self.assertEqual([], _StubHandler.requests)
 
     def test_http_or_network_failure_is_uncertain(self):
         env = {"QIMENG_API_BASE": "http://127.0.0.1:1", "QIMENG_API_TOKEN": TOKEN}

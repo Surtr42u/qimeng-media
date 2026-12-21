@@ -16,12 +16,18 @@ import ipaddress
 import json
 import os
 import socket
+import stat
 from urllib import error, parse, request
 
 REQUEST_TIMEOUT_SECONDS = 20.0
 LENS_TIMEOUT_SECONDS = 150.0
 MAX_RESPONSE_BYTES = 2 << 20
 TOKEN_MAX_LENGTH = 8192
+API_BASE_ENV = "QIMENG_API_BASE"
+API_TOKEN_ENV = "QIMENG_API_TOKEN"
+RUNTIME_ENDPOINT_FILE_ENV = "QIMENG_RUNTIME_ENDPOINT_FILE"
+# 与 server/cmd/qimeng/listen_fallback.go runtimeEndpointMaxReadBytes 保持一致。
+RUNTIME_ENDPOINT_MAX_BYTES = 16 << 10
 # 流式落盘分块大小：不把大响应整块读进内存，也不使用
 # 上面的 JSON 2MiB 响应上限；上限由调用方给出的预算单独强制。
 STREAM_CHUNK_BYTES = 256 << 10
@@ -163,14 +169,123 @@ def target_label(base: str) -> str:
     return f"{host}:{port}"
 
 
-def read_config() -> tuple[str, str]:
+def _is_loopback_host(host: str) -> bool:
+    normalized = host.lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
+def _read_regular_bounded_bytes(path: str, max_bytes: int) -> bytes:
+    """安全读取普通文件且拒绝符号链接/reparse point，防止路径泄露与 OOM。"""
+    if not path or any(ord(ch) < 32 for ch in path):
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 包含非法控制字符")
+    try:
+        info = os.lstat(path)
+    except OSError:
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 不存在或无法读取") from None
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if stat.S_ISLNK(info.st_mode) or (reparse and getattr(info, "st_file_attributes", 0) & reparse):
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 不能是符号链接")
+    if not stat.S_ISREG(info.st_mode):
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 必须是普通文件")
+    if info.st_size > max_bytes:
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 超过大小上限")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 不能是符号链接或无法读取") from None
+    try:
+        fd_info = os.fstat(fd)
+        if not stat.S_ISREG(fd_info.st_mode):
+            raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 必须是普通文件")
+        if info.st_ino and fd_info.st_ino and (fd_info.st_dev, fd_info.st_ino) != (info.st_dev, info.st_ino):
+            raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 在读取期间发生变化")
+        if fd_info.st_size > max_bytes:
+            raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 超过大小上限")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(max_bytes + 1)
+    except ConfigError:
+        raise
+    except OSError:
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 无法读取") from None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > max_bytes:
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 超过大小上限")
+    return raw
+
+
+def read_runtime_endpoint_url(path: str) -> str:
+    """安全读取 Go 服务端 runtime-endpoint.json 并仅返回 http 回环 origin。
+
+    错误消息仅引用 QIMENG_RUNTIME_ENDPOINT_FILE，绝不回显路径或文件内容。
+    """
+    raw = _read_regular_bounded_bytes(path, RUNTIME_ENDPOINT_MAX_BYTES)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 不是合法 UTF-8 JSON") from None
+    if not isinstance(data, dict):
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 顶层必须是 JSON 对象")
+
+    candidate = ""
+    if "localUrl" in data and data["localUrl"] is not None:
+        raw_url = data["localUrl"]
+        if not isinstance(raw_url, str):
+            raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} localUrl 字段必须是字符串")
+        candidate = raw_url.strip()
+    if not candidate:
+        port = data.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 缺少有效的 localUrl 或 port")
+        candidate = f"http://127.0.0.1:{port}"
+
+    try:
+        validated = validate_base_url(candidate)
+        scheme, host, port = parse_origin(validated)
+    except (ConfigError, OriginError):
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 中的端点 URL 非法") from None
+    if scheme != "http" or not _is_loopback_host(host):
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 仅允许 http 回环地址")
+    if port is not None and not 1 <= port <= 65535:
+        raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 中的端点端口非法")
+    return validated
+
+
+def resolve_api_base(env=None) -> str:
+    """解析目标服务端 origin；QIMENG_API_BASE 未设置或为 auto 时可选读取运行时端点文件。"""
+    source = os.environ if env is None else env
+    raw_base = str(source.get(API_BASE_ENV) or "")
+    stripped_base = raw_base.strip()
+    if stripped_base and stripped_base.lower() != "auto":
+        return validate_base_url(raw_base)
+    endpoint_file = str(source.get(RUNTIME_ENDPOINT_FILE_ENV) or "").strip()
+    if endpoint_file:
+        return read_runtime_endpoint_url(endpoint_file)
+    if stripped_base.lower() == "auto":
+        raise ConfigError(f"{API_BASE_ENV}=auto 需要同时配置 {RUNTIME_ENDPOINT_FILE_ENV}")
+    return ""
+
+
+def read_config(env=None) -> tuple[str, str]:
     """读取并校验目标实例配置；错误只列变量名。"""
-    base = os.environ.get("QIMENG_API_BASE", "")
-    token = os.environ.get("QIMENG_API_TOKEN", "")
-    missing = [name for name, value in (("QIMENG_API_BASE", base), ("QIMENG_API_TOKEN", token)) if not value]
+    source = os.environ if env is None else env
+    base = resolve_api_base(source)
+    token = str(source.get(API_TOKEN_ENV) or "")
+    missing = [name for name, value in ((API_BASE_ENV, base), (API_TOKEN_ENV, token)) if not value]
     if missing:
         raise ConfigError("缺少环境变量：" + ", ".join(missing))
-    base = validate_base_url(base)
     if len(token) > TOKEN_MAX_LENGTH or any(ord(ch) < 32 for ch in token):
         raise ConfigError("QIMENG_API_TOKEN 非法：含控制字符或过长")
     if token != token.strip():

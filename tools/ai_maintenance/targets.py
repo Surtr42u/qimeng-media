@@ -35,7 +35,7 @@ TARGETS = {
 }
 
 CAPABILITY_HINTS = {
-    "api": "设置 QIMENG_API_BASE 与 QIMENG_API_TOKEN",
+    "api": "设置 QIMENG_API_BASE（或设为 auto 并配 QIMENG_RUNTIME_ENDPOINT_FILE）与 QIMENG_API_TOKEN",
     "ffmpeg": "安装 ffmpeg 或设置 QIMENG_AI_FFMPEG",
     "ffprobe": "安装 ffprobe 或设置 QIMENG_AI_FFPROBE",
     "node": "安装 Node 24+ 或设置 QIMENG_AI_NODE",
@@ -58,7 +58,7 @@ def target_name(env=None) -> str:
 
 def detect(env=None) -> dict:
     source = env if env is not None else os.environ
-    from . import media_primitives, pathguard
+    from . import client as http_client, media_primitives, pathguard
 
     node = str(source.get("QIMENG_AI_NODE") or "").strip() or (shutil.which("node") or "")
     media_roots = ()
@@ -66,9 +66,12 @@ def detect(env=None) -> dict:
         media_roots = pathguard.media_roots(source)
     except Exception:  # 配置错误留给实际步骤报告，探测不抛异常
         media_roots = ()
+    try:
+        api_base = http_client.resolve_api_base(source)
+    except http_client.ConfigError:
+        api_base = ""
     capabilities = {
-        "api": bool(str(source.get("QIMENG_API_BASE") or "").strip()
-                    and str(source.get("QIMENG_API_TOKEN") or "").strip()),
+        "api": bool(api_base and str(source.get(http_client.API_TOKEN_ENV) or "").strip()),
         "ffmpeg": bool(media_primitives.find_ffmpeg(source)),
         "ffprobe": bool(media_primitives.find_ffprobe(source)),
         "node": bool(node),

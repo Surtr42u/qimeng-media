@@ -35,6 +35,11 @@ func main() {
     http.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
         w.WriteHeader(http.StatusOK)
     })
+    http.HandleFunc("/api/v1/instance", func(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set("Content-Type", "application/json")
+        w.WriteHeader(http.StatusOK)
+        _, _ = w.Write([]byte(`{"instanceId":"synthetic-launcher-test","version":"0.0.0-test"}`))
+    })
     log.Fatal(http.ListenAndServe("127.0.0.1:8420", nil))
 }
 '@ | Set-Content -LiteralPath $sourcePath -Encoding utf8

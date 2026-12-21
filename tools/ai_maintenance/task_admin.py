@@ -1,6 +1,6 @@
 """Trusted readback for unresolved writes; read-only GETs, never creates or completes.
 
-回读只沿 pending identity 中的原操作定位字段（uploadId/assetId/authorId/jobId 等）
+回读只沿 pending identity 中的原操作定位字段（uploadId/assetId/authorId 等）
 查询正式 API，把结果收敛为三种判定：
 - confirmed_applied：可验证原操作已经生效；
 - confirmed_not_applied：可验证原操作尚未生效；
@@ -25,10 +25,6 @@ UPLOAD_CANDIDATE_LIMIT = 5
 ASSET_QUERY_LIMIT = 200
 # 入库时间与操作开始时间在同一主机；留出 5 分钟时钟/接收延迟余量。
 UPLOAD_CLOCK_SKEW_MS = 5 * 60 * 1000
-TERMINAL_JOB_STATUSES = ("completed", "partial", "failed")
-NON_TERMINAL_JOB_STATUSES = ("queued", "inventory", "research", "planned", "applying",
-                             "verifying", "waiting_evidence", "waiting_authorization",
-                             "waiting_device", "paused")
 
 
 def _result(tool, status, reason, *, readback=None):
@@ -64,21 +60,11 @@ def _iso_millis(value):
 
 
 def _client(env):
-    base = str(env.get("QIMENG_API_BASE") or "")
-    token = str(env.get("QIMENG_API_TOKEN") or "")
-    missing = [name for name, value in (("QIMENG_API_BASE", base), ("QIMENG_API_TOKEN", token))
-               if not value]
-    if missing:
-        raise errors.configuration_error("缺少环境变量：" + ", ".join(missing))
     try:
-        validated = http_client.validate_base_url(base)
+        validated, token = http_client.read_config(env)
     except http_client.ConfigError as exc:
         # 消息只含变量名，不回显配置值。
         raise errors.configuration_error(str(exc)) from None
-    if len(token) > http_client.TOKEN_MAX_LENGTH or any(ord(ch) < 32 for ch in token):
-        raise errors.configuration_error("QIMENG_API_TOKEN 非法：含控制字符或过长")
-    if token != token.strip():
-        raise errors.configuration_error("QIMENG_API_TOKEN 首尾不能有空白")
     return http_client.ApiClient(validated, token)
 
 
@@ -414,72 +400,6 @@ def _readback_author_merge(client, identity, _evidence):
                    readback={"sourceAuthorId": source_id, "targetAuthorId": target_id})
 
 
-def _readback_maintenance_step(client, identity, evidence, tool):
-    job_id = _text(identity, "jobId")
-    if not job_id:
-        return _result(tool, UNCERTAIN, "missing_identity.jobId")
-    data, problem = _get(client, "/api/v1/maintenance/jobs/" + parse.quote(job_id, safe=""))
-    if problem == 404:
-        return _result(tool, UNCERTAIN, "job_not_found", readback={"jobId": job_id})
-    if problem is not None or not isinstance(data, dict):
-        return _result(tool, UNCERTAIN, "job_query_unavailable", readback={"jobId": job_id})
-    if tool == "maintenance.complete":
-        state = data.get("status")
-        expected = _text(identity, "terminalStatus")
-        if state in TERMINAL_JOB_STATUSES and data.get("finishedAt"):
-            if expected and state != expected:
-                return _result(tool, UNCERTAIN, "job_terminal_status_differs",
-                               readback={"jobId": job_id, "status": state})
-            return _result(tool, CONFIRMED_APPLIED, "job_terminal",
-                           readback={"jobId": job_id, "status": state})
-        if state in NON_TERMINAL_JOB_STATUSES:
-            return _result(tool, CONFIRMED_NOT_APPLIED, "job_not_terminal",
-                           readback={"jobId": job_id, "status": state})
-        return _result(tool, UNCERTAIN, "job_state_unknown",
-                       readback={"jobId": job_id, "status": state})
-    if tool == "maintenance.step.record":
-        step_name = _text(identity, "step")
-        step_status = _text(identity, "stepStatus")
-        if not step_name:
-            return _result(tool, UNCERTAIN, "missing_identity.step")
-        steps = data.get("steps") if isinstance(data.get("steps"), list) else []
-        found = [item for item in steps
-                 if isinstance(item, dict) and item.get("step") == step_name]
-        if found:
-            current = found[0].get("status")
-            if step_status and current == step_status:
-                return _result(tool, CONFIRMED_APPLIED, "step_status_matches",
-                               readback={"jobId": job_id, "step": step_name, "status": current})
-            return _result(tool, UNCERTAIN, "step_status_differs",
-                           readback={"jobId": job_id, "step": step_name, "status": current})
-        if len(steps) >= 50:
-            return _result(tool, UNCERTAIN, "step_history_truncated",
-                           readback={"jobId": job_id, "step": step_name})
-        return _result(tool, CONFIRMED_NOT_APPLIED, "step_absent",
-                       readback={"jobId": job_id, "step": step_name})
-    if tool == "maintenance.artifact.record":
-        artifact_sha = _text(identity, "artifactSha256")
-        kind = _text(identity, "kind")
-        if not artifact_sha:
-            return _result(tool, UNCERTAIN, "missing_identity.artifactSha256")
-        artifacts = data.get("artifacts") if isinstance(data.get("artifacts"), list) else []
-        for item in artifacts:
-            if not isinstance(item, dict) or item.get("sha256") != artifact_sha:
-                continue
-            if kind and item.get("kind") != kind:
-                continue
-            return _result(tool, CONFIRMED_APPLIED, "artifact_matches",
-                           readback={"jobId": job_id, "kind": kind})
-        if len(artifacts) >= 100:
-            return _result(tool, UNCERTAIN, "artifact_history_truncated",
-                           readback={"jobId": job_id})
-        return _result(tool, CONFIRMED_NOT_APPLIED, "artifact_absent",
-                       readback={"jobId": job_id})
-    # heartbeat/claim 等没有可核对的终态或稳定身份，保持阻断。
-    return _result(tool, UNCERTAIN, "maintenance_tool_not_confirmable",
-                   readback={"jobId": job_id, "status": data.get("status")})
-
-
 _HANDLERS = {
     "asset.upload": _readback_upload,
     "author.profile.update": _readback_profile,
@@ -489,9 +409,6 @@ _HANDLERS = {
     "asset.trash": _readback_trash,
     "author.create": _readback_author_create,
     "author.merge": _readback_author_merge,
-    "maintenance.complete": _readback_maintenance_step,
-    "maintenance.step.record": _readback_maintenance_step,
-    "maintenance.artifact.record": _readback_maintenance_step,
 }
 
 
@@ -512,8 +429,6 @@ def readback(tool, identity, *, env, evidence=None):
     if handler is None:
         return _result(tool, UNCERTAIN, "unsupported_tool")
     try:
-        if handler is _readback_maintenance_step:
-            return handler(client, identity, evidence, tool)
         if handler is _readback_author_create:
             return handler(client, identity, evidence)
         return handler(client, identity, evidence)

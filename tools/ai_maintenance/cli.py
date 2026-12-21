@@ -722,7 +722,7 @@ def _run_tool_call(args, env) -> int:
 
 def _run_legacy(args, env) -> int:
     # 兼容旧行为：网络命令先校验目标配置（错误只列变量名）。
-    read_config()
+    read_config(env)
     tool_id, payload = _legacy_tool_call(args)
     config = execution.load_config(env)
     spec, result = execution.execute_tool(tool_id, payload, env=env, config=config,

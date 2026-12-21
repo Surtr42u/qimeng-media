@@ -1,0 +1,240 @@
+"""BL-PORT-1 runtime-endpoint.json 自动发现与安全校验单测（纯临时目录与合成数据）。"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ai_maintenance import (
+    client,
+    env_paths,
+    errors,
+    execution,
+    model_output,
+    package,
+    registry,
+    targets,
+    task_admin,
+    task_controls,
+)
+
+TOKEN = "-".join(("synthetic", "endpoint", "token"))
+
+
+class RuntimeEndpointDiscoveryTests(unittest.TestCase):
+    def _write_endpoint(self, directory: Path, content: str | bytes, name: str = "runtime-endpoint.json") -> Path:
+        path = directory / name
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding="utf-8")
+        return path
+
+    def _assert_fails_without_leak(self, endpoint_path: Path, secret_marker: str = ""):
+        env = {
+            client.RUNTIME_ENDPOINT_FILE_ENV: str(endpoint_path),
+            client.API_TOKEN_ENV: TOKEN,
+        }
+        with self.assertRaises(client.ConfigError) as caught:
+            client.read_config(env)
+        message = str(caught.exception)
+        self.assertIn(client.RUNTIME_ENDPOINT_FILE_ENV, message)
+        self.assertNotIn(str(endpoint_path), message)
+        self.assertNotIn(endpoint_path.name, message)
+        self.assertNotIn(TOKEN, message)
+        if secret_marker:
+            self.assertNotIn(secret_marker, message)
+
+    def test_explicit_api_base_takes_precedence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "does-not-exist.json"
+            env = {
+                client.API_BASE_ENV: "http://127.0.0.1:8420/",
+                client.RUNTIME_ENDPOINT_FILE_ENV: str(missing),
+                client.API_TOKEN_ENV: TOKEN,
+            }
+            base, token = client.read_config(env)
+            self.assertEqual("http://127.0.0.1:8420", base)
+            self.assertEqual(TOKEN, token)
+
+    def test_unset_and_auto_read_valid_loopback_endpoints(self):
+        cases = (
+            ("", {"localUrl": "http://127.0.0.1:49123"}, "http://127.0.0.1:49123"),
+            ("auto", {"localUrl": "http://localhost:49124/"}, "http://localhost:49124"),
+            ("AUTO", {"localUrl": "http://[::1]:49125"}, "http://[::1]:49125"),
+            ("", {"port": 49126}, "http://127.0.0.1:49126"),
+            ("auto", {"localUrl": "", "port": 49127}, "http://127.0.0.1:49127"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for idx, (base_setting, payload, expected) in enumerate(cases):
+                ep = self._write_endpoint(root, json.dumps(payload), f"ep-{idx}.json")
+                env = {
+                    client.RUNTIME_ENDPOINT_FILE_ENV: str(ep),
+                    client.API_TOKEN_ENV: TOKEN,
+                }
+                if base_setting:
+                    env[client.API_BASE_ENV] = base_setting
+                base, token = client.read_config(env)
+                self.assertEqual(expected, base)
+                self.assertEqual(TOKEN, token)
+
+    def test_unset_both_preserves_legacy_missing_error(self):
+        with self.assertRaises(client.ConfigError) as caught:
+            client.read_config({client.API_TOKEN_ENV: TOKEN})
+        self.assertEqual("缺少环境变量：QIMENG_API_BASE", str(caught.exception))
+
+        with self.assertRaises(client.ConfigError) as caught_both:
+            client.read_config({})
+        self.assertEqual("缺少环境变量：QIMENG_API_BASE, QIMENG_API_TOKEN", str(caught_both.exception))
+
+    def test_auto_without_endpoint_file_fails_closed(self):
+        with self.assertRaises(client.ConfigError) as caught:
+            client.read_config({client.API_BASE_ENV: "auto", client.API_TOKEN_ENV: TOKEN})
+        self.assertIn(client.RUNTIME_ENDPOINT_FILE_ENV, str(caught.exception))
+
+    def test_rejects_non_loopback_and_invalid_urls_without_leak(self):
+        bad_payloads = (
+            {"localUrl": "http://192.168.1.10:8420"},
+            {"localUrl": "http://10.0.0.5:8420"},
+            {"localUrl": "http://0.0.0.0:8420"},
+            {"localUrl": "http://example.com:8420"},
+            {"localUrl": "http://evil.localhost:8420"},
+            {"localUrl": "http://[::ffff:127.0.0.1]:8420"},
+            {"localUrl": "https://127.0.0.1:8420"},
+            {"localUrl": "http://127.0.0.1:8420/api"},
+            {"localUrl": "http://user:pass@127.0.0.1:8420"},
+            {"localUrl": "http://127.0.0.1:8420?x=1"},
+            {"localUrl": "http://192.168.1.10:8420", "port": 49123},
+            {"localUrl": 12345},
+            {"localUrl": "http://127.0.0.1:0"},
+            {"port": 0},
+            {"port": 70000},
+            {"port": True},
+            {"port": "49123"},
+            {},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for idx, payload in enumerate(bad_payloads):
+                ep = self._write_endpoint(root, json.dumps(payload), f"bad-{idx}.json")
+                marker = str(payload.get("localUrl") or "")
+                self._assert_fails_without_leak(ep, marker)
+
+    def test_rejects_missing_corrupt_oversized_directory_and_control_chars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._assert_fails_without_leak(root / "missing-secret-dir.json", "missing-secret-dir")
+            self._assert_fails_without_leak(root, root.name)
+
+            bad_json = self._write_endpoint(root, "{secret-marker-not-json", "corrupt.json")
+            self._assert_fails_without_leak(bad_json, "secret-marker-not-json")
+
+            bad_utf8 = self._write_endpoint(root, b"\xff\xfe\xfd", "bad-utf8.json")
+            self._assert_fails_without_leak(bad_utf8)
+
+            non_obj = self._write_endpoint(root, json.dumps(["http://127.0.0.1:8420"]), "array.json")
+            self._assert_fails_without_leak(non_obj, "127.0.0.1")
+
+            padding = " " * (client.RUNTIME_ENDPOINT_MAX_BYTES + 1)
+            oversized = self._write_endpoint(
+                root,
+                '{"localUrl":"http://127.0.0.1:8420"}' + padding,
+                "huge.json",
+            )
+            self._assert_fails_without_leak(oversized)
+
+            with self.assertRaises(client.ConfigError) as caught_ctrl:
+                client.read_config({
+                    client.RUNTIME_ENDPOINT_FILE_ENV: str(bad_json) + "\nsecret",
+                    client.API_TOKEN_ENV: TOKEN,
+                })
+            self.assertIn(client.RUNTIME_ENDPOINT_FILE_ENV, str(caught_ctrl.exception))
+            self.assertNotIn("secret", str(caught_ctrl.exception))
+
+    def test_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self._write_endpoint(
+                root,
+                json.dumps({"localUrl": "http://127.0.0.1:49128"}),
+                "real-endpoint.json",
+            )
+            link = root / "link-endpoint.json"
+            try:
+                os.symlink(target, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("当前平台/权限不允许创建符号链接")
+            self._assert_fails_without_leak(link, "real-endpoint")
+
+    def test_callers_reuse_endpoint_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ep = self._write_endpoint(
+                root,
+                json.dumps({"localUrl": "http://127.0.0.1:49129", "port": 49129}),
+            )
+            env = {
+                client.API_BASE_ENV: "auto",
+                client.RUNTIME_ENDPOINT_FILE_ENV: str(ep),
+                client.API_TOKEN_ENV: TOKEN,
+            }
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(("http://127.0.0.1:49129", TOKEN), client.read_config())
+
+            spec = registry.get("health.check")
+            self.assertEqual("http://127.0.0.1:49129", execution._client_context(spec, env).base)
+            self.assertEqual("http://127.0.0.1:49129", task_admin._client(env).base)
+            self.assertEqual(registry.RUNTIME_READY, registry._runtime_status(spec, env))
+            self.assertTrue(targets.detect(env)["capabilities"]["api"])
+            self.assertEqual("http://127.0.0.1:49129", task_controls.SessionBudget(env).api_base)
+            # 显式非私网测试 URL 在离线预算/授权匹配中保留原语义，不被额外拦截。
+            self.assertEqual(
+                "http://example.test:8420",
+                task_controls.SessionBudget({client.API_BASE_ENV: "http://example.test:8420/"}).api_base,
+            )
+            self.assertIn("apiInstanceSha256", model_output._binding(env, "1.0.0", "health.check"))
+
+            doctor_ok = package.doctor(env=env)
+            api_check = next(item for item in doctor_ok["checks"] if item["id"] == "api.base")
+            self.assertEqual("ok", api_check["status"])
+            self.assertNotIn(str(ep), json.dumps(api_check, ensure_ascii=False))
+            self.assertNotIn("49129", json.dumps(api_check, ensure_ascii=False))
+
+            env_status = env_paths.describe_env_status(env, group="api")
+            encoded = json.dumps(env_status, ensure_ascii=False)
+            self.assertNotIn(str(ep), encoded)
+            self.assertEqual(client.RUNTIME_ENDPOINT_FILE_ENV, env_status[0]["envVar"])
+            self.assertTrue(env_status[0]["configured"])
+            self.assertTrue(env_status[0]["exists"])
+
+            bad_env = {
+                client.API_BASE_ENV: "auto",
+                client.RUNTIME_ENDPOINT_FILE_ENV: str(root / "missing.json"),
+                client.API_TOKEN_ENV: TOKEN,
+            }
+            doctor_bad = package.doctor(env=bad_env)
+            bad_api_check = next(item for item in doctor_bad["checks"] if item["id"] == "api.base")
+            self.assertEqual("error", bad_api_check["status"])
+            self.assertIn(client.RUNTIME_ENDPOINT_FILE_ENV, bad_api_check["message"])
+            self.assertNotIn(str(root), bad_api_check["message"])
+            doctor_ws = package.doctor(env={
+                client.API_BASE_ENV: " http://127.0.0.1:8420",
+                client.API_TOKEN_ENV: TOKEN,
+            })
+            ws_check = next(item for item in doctor_ws["checks"] if item["id"] == "api.base")
+            self.assertEqual("error", ws_check["status"])
+            self.assertEqual("QIMENG_API_BASE 首尾不能有空白", ws_check["message"])
+            self.assertEqual(registry.RUNTIME_UNCONFIGURED, registry._runtime_status(spec, bad_env))
+            self.assertFalse(targets.detect(bad_env)["capabilities"]["api"])
+            with self.assertRaises(errors.ToolError) as caught:
+                task_admin._client(bad_env)
+            self.assertEqual("CONFIGURATION_ERROR", caught.exception.code)
+            self.assertNotIn(str(root), caught.exception.message)
+
+
+if __name__ == "__main__":
+    unittest.main()

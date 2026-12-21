@@ -358,7 +358,10 @@ class McpServer:
         if kind == "tool_error":
             return _result_response(request_id, _tool_error_result(payload))
         if kind == "remote_error":
-            base = self.env.get("QIMENG_API_BASE", "")
+            try:
+                base = http_client.resolve_api_base(self.env)
+            except http_client.ConfigError:
+                base = ""
             target = http_client.target_label(base) if base else "unknown"
             if isinstance(payload, http_client.HTTPStatusError):
                 body = payload.body
