@@ -32,7 +32,7 @@ class SdkDetailMappersTest {
         fileName: String = "IMG_001.jpg",
         cosWork: String? = null,
         mediaType: MediaType = MediaType.image,
-        thumbUrl: String? = "/media/thumb/abc?size=lg&sig=x",
+        thumbUrl: String? = "/media/thumb/abc?exp=1&sig=x&v=v5",
         origUrl: String? = "/media/orig/abc?exp=1&sig=y",
         lastPositionSeconds: Double? = null,
         likedToday: Boolean? = null,
@@ -69,10 +69,10 @@ class SdkDetailMappersTest {
     fun `标题取cosWork优先 - 相对路径absolutize成绝对直链`() {
         val domain = SdkDetailMappers.toAssetDetail(sdkDetail(cosWork = "作品A"), baseUrl)
         assertEquals("作品A", domain.title)
-        assertEquals("http://192.0.2.10:8420/media/thumb/abc?size=lg&sig=x", domain.thumbUrl)
+        assertEquals("http://192.0.2.10:8420/media/thumb/abc?exp=1&sig=x&v=v5", domain.thumbUrl)
         assertEquals("http://192.0.2.10:8420/media/orig/abc?exp=1&sig=y", domain.origUrl)
-        // 签名参数原样保留（签名 URL 禁改写，ADR-0002）
-        assertTrue(domain.thumbUrl!!.endsWith("sig=x"))
+        // 签名与版本参数原样保留（签名 URL 禁改写，ADR-0002）
+        assertTrue(domain.thumbUrl!!.contains("sig=x&v=v5"))
     }
 
     @Test
@@ -110,25 +110,6 @@ class SdkDetailMappersTest {
         assertEquals("IMG_001.jpg", domain.title)
         assertEquals(absolute, domain.thumbUrl)
         assertNull(domain.origUrl)
-    }
-
-    @Test
-    fun `thumbUrlMd映射 - 相对路径absolutize 绝对URL原样 缺省null`() {
-        // 协议批 2026-09-18：md 档（512，预生成）= 详情海报「md 先行」消费源，
-        // 与 thumbUrl（lg）同款 absolutize 口径（签名 URL 禁改写，ADR-0002）
-        val domain = SdkDetailMappers.toAssetDetail(
-            sdkDetail().copy(thumbUrlMd = "/media/thumb/abc?size=md&sig=m"),
-            baseUrl,
-        )
-        assertEquals("http://192.0.2.10:8420/media/thumb/abc?size=md&sig=m", domain.thumbUrlMd)
-        // 已是绝对 URL 原样保留（不二次拼接）
-        val absolute = SdkDetailMappers.toAssetDetail(
-            sdkDetail().copy(thumbUrlMd = "https://cdn.example.com/thumb/md"),
-            baseUrl,
-        )
-        assertEquals("https://cdn.example.com/thumb/md", absolute.thumbUrlMd)
-        // 旧服务端缺省 null（App 端退化直接 lg，VideoPosterLayering 口径）
-        assertNull(SdkDetailMappers.toAssetDetail(sdkDetail(), baseUrl).thumbUrlMd)
     }
 
     @Test

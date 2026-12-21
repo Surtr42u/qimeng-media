@@ -1,10 +1,10 @@
-"""平台能力目录与按需发现工具实现（platform.catalog / platform.tool.describe / platform.rules / platform.playbook）。
+"""平台能力目录与按需发现工具实现（platform.catalog / platform.playbook / platform.context）。
 
 设计（2026-11-07 扩展性补充，ADR-0056）：
 - 工具数量持续增长时，外部 AI 先取 **精简目录**（按领域分组，不含 Schema），
-  再按需取单个工具的完整 Schema/示例/规则摘录，避免一次性把完整规则包与全部
-  工具 Schema 塞进模型上下文；
-- 元工具与业务工具共用同一 runtim/registry（CLI 与 MCP 同一 dispatch），只做
+  或通过 ``guide(scene)`` / ``tools/list`` 按需查看当前场景与工具契约，避免一次性
+  把完整规则包塞进模型上下文；
+- 元工具与业务工具共用同一 runtime/registry（CLI 与 MCP 同一 dispatch），只做
   只读投影，不复制任何领域规则，也不改变工具状态或权限；
 - 返回内容有界：规则摘录超长时返回 truncated 标记而不是整包 JSON；
 - 权限由 execution 层在调用前强制校验，本模块只展示声明，不据此放行。
@@ -15,10 +15,8 @@ import json
 
 from . import errors, registry, versions
 
-# 单个规则节的截断上限（字符）：目录/描述工具面向模型上下文，必须有界。
+# 单个规则节的截断上限（字符）：目录/上下文工具面向模型上下文，必须有界。
 RULES_EXCERPT_LIMIT = 4000
-# 一次 platform.rules 请求的总体上限（字符）与节数上限。
-RULES_TOTAL_LIMIT = 16000
 MAX_RULE_SECTIONS = 10
 # 单个 playbook 的返回上限（字符）：操作提示词/规范也必须有界。
 PLAYBOOK_LIMIT = 8000
@@ -29,8 +27,6 @@ CONTEXT_MAX_TOOLS = 24
 CONTEXT_RULES_LIMIT = 12000
 CONTEXT_SCHEMA_DEPTH = 2
 CONTEXT_AVAILABLE_TASKS = 40
-# platform.rules 点路径：最多 4 段对象键（如 playbooks.media.organize）。
-MAX_RULE_PATH_SEGMENTS = 4
 
 # 任务别名：让外部 AI 用业务语言（media.batch 等）找到同一组工具/模板。
 TASK_ALIASES: dict = {
@@ -118,176 +114,17 @@ def platform_catalog(ctx, payload: dict) -> dict:
             for item in _recipe_map(ctx).values()
         ],
         "discovery": {
-            "recipe": "platform.recipe（action=card 取 精简任务卡）",
-            "describeTool": "platform.tool.describe",
-            "rules": "platform.rules",
+            "guide": "guide(scene)",
+            "schema": "tools/list",
+            "recipe": "platform.recipe（action=card 取精简任务卡）",
             "playbook": "platform.playbook",
-            "note": "目录仅含 id/摘要/状态/权限；单个工具的输入/输出 Schema、示例与规则摘录按需调用 describe。看见工具不等于有权执行。",
+            "note": "目录仅含 id/摘要/状态/权限；任务规则用 guide(scene)，工具参数 Schema 见 tools/list。看见工具不等于有权执行。",
         },
         "disabledTools": sorted(getattr(ctx, "disabled_tools", frozenset()) or ()),
         "readOnlyMode": bool(getattr(ctx, "read_only_mode", False)),
         "executorBudget": (getattr(ctx, "extras", None) or {}).get("executorBudget"),
     }
 
-
-def platform_tool_describe(ctx, payload: dict) -> dict:
-    """按需取单个工具完整定义：Schema、示例、规则摘录、Go API 依赖与状态。"""
-    tool_id = payload.get("toolId")
-    if not isinstance(tool_id, str) or not tool_id:
-        raise errors.invalid_input("缺少 toolId")
-    spec = registry.get(tool_id)
-    if spec is None:
-        raise errors.unknown_tool(tool_id)
-    described = registry.describe_spec(
-        spec,
-        getattr(ctx, "document", None),
-        _disabled_reason(ctx, tool_id),
-        rules=getattr(ctx, "rules", None),
-        granted_permissions=getattr(ctx, "granted_permissions", None),
-        env=getattr(ctx, "env", None),
-    )
-    excerpt_truncated = any(
-        isinstance(value, dict) and value.get("truncated") is True
-        for value in (described.get("rulesExcerpt") or {}).values()
-    )
-    return {
-        "tool": described,
-        "truncated": excerpt_truncated,
-        "missingRuleSections": list(described.get("missingRuleSections") or ()),
-        "rulepackVersion": str(getattr(ctx, "rulepack_version", "") or ""),
-        "discovery": {
-            "catalog": "platform.catalog",
-            "rules": "platform.rules",
-            "playbook": "platform.playbook",
-            "note": "Schema 与规则摘录用于构造计划；规则截断时用 platform.rules(sections=[节名],offset=0,limit=1000) 续读。执行仍由执行端校验。",
-        },
-    }
-
-
-def _split_section_path(value) -> list[str]:
-    """校验 platform.rules 的点路径：最多 4 段对象键，拒绝空段/./../下标/控制字符。"""
-    if not isinstance(value, str) or not value:
-        raise errors.invalid_input("sections[] 必须是非空字符串")
-    if len(value) > 200:
-        raise errors.invalid_input("sections[] 路径过长（最多 200 字符）")
-    if any(ord(ch) < 32 for ch in value):
-        raise errors.invalid_input("sections[] 路径含控制字符")
-    parts = value.split(".")
-    if len(parts) > MAX_RULE_PATH_SEGMENTS:
-        raise errors.invalid_input(
-            f"sections[] 路径最多 {MAX_RULE_PATH_SEGMENTS} 段",
-            details={"value": value})
-    for part in parts:
-        if not part or part != part.strip() or part in (".", ".."):
-            raise errors.invalid_input("sections[] 路径含空段/空白/点段",
-                                       details={"value": value})
-        if part.isdigit() or "[" in part or "]" in part:
-            raise errors.invalid_input("sections[] 路径不能包含数组下标",
-                                       details={"value": value})
-    return parts
-
-
-def _resolve_rule_section(rules: dict, path: str):
-    """逐段按对象键解析；数组/未知键一律按未知路径拒绝（不猜测）。
-
-    规则键本身可能含点（如 playbook 名 ``media.organize``）：按**最长匹配**把连续
-    多个点段拼成一个对象键，因此 ``playbooks.media.organize`` 能解析到
-    ``rules["playbooks"]["media.organize"]``。
-    """
-    tokens = _split_section_path(path)
-    node = rules
-    index = 0
-    while index < len(tokens):
-        if not isinstance(node, dict):
-            raise errors.invalid_input(
-                "未知规则节：" + path,
-                details={"availableSections": sorted(rules.keys())})
-        matched = None
-        for end in range(len(tokens), index, -1):
-            candidate = ".".join(tokens[index:end])
-            if candidate in node:
-                matched = (candidate, end)
-                break
-        if matched is None:
-            raise errors.invalid_input(
-                "未知规则节：" + path,
-                details={"availableSections": sorted(rules.keys())})
-        node = node[matched[0]]
-        index = matched[1]
-    return node
-
-
-def platform_rules(ctx, payload: dict) -> dict:
-    """按需读取规则节（不加载/回显完整 rules.json）。
-
-    ``sections`` 支持点路径（如 ``playbooks.media.organize``），返回的键保留调用方
-    传入的完整路径，便于模型对应；未知路径返回 INVALID_INPUT 与可用顶层节。
-    """
-    rules = getattr(ctx, "rules", None)
-    if not isinstance(rules, dict):
-        raise errors.configuration_error("当前上下文缺少规则源（rules.json 未加载）")
-    requested = payload.get("sections")
-    domain = payload.get("domain")
-    if "offset" in payload or "limit" in payload:
-        if not isinstance(requested, list) or len(requested) != 1 or domain:
-            raise errors.invalid_input("规则续读必须只指定一个 sections 路径，不同时指定 domain")
-        section = requested[0]
-        value = _resolve_rule_section(rules, section)
-        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        offset = payload.get("offset", 0)
-        limit = payload.get("limit", 1000)
-        if type(offset) is not int or not 0 <= offset <= len(encoded):
-            raise errors.invalid_input("规则续读 offset 超出范围")
-        if type(limit) is not int or not 1 <= limit <= 1000:
-            raise errors.invalid_input("规则续读 limit 必须在 1..1000")
-        end = min(len(encoded), offset + limit)
-        return {"rulepackVersion": str(getattr(ctx, "rulepack_version", "")),
-                "section": section, "encoding": "json-fragment", "fragment": encoded[offset:end],
-                "offset": offset, "totalChars": len(encoded),
-                "nextOffset": end if end < len(encoded) else None,
-                "truncated": end < len(encoded), "complete": offset == 0 and end == len(encoded)}
-    sections: list[str] = []
-    if isinstance(requested, list) and requested:
-        if len(requested) > MAX_RULE_SECTIONS:
-            raise errors.invalid_input(f"sections 最多 {MAX_RULE_SECTIONS} 项")
-        for item in requested:
-            _split_section_path(item)
-            if item not in sections:
-                sections.append(item)
-    elif isinstance(domain, str) and domain:
-        if domain not in AVAILABLE_DOMAINS:
-            raise errors.invalid_input("未知领域：" + domain,
-                                       details={"availableDomains": list(AVAILABLE_DOMAINS)})
-        sections = list(registry.DOMAIN_RULE_SECTIONS.get(domain, ()))
-    else:
-        sections = ["permissions"]
-    # 先整体解析，避免部分节已截断后才报未知路径。
-    values = {name: _resolve_rule_section(rules, name) for name in sections}
-    selected: dict[str, object] = {}
-    used = 0
-    truncated: list[str] = []
-    for name in sections:
-        excerpt = _bounded(values[name])
-        if isinstance(excerpt, dict) and excerpt.get("truncated") is True:
-            excerpt["continuation"] = {"tool": "platform.rules",
-                "arguments": {"sections": [name], "offset": 0, "limit": 1000}}
-        encoded_len = len(json.dumps(excerpt, ensure_ascii=False))
-        if used + encoded_len > RULES_TOTAL_LIMIT:
-            truncated.append(name)
-            continue
-        selected[name] = excerpt
-        used += encoded_len
-        if isinstance(excerpt, dict) and excerpt.get("truncated") is True:
-            truncated.append(name)
-    return {
-        "rulepackVersion": str(getattr(ctx, "rulepack_version", "") or ""),
-        "sections": selected,
-        "resolvedSections": list(selected.keys()),
-        "truncatedSections": truncated,
-        "truncated": bool(truncated),
-        "availableSections": sorted(rules.keys()),
-        "note": "规则截断/省略时，单个 sections 路径加 offset=0,limit=1000 可续读原始规则JSON；按 nextOffset 继续。片段不是完整执行参数。",
-    }
 
 def _playbooks(ctx) -> dict:
     rules = getattr(ctx, "rules", None)
@@ -587,7 +424,7 @@ def _context_rule_sections(tool_ids: list[str], playbook: dict | None,
 def platform_context(ctx, payload: dict) -> dict:
     """按任务/领域返回相关工具、Schema 摘要、规则节、playbook、示例与权限。
 
-    只返回相关子集；与 catalog/describe/rules/playbook 共用同一注册表与执行路径。
+    只返回相关子集；与 catalog/playbook 共用同一注册表与执行路径。
     """
     rules = getattr(ctx, "rules", None)
     if not isinstance(rules, dict):
@@ -709,11 +546,11 @@ def platform_context(ctx, payload: dict) -> dict:
         "next": next_tools,
         "discovery": {
             "catalog": "platform.catalog",
-            "describe": "platform.tool.describe",
-            "rules": "platform.rules",
+            "guide": "guide(scene)",
+            "schema": "tools/list",
             "playbook": "platform.playbook",
             "recipe": "platform.recipe",
-            "note": "platform.context 只返回相关子集；需要单个工具完整 Schema 时再调用 describe。",
+            "note": "platform.context 只返回相关子集；任务规则用 guide(scene)，完整工具 Schema 见 tools/list。",
         },
         "availableTasks": available_tasks,
         "availableRecipes": sorted(recipe_map.keys()),

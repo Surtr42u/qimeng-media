@@ -159,7 +159,7 @@ func TestThumbnailVersionsInvalidateOldRepresentations(t *testing.T) {
 		}
 		return r
 	}
-	r := fetch(*first.ThumbUrlMd, "")
+	r := fetch(*first.ThumbUrl, "")
 	tag := r.Header.Get("ETag")
 	closeBody(r)
 	if r.StatusCode != 200 {
@@ -171,11 +171,11 @@ func TestThumbnailVersionsInvalidateOldRepresentations(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := e.s.thumbs.RepresentationVersion(row.SizeBytes, row.Mtime)
-	dst := e.s.thumbs.VersionedPath(id, e.s.thumbSize(gen.Md), version)
+	dst := e.s.thumbs.VersionedPath(id, e.s.thumbs.CanonicalSize(), version)
 	if err = os.WriteFile(dst, []byte("synthetic-regenerated-thumbnail"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r = fetch(*first.ThumbUrlMd, tag)
+	r = fetch(*first.ThumbUrl, tag)
 	nextTag := r.Header.Get("ETag")
 	closeBody(r)
 	if r.StatusCode != 200 || nextTag == tag {
@@ -190,20 +190,20 @@ func TestThumbnailVersionsInvalidateOldRepresentations(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := e.detail(t, id)
-	if *fresh.ThumbUrlMd == *first.ThumbUrlMd {
+	if *fresh.ThumbUrl == *first.ThumbUrl {
 		t.Fatal("replacement URL unchanged")
 	}
-	r = fetch(*first.ThumbUrlMd, nextTag)
+	r = fetch(*first.ThumbUrl, nextTag)
 	closeBody(r)
 	if r.StatusCode != 410 || r.Header.Get("Cache-Control") != "no-store" {
 		t.Fatal("old version served new content")
 	}
-	r = fetch(*fresh.ThumbUrlMd, nextTag)
+	r = fetch(*fresh.ThumbUrl, nextTag)
 	closeBody(r)
 	if r.StatusCode != 200 {
 		t.Fatal(r.StatusCode)
 	}
-	legacyURL := strings.Split(*fresh.ThumbUrlMd, "&v=")[0]
+	legacyURL := strings.Split(*fresh.ThumbUrl, "&v=")[0]
 	r = fetch(legacyURL, "")
 	closeBody(r)
 	if strings.Contains(r.Header.Get("Cache-Control"), "immutable") {

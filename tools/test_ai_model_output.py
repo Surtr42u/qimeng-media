@@ -105,7 +105,7 @@ class ModelOutputTests(unittest.TestCase):
             "rulepackVersion": "rules-test", "task": {"domain": "media"},
             "tools": tools, "next": [item["id"] for item in tools],
             "permissions": {"declared": ["media.write"], "granted": ["media.write"]},
-            "discovery": {"describe": "platform.tool.describe", "rules": "platform.rules"},
+            "discovery": {"schema": "tools/list", "guide": "guide(scene)"},
             "rules": {"large": "x" * 8000}, "truncated": True,
         }
         response = model_output.present_result(
@@ -116,7 +116,7 @@ class ModelOutputTests(unittest.TestCase):
         self.assertTrue(response["tools"])
         self.assertEqual("media.tool0", response["tools"][0]["id"])
         self.assertEqual("media.write", response["tools"][0]["permission"])
-        self.assertEqual("platform.tool.describe", response["discovery"]["describe"])
+        self.assertEqual("tools/list", response["discovery"]["schema"])
         self.assertIn("next", response)
         self.assertGreater(response["summaryOmittedCounts"]["tools"], 0)
 
@@ -135,10 +135,10 @@ class ModelOutputTests(unittest.TestCase):
                 "rulesExcerpt": {"large": "x" * 8000},
                 "goApiRequirements": [{"path": "/api/v1/assets", "method": "POST"}],
             },
-            "discovery": {"rules": "platform.rules"},
+            "discovery": {"guide": "guide(scene)"},
         }
         response = model_output.present_result(
-            "platform.tool.describe", source, env=self.env, rulepack_version="rules-test")
+            "tools.show", source, env=self.env, rulepack_version="rules-test")
         self.assertLessEqual(self._encoded_size(response), 1024)
         self.assertEqual("asset.upload.prepare", response["tool"]["id"])
         self.assertEqual("asset.write", response["tool"]["permission"])

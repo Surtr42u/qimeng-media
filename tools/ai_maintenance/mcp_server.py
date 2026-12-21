@@ -83,14 +83,17 @@ def _result_response(request_id, result) -> dict:
 
 def _tool_descriptor(spec: registry.ToolSpec, document, *,
                      granted_permissions=None, env=None) -> dict:
-    # Phase 5 D-18：清理描述尾部的「（当前状态：unavailable）」噪声，保持精简准确。
+    # Phase 5 D-18 / Wave 3：遵守 ADR-0056 保留 _meta.domain 分组字段，仅高危工具附加 requiresConfirmation。
     annotations = {"readOnlyHint": spec.read_only, "destructiveHint": spec.side_effects}
+    meta: dict[str, object] = {"domain": spec.domain}
+    if spec.requires_confirmation:
+        meta["requiresConfirmation"] = True
     return {
         "name": spec.id,
         "description": spec.description,
         "inputSchema": spec.input_schema,
         "annotations": annotations,
-        "_meta": {"domain": spec.domain, "requiresConfirmation": spec.requires_confirmation},
+        "_meta": meta,
     }
 
 
@@ -230,8 +233,6 @@ class McpServer:
         ids = []
         if tool_id == "guide":
             ids = [item for item in result.get("tools", []) if isinstance(item, str)]
-        elif tool_id == "platform.tool.describe":
-            ids = [(result.get("tool") or {}).get("id")]
         elif tool_id == "platform.context":
             ids = [item.get("id") for item in result.get("tools", [])]
         elif tool_id == "platform.recipe":
@@ -245,7 +246,7 @@ class McpServer:
             self._write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 
     def _scope_discovery_result(self, tool_id, result):
-        if tool_id not in ("platform.catalog", "platform.context", "platform.tool.describe") \
+        if tool_id not in ("platform.catalog", "platform.context") \
                 or not isinstance(result, dict):
             return result
         if not self.env.get("QIMENG_AI_MCP_DOMAINS", "").strip():

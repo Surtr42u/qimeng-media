@@ -249,11 +249,8 @@ func (s *Server) fillAssetDetailMedia(ctx context.Context, row db.GetAssetWithLi
 	orig := s.origURL(row.AssetID, contentVersion)
 	detail.OrigUrl = &orig
 	version := s.thumbs.RepresentationVersion(row.SizeBytes, row.Mtime)
-	thumb := s.thumbURL(row.AssetID, canonicalThumbQuerySize, version)
+	thumb := s.thumbURL(row.AssetID, version)
 	detail.ThumbUrl = &thumb
-	// Phase 2a 单档 1024px 兼容（D-05）：thumbUrl 与 thumbUrlMd 下发完全相同的 URL。
-	thumbMd := thumb
-	detail.ThumbUrlMd = &thumbMd
 	if row.DurationMs.Valid {
 		detail.DurationMs = ptr(row.DurationMs.Int64)
 	}

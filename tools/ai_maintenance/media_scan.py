@@ -731,8 +731,8 @@ def _validate_scan(payload: dict) -> dict:
         raise errors.invalid_input("scan 必须是对象（包含 root 等扫描参数）")
     root_value = scan.get("root")
     if root_value in (None, "") and scan.get("libraryId"):
-        # libraryId 模式由 tools_media 先解析为 rootPath 后传入；直接调用时缺少 root。
-        raise errors.invalid_input("scan.libraryId 模式缺少已解析的 root（请通过 media.organize.prepare 调用）")
+        # libraryId 模式需由调用方先解析库 rootPath 后以 scan.root 传入。
+        raise errors.invalid_input("scan.libraryId 模式缺少已解析的 root（请先解析库 rootPath 后传入 scan.root）")
     if root_value in (None, ""):
         raise errors.invalid_input("scan.root 或 scan.libraryId 必须提供一个")
     root = _text(root_value, "scan.root")

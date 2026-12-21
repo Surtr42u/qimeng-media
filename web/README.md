@@ -63,5 +63,5 @@
 |---|---|
 | `src/styles/shadcn-base.css` | 锁定 `shadcn@4.22.1` 编译产物（含 SHA-256 与 MIT），移除 shadcn CLI 开发依赖避免无补丁传递漏洞；上游出独立可审计样式包时退役 |
 | `vendor/deepmerge`（workspaces 4.3.2） | 回移植上游 PR #274 `__proto__` 守卫修复 GHSA-gcqx-w48m-w2h4，knip 忽略该工作区 |
-| `package.json` `overrides` | `js-yaml` `4.3.2`、`glob` `14.0.7`（匹配 `minimatch` 11，禁单独降 `glob` 11 致 PWA 预缓存归零）、`cross-spawn` `7.1.2`；父包解除固定后复查移除 |
+| `package.json` `overrides` 与锁文件安全升级 | `js-yaml` `4.3.2`、`glob` `14.0.7`（匹配 `minimatch` `11.0.20`，禁单独降 `glob` 11 致 PWA 预缓存归零，且保持 `filelist` 内部 `minimatch` `5.1.9` 不受影响）、`cross-spawn` `7.1.2`；锁文件同步升级 `minimatch` `11.0.20` 与 `terser` `5.51.4` 修复 Dependabot `#18`/`#19`/`#20`；父包解除固定后复查移除 |
 | `react-router` / `vite-plugin-pwa` / `Playwright` | `react-router` `^8.5.3`；`vite-plugin-pwa` 与图标生成器配套 `2.x`（禁 `--force`）；`npm run test:e2e` 锁定 Playwright 1.64.1 跑静态预览合成 API 4 场景 |
