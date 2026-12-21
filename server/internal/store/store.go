@@ -120,9 +120,27 @@ const (
 )
 
 // isInMemoryDBPath 判断传入 Open 的路径是否为 SQLite 内存库（无落盘文件，跳过 chmod）。
+// 仅识别空路径、":memory:"、"file::memory:"（可附 ? 查询串）以及 URI 查询参数中的
+// 精确项 "mode=memory"，避免把目录或文件名偶然含 "mode=memory" 的普通文件误判为内存库。
 func isInMemoryDBPath(path string) bool {
 	trimmed := strings.TrimSpace(path)
-	return trimmed == "" || trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory")
+	if trimmed == "" {
+		return true
+	}
+	base, query, hasQuery := strings.Cut(trimmed, "?")
+	if base == ":memory:" || base == "file::memory:" {
+		return true
+	}
+	if !hasQuery {
+		return false
+	}
+	query, _, _ = strings.Cut(query, "#")
+	for _, part := range strings.Split(query, "&") {
+		if part == "mode=memory" {
+			return true
+		}
+	}
+	return false
 }
 
 // tightenFilePermission 将指定路径权限收紧为 dbFileMode（0600）；
