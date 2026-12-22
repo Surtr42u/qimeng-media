@@ -111,7 +111,16 @@ internal class OkHttpStreamEngine(
     private val reportWindowBytes: Long = DEFAULT_REPORT_WINDOW_BYTES,
     private val minCloseReportBytes: Long = DEFAULT_MIN_CLOSE_REPORT_BYTES,
     private val nanoClock: () -> Long = System::nanoTime,
+    private val headCacheLookup: ((String) -> CachedVideoHead?)? = null,
 ) {
+    private data class PendingContinuation(
+        val url: String,
+        val requestHeaders: Map<String, String>,
+        val allowGzip: Boolean,
+        val initialPosition: Long,
+        val initialLength: Long,
+    )
+
     var responseCode: Int = -1
         private set
 
@@ -127,6 +136,9 @@ internal class OkHttpStreamEngine(
     private var bytesToRead: Long = STREAM_LENGTH_UNSET
     private var bytesReadInOpen: Long = 0L
     private var eofReached: Boolean = false
+    private var cachedHead: CachedVideoHead? = null
+    private var cachedHeadOffset: Int = 0
+    private var continuationRequest: PendingContinuation? = null
 
     private var windowBytes: Long = 0L
     // 仅累加每次阻塞 stream.read 的实际读耗时（ns），隔离 Media3 缓冲触顶停读与用户暂停间隔。
@@ -143,6 +155,53 @@ internal class OkHttpStreamEngine(
         allowGzip: Boolean = false,
     ): Long {
         if (position < 0L) throw OkHttpPositionOutOfRangeException()
+        cachedHead = null
+        cachedHeadOffset = 0
+        continuationRequest = null
+
+        // 命中纯内存视频头部预热缓存且起点落在前 2 MiB 内：0ms 零网络往返吐出首段，
+        // 读穿前缀末尾时在 read() 内无缝发起 HTTP Range 续接后续流。
+        if (httpMethod == METHOD_GET && httpBody == null && headCacheLookup != null) {
+            val hit = headCacheLookup.invoke(url)
+            if (hit != null && position < hit.bytes.size.toLong()) {
+                val availableFromTotal = if (hit.totalLength >= 0L) {
+                    (hit.totalLength - position).coerceAtLeast(0L)
+                } else {
+                    STREAM_LENGTH_UNSET
+                }
+                bytesToRead = when {
+                    length != STREAM_LENGTH_UNSET && availableFromTotal != STREAM_LENGTH_UNSET ->
+                        min(length, availableFromTotal)
+                    availableFromTotal != STREAM_LENGTH_UNSET -> availableFromTotal
+                    else -> length
+                }
+                bytesReadInOpen = 0L
+                eofReached = bytesToRead == 0L
+                windowBytes = 0L
+                windowReadNs = 0L
+                totalSessionBytes = 0L
+                resolvedUrl = url
+                responseHeaders = emptyMap()
+                responseCode = if (position == 0L && (hit.totalLength < 0L || bytesToRead == hit.totalLength)) {
+                    HTTP_OK
+                } else {
+                    HTTP_PARTIAL_CONTENT
+                }
+                if (!eofReached) {
+                    cachedHead = hit
+                    cachedHeadOffset = position.toInt()
+                    continuationRequest = PendingContinuation(
+                        url = url,
+                        requestHeaders = if (requestHeaders.isEmpty()) emptyMap() else LinkedHashMap(requestHeaders),
+                        allowGzip = allowGzip,
+                        initialPosition = position,
+                        initialLength = length,
+                    )
+                }
+                return bytesToRead
+            }
+        }
+
         val request = buildRequest(
             url = url,
             httpMethod = httpMethod,
@@ -233,7 +292,6 @@ internal class OkHttpStreamEngine(
             flushWindow(forceForClose = true)
             return -1
         }
-        val stream = inputStream ?: return -1
         val maxRead = if (bytesToRead != STREAM_LENGTH_UNSET) {
             min(length.toLong(), bytesToRead - bytesReadInOpen).toInt()
         } else {
@@ -241,11 +299,62 @@ internal class OkHttpStreamEngine(
         }
         if (maxRead <= 0) {
             eofReached = true
+            cachedHead = null
+            continuationRequest = null
+            flushWindow(forceForClose = true)
+            return -1
+        }
+        val head = cachedHead
+        if (head != null) {
+            val headRemaining = head.bytes.size - cachedHeadOffset
+            if (headRemaining > 0) {
+                val toCopy = min(maxRead, headRemaining)
+                System.arraycopy(head.bytes, cachedHeadOffset, buffer, offset, toCopy)
+                cachedHeadOffset += toCopy
+                bytesReadInOpen += toCopy.toLong()
+                if (bytesToRead != STREAM_LENGTH_UNSET && bytesReadInOpen >= bytesToRead) {
+                    eofReached = true
+                    cachedHead = null
+                    continuationRequest = null
+                }
+                return toCopy
+            }
+            // 内存前缀已读完但尚未到达本次 open() 目标末尾：无缝发起 HTTP Range 续接后续流。
+            cachedHead = null
+            val cont = continuationRequest
+            continuationRequest = null
+            if (cont == null) {
+                eofReached = true
+                return -1
+            }
+            val nextPosition = cont.initialPosition + bytesReadInOpen
+            val remainingLength = if (cont.initialLength != STREAM_LENGTH_UNSET) {
+                (cont.initialLength - bytesReadInOpen).coerceAtLeast(0L)
+            } else {
+                STREAM_LENGTH_UNSET
+            }
+            if (remainingLength == 0L) {
+                eofReached = true
+                return -1
+            }
+            if (!openHttpContinuation(cont = cont, position = nextPosition, length = remainingLength)) {
+                eofReached = true
+                return -1
+            }
+        }
+        val stream = inputStream ?: return -1
+        val streamMaxRead = if (bytesToRead != STREAM_LENGTH_UNSET) {
+            min(length.toLong(), bytesToRead - bytesReadInOpen).toInt()
+        } else {
+            length
+        }
+        if (streamMaxRead <= 0) {
+            eofReached = true
             flushWindow(forceForClose = true)
             return -1
         }
         val beforeNs = nanoClock()
-        val read = stream.read(buffer, offset, maxRead)
+        val read = stream.read(buffer, offset, streamMaxRead)
         val afterNs = nanoClock()
         if (read == -1) {
             if (bytesToRead != STREAM_LENGTH_UNSET && bytesReadInOpen < bytesToRead) {
@@ -264,6 +373,86 @@ internal class OkHttpStreamEngine(
         return read
     }
 
+    private fun openHttpContinuation(
+        cont: PendingContinuation,
+        position: Long,
+        length: Long,
+    ): Boolean {
+        val request = buildRequest(
+            url = cont.url,
+            httpMethod = METHOD_GET,
+            httpBody = null,
+            requestHeaders = cont.requestHeaders,
+            position = position,
+            length = length,
+            allowGzip = cont.allowGzip,
+        )
+        val call = callFactory.newCall(request)
+        activeCall = call
+        val response = try {
+            call.execute()
+        } catch (ioe: IOException) {
+            closeQuietly(cancelCall = true)
+            throw ioe
+        }
+        activeResponse = response
+        responseCode = response.code
+        responseHeaders = response.headers.toMultimap()
+        resolvedUrl = response.request.url.toString()
+
+        if (!response.isSuccessful) {
+            if (responseCode == HTTP_RANGE_NOT_SATISFIABLE) {
+                val docSize = parseDocumentSizeFromContentRange(response.header(HEADER_CONTENT_RANGE))
+                if (docSize >= 0L && position == docSize && length == STREAM_LENGTH_UNSET) {
+                    closeResponseStreamOnly()
+                    return false
+                }
+            }
+            val errorBody = readBoundedErrorBody(response)
+            val message = response.message
+            val headers = responseHeaders
+            val code = responseCode
+            closeQuietly(cancelCall = true)
+            throw OkHttpHttpStatusException(
+                responseCode = code,
+                responseMessage = message,
+                responseHeaders = headers,
+                responseBody = errorBody,
+            )
+        }
+
+        val stream = response.body.byteStream()
+        inputStream = stream
+
+        val contentLengthHeader = response.header(HEADER_CONTENT_LENGTH)
+        val contentRangeHeader = response.header(HEADER_CONTENT_RANGE)
+        val parsedRange = if (responseCode == HTTP_PARTIAL_CONTENT) parseContentRange(contentRangeHeader) else null
+
+        val bytesToSkip = when {
+            responseCode == HTTP_OK && position > 0L -> position
+            responseCode == HTTP_PARTIAL_CONTENT && parsedRange != null && position > parsedRange.start ->
+                position - parsedRange.start
+            else -> 0L
+        }
+        if (bytesToSkip > 0L) {
+            skipFully(stream, bytesToSkip)
+        }
+
+        if (bytesToRead == STREAM_LENGTH_UNSET) {
+            val responseSpan = resolveHttpResponseContentLength(contentLengthHeader, contentRangeHeader)
+            val availableAfterSkip = when {
+                responseSpan == STREAM_LENGTH_UNSET -> STREAM_LENGTH_UNSET
+                responseCode == HTTP_OK && position > 0L -> (responseSpan - position).coerceAtLeast(0L)
+                responseCode == HTTP_PARTIAL_CONTENT && bytesToSkip > 0L -> (responseSpan - bytesToSkip).coerceAtLeast(0L)
+                else -> responseSpan
+            }
+            if (availableAfterSkip != STREAM_LENGTH_UNSET) {
+                bytesToRead = bytesReadInOpen + availableAfterSkip
+            }
+        }
+        return true
+    }
+
     fun close() {
         flushWindow(forceForClose = true)
         closeQuietly(cancelCall = !eofReached)
@@ -273,6 +462,9 @@ internal class OkHttpStreamEngine(
         bytesToRead = STREAM_LENGTH_UNSET
         bytesReadInOpen = 0L
         eofReached = false
+        cachedHead = null
+        cachedHeadOffset = 0
+        continuationRequest = null
     }
 
     private fun buildRequest(
@@ -404,14 +596,16 @@ internal class OkHttpStreamDataSource private constructor(
     callFactory: Call.Factory,
     schedulingSignals: SchedulingSignals?,
     userAgent: String?,
+    headCacheLookup: ((String) -> CachedVideoHead?)?,
     private val defaultRequestProperties: HttpDataSource.RequestProperties?,
 ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
 
-    /** Media3 标准 Factory（支持设置全局默认请求头）。 */
+    /** Media3 标准 Factory（支持设置全局默认请求头与视频头部纯内存缓存查找）。 */
     class Factory(
         private val callFactory: Call.Factory,
         private val schedulingSignals: SchedulingSignals? = null,
         private val userAgent: String? = null,
+        private val headCacheLookup: ((String) -> CachedVideoHead?)? = null,
     ) : HttpDataSource.BaseFactory() {
         override fun createDataSourceInternal(
             defaultRequestProperties: HttpDataSource.RequestProperties,
@@ -419,6 +613,7 @@ internal class OkHttpStreamDataSource private constructor(
             callFactory = callFactory,
             schedulingSignals = schedulingSignals,
             userAgent = userAgent,
+            headCacheLookup = headCacheLookup,
             defaultRequestProperties = defaultRequestProperties,
         )
     }
@@ -428,6 +623,7 @@ internal class OkHttpStreamDataSource private constructor(
         callFactory = callFactory,
         schedulingSignals = schedulingSignals,
         userAgent = userAgent,
+        headCacheLookup = headCacheLookup,
     )
 
     private var currentDataSpec: DataSpec? = null

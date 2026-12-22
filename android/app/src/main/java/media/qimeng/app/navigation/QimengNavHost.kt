@@ -167,8 +167,9 @@ fun QimengNavRoot(modifier: Modifier = Modifier) {
  * 收集、隐藏 CREATED 暂停收集、pop 返回 RESUMED 恢复。HomeScreen 持 home entry（ON_RESUME
  * 观察「点赞后返回自动重排」语义与 U3 前逐帧一致）；Tab ViewModel 落各自 entry 的
  * ViewModelStore（popUpTo 恒 saveState=true 故跨 Tab 切换存活；登出随导航图销毁全清，
- * 不落 Activity 作用域跨会话残留——U3 接管的两个初衷都保留）。entry 尚未登记的帧
- * （进程恢复后未重访的 Tab）回落 home entry：隐藏屏暂停/回首页收集，行为安全。
+ * 不落 Activity 作用域跨会话残留——U3 接管的两个初衷都保留）。非 HOME Tab 在专属 entry
+ * 尚未登记的空窗帧绝不回落 home entry（等待空壳跳板登记），根治首点切 Tab 时在 home 的
+ * ViewModelStore 中泄漏幽灵 ViewModel 与双发首屏 API。
  *
  * ### 内存/性能代价（与旧版常驻 Fragment 同款，有意为之）
  * 四屏驻留后其 ViewModel/状态收集照旧运行（collectAsStateWithLifecycle 以 start entry 为
@@ -672,68 +673,78 @@ fun QimengNavHost(
             if (residentEntry != null) {
                 visitedTabs.forEach { tabRoute ->
                     key(tabRoute) {
-                        // per-tab owner 落位：本 Tab 的 entry，缺登记帧回落 home entry
-                        // （隐藏屏暂停收集/回首页收集，安全档——见上方 owner 注释）
+                        // per-tab owner 落位：仅 HOME 允许回落 residentEntry；非 HOME Tab 在
+                        // tabEntries[tabRoute] 尚未登记的空窗帧绝不回落 home entry，彻底消除
+                        // 首点切 Tab 时在 HOME ViewModelStore 中泄漏幽灵 ViewModel 与双发请求。
                         val registeredEntry = tabEntries[tabRoute]
-                        val tabOwner = registeredEntry ?: residentEntry
-                        // ── 死 owner 门控（2026-09-29 闪退根修）──
-                        // 切 Tab = popUpTo(start){saveState} 即销毁旧 entry 对象（其状态/VM
-                        // store 由 NavController saveState 保留，重访 restoreState 时恢复）；
-                        // 空壳跳板只在组合时登记、销毁不清理——tabEntries 从此挂着死 entry
-                        // 给隐藏屏当 owner。隐藏屏任意一次重组（返回该 Tab 的同帧竞速、或任
-                        // 何绕过已停摆生命周期的失效）都会让 hiltViewModel() 在死 owner 上
-                        // 解析 ViewModel → IllegalStateException 闪退（实机两次 data_app_crash
-                        // 同签名：AllScreen 于 NavBackStackEntry destroyed 后解析 VM）。
-                        // 这里把「entry 死亡」转成快照状态：死亡当帧即把该 Tab 真身撤出组合
-                        // （SaveableStateHolder 保留 rememberSaveable，重访经跳板重登记新
-                        // entry 后原样复活）；entry 存活期照常常驻，owner 语义不变。
-                        // 为什么必须走观察者而不是重组时读 currentState：lifecycle 状态不
-                        // 是快照状态，销毁本身不会触发重组——不加观察者，门控只在「下一次
-                        // 重组」才生效，恰好漏掉致崩的那次。
-                        var ownerAlive by remember(registeredEntry) { mutableStateOf(true) }
-                        DisposableEffect(registeredEntry) {
-                            val observer = LifecycleEventObserver { _, event ->
-                                if (event == Lifecycle.Event.ON_DESTROY) ownerAlive = false
+                        val tabOwner = resolveResidentTabOwner(
+                            tabRoute = tabRoute,
+                            homeRoute = TopLevelDestination.HOME.route,
+                            registeredEntry = registeredEntry,
+                            residentEntry = residentEntry,
+                        )
+                        if (tabOwner != null) {
+                            // ── 死 owner 门控（2026-09-29 闪退根修）──
+                            // 切 Tab = popUpTo(start){saveState} 即销毁旧 entry 对象（其状态/VM
+                            // store 由 NavController saveState 保留，重访 restoreState 时恢复）；
+                            // 空壳跳板只在组合时登记、销毁不清理——tabEntries 从此挂着死 entry
+                            // 给隐藏屏当 owner。隐藏屏任意一次重组（返回该 Tab 的同帧竞速、或任
+                            // 何绕过已停摆生命周期的失效）都会让 hiltViewModel() 在死 owner 上
+                            // 解析 ViewModel → IllegalStateException 闪退（实机两次 data_app_crash
+                            // 同签名：AllScreen 于 NavBackStackEntry destroyed 后解析 VM）。
+                            // 这里把「entry 死亡」转成快照状态：死亡当帧即把该 Tab 真身撤出组合
+                            // （SaveableStateHolder 保留 rememberSaveable，重访经跳板重登记新
+                            // entry 后原样复活）；entry 存活期照常常驻，owner 语义不变。
+                            // 为什么必须走观察者而不是重组时读 currentState：lifecycle 状态不
+                            // 是快照状态，销毁本身不会触发重组——不加观察者，门控只在「下一次
+                            // 重组」才生效，恰好漏掉致崩的那次。
+                            var ownerAlive by remember(tabOwner) {
+                                mutableStateOf(tabOwner.lifecycle.currentState != Lifecycle.State.DESTROYED)
                             }
-                            registeredEntry?.lifecycle?.addObserver(observer)
-                            onDispose { registeredEntry?.lifecycle?.removeObserver(observer) }
-                        }
-                        val isCurrentTab = tabRoute == currentTabRoute
-                        CompositionLocalProvider(
-                            LocalLifecycleOwner provides tabOwner,
-                            LocalViewModelStoreOwner provides tabOwner,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .zIndex(if (isCurrentTab) 1f else 0f)
-                                    .then(
-                                        if (isCurrentTab) {
-                                            Modifier
-                                        } else {
-                                            // 隐藏 Tab 三重隔离：不绘制（alpha=0）+ a11y 不可达
-                                            // （对齐旧版 hide 的 GONE）+ 触摸死层（下方兜底）
-                                            Modifier
-                                                .graphicsLayer { alpha = 0f }
-                                                .clearAndSetSemantics { }
-                                        }
-                                    ),
-                            ) {
-                                stateHolder.SaveableStateProvider(tabRoute) {
-                                    if (ownerAlive) {
-                                        ResidentTabScreen(
-                                            route = tabRoute,
-                                            navController = navController,
-                                            glassEnabled = tabBarMaterial.usesBackdrop,
-                                        )
-                                    }
+                            DisposableEffect(tabOwner) {
+                                val observer = LifecycleEventObserver { _, event ->
+                                    if (event == Lifecycle.Event.ON_DESTROY) ownerAlive = false
                                 }
-                                // 触摸死层：Compose 命中测试中「无 pointer input 的节点」不拦截触摸——
-                                // 当前 Tab 的非交互区（如顶栏留白）下压会命中隐藏 Tab 的可交互节点
-                                // （幽灵点击/滚动）。死层盖在隐藏屏之上（声明在后=子级 z 更高）全量吞
-                                // 事件，隐藏屏由此不可点（「双重保险不可点」的落点）
-                                if (!isCurrentTab) {
-                                    Box(modifier = Modifier.fillMaxSize().blockTouches())
+                                tabOwner.lifecycle.addObserver(observer)
+                                onDispose { tabOwner.lifecycle.removeObserver(observer) }
+                            }
+                            val isCurrentTab = tabRoute == currentTabRoute
+                            CompositionLocalProvider(
+                                LocalLifecycleOwner provides tabOwner,
+                                LocalViewModelStoreOwner provides tabOwner,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(if (isCurrentTab) 1f else 0f)
+                                        .then(
+                                            if (isCurrentTab) {
+                                                Modifier
+                                            } else {
+                                                // 隐藏 Tab 三重隔离：不绘制（alpha=0）+ a11y 不可达
+                                                // （对齐旧版 hide 的 GONE）+ 触摸死层（下方兜底）
+                                                Modifier
+                                                    .graphicsLayer { alpha = 0f }
+                                                    .clearAndSetSemantics { }
+                                            }
+                                        ),
+                                ) {
+                                    stateHolder.SaveableStateProvider(tabRoute) {
+                                        if (ownerAlive) {
+                                            ResidentTabScreen(
+                                                route = tabRoute,
+                                                navController = navController,
+                                                glassEnabled = tabBarMaterial.usesBackdrop,
+                                            )
+                                        }
+                                    }
+                                    // 触摸死层：Compose 命中测试中「无 pointer input 的节点」不拦截触摸——
+                                    // 当前 Tab 的非交互区（如顶栏留白）下压会命中隐藏 Tab 的可交互节点
+                                    // （幽灵点击/滚动）。死层盖在隐藏屏之上（声明在后=子级 z 更高）全量吞
+                                    // 事件，隐藏屏由此不可点（「双重保险不可点」的落点）
+                                    if (!isCurrentTab) {
+                                        Box(modifier = Modifier.fillMaxSize().blockTouches())
+                                    }
                                 }
                             }
                         }
@@ -795,6 +806,22 @@ fun QimengNavHost(
             }
         }
     }
+}
+
+/**
+ * 常驻 Tab 宿主 owner 解析纯函数：
+ * 仅 [homeRoute] 在空壳尚未登记时允许回落 [residentEntry]；其余 Tab 必须等待自身 [registeredEntry]
+ * 就绪后再挂载，避免首点切 Tab 的 1 帧空窗在 HOME ViewModelStore 内泄漏幽灵 ViewModel。
+ */
+internal fun <T> resolveResidentTabOwner(
+    tabRoute: String,
+    homeRoute: String,
+    registeredEntry: T?,
+    residentEntry: T?,
+): T? = if (tabRoute == homeRoute) {
+    registeredEntry ?: residentEntry
+} else {
+    registeredEntry
 }
 
 /** 顶层路由集合（底栏可见性判定用） */

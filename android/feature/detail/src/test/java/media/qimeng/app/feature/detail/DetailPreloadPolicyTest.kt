@@ -10,8 +10,13 @@ import org.junit.Test
  * 堆占用 ≥0.6 跳过全部超大图 / 宽高未知按普通图。纯函数零 Android 依赖（JVM 最快档）。
  */
 class DetailPreloadPolicyTest {
-    private fun target(id: String, size: Long? = 1024L * 1024, dims: ImageDims? = null, video: Boolean = false) =
-        DetailPreloadTarget(id, "$id.url", video, size, dims)
+    private fun target(
+        id: String,
+        size: Long? = 1024L * 1024,
+        dims: ImageDims? = null,
+        video: Boolean = false,
+        animated: Boolean = false,
+    ) = DetailPreloadTarget(id, "$id.url", video, size, dims, isAnimated = animated)
 
     @Test
     fun `实际预取 - 未知尺寸最多一张且不放行超字节预算原件`() {
@@ -117,10 +122,13 @@ class DetailPreloadPolicyTest {
     }
 
     @Test
-    fun `智能邻位预热决策 - 按内存水位与带宽耗时区分SKIP和DISK_ONLY与MEMORY_AND_DISK`() {
+    fun `智能邻位预热决策 - 按内存水位与带宽耗时区分SKIP和DISK_ONLY和BASE_AND_DISK与MEMORY_AND_DISK`() {
         val normalImg = target("normal", size = 2L * 1024 * 1024, dims = ImageDims(2048, 2048))
         val hd10MbImg = target("hd10m", size = 12L * 1024 * 1024, dims = ImageDims(3000, 3000))
         val hugeImg = target("huge", size = 18L * 1024 * 1024, dims = ImageDims(6000, 6000))
+        val huge110Mb = target("huge110m", size = 110L * 1024 * 1024, dims = ImageDims(8000, 6000))
+        val huge130Mb = target("huge130m", size = 130L * 1024 * 1024, dims = ImageDims(8000, 6000))
+        val hugeAnimated = target("hugeAnim", size = 18L * 1024 * 1024, dims = ImageDims(6000, 6000), animated = true)
         val largeFile = target("large", size = 20L * 1024 * 1024, dims = ImageDims(3000, 3000))
         val videoPoster = target("video", size = null, dims = null, video = true)
 
@@ -134,20 +142,42 @@ class DetailPreloadPolicyTest {
             DetailPreloadPolicy.decidePreloadMode(videoPoster, MemoryPressure.CRITICAL, 0.9f, null, diskCacheEnabled = false),
         )
 
-        // 2. 慢速大体积（预计耗时 > 4s）：SKIP 防堵管
+        // 2. 慢速大体积（预计耗时 > 4s）或超 128 MiB 硬上限：SKIP 防堵管
         assertEquals(
             PreloadMode.SKIP,
             DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 5.5, diskCacheEnabled = true),
         )
+        assertEquals(
+            PreloadMode.SKIP,
+            DetailPreloadPolicy.decidePreloadMode(huge130Mb, MemoryPressure.NORMAL, 0.2f, 2.0, diskCacheEnabled = true),
+        )
 
-        // 3. >4096px 超大图 / MODERATE 水位 / 超 16 MiB 大文件：盘缓存开启 → DISK_ONLY；关闭档 → SKIP
+        // 3. >4096px 静态超大图：内存充裕且预计 ≤2.5s + 盘缓存开启 → BASE_AND_DISK；
+        //    80~128 MiB 在高速内网下（≤2.5s）可 BASE_AND_DISK，2.5s~4.0s 降级 DISK_ONLY；
+        //    关闭档 → SKIP；MODERATE / 堆紧张 / 动图超大图 → DISK_ONLY。
+        assertEquals(
+            PreloadMode.BASE_AND_DISK,
+            DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 0.8, diskCacheEnabled = true),
+        )
+        assertEquals(
+            PreloadMode.BASE_AND_DISK,
+            DetailPreloadPolicy.decidePreloadMode(huge110Mb, MemoryPressure.NORMAL, 0.2f, 2.2, diskCacheEnabled = true),
+        )
         assertEquals(
             PreloadMode.DISK_ONLY,
-            DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 0.8, diskCacheEnabled = true),
+            DetailPreloadPolicy.decidePreloadMode(huge110Mb, MemoryPressure.NORMAL, 0.2f, 3.2, diskCacheEnabled = true),
         )
         assertEquals(
             PreloadMode.SKIP,
             DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.NORMAL, 0.2f, 0.8, diskCacheEnabled = false),
+        )
+        assertEquals(
+            PreloadMode.DISK_ONLY,
+            DetailPreloadPolicy.decidePreloadMode(hugeImg, MemoryPressure.MODERATE, 0.2f, 0.8, diskCacheEnabled = true),
+        )
+        assertEquals(
+            PreloadMode.DISK_ONLY,
+            DetailPreloadPolicy.decidePreloadMode(hugeAnimated, MemoryPressure.NORMAL, 0.2f, 0.8, diskCacheEnabled = true),
         )
         assertEquals(
             PreloadMode.DISK_ONLY,
@@ -168,11 +198,12 @@ class DetailPreloadPolicyTest {
             DetailPreloadPolicy.decidePreloadMode(hd10MbImg, MemoryPressure.NORMAL, 0.3f, 0.6, diskCacheEnabled = true),
         )
 
-        // 5. eligibleTargets 混合编排与 DISK_ONLY 限量（最多 2 张）
+        // 5. eligibleTargets 混合编排：窗口内至多 1 张最近超大图走 BASE_AND_DISK，其余超大图降级 DISK_ONLY（上限 2 张）
         val huge2 = target("huge2", size = 14L * 1024 * 1024, dims = ImageDims(5000, 5000))
         val huge3 = target("huge3", size = 16L * 1024 * 1024, dims = ImageDims(5500, 5500))
+        val huge4 = target("huge4", size = 18L * 1024 * 1024, dims = ImageDims(6000, 6000))
         val planned = DetailPreloadPolicy.eligibleTargets(
-            targets = listOf(normalImg, hugeImg, huge2, huge3),
+            targets = listOf(normalImg, hugeImg, huge2, huge3, huge4),
             heapUsedRatio = 0.2f,
             memoryPressure = MemoryPressure.NORMAL,
             estimatedTransferSeconds = { bytes -> bytes.toDouble() / (20.0 * 1024.0 * 1024.0) },
@@ -181,8 +212,9 @@ class DetailPreloadPolicyTest {
         assertEquals(
             listOf(
                 "normal" to PreloadMode.MEMORY_AND_DISK,
-                "huge" to PreloadMode.DISK_ONLY,
+                "huge" to PreloadMode.BASE_AND_DISK,
                 "huge2" to PreloadMode.DISK_ONLY,
+                "huge3" to PreloadMode.DISK_ONLY,
             ),
             planned.map { it.assetId to it.mode },
         )

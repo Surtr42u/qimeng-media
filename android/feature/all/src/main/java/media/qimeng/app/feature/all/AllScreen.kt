@@ -354,6 +354,23 @@ fun AllScreen(
                     if (!state.isLoading) QimengEmptyState(text = "")
                     return@QimengPullToRefresh
                 }
+                val onAssetClick = remember(viewModel, onOpenAsset, state.isSelectionMode) {
+                    { asset: MediaAsset ->
+                        if (state.isSelectionMode) {
+                            viewModel.toggleAssetSelection(asset.id)
+                        } else {
+                            viewModel.enterDetail(asset.id)
+                            onOpenAsset(asset.id)
+                        }
+                    }
+                }
+                val onAssetLongClick = remember(viewModel, state.isSelectionMode) {
+                    { asset: MediaAsset ->
+                        if (!state.isSelectionMode) {
+                            viewModel.startSelection(asset.id)
+                        }
+                    }
+                }
                 QimengMediaGrid(
                     // 分组按激活维分派（P9-5）：分区/类型=日期分组，作品=source∪COS 作者，
                     // 角色=characters∪cosWork，空组键归「其他」恒末位。
@@ -390,19 +407,8 @@ fun AllScreen(
                     // 不变，哨兵需靠 tick 重触发（KDoc 见 QimengMediaGrid.reloadTick）
                     reloadTick = state.reloadTick,
                     // 卡片点击与长按：多选模式下点按切换勾选；常规模式下点击进详情、长按进多选
-                    onAssetClick = { asset: MediaAsset ->
-                        if (state.isSelectionMode) {
-                            viewModel.toggleAssetSelection(asset.id)
-                        } else {
-                            viewModel.enterDetail(asset.id)
-                            onOpenAsset(asset.id)
-                        }
-                    },
-                    onAssetLongClick = { asset: MediaAsset ->
-                        if (!state.isSelectionMode) {
-                            viewModel.startSelection(asset.id)
-                        }
-                    },
+                    onAssetClick = onAssetClick,
+                    onAssetLongClick = onAssetLongClick,
                     selectedAssetIds = state.selectedAssetIds,
                     isSelectionMode = state.isSelectionMode,
                 )

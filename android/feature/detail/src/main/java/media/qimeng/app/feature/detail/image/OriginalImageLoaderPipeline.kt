@@ -84,6 +84,7 @@ internal suspend fun loadOriginalImagePipeline(
     originalFileStore: OriginalFileStore?,
     diskCacheEnabled: Boolean,
     memoryPressureProvider: () -> MemoryPressure,
+    tiledBaseBitmapCache: TiledBaseBitmapCache? = null,
 ): OriginalImageLoadOutcome {
     val initialRoute = resolveOriginalRenderRoute(asset.mediaType, asset.width, asset.height)
     val stableKey = SignedMediaCacheKeys.stableKey(url) ?: url
@@ -93,6 +94,40 @@ internal suspend fun loadOriginalImagePipeline(
         initialRoute == OriginalImageRenderRoute.ANIMATED
     ) {
         tryMemoryCacheHit(context, originalLoader, url, stableKey, initialRoute)?.let { return it }
+    }
+
+    // 超大图 0ms 快路径：TiledBaseBitmapCache + 原图磁盘缓存双命中直接构懒瓦片控制器，零探测零解码。
+    if ((initialRoute == OriginalImageRenderRoute.TILED_ORIGINAL ||
+            initialRoute == OriginalImageRenderRoute.PROBE_LOCAL_BOUNDS) &&
+        originalFileStore != null &&
+        tiledBaseBitmapCache != null
+    ) {
+        val cachedBase = tiledBaseBitmapCache.get(stableKey)
+        if (cachedBase != null) {
+            val hitStartNs = System.nanoTime()
+            val cachedLease = originalFileStore.openCached(url)
+            if (cachedLease != null) {
+                try {
+                    currentCoroutineContext().ensureActive()
+                    val controller = TiledOriginalImageController.openFromCachedBase(
+                        lease = cachedLease,
+                        cachedBase = cachedBase,
+                        initialPressure = memoryPressureProvider(),
+                    )
+                    return OriginalImageLoadOutcome.TiledReady(
+                        controller = controller,
+                        width = controller.logicalWidth,
+                        height = controller.logicalHeight,
+                        sourceLabel = "memory_base",
+                        decodeElapsedMs = elapsedMsSince(hitStartNs),
+                        precomputedLuminance = null,
+                    )
+                } catch (t: Throwable) {
+                    cachedLease.close()
+                    throw t
+                }
+            }
+        }
     }
 
     if (originalFileStore == null) {
@@ -135,9 +170,17 @@ internal suspend fun loadOriginalImagePipeline(
             )
             if (controller != null) {
                 // open() 成功后立即把 lease 所有权移交给 controller，取消/异常时统一由 controller.release() 回收。
-                // 首帧上屏前不阻塞跑亮度采样，由 ZoomableOriginalImage 在上屏后异步采样。
+                // 同步回填超大图底图内存缓存，往返翻页可 0ms 跳过探测与解码；首帧上屏前不阻塞跑亮度采样。
                 pendingController = controller
                 pendingLease = null
+                tiledBaseBitmapCache?.put(
+                    stableKey,
+                    CachedTiledBase(
+                        baseBitmap = controller.baseBitmap,
+                        baseLayerSampleSize = controller.baseLayerSampleSize,
+                        bounds = probedBounds,
+                    ),
+                )
                 currentCoroutineContext().ensureActive()
                 val outcome = OriginalImageLoadOutcome.TiledReady(
                     controller = controller,

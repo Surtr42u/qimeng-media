@@ -15,6 +15,7 @@ import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -173,6 +174,7 @@ internal class VideoPlayerPoolCore<P : Any>(
 class VideoPlayerPool @Inject constructor(
     @ApplicationContext context: Context,
     @VideoStreamClient private val videoOkHttpClient: OkHttpClient,
+    private val videoHeadPrefetchCache: VideoHeadPrefetchCache,
     private val schedulingSignals: SchedulingSignals,
     private val clientLogRecorder: ClientLogRecorder,
     private val playerBreadcrumbs: PlayerBreadcrumbTracker,
@@ -278,6 +280,7 @@ class VideoPlayerPool @Inject constructor(
         val httpFactory = OkHttpStreamDataSource.Factory(
             callFactory = videoOkHttpClient,
             schedulingSignals = schedulingSignals,
+            headCacheLookup = videoHeadPrefetchCache::getByUrl,
         )
         val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
@@ -309,10 +312,11 @@ class VideoPlayerPool @Inject constructor(
         player.stop()
         player.clearMediaItems()
         player.clearVideoSurface()
-        // G8：归还或被抢占复位默认静音、1x 倍速、关闭循环与初始选轨，杜绝跨视频状态污染
+        // G8：归还或被抢占复位默认静音、1x 倍速、关闭循环、精确 Seek 与初始选轨，杜绝跨视频状态污染
         player.volume = 0f
         player.playbackParameters = PlaybackParameters.DEFAULT
         player.repeatMode = Player.REPEAT_MODE_OFF
+        player.setSeekParameters(SeekParameters.EXACT)
         defaultTrackSelectionParameters?.let { defaults ->
             player.trackSelectionParameters = defaults
         }

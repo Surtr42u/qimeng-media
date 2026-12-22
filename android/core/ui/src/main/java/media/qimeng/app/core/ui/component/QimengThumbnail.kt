@@ -67,14 +67,21 @@ fun QimengThumbnail(
         }
     }
     // 占位/错误底：旧版 ?attr/qmColorChipBg → 本项目主题角色映射 secondaryContainer
-    // （Theme.kt 映射注释；日 #F0F0F2 / 夜 #2E2E2E 成对），任务L L1 起替代 surfaceVariant
+    // （Theme.kt 映射注释；日 #F0F0F2 / 夜 #2E2E2E 成对），任务L L1 起替代 surfaceVariant；
+    // remember 共享同一 ColorPainter 消除每次重组双分配，且 paused=false 时不写 loaded 避免每张图完成触发冗余重组。
+    val placeholderColor = MaterialTheme.colorScheme.secondaryContainer
+    val placeholderPainter = remember(placeholderColor) { ColorPainter(placeholderColor) }
     AsyncImage(
         model = configuredModel ?: model,
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,
-        placeholder = ColorPainter(MaterialTheme.colorScheme.secondaryContainer),
-        error = ColorPainter(MaterialTheme.colorScheme.secondaryContainer),
-        onSuccess = { loaded = true },
+        placeholder = placeholderPainter,
+        error = placeholderPainter,
+        onSuccess = if (paused && !loaded) {
+            { loaded = true }
+        } else {
+            null
+        },
         modifier = modifier,
     )
 }

@@ -63,6 +63,11 @@ import media.qimeng.app.core.data.coil.SignedMediaCacheKeys
 import media.qimeng.app.core.data.prefetch.SchedulingLane
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.ui.theme.QimengDimens
+import media.qimeng.app.feature.detail.image.OriginalImageRenderRoute
+import media.qimeng.app.feature.detail.image.decodeTiledBaseBitmap
+import media.qimeng.app.feature.detail.image.probeLocalImageBounds
+import media.qimeng.app.feature.detail.image.rememberTiledBaseBitmapCache
+import media.qimeng.app.feature.detail.image.resolveProbedStaticRenderRoute
 
 /**
  * 详情页（任务I I7 沉浸复刻改版；任务K K1 黑底污染清偿改舞台底色口径）：按 GUIDE_UI
@@ -256,14 +261,23 @@ fun DetailScreen(
         }
     }
 
-    // 当前原图就绪后才按 `Lane P1` 动态并发与分级模式（MEMORY_AND_DISK / DISK_ONLY）预热邻位。
+    // 当前原图就绪后才按 `Lane P1` 动态并发与分级模式（MEMORY_AND_DISK / BASE_AND_DISK / DISK_ONLY）预热邻位。
     val imageLoader = SingletonImageLoader.get(context)
     val entryPoint = rememberOriginalImageEntryPoint(context)
     val originalAccess = remember(entryPoint) { entryPoint?.originalImageLoaderAccess() }
     val originalFileStore = remember(entryPoint) { entryPoint?.originalFileStore() }
     val laneCoordinator = remember(entryPoint) { entryPoint?.schedulingLaneCoordinator() }
+    val tiledBaseBitmapCache = rememberTiledBaseBitmapCache(context)
     val preloadScope = rememberCoroutineScope()
-    val preloadQueue = remember(imageLoader, originalAccess, originalFileStore, laneCoordinator, context, preloadScope) {
+    val preloadQueue = remember(
+        imageLoader,
+        originalAccess,
+        originalFileStore,
+        laneCoordinator,
+        tiledBaseBitmapCache,
+        context,
+        preloadScope,
+    ) {
         DetailPreloadQueue { target, finished ->
             val job = preloadScope.launch {
                 try {
@@ -282,6 +296,33 @@ fun DetailScreen(
                                 }
                             } else {
                                 originalFileStore.prefetchToDisk(target.url)
+                            }
+                        }
+                    } else if (target.mode == PreloadMode.BASE_AND_DISK) {
+                        if (originalFileStore != null && originalAccess?.isDiskCacheEnabled == true) {
+                            laneCoordinator?.awaitAllowed(SchedulingLane.P1)
+                            val executeBasePreload: suspend () -> Unit = {
+                                val stableKey = SignedMediaCacheKeys.stableKey(target.url) ?: target.url
+                                if (tiledBaseBitmapCache?.get(stableKey) != null) {
+                                    originalFileStore.prefetchToDisk(target.url)
+                                } else {
+                                    originalFileStore.acquire(target.url).use { lease ->
+                                        val bounds = probeLocalImageBounds(lease.file) ?: return@use
+                                        if (resolveProbedStaticRenderRoute(bounds.logicalWidth, bounds.logicalHeight) ==
+                                            OriginalImageRenderRoute.TILED_ORIGINAL
+                                        ) {
+                                            // 仅预解 ≤2048px 适配底图进内存缓存，绝不提前建 BitmapRegionDecoder。
+                                            decodeTiledBaseBitmap(lease.file, bounds)?.let { cachedBase ->
+                                                tiledBaseBitmapCache?.put(stableKey, cachedBase)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (laneCoordinator != null) {
+                                laneCoordinator.withLane(SchedulingLane.P1, executeBasePreload)
+                            } else {
+                                executeBasePreload()
                             }
                         }
                     } else if (target.mode == PreloadMode.MEMORY_AND_DISK) {

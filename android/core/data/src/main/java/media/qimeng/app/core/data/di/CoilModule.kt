@@ -141,6 +141,8 @@ object CoilModule {
         Log.i(LOG_TAG, "MemoryCache 装配 maxBytes=$maxBytes maxHeapBytes=$maxHeapBytes isLowRam=$isLowRam")
         val memoryCache = MemoryCache.Builder()
             .maxSizeBytes(maxBytes)
+            // 关闭弱引用缓存表：防止高速滑出 128 MiB 强引用池的 Hardware Bitmap 在 GC 前滞留 EGL mtrack。
+            .weakReferencesEnabled(false)
             .build()
         registerMemoryCacheTrimCallbacks(context, memoryCache)
         return memoryCache
