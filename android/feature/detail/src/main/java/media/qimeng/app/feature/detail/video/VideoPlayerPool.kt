@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -16,20 +17,189 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
+import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import media.qimeng.app.core.data.diagnostics.ClientLogLevel
 import media.qimeng.app.core.data.diagnostics.ClientLogRecorder
 import media.qimeng.app.core.data.diagnostics.PlayerBreadcrumbTracker
+import media.qimeng.app.core.data.prefetch.BandwidthTier
+import media.qimeng.app.core.data.prefetch.MemoryPressure
+import media.qimeng.app.core.data.prefetch.SchedulingLane
+import media.qimeng.app.core.data.prefetch.SchedulingLaneCoordinator
 import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.model.DetailSubtitle
+import media.qimeng.app.core.network.di.ApplicationScope
 import media.qimeng.app.core.network.di.VideoStreamClient
 import okhttp3.OkHttpClient
 
 /** logcat TAG（3c 验收文本证据：STATE_IDLE/BUFFERING/READY/ENDED 每次迁移各一行） */
 private const val VIDEO_LOG_TAG = "QimengVideo"
+
+/** 海报态 `DefaultPreloadManager` 内存预解复用窗口时长（2 秒进 SampleQueue，严禁写盘/不建 MediaCodec）。 */
+internal const val POSTER_PRELOAD_DURATION_MS = 2_000L
+
+/**
+ * 纯函数门控：仅在内存充裕（`NORMAL`）、非弱网（非 `SLOW`）、非计费网络且当前无活跃在播宿主时，
+ * 才允许海报态触发 `DefaultPreloadManager` 内存预解复用。
+ */
+internal fun shouldPreloadPosterVideo(
+    memoryPressure: MemoryPressure,
+    bandwidthTier: BandwidthTier,
+    isMeteredNetwork: Boolean,
+    hasActivePlayerOwner: Boolean,
+): Boolean =
+    memoryPressure == MemoryPressure.NORMAL &&
+        bandwidthTier != BandwidthTier.SLOW &&
+        !isMeteredNetwork &&
+        !hasActivePlayerOwner
+
+/**
+ * 纯 JVM 海报态视频预解复用状态跟踪器（单槽位，全部变更在主线程调用）：
+ * - 同一时刻仅跟踪 1 个当前海报页目标（rankingData = 0），切视频或更新参数先 `reset()` 清理旧项；
+ * - 起播命中 `(uri, subtitles)` 后标记 `consumedByPlayer = true`，避免海报离场 `cancelForOwner` 误杀在播源；
+ * - 归还池/内存压力/离页未消费时确定性回调 `reset()` 释放 `PreloadMediaSource` 内存样本队列。
+ */
+internal class PosterPreloadTracker<M : Any> {
+    var activeOwnerId: String? = null
+        private set
+
+    var activeUri: String? = null
+        private set
+
+    private var activeSubtitles: List<DetailSubtitle> = emptyList()
+
+    var activeMediaItem: M? = null
+        private set
+
+    var targetStartPositionMs: Long = 0L
+        private set
+
+    var isConsumedByPlayer: Boolean = false
+        private set
+
+    val hasActivePreload: Boolean
+        get() = activeMediaItem != null
+
+    fun beginPreload(
+        ownerId: String,
+        uri: String,
+        subtitles: List<DetailSubtitle>,
+        startPositionMs: Long,
+        createMediaItem: () -> M,
+        onResetPrevious: () -> Unit,
+        onAddAndInvalidate: (M) -> Unit,
+    ): Boolean {
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        if (activeMediaItem != null &&
+            !isConsumedByPlayer &&
+            activeOwnerId == ownerId &&
+            activeUri == uri &&
+            activeSubtitles == subtitles &&
+            targetStartPositionMs == safeStartMs
+        ) {
+            return false
+        }
+        if (activeMediaItem != null) {
+            onResetPrevious()
+        }
+        val mediaItem = createMediaItem()
+        activeOwnerId = ownerId
+        activeUri = uri
+        activeSubtitles = subtitles
+        activeMediaItem = mediaItem
+        targetStartPositionMs = safeStartMs
+        isConsumedByPlayer = false
+        onAddAndInvalidate(mediaItem)
+        return true
+    }
+
+    /**
+     * 供 `TargetPreloadStatusControl.getTargetPreloadStatus(rankingData)` 查询目标起播位置：
+     * 仅距离为 0、存在未消费预加载项且通过门控时返回目标 `startPositionMs`，否则返回 `null`（即 `NOT_PRELOADED`）。
+     */
+    fun targetStartPositionIfAllowed(
+        rankingData: Int,
+        memoryPressure: MemoryPressure,
+        bandwidthTier: BandwidthTier,
+        isMeteredNetwork: Boolean,
+        hasActivePlayerOwner: Boolean,
+    ): Long? {
+        if (rankingData != 0 || activeMediaItem == null || isConsumedByPlayer) return null
+        if (!shouldPreloadPosterVideo(memoryPressure, bandwidthTier, isMeteredNetwork, hasActivePlayerOwner)) {
+            return null
+        }
+        return targetStartPositionMs
+    }
+
+    /**
+     * 起播消费已预解复用的 `MediaSource`：
+     * - 命中同源 `(uri, subtitles)` 且返回非空 `MediaSource` 时置 `isConsumedByPlayer = true` 直接秒开；
+     * - 若持有的是其他未消费视频源，先回调 [onDiscardUnrelated] 清空防泄漏。
+     */
+    fun <S : Any> consumeForPlayback(
+        uri: String,
+        subtitles: List<DetailSubtitle>,
+        getMediaSource: (M) -> S?,
+        onDiscardUnrelated: () -> Unit,
+    ): S? {
+        val item = activeMediaItem ?: return null
+        if (isConsumedByPlayer) return null
+        if (activeUri == uri && activeSubtitles == subtitles) {
+            val source = getMediaSource(item)
+            if (source != null) {
+                isConsumedByPlayer = true
+                return source
+            }
+        }
+        clearStateOnly()
+        onDiscardUnrelated()
+        return null
+    }
+
+    /** 宿主离页或切视频取消海报预加载：若已被播放器消费则保留给播放周期管理，绝不误杀在播流。 */
+    fun cancelForOwner(ownerId: String, onReset: () -> Unit): Boolean {
+        if (activeOwnerId != ownerId || isConsumedByPlayer || activeMediaItem == null) {
+            return false
+        }
+        clearStateOnly()
+        onReset()
+        return true
+    }
+
+    /** 收到 `onTrimMemory` 或非 `NORMAL` 内存压力时立即清空未消费预加载项，绝不伤活跃播放。 */
+    fun clearUnconsumed(onReset: () -> Unit): Boolean {
+        if (activeMediaItem == null || isConsumedByPlayer) return false
+        clearStateOnly()
+        onReset()
+        return true
+    }
+
+    /** 播放器复位/整池释放时彻底清空所有状态与预加载源。 */
+    fun clearAll(onReset: () -> Unit) {
+        val hadItem = activeMediaItem != null
+        clearStateOnly()
+        if (hadItem) {
+            onReset()
+        }
+    }
+
+    private fun clearStateOnly() {
+        activeOwnerId = null
+        activeUri = null
+        activeSubtitles = emptyList()
+        activeMediaItem = null
+        targetStartPositionMs = 0L
+        isConsumedByPlayer = false
+    }
+}
 
 /**
  * 纯 JVM 单实例视频播放器复用池状态核（P6.5-4c / D-23 #4 / 根因 #4）：
@@ -165,10 +335,12 @@ internal class VideoPlayerPoolCore<P : Any>(
 }
 
 /**
- * 全局单实例 [ExoPlayer] 复用池（P6.5-4c / D-23 #4）：
- * - 注入 `@VideoStreamClient` 共享 OkHttp 连接池与 [AdaptiveVideoLoadControl]（24~32 MiB 硬顶）；
- * - 注册应用级 [ComponentCallbacks2]，内存吃紧或退后台时主动销毁空闲实例（不伤在播实例）；
- * - 切源与复用时清理 `playWhenReady`/`MediaItem`/`Surface`/倍速/循环/默认静音与字幕首选项，防止串台。
+ * 全局单实例 [ExoPlayer] 复用池与海报态 [DefaultPreloadManager] 协同宿主（P6.5-4c / v41）：
+ * - 共享同一套 `DefaultPreloadManager.Builder` / `OkHttpStreamDataSource` / `AdaptiveVideoLoadControl`
+ *   构建 `preloadManager` 与唯一 `ExoPlayer`，确保共享 `LoadControl`、`BandwidthMeter`、`TrackSelector` 与 `Looper`；
+ * - 海报态零 `ExoPlayer` / 零 `MediaCodec`，在 `Lane P1` + `NORMAL` 内存 + 非 `SLOW` 弱网 + 非计费网门控下
+ *   仅预解复用前 2s 入纯内存 `SampleQueue`（不落盘），点播即 `getMediaSource` 秒开；
+ * - 全部 `DefaultPreloadManager` 调用严格收口至主线程；离页/切视频/`onTrimMemory`/非 `NORMAL` 内存压力/闲置释放即时清理，零泄漏。
  */
 @Singleton
 class VideoPlayerPool @Inject constructor(
@@ -176,15 +348,27 @@ class VideoPlayerPool @Inject constructor(
     @VideoStreamClient private val videoOkHttpClient: OkHttpClient,
     private val videoHeadPrefetchCache: VideoHeadPrefetchCache,
     private val schedulingSignals: SchedulingSignals,
+    private val laneCoordinator: SchedulingLaneCoordinator,
+    @ApplicationScope appScope: CoroutineScope,
     private val clientLogRecorder: ClientLogRecorder,
     private val playerBreadcrumbs: PlayerBreadcrumbTracker,
 ) {
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private class PreloadRuntime(
+        val builder: DefaultPreloadManager.Builder,
+        val preloadManager: DefaultPreloadManager,
+    )
+
     private val appContext: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bufferPolicy = AdaptiveVideoBufferPolicy {
         schedulingSignals.currentSnapshot().bandwidthTier
     }
     private val rebufferDetector = RebufferDetector()
+    private val posterPreloadTracker = PosterPreloadTracker<MediaItem>()
+
+    private var preloadRuntime: PreloadRuntime? = null
+    private var pendingPreloadOnlyReleaseTask: Runnable? = null
 
     @Volatile
     private var lastRebufferReportAtMs = 0L
@@ -196,7 +380,10 @@ class VideoPlayerPool @Inject constructor(
         idleTimeoutMs = VideoPlayerPoolCore.DEFAULT_IDLE_TIMEOUT_MS,
         createPlayer = ::createSingletonPlayer,
         resetForReuse = ::resetPlayerForPool,
-        releasePlayer = { it.release() },
+        releasePlayer = { player ->
+            player.release()
+            releasePreloadRuntimeOnMain()
+        },
         scheduleIdleRelease = { delayMs, action ->
             val task = Runnable { action() }
             mainHandler.postDelayed(task, delayMs)
@@ -207,10 +394,11 @@ class VideoPlayerPool @Inject constructor(
 
     private val memoryCallbacks = object : ComponentCallbacks2 {
         override fun onTrimMemory(level: Int) {
-            if (Looper.myLooper() == Looper.getMainLooper()) {
+            runOnMain {
                 core.onTrimMemory(level)
-            } else {
-                mainHandler.post { core.onTrimMemory(level) }
+                if (VideoPlayerPoolCore.shouldReleaseIdleOnTrimMemory(level)) {
+                    clearUnconsumedPreloadOnMain(releaseIfNoPlayer = true)
+                }
             }
         }
 
@@ -224,9 +412,19 @@ class VideoPlayerPool @Inject constructor(
 
     init {
         appContext.registerComponentCallbacks(memoryCallbacks)
+        appScope.launch {
+            schedulingSignals.snapshot.collect { snap ->
+                if (snap.memoryPressure != MemoryPressure.NORMAL) {
+                    runOnMain {
+                        clearUnconsumedPreloadOnMain(releaseIfNoPlayer = true)
+                    }
+                }
+            }
+        }
     }
 
     internal fun acquire(ownerId: String, onPreempted: () -> Unit): ExoPlayer {
+        cancelPreloadOnlyIdleReleaseOnMain()
         val player = core.acquire(ownerId, onPreempted)
         playerBreadcrumbs.onAcquire(sanitizeOwnerTag(ownerId))
         return player
@@ -243,8 +441,59 @@ class VideoPlayerPool @Inject constructor(
     internal fun isBorrowedBy(ownerId: String): Boolean = core.isBorrowedBy(ownerId)
 
     /**
+     * 海报态纯内存预解复用入口（仅预解复用目标视频前 2 秒入 `SampleQueue`，严禁写盘与预建 `ExoPlayer`）：
+     * 严守 `Lane P1` + `NORMAL` 内存 + 非 `SLOW` 弱网 + 非计费网 + 无活跃在播宿主门控，
+     * 并在主线程执行 `DefaultPreloadManager.add(mediaItem, 0)` + `invalidate()`。
+     */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    internal suspend fun preloadPosterVideo(
+        ownerId: String,
+        uri: String,
+        subtitles: List<DetailSubtitle> = emptyList(),
+        startPositionMs: Long = 0L,
+    ) {
+        if (uri.isBlank()) return
+        if (!isSafeToPreloadPosterNow()) return
+        laneCoordinator.awaitAllowed(SchedulingLane.P1)
+        if (!isSafeToPreloadPosterNow()) return
+
+        withContext(Dispatchers.Main.immediate) {
+            if (!isSafeToPreloadPosterNow()) return@withContext
+            cancelPreloadOnlyIdleReleaseOnMain()
+            val runtime = ensurePreloadRuntimeOnMain()
+            posterPreloadTracker.beginPreload(
+                ownerId = ownerId,
+                uri = uri,
+                subtitles = subtitles,
+                startPositionMs = startPositionMs,
+                createMediaItem = { buildMediaItem(uri, subtitles) },
+                onResetPrevious = { runtime.preloadManager.reset() },
+                onAddAndInvalidate = { item ->
+                    runtime.preloadManager.add(item, 0)
+                    runtime.preloadManager.setCurrentPlayingIndex(0)
+                    runtime.preloadManager.invalidate()
+                },
+            )
+        }
+    }
+
+    /** 离开详情页或切换视频时在主线程立刻取消/释放未消费的海报态预加载项。 */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    internal fun cancelPosterPreload(ownerId: String) {
+        runOnMain {
+            val cleared = posterPreloadTracker.cancelForOwner(ownerId) {
+                preloadRuntime?.preloadManager?.reset()
+            }
+            if (cleared && !core.hasInstance()) {
+                schedulePreloadOnlyIdleReleaseOnMain()
+            }
+        }
+    }
+
+    /**
      * 在复用实例上装载新视频源（不冷销毁/重建 `MediaCodec`）：
-     * 重置会话重缓冲台阶并按当前资产字幕轨刷新 `TrackSelectionParameters`。
+     * 优先通过 `DefaultPreloadManager.getMediaSource(mediaItem)` 取出海报态预解复用的 `MediaSource` 秒开，
+     * 未命中则回退标准 `setMediaItem`；同步重置会话重缓冲台阶、快拖态与字幕首选项。
      */
     @androidx.annotation.OptIn(UnstableApi::class)
     internal fun prepare(
@@ -255,6 +504,8 @@ class VideoPlayerPool @Inject constructor(
     ) {
         rebufferDetector.onNewMediaItem()
         bufferPolicy.resetSession()
+        player.setScrubbingModeEnabled(false)
+        player.setSeekParameters(SeekParameters.EXACT)
         playerBreadcrumbs.onPrepare(startPositionMs = startPositionMs, subtitleCount = subtitles.size)
         val defaults = defaultTrackSelectionParameters
         val defaultSub = defaultSubtitle(subtitles)
@@ -271,25 +522,118 @@ class VideoPlayerPool @Inject constructor(
                 .setPreferredTextLanguage(defaultSub.lang)
                 .build()
         }
-        player.setMediaItem(buildMediaItem(uri, subtitles), startPositionMs)
+        val preloadedSource: MediaSource? = posterPreloadTracker.consumeForPlayback(
+            uri = uri,
+            subtitles = subtitles,
+            getMediaSource = { item -> preloadRuntime?.preloadManager?.getMediaSource(item) },
+            onDiscardUnrelated = { preloadRuntime?.preloadManager?.reset() },
+        )
+        if (preloadedSource != null) {
+            player.setMediaSource(preloadedSource, startPositionMs)
+        } else {
+            player.setMediaItem(buildMediaItem(uri, subtitles), startPositionMs)
+        }
         player.prepare()
     }
 
+    private fun isSafeToPreloadPosterNow(): Boolean {
+        val snap = schedulingSignals.currentSnapshot()
+        return shouldPreloadPosterVideo(
+            memoryPressure = snap.memoryPressure,
+            bandwidthTier = snap.bandwidthTier,
+            isMeteredNetwork = laneCoordinator.isMeteredNetwork(),
+            hasActivePlayerOwner = core.activeOwner() != null,
+        )
+    }
+
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     @androidx.annotation.OptIn(UnstableApi::class)
-    private fun createSingletonPlayer(): ExoPlayer {
+    private fun ensurePreloadRuntimeOnMain(): PreloadRuntime {
+        preloadRuntime?.let { return it }
         val httpFactory = OkHttpStreamDataSource.Factory(
             callFactory = videoOkHttpClient,
             schedulingSignals = schedulingSignals,
             headCacheLookup = videoHeadPrefetchCache::getByUrl,
         )
         val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
-        val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
-            .setDataSourceFactory(dataSourceFactory)
         val loadControl = AdaptiveVideoLoadControl(policy = bufferPolicy)
-
-        return ExoPlayer.Builder(appContext)
-            .setMediaSourceFactory(mediaSourceFactory)
+        val targetStatusControl = object : TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> {
+            override fun getTargetPreloadStatus(rankingData: Int): DefaultPreloadManager.PreloadStatus {
+                val snap = schedulingSignals.currentSnapshot()
+                val startMs = posterPreloadTracker.targetStartPositionIfAllowed(
+                    rankingData = rankingData,
+                    memoryPressure = snap.memoryPressure,
+                    bandwidthTier = snap.bandwidthTier,
+                    isMeteredNetwork = laneCoordinator.isMeteredNetwork(),
+                    hasActivePlayerOwner = core.activeOwner() != null,
+                )
+                return if (startMs != null) {
+                    DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(startMs, POSTER_PRELOAD_DURATION_MS)
+                } else {
+                    DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED
+                }
+            }
+        }
+        val builder = DefaultPreloadManager.Builder(appContext, targetStatusControl)
+            .setDataSourceFactory(dataSourceFactory)
             .setLoadControl(loadControl)
+        val manager = builder.build().apply {
+            setCurrentPlayingIndex(0)
+        }
+        return PreloadRuntime(builder = builder, preloadManager = manager).also {
+            preloadRuntime = it
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun clearUnconsumedPreloadOnMain(releaseIfNoPlayer: Boolean) {
+        posterPreloadTracker.clearUnconsumed {
+            preloadRuntime?.preloadManager?.reset()
+        }
+        if (releaseIfNoPlayer && !core.hasInstance()) {
+            releasePreloadRuntimeOnMain()
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun schedulePreloadOnlyIdleReleaseOnMain() {
+        cancelPreloadOnlyIdleReleaseOnMain()
+        val task = Runnable {
+            pendingPreloadOnlyReleaseTask = null
+            if (!core.hasInstance() && !posterPreloadTracker.hasActivePreload) {
+                releasePreloadRuntimeOnMain()
+            }
+        }
+        pendingPreloadOnlyReleaseTask = task
+        mainHandler.postDelayed(task, VideoPlayerPoolCore.DEFAULT_IDLE_TIMEOUT_MS)
+    }
+
+    private fun cancelPreloadOnlyIdleReleaseOnMain() {
+        pendingPreloadOnlyReleaseTask?.let { mainHandler.removeCallbacks(it) }
+        pendingPreloadOnlyReleaseTask = null
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun releasePreloadRuntimeOnMain() {
+        cancelPreloadOnlyIdleReleaseOnMain()
+        val runtime = preloadRuntime
+        preloadRuntime = null
+        posterPreloadTracker.clearAll { runtime?.preloadManager?.reset() }
+        runtime?.preloadManager?.release()
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun createSingletonPlayer(): ExoPlayer {
+        cancelPreloadOnlyIdleReleaseOnMain()
+        val runtime = ensurePreloadRuntimeOnMain()
+        val exoBuilder = ExoPlayer.Builder(appContext)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -297,7 +641,8 @@ class VideoPlayerPool @Inject constructor(
                     .build(),
                 /* handleAudioFocus = */ true,
             )
-            .build()
+
+        return runtime.builder.buildExoPlayer(exoBuilder)
             .also { created ->
                 defaultTrackSelectionParameters = created.trackSelectionParameters
                 // G8：初始默认静音（用户拍板）
@@ -312,13 +657,17 @@ class VideoPlayerPool @Inject constructor(
         player.stop()
         player.clearMediaItems()
         player.clearVideoSurface()
-        // G8：归还或被抢占复位默认静音、1x 倍速、关闭循环、精确 Seek 与初始选轨，杜绝跨视频状态污染
+        // G8：归还或被抢占复位默认静音、1x 倍速、关闭循环、关闭快拖模式、精确 Seek 与初始选轨，杜绝跨视频状态污染
         player.volume = 0f
         player.playbackParameters = PlaybackParameters.DEFAULT
         player.repeatMode = Player.REPEAT_MODE_OFF
+        player.setScrubbingModeEnabled(false)
         player.setSeekParameters(SeekParameters.EXACT)
         defaultTrackSelectionParameters?.let { defaults ->
             player.trackSelectionParameters = defaults
+        }
+        posterPreloadTracker.clearAll {
+            preloadRuntime?.preloadManager?.reset()
         }
         rebufferDetector.onNewMediaItem()
         bufferPolicy.resetSession()

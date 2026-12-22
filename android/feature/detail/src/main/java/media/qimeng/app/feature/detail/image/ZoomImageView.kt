@@ -317,6 +317,13 @@ class ZoomImageView @JvmOverloads constructor(
         }
         val base = controller.baseBitmap
         if (base.isRecycled) return
+        // 防御软件画布截屏/离屏绘制路径直接绘 HARDWARE 位图崩溃（正常在屏均保持 LAYER_TYPE_HARDWARE）。
+        if (!canvas.isHardwareAccelerated &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            base.config == Bitmap.Config.HARDWARE
+        ) {
+            return
+        }
         val saveCount = canvas.save()
         canvas.concat(drawMatrix)
         tileDrawDestRect.set(0, 0, controller.logicalWidth, controller.logicalHeight)

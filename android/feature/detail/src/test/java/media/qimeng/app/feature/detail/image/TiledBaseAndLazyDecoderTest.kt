@@ -187,4 +187,28 @@ class TiledBaseAndLazyDecoderTest {
         assertNull(lateInit.replayViewport)
         assertNull(racingState.decoder)
     }
+
+    @Test
+    fun `computeImageDecoderTargetSize 原样保留小图并等比缩放超大图且短边至少为1`() {
+        // 长边 ≤ maxLongEdge：原样返回，不放大
+        assertEquals(1920 to 1080, computeImageDecoderTargetSize(1920, 1080))
+        assertEquals(2048 to 2048, computeImageDecoderTargetSize(2048, 2048))
+        assertEquals(1000 to 2048, computeImageDecoderTargetSize(1000, 2048))
+
+        // 横向超大图：宽精确等于 2048，高等比缩放
+        assertEquals(2048 to 1024, computeImageDecoderTargetSize(8000, 4000))
+        assertEquals(2048 to 1365, computeImageDecoderTargetSize(6000, 4000))
+
+        // 纵向超大图：高精确等于 2048，宽等比缩放
+        assertEquals(1024 to 2048, computeImageDecoderTargetSize(4000, 8000))
+        assertEquals(1536 to 2048, computeImageDecoderTargetSize(6000, 8000))
+
+        // 极端宽高比长图：短边 coerceAtLeast(1)，绝不返回 0 引发 ImageDecoder 异常
+        assertEquals(2048 to 1, computeImageDecoderTargetSize(20000, 1))
+        assertEquals(1 to 2048, computeImageDecoderTargetSize(1, 20000))
+
+        // 自定义上限与异常非正输入兜底
+        assertEquals(1024 to 512, computeImageDecoderTargetSize(4000, 2000, maxLongEdge = 1024))
+        assertEquals(1 to 1, computeImageDecoderTargetSize(0, -10))
+    }
 }

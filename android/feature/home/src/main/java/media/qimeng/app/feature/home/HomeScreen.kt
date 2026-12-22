@@ -60,6 +60,7 @@ import media.qimeng.app.core.ui.component.QimengPullToRefresh
 import media.qimeng.app.core.ui.component.QimengSkeletonGrid
 import media.qimeng.app.core.ui.component.QIMENG_SKELETON_GRID_ROWS
 import media.qimeng.app.core.ui.component.TabScrollController
+import media.qimeng.app.core.ui.component.rememberQimengMediaGridState
 import media.qimeng.app.core.ui.icon.Grid1Icon
 import media.qimeng.app.core.ui.icon.HomeFilterIcon
 import media.qimeng.app.core.ui.icon.gridIconFor
@@ -67,7 +68,6 @@ import media.qimeng.app.core.ui.theme.QimengDimens
 // core/ui 共享文案资源别名导入：防与 feature/home 自身 R 撞名（顶栏图标钮无障碍描述复用）
 import media.qimeng.app.core.ui.R as UiR
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 
 /** 首页标题（GUIDE_UI §首页 顶行） */
 private const val HOME_TITLE = "首页"
@@ -150,9 +150,9 @@ fun HomeScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.onHomeResumed() }
 
     // 双击「首页」Tab 回顶：三个 tab 各自的滚动状态（pager 页销毁不丢数据，状态在 VM）
-    val recommendListState = rememberLazyGridState()
-    val cosListState = rememberLazyGridState()
-    val rankListState = rememberLazyGridState()
+    val recommendListState = rememberQimengMediaGridState()
+    val cosListState = rememberQimengMediaGridState()
+    val rankListState = rememberQimengMediaGridState()
     LaunchedEffect(Unit) {
         TabScrollController.events.collectLatest { route ->
             if (route == HOME_ROUTE) {

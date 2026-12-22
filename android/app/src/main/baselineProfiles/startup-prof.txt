@@ -1,0 +1,80 @@
+# v41 手工 Startup Profile（AGP 8.3+/9.3.1 原生消费 src/main/baselineProfiles/startup-prof.txt）
+# R8 HumanReadableArtProfileParser 直接解析本文件（不经 profgen 通配符展开），严格仅使用精确类描述符
+# Lpkg/ClassName;（严禁包含 * / ** 通配符），将冷启动→首页首帧核心类紧密排入主 classes.dex 前部连续页。
+
+# :app 壳层、启动会话与导航
+Lmedia/qimeng/app/QimengApplication;
+Lmedia/qimeng/app/MainActivity;
+Lmedia/qimeng/app/session/MainViewModel;
+Lmedia/qimeng/app/session/SessionState;
+Lmedia/qimeng/app/session/AppearanceViewModel;
+Lmedia/qimeng/app/navigation/QimengNavHostKt;
+Lmedia/qimeng/app/navigation/ResidentTabScreenKt;
+Lmedia/qimeng/app/navigation/TopLevelDestination;
+Lmedia/qimeng/app/navigation/Routes;
+Lmedia/qimeng/app/navigation/TabNavigationPolicyKt;
+Lmedia/qimeng/app/navigation/ClassicBottomBarKt;
+
+# :feature:home 首页首帧
+Lmedia/qimeng/app/feature/home/HomeScreenKt;
+Lmedia/qimeng/app/feature/home/HomeViewModel;
+Lmedia/qimeng/app/feature/home/HomeUiState;
+Lmedia/qimeng/app/feature/home/HomeTab;
+Lmedia/qimeng/app/feature/home/RecommendState;
+Lmedia/qimeng/app/feature/home/CosState;
+Lmedia/qimeng/app/feature/home/RankState;
+
+# :core:ui 首帧主题、悬浮坞与共享媒体网格
+Lmedia/qimeng/app/core/ui/theme/ThemeKt;
+Lmedia/qimeng/app/core/ui/theme/QimengBrandColors;
+Lmedia/qimeng/app/core/ui/theme/QimengDimens;
+Lmedia/qimeng/app/core/ui/theme/QimengShapes;
+Lmedia/qimeng/app/core/ui/theme/SoftDaylight;
+Lmedia/qimeng/app/core/ui/component/QimengMediaGridKt;
+Lmedia/qimeng/app/core/ui/component/GridCell;
+Lmedia/qimeng/app/core/ui/component/GridFlingTracker;
+Lmedia/qimeng/app/core/ui/component/GridPrefetchPort;
+Lmedia/qimeng/app/core/ui/component/QimengThumbnailKt;
+Lmedia/qimeng/app/core/ui/component/QimengSkeletonGridKt;
+Lmedia/qimeng/app/core/ui/component/TabScrollController;
+Lmedia/qimeng/app/core/ui/glass/FloatingTabDockKt;
+Lmedia/qimeng/app/core/ui/glass/GlassSurfaceKt;
+
+# :core:network 配置读取、鉴权与主备探测
+Lmedia/qimeng/app/core/network/di/NetworkModule;
+Lmedia/qimeng/app/core/network/DataStoreServerConfigDataSource;
+Lmedia/qimeng/app/core/network/AuthInterceptor;
+Lmedia/qimeng/app/core/network/ServerFailoverCoordinator;
+Lmedia/qimeng/app/core/network/ServerEndpointSelector;
+Lmedia/qimeng/app/core/network/AndroidNetworkTransportProbe;
+Lmedia/qimeng/app/core/network/NetworkDiagnosticInterceptor;
+Lmedia/qimeng/app/core/network/SessionEventBus;
+
+# :core:data Coil 图片管线、自适应调度与媒体仓库
+Lmedia/qimeng/app/core/data/di/CoilModule;
+Lmedia/qimeng/app/core/data/di/ClientPrefsModule;
+Lmedia/qimeng/app/core/data/coil/SignedMediaCacheKeys;
+Lmedia/qimeng/app/core/data/coil/SignedMediaUriKeyer;
+Lmedia/qimeng/app/core/data/coil/SignedMediaDiskKeyInterceptor;
+Lmedia/qimeng/app/core/data/coil/CancellableCoilNetworkClient;
+Lmedia/qimeng/app/core/data/coil/TransferMetricsInterceptor;
+Lmedia/qimeng/app/core/data/prefetch/SchedulingSignals;
+Lmedia/qimeng/app/core/data/prefetch/SchedulingSnapshot;
+Lmedia/qimeng/app/core/data/prefetch/SchedulingLaneCoordinator;
+Lmedia/qimeng/app/core/data/prefetch/GridPrefetchCoordinator;
+Lmedia/qimeng/app/core/data/prefetch/PrefetchDiskProbe;
+Lmedia/qimeng/app/core/data/repository/BusinessApiFactory;
+Lmedia/qimeng/app/core/data/repository/SdkMediaRepository;
+Lmedia/qimeng/app/core/data/repository/SdkMappersKt;
+
+# :core:model 与 :sdk 首屏反序列化
+Lmedia/qimeng/app/core/model/MediaAsset;
+Lmedia/qimeng/app/core/model/GridSection;
+Lmedia/qimeng/app/core/model/DateGroupingKt;
+Lmedia/qimeng/sdk/apis/DefaultApi;
+Lmedia/qimeng/sdk/infrastructure/Serializer;
+Lmedia/qimeng/sdk/infrastructure/ApiResponse;
+Lmedia/qimeng/sdk/infrastructure/Success;
+Lmedia/qimeng/sdk/models/AssetSummary;
+Lmedia/qimeng/sdk/models/MediaType;
+Lmedia/qimeng/sdk/models/Partition;

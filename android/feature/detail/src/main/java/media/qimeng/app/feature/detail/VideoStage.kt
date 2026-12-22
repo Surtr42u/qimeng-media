@@ -220,8 +220,8 @@ internal fun VideoStage(
     val breadcrumbs: PlayerBreadcrumbTracker? = remember(videoEntryPoint) {
         videoEntryPoint?.playerBreadcrumbTracker()
     }
-    val videoHeadPrefetchCache = remember(videoEntryPoint) {
-        videoEntryPoint?.videoHeadPrefetchCache()
+    val videoPlayerPool = remember(videoEntryPoint) {
+        videoEntryPoint?.videoPlayerPool()
     }
     val ownerId = remember(asset.id) { "${asset.id}:${UUID.randomUUID()}" }
     val machine = remember(ownerId) { VideoStageStateMachine() }
@@ -359,12 +359,25 @@ internal fun VideoStage(
         }
     }
 
-    // 海报态视频头部纯内存预热（最多 2 MiB，严禁落盘）：仅在 NORMAL 内存 + 非弱网 + 非计费网 + Lane P1 下
-    // 预读视频前段；点击起播（stageMode 离开 POSTER）或离开页面时协程自动取消。
-    LaunchedEffect(asset.id, asset.origUrl, stageMode, videoHeadPrefetchCache) {
+    // 海报态视频纯内存预解复用（Media3 DefaultPreloadManager，仅前 2s 入 SampleQueue，严禁落盘/不建 MediaCodec）：
+    // 严守 Lane P1 + NORMAL 内存 + 非 SLOW 弱网 + 非计费网门控，切入播放时优先复用预解复用 MediaSource 秒开；
+    // 不再并发触发 VideoHeadPrefetchCache，杜绝对同一视频双发 HTTP 请求。
+    LaunchedEffect(asset.id, asset.origUrl, asset.subtitles, startPositionMs, stageMode, videoPlayerPool) {
         val url = asset.origUrl ?: return@LaunchedEffect
         if (stageMode != VideoStageMode.POSTER) return@LaunchedEffect
-        videoHeadPrefetchCache?.prefetchHead(url)
+        videoPlayerPool?.preloadPosterVideo(
+            ownerId = ownerId,
+            uri = url,
+            subtitles = asset.subtitles,
+            startPositionMs = startPositionMs,
+        )
+    }
+
+    // 切视频或离开详情页时立即清理未消费的海报态预加载源（已被播放器消费的源随播放周期释放）。
+    DisposableEffect(ownerId, videoPlayerPool) {
+        onDispose {
+            videoPlayerPool?.cancelPosterPreload(ownerId)
+        }
     }
 
     // 进度轮询（3d 设计从简）：播放中每 1s 读 ExoPlayer 位置喂 VM 节流策略；

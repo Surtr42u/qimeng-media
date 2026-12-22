@@ -484,14 +484,22 @@ class BiliPlayerView @JvmOverloads constructor(
                     if (fromUser) {
                         val d = duration
                         if (d > 0) {
-                            currentTimeText.text = formatMs(progress.toLong() * d / 1000)
+                            val pos = progress.toLong() * d / 1000
+                            currentTimeText.text = formatMs(pos)
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (isSeekbarDragging && nowMs - lastSeekbarSeekAtMs >= GESTURE_SEEK_THROTTLE_MS) {
+                                lastSeekbarSeekAtMs = nowMs
+                                playerView.player?.seekTo(pos)
+                            }
                         }
                     }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {
                     isSeekbarDragging = true
+                    lastSeekbarSeekAtMs = 0L
                     wasPlayingBeforeSeek = playerView.player?.isPlaying == true
                     removeCallbacks(hideControllerRunnable)
+                    enterFastSeekMode()
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     isSeekbarDragging = false
@@ -646,7 +654,7 @@ class BiliPlayerView @JvmOverloads constructor(
         // （静音/1x），不快照会把用户已调的静音/倍速打回默认。默认 false 与既有行为逐行一致
         val targetMuted = if (adoptCurrentState) player.volume == 0f else isMuted
         val targetSpeed = if (adoptCurrentState) player.playbackParameters.speed else currentSpeed
-        restoreExactSeekMode()
+        ensureExactSeekParameters()
         playerView.player?.removeListener(playerListener)
         playerView.player = player
         ensureExactSeekParameters()
@@ -692,7 +700,7 @@ class BiliPlayerView @JvmOverloads constructor(
      * 视图经播放器听众滞留（surface 交接由调用方在退场序列里调 [rebindPlayer] 完成）。
      */
     fun detachPlayer() {
-        restoreExactSeekMode()
+        ensureExactSeekParameters()
         playerView.player?.removeListener(playerListener)
         playerView.player = null
         // 适配点⑯：退场视图不再保留可见字幕（下次挂载由 syncSubtitleVisibility 重新判定）
@@ -1304,23 +1312,33 @@ class BiliPlayerView @JvmOverloads constructor(
     }
 
     private var lastGestureSeekAtMs = 0L
-    private var isUsingClosestSyncSeek = false
+    private var lastSeekbarSeekAtMs = 0L
+    private val scrubbingState = PlayerScrubbingState()
 
     private fun enterFastSeekMode() {
-        if (isUsingClosestSyncSeek) return
-        (playerView.player as? ExoPlayer)?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-        isUsingClosestSyncSeek = true
+        val exo = playerView.player as? ExoPlayer ?: return
+        scrubbingState.enterScrubbing(
+            setScrubbingModeEnabled = exo::setScrubbingModeEnabled,
+            setFastSeekParameters = { exo.setSeekParameters(SeekParameters.CLOSEST_SYNC) },
+        )
     }
 
     private fun restoreExactSeekMode() {
-        if (!isUsingClosestSyncSeek) return
-        (playerView.player as? ExoPlayer)?.setSeekParameters(SeekParameters.EXACT)
-        isUsingClosestSyncSeek = false
+        val exo = playerView.player as? ExoPlayer
+        scrubbingState.exitScrubbing(
+            setScrubbingModeEnabled = { enabled -> exo?.setScrubbingModeEnabled(enabled) },
+            setExactSeekParameters = { exo?.setSeekParameters(SeekParameters.EXACT) },
+            force = false,
+        )
     }
 
     private fun ensureExactSeekParameters() {
-        (playerView.player as? ExoPlayer)?.setSeekParameters(SeekParameters.EXACT)
-        isUsingClosestSyncSeek = false
+        val exo = playerView.player as? ExoPlayer
+        scrubbingState.exitScrubbing(
+            setScrubbingModeEnabled = { enabled -> exo?.setScrubbingModeEnabled(enabled) },
+            setExactSeekParameters = { exo?.setSeekParameters(SeekParameters.EXACT) },
+            force = true,
+        )
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1465,7 +1483,7 @@ class BiliPlayerView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        restoreExactSeekMode()
+        ensureExactSeekParameters()
         removeCallbacks(updateProgressRunnable)
         removeCallbacks(hideControllerRunnable)
         removeCallbacks(hideTopIndicatorRunnable)
@@ -1538,3 +1556,37 @@ class BiliPlayerView @JvmOverloads constructor(
 /** dp 转 px（旧项目 ui/widget/DimenExt.kt 同款实现，仅本文件 View 世界使用，随搬运件文件私有化） */
 private fun Int.dp(context: Context): Int =
     (this * context.resources.displayMetrics.density).toInt()
+
+/**
+ * 纯 JVM 播放器快拖状态机（Media3 1.11 原生 `ScrubbingMode` + `SeekParameters` 同步守卫）：
+ * - 水平手势拖拽（`GESTURE_PROGRESS`）与 `SeekBar` 拖动开始时进入快拖态（`CLOSEST_SYNC` + `setScrubbingModeEnabled(true)`）；
+ * - 拖动收尾/取消、切源、解绑、离窗与归还池复位时统一恢复 `setScrubbingModeEnabled(false)` + `SeekParameters.EXACT`，
+ *   杜绝跨视频或离场残留快拖抑制态。
+ */
+internal class PlayerScrubbingState {
+    var isScrubbingActive: Boolean = false
+        private set
+
+    fun enterScrubbing(
+        setScrubbingModeEnabled: (Boolean) -> Unit,
+        setFastSeekParameters: () -> Unit,
+    ): Boolean {
+        if (isScrubbingActive) return false
+        setFastSeekParameters()
+        setScrubbingModeEnabled(true)
+        isScrubbingActive = true
+        return true
+    }
+
+    fun exitScrubbing(
+        setScrubbingModeEnabled: (Boolean) -> Unit,
+        setExactSeekParameters: () -> Unit,
+        force: Boolean = false,
+    ): Boolean {
+        if (!isScrubbingActive && !force) return false
+        setScrubbingModeEnabled(false)
+        setExactSeekParameters()
+        isScrubbingActive = false
+        return true
+    }
+}
