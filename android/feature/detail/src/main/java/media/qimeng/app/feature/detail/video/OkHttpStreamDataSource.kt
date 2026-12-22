@@ -721,7 +721,7 @@ internal class OkHttpStreamDataSource private constructor(
     private fun mapStreamIoException(
         error: IOException,
         dataSpec: DataSpec,
-        @HttpDataSource.HttpDataSourceException.Type type: Int,
+        type: @HttpDataSource.HttpDataSourceException.Type Int,
     ): IOException = when (classifyStreamIoException(error)) {
         StreamIoExceptionKind.HTTP_STATUS -> {
             val statusError = error as OkHttpHttpStatusException
