@@ -15,8 +15,14 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,6 +31,7 @@ import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -330,6 +337,169 @@ class OriginalFileStoreTest {
                 assertTrue(midEvents[1].bytesRead in (256L * 1024L)..(payload.size.toLong()))
                 assertEquals(payload.size.toLong(), midEvents.last().bytesRead)
             } finally {
+                listener.close()
+                server.join(1000)
+                http.connectionPool.evictAll()
+                http.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun `预载进行中取消后50ms内前景acquire接棒 - 仅发1次HTTP请求且无缝命中`() = runBlocking {
+        val firstHalf = ByteArray(128 * 1024) { idx -> (idx % 251).toByte() }
+        val secondHalf = ByteArray(128 * 1024) { idx -> ((idx + 73) % 251).toByte() }
+        val expected = firstHalf + secondHalf
+        val requestCount = AtomicInteger(0)
+        val firstChunkSent = CountDownLatch(1)
+        val allowRemainder = CountDownLatch(1)
+        val activeCall = AtomicReference<Call?>()
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        ServerSocket(0, 2, InetAddress.getLoopbackAddress()).use { listener ->
+            val server = thread(isDaemon = true) {
+                while (!listener.isClosed) {
+                    val socket = runCatching { listener.accept() }.getOrNull() ?: break
+                    socket.use { s ->
+                        requestCount.incrementAndGet()
+                        readHeaders(s)
+                        s.getOutputStream().apply {
+                            write(
+                                "HTTP/1.1 200 OK\r\nContent-Length: ${expected.size}\r\nConnection: close\r\n\r\n"
+                                    .toByteArray(),
+                            )
+                            write(firstHalf)
+                            flush()
+                            firstChunkSent.countDown()
+                            if (allowRemainder.await(5, TimeUnit.SECONDS)) {
+                                write(secondHalf)
+                                flush()
+                            }
+                        }
+                    }
+                }
+            }
+            val http = OkHttpClient()
+            val cacheDir = tmp.newFolder("orig_handoff_cache")
+            val ephemeralDir = tmp.newFolder("ephemeral_handoff")
+            val diskCache = DiskCache.Builder()
+                .directory(cacheDir)
+                .maxSizeBytes(10L * 1024L * 1024L)
+                .build()
+            val store = RealOriginalFileStore(
+                ephemeralDir = ephemeralDir,
+                callFactoryProvider = {
+                    Call.Factory { req -> http.newCall(req).also(activeCall::set) }
+                },
+                diskCacheProvider = { diskCache },
+                isDiskCacheEnabledProvider = { true },
+                onTransferRecorded = { _, _ -> },
+                appScope = appScope,
+                handoffGraceMs = RealOriginalFileStore.INFLIGHT_HANDOFF_GRACE_MS,
+            )
+            try {
+                val prefetchUrl = "http://127.0.0.1:${listener.localPort}/media/orig/huge-42m?exp=100&sig=pre&v=1"
+                val foregroundUrl = "http://127.0.0.1:${listener.localPort}/media/orig/huge-42m?exp=200&sig=fg&v=1"
+
+                val prefetchJob = launch(Dispatchers.IO) {
+                    store.prefetchToDisk(prefetchUrl)
+                }
+                assertTrue("服务端应已开始下发首段数据", firstChunkSent.await(5, TimeUnit.SECONDS))
+                delay(20L)
+
+                // 模拟用户翻页瞬间取消预载协程，并在 50ms 内由前景 acquire 接棒（即使签名已轮换）
+                prefetchJob.cancelAndJoin()
+                delay(40L)
+                val foreground = async(Dispatchers.IO) {
+                    store.acquire(foregroundUrl)
+                }
+
+                // 刻意等待超过 200ms 宽限窗，确认前景接棒已取消宽限定时器且底层 Call 未被中断
+                delay(260L)
+                assertFalse("前景已接棒，底层 Call 不得被宽限定时器取消", activeCall.get()!!.isCanceled())
+
+                allowRemainder.countDown()
+                withTimeout(5000) { foreground.await() }.use { lease ->
+                    assertEquals(OriginalFileSource.NETWORK_CACHED, lease.source)
+                    assertArrayEquals(expected, lease.file.readBytes())
+                }
+                assertEquals("预载取消后前景接棒全流程仅允许发 1 次 HTTP 请求", 1, requestCount.get())
+            } finally {
+                allowRemainder.countDown()
+                appScope.cancel()
+                listener.close()
+                server.join(1000)
+                http.connectionPool.evictAll()
+                http.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun `预载取消后超过宽限窗无人接棒 - 取消底层OkHttpCall且不留脏缓存`() = runBlocking {
+        val requestStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val peer = AtomicReference<Socket?>()
+        val activeCall = AtomicReference<Call?>()
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { listener ->
+            val server = thread(isDaemon = true) {
+                val socket = runCatching { listener.accept() }.getOrNull() ?: return@thread
+                socket.use { s ->
+                    peer.set(s)
+                    readHeaders(s)
+                    s.getOutputStream().apply {
+                        write("HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(ByteArray(260 * 1024))
+                        flush()
+                    }
+                    requestStarted.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+            }
+            val http = OkHttpClient()
+            val cacheDir = tmp.newFolder("orig_grace_expire_cache")
+            val ephemeralDir = tmp.newFolder("ephemeral_grace_expire")
+            val diskCache = DiskCache.Builder()
+                .directory(cacheDir)
+                .maxSizeBytes(10L * 1024L * 1024L)
+                .build()
+            val store = RealOriginalFileStore(
+                ephemeralDir = ephemeralDir,
+                callFactoryProvider = {
+                    Call.Factory { req -> http.newCall(req).also(activeCall::set) }
+                },
+                diskCacheProvider = { diskCache },
+                isDiskCacheEnabledProvider = { true },
+                onTransferRecorded = { _, _ -> },
+                appScope = appScope,
+                handoffGraceMs = 120L,
+            )
+            try {
+                val url = "http://127.0.0.1:${listener.localPort}/media/orig/orphan-prefetch?exp=1&sig=x"
+                val prefetchJob = launch(Dispatchers.IO) {
+                    store.prefetchToDisk(url)
+                }
+                assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+                prefetchJob.cancelAndJoin()
+
+                // 刚取消时处于宽限期内，底层 Call 暂不断开
+                assertFalse(activeCall.get()!!.isCanceled())
+
+                // 超过 120ms 宽限期无人接棒后，底层 Call 必须被自动取消
+                val canceled = withTimeoutOrNull(2000) {
+                    while (activeCall.get()?.isCanceled() != true) {
+                        delay(20L)
+                    }
+                    true
+                } ?: false
+                assertTrue("超过宽限窗无人接棒后底层 OkHttp Call 必须被取消", canceled)
+                assertNull("未完成中止的下载不得提交脏缓存快照", store.openCached(url))
+            } finally {
+                release.countDown()
+                peer.get()?.close()
+                appScope.cancel()
                 listener.close()
                 server.join(1000)
                 http.connectionPool.evictAll()

@@ -16,9 +16,14 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -114,11 +119,27 @@ private class KeyMutexEntry(
     var waiters: Int = 0,
 )
 
+private enum class DiskDownloadResult {
+    DOWNLOADED,
+    ALREADY_CACHED,
+    UNAVAILABLE,
+}
+
+private class InFlightDiskDownload(
+    val key: String,
+    val deferred: Deferred<DiskDownloadResult>,
+    var waiters: Int = 0,
+    var graceCancelJob: Job? = null,
+    var finished: Boolean = false,
+)
+
 /**
  * [OriginalFileStore] 生产实现（`@Singleton`，零新增外部依赖）：
  * - 复用 `@CoilHttpClient`（共享 `Dispatcher(64, 16 per host)` 与 `ConnectionPool`）与 `OriginalDiskCacheHolder`；
  * - 启动时在后台清扫历史异常退出的残留临时文件目录 `image_original_ephemeral/`；
- * - 按 [SignedMediaCacheKeys.stableKey] 对同图并发请求加每键互斥锁，避免双下或 `DiskCache.openEditor` 竞争。
+ * - 启用原图盘缓存且无进度回调时按 [SignedMediaCacheKeys.stableKey] 维护在途下载单飞共享表与
+ *   `200ms` 取消宽限窗，避免翻页瞬间取消预载丢弃已下载字节；
+ * - 对临时文件与进度回调路径保持按稳定键互斥锁，避免双下或 `DiskCache.openEditor` 竞争。
  */
 @Singleton
 class RealOriginalFileStore internal constructor(
@@ -128,6 +149,8 @@ class RealOriginalFileStore internal constructor(
     private val isDiskCacheEnabledProvider: () -> Boolean,
     private val onTransferRecorded: (bytes: Long, durationMs: Long) -> Unit,
     private val nanoTimeProvider: () -> Long = System::nanoTime,
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val handoffGraceMs: Long = INFLIGHT_HANDOFF_GRACE_MS,
 ) : OriginalFileStore {
 
     @Inject
@@ -144,6 +167,7 @@ class RealOriginalFileStore internal constructor(
         diskCacheProvider = { originalDiskCacheHolder.get().diskCache },
         isDiskCacheEnabledProvider = { originalImageLoaderAccess.isDiskCacheEnabled },
         onTransferRecorded = schedulingSignals::recordTransfer,
+        appScope = appScope,
     ) {
         appScope.launch(Dispatchers.IO) {
             if (cleanupOriginalEphemeralDir(context.cacheDir)) {
@@ -154,6 +178,8 @@ class RealOriginalFileStore internal constructor(
 
     private val lockTableGuard = Any()
     private val keyMutexes = HashMap<String, KeyMutexEntry>()
+    private val inFlightGuard = Any()
+    private val inFlightDiskDownloads = HashMap<String, InFlightDiskDownload>()
 
     override suspend fun openCached(url: String): OriginalFileLease? = withContext(Dispatchers.IO) {
         if (!isDiskCacheEnabledProvider()) return@withContext null
@@ -165,33 +191,173 @@ class RealOriginalFileStore internal constructor(
     override suspend fun acquire(
         url: String,
         onProgress: ((OriginalDownloadProgress) -> Unit)?,
-    ): OriginalFileLease = withKeyLock(stableCacheKey(url)) {
-        acquireLocked(url = url, allowEphemeral = true, onProgress = onProgress)
-            ?: throw IOException("原图文件写入失败")
+    ): OriginalFileLease {
+        val key = stableCacheKey(url)
+        if (onProgress == null && isDiskCacheEnabledProvider()) {
+            val diskCache = diskCacheProvider()
+            if (diskCache != null) {
+                withContext(Dispatchers.IO) {
+                    openValidSnapshot(diskCache, key)
+                }?.let { return it }
+
+                val result = joinOrStartDiskDownload(key = key, url = url, diskCache = diskCache)
+                if (result == DiskDownloadResult.DOWNLOADED || result == DiskDownloadResult.ALREADY_CACHED) {
+                    val source = if (result == DiskDownloadResult.DOWNLOADED) {
+                        OriginalFileSource.NETWORK_CACHED
+                    } else {
+                        OriginalFileSource.DISK_CACHE
+                    }
+                    withContext(Dispatchers.IO) {
+                        openValidSnapshot(diskCache, key, source = source)
+                    }?.let { return it }
+                }
+            }
+        }
+        return withKeyLock(key) {
+            acquireLocked(url = url, allowEphemeral = true, onProgress = onProgress)
+                ?: throw IOException("原图文件写入失败")
+        }
     }
 
     override suspend fun prefetchToDisk(url: String): Boolean {
-        if (!isDiskCacheEnabledProvider() || diskCacheProvider() == null) return false
-        return withKeyLock(stableCacheKey(url)) {
-            if (!isDiskCacheEnabledProvider()) return@withKeyLock false
-            val diskCache = diskCacheProvider() ?: return@withKeyLock false
-            val key = stableCacheKey(url)
+        if (!isDiskCacheEnabledProvider()) return false
+        val diskCache = diskCacheProvider() ?: return false
+        val key = stableCacheKey(url)
+        val alreadyCached = withContext(Dispatchers.IO) {
+            openValidSnapshot(diskCache, key)?.also(OriginalFileLease::close) != null
+        }
+        if (alreadyCached) return true
+        return try {
+            val result = joinOrStartDiskDownload(key = key, url = url, diskCache = diskCache)
+            result == DiskDownloadResult.DOWNLOADED || result == DiskDownloadResult.ALREADY_CACHED
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * 按稳定键单飞挂接或启动共享磁盘写入任务：
+     * - 首位调用方（预载或前景）在 [appScope] 启动流式落盘，后续同键调用方直接增加 [InFlightDiskDownload.waiters]
+     *   并取消宽限取消定时器，无缝继承在途下载；
+     * - 当全部等待方结束/取消导致 `waiters` 归零时，延迟 [handoffGraceMs] 再中止底层 HTTP `Call`，
+     *   消除「预载下到 80% 翻页取消 → 前景从 0 重下」浪费。
+     */
+    private suspend fun joinOrStartDiskDownload(
+        key: String,
+        url: String,
+        diskCache: DiskCache,
+    ): DiskDownloadResult {
+        val entry = synchronized(inFlightGuard) {
+            val existing = inFlightDiskDownloads[key]
+            if (existing != null && !existing.finished && !existing.deferred.isCancelled) {
+                existing.waiters += 1
+                existing.graceCancelJob?.cancel()
+                existing.graceCancelJob = null
+                existing
+            } else {
+                lateinit var created: InFlightDiskDownload
+                val deferred = appScope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    try {
+                        downloadToDiskCacheLocked(key = key, url = url, diskCache = diskCache)
+                    } finally {
+                        synchronized(inFlightGuard) {
+                            created.finished = true
+                            created.graceCancelJob?.cancel()
+                            created.graceCancelJob = null
+                            if (inFlightDiskDownloads[key] === created) {
+                                inFlightDiskDownloads.remove(key)
+                            }
+                        }
+                    }
+                }
+                created = InFlightDiskDownload(
+                    key = key,
+                    deferred = deferred,
+                    waiters = 1,
+                )
+                inFlightDiskDownloads[key] = created
+                created
+            }
+        }
+        entry.deferred.start()
+        return try {
+            entry.deferred.await()
+        } finally {
+            releaseInFlightWaiter(entry)
+        }
+    }
+
+    private fun releaseInFlightWaiter(entry: InFlightDiskDownload) {
+        var cancelImmediately = false
+        synchronized(inFlightGuard) {
+            entry.waiters = (entry.waiters - 1).coerceAtLeast(0)
+            if (entry.waiters == 0 && !entry.finished && !entry.deferred.isCancelled && entry.graceCancelJob == null) {
+                if (handoffGraceMs <= 0L) {
+                    if (inFlightDiskDownloads[entry.key] === entry) {
+                        inFlightDiskDownloads.remove(entry.key)
+                    }
+                    cancelImmediately = true
+                } else {
+                    entry.graceCancelJob = appScope.launch(Dispatchers.Default) {
+                        val selfJob = coroutineContext.job
+                        delay(handoffGraceMs)
+                        val shouldCancel = synchronized(inFlightGuard) {
+                            if (entry.graceCancelJob === selfJob && entry.waiters == 0 && !entry.finished) {
+                                if (inFlightDiskDownloads[entry.key] === entry) {
+                                    inFlightDiskDownloads.remove(entry.key)
+                                }
+                                entry.graceCancelJob = null
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (shouldCancel) {
+                            entry.deferred.cancel()
+                        }
+                    }
+                }
+            }
+        }
+        if (cancelImmediately) {
+            entry.deferred.cancel()
+        }
+    }
+
+    private suspend fun downloadToDiskCacheLocked(
+        key: String,
+        url: String,
+        diskCache: DiskCache,
+    ): DiskDownloadResult = withKeyLock(key) {
+        withContext(Dispatchers.IO) {
+            if (!isDiskCacheEnabledProvider()) return@withContext DiskDownloadResult.UNAVAILABLE
             openValidSnapshot(diskCache, key)?.let { existing ->
                 existing.close()
-                return@withKeyLock true
+                return@withContext DiskDownloadResult.ALREADY_CACHED
             }
-            val lease = try {
-                acquireLocked(url = url, allowEphemeral = false, onProgress = null)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                null
-            }
-            if (lease != null) {
-                lease.close()
-                true
-            } else {
-                false
+            val editor = runCatching { diskCache.openEditor(key) }.getOrNull()
+                ?: return@withContext DiskDownloadResult.UNAVAILABLE
+            var committed = false
+            try {
+                diskCache.fileSystem.sink(editor.data).buffer().use { sink ->
+                    streamDownloadToSink(url = url, sink = sink, onProgress = null)
+                }
+                // 同步落空元数据槽，确保 DiskLruCache 双槽完整性（统计口径仅计 .1 数据文件）。
+                diskCache.fileSystem.write(editor.metadata) { }
+                val snapshot = editor.commitAndOpenSnapshot()
+                committed = true
+                if (snapshot != null) {
+                    snapshot.close()
+                    DiskDownloadResult.DOWNLOADED
+                } else {
+                    DiskDownloadResult.UNAVAILABLE
+                }
+            } catch (e: Exception) {
+                if (!committed) runCatching { editor.abort() }
+                coroutineContext.ensureActive()
+                throw e
             }
         }
     }
@@ -261,7 +427,11 @@ class RealOriginalFileStore internal constructor(
         }
     }
 
-    private fun openValidSnapshot(diskCache: DiskCache, key: String): OriginalFileLease? {
+    private fun openValidSnapshot(
+        diskCache: DiskCache,
+        key: String,
+        source: OriginalFileSource = OriginalFileSource.DISK_CACHE,
+    ): OriginalFileLease? {
         val snapshot = runCatching { diskCache.openSnapshot(key) }.getOrNull() ?: return null
         val file = runCatching { snapshot.data.toFile() }.getOrNull()
         val length = file?.takeIf { it.isFile }?.length() ?: 0L
@@ -271,7 +441,7 @@ class RealOriginalFileStore internal constructor(
         }
         return OriginalFileLease(
             file = file,
-            source = OriginalFileSource.DISK_CACHE,
+            source = source,
             sizeBytes = length,
             onClose = { snapshot.close() },
         )
@@ -370,12 +540,14 @@ class RealOriginalFileStore internal constructor(
     private fun stableCacheKey(url: String): String =
         SignedMediaCacheKeys.stableKey(url) ?: url
 
-    private companion object {
-        const val DOWNLOAD_CHUNK_BYTES = 256L * 1024L
-        const val PROGRESS_MIN_DELTA_BYTES = 256L * 1024L
-        const val PROGRESS_MIN_INTERVAL_NS = 100L * 1_000_000L
-        const val NANOS_PER_MS = 1_000_000L
-        const val EPHEMERAL_FILE_PREFIX = "orig_"
-        const val EPHEMERAL_FILE_SUFFIX = ".tmp"
+    internal companion object {
+        /** 预载取消→前景接棒宽限窗口（毫秒）：避免切图取消邻位预载瞬间丢弃已下载字节。 */
+        const val INFLIGHT_HANDOFF_GRACE_MS = 200L
+        private const val DOWNLOAD_CHUNK_BYTES = 256L * 1024L
+        private const val PROGRESS_MIN_DELTA_BYTES = 256L * 1024L
+        private const val PROGRESS_MIN_INTERVAL_NS = 100L * 1_000_000L
+        private const val NANOS_PER_MS = 1_000_000L
+        private const val EPHEMERAL_FILE_PREFIX = "orig_"
+        private const val EPHEMERAL_FILE_SUFFIX = ".tmp"
     }
 }

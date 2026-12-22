@@ -16,6 +16,7 @@ import media.qimeng.app.core.data.prefetch.SchedulingSignals
 @InstallIn(SingletonComponent::class)
 interface VideoPlaybackEntryPoint {
     fun videoPlayerPool(): VideoPlayerPool
+    fun videoHeadPrefetchCache(): VideoHeadPrefetchCache
     fun schedulingSignals(): SchedulingSignals
     fun schedulingLaneCoordinator(): SchedulingLaneCoordinator
     fun playerBreadcrumbTracker(): PlayerBreadcrumbTracker

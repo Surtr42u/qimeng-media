@@ -1,3 +1,20 @@
+## perf(app,docs): Android 超大图首帧与翻页预热、在途下载接力、120Hz 网格瘦身、常驻 Tab 幽灵双实例根治与视频秒开/拖拽跟手优化（2026-12-22 第七百六十五笔）
+
+执行 AI：Gemini 4 Neon（高思考强度，主控编排与 Android 底层性能实现）
+
+- **在途原图下载单飞接力 + 200ms 取消宽限（`OriginalFileStore.kt`）**：开启原图磁盘缓存且无进度回调时，按 `stableKey` 维护 `inFlightDiskDownloads` 单飞共享表与 `waiters` 引用计数；全部等待方结束/取消使 `waiters` 归零后启动 `200ms`（`INFLIGHT_HANDOFF_GRACE_MS`）宽限取消定时器，翻页取消邻位预载瞬间前景 `acquire(url)` 无缝接棒继承在途下载，避免 42MB 级超大图丢弃重下；超时无人接棒则取消底层 OkHttp `Call` 并 `editor.abort()`。`OFF` 档与非空 `onProgress` 路径保持原语义，补齐 `OriginalFileStoreTest` 接棒与宽限超时双单测。
+- **超大图懒初始化 `BitmapRegionDecoder` + `+1` 适配底图内存预热（`:feature:detail`）**：
+  - `TiledOriginalImageController` 首帧与 `BitmapRegionDecoder` 彻底解耦，仅解码 `≤ 2048px` 适配底图即刻上屏；仅当用户缩放至 `plan.sampleSize < baseLayerSampleSize` 时在后台单飞异步懒初始化 `BitmapRegionDecoder` 并重放最新视口瓦片，冷门不支持格式置 `decoderUnsupported` 保持底图降级展示；`release()` 不主动 `recycle()` 共享底图以防绘制竞态；
+  - 新增 [`TiledBaseBitmapCache`](../android/feature/detail/src/main/java/media/qimeng/app/feature/detail/image/TiledBaseBitmapCache.kt)（有界 LRU 上限 2 张 / 32 MiB，非 `NORMAL` 内存水位及 `onTrimMemory` `TRIM_HALF`/`CLEAR` 立即清空）；`DetailPreloadPolicy` 新增 `PreloadMode.BASE_AND_DISK` 并将 `MAX_DISK_PRELOAD_BYTES` 放宽至 `128 MiB`（保留 `4.0s` 传输硬保护与 `2.5s` 底图预热保护），窗口内优先最近 `+1` 最多 1 张超大图预解底图，`OriginalImageLoaderPipeline` 对 `TiledBaseBitmapCache` + `openCached` 双命中走 `0ms` 快路径（`source=memory_base`）；补齐 `TiledBaseAndLazyDecoderTest` 并同步 `DetailPreloadPolicyTest` / `DetailViewModelTest`。
+- **120 Hz 网格主线程瘦身、关闭 Coil 弱引用表与常驻 Tab 幽灵双实例根治**：
+  - `QimengNavHost` 非 `HOME` 常驻 Tab 在专属 `NavBackStackEntry` 登记前绝不回落 `residentEntry`，消除首点切 Tab 时在 HOME `ViewModelStore` 泄漏幽灵 ViewModel 与重复首屏请求（补 `TopLevelDestinationTest` 单测）；
+  - `QimengMediaGrid` 移除逐帧分配的 `GridScrollDeltaEvent` 与 `collectLatest` 协程取消重建，改为 `32ms` 节流采样 + 单复用停帧恢复协程，并在网格外层缓存共享 `cardShape`；`AllScreen` 用 `remember` 稳定卡片点击/长按回调；`QimengThumbnail` 缓存 `ColorPainter` 且 `paused = false` 时免写 `loaded` 消除每卡加载完成冗余重组；
+  - `CoilModule` 配置 `MemoryCache.Builder().weakReferencesEnabled(false)`，防止滑出 128 MiB 强引用池的 Hardware Bitmap 滞留 `EGL mtrack`；`server/internal/buildinfo/android-version-code.txt` 递增 `39 → 40`。
+- **视频头部 2 MiB 纯内存秒开预热与手势拖拽 `CLOSEST_SYNC` 跟手优化（`:feature:detail`）**：
+  - 新增 [`VideoHeadPrefetchCache`](../android/feature/detail/src/main/java/media/qimeng/app/feature/detail/video/VideoHeadPrefetchCache.kt)（纯内存严禁落盘，上限 2 条 / 4 MiB，单条最多 `Range: bytes=0-2097151` 预读 `2 MiB`，按 `stableKey` 索引，非 `NORMAL` 水位与 `onTrimMemory` `TRIM_HALF`/`CLEAR` 立即清空）；`VideoStage` 海报态仅在 `NORMAL` 内存 + 非 `SLOW` 弱网 + 非计费网 + `Lane P1` 约束下经 `@VideoStreamClient` 异步单飞预热并在离页/点播时自动取消；`OkHttpStreamEngine` 命中前缀 `0ms` 内存吐出首段并在读穿前缀末尾时无缝发 HTTP `Range` 续接（跳尾读 `moov` 直走原 Range 路径），经 `VideoPlayerPool` 接线并补齐 `VideoHeadPrefetchCacheTest`；
+  - `BiliPlayerView` 手势拖拽进度（`GESTURE_PROGRESS`）切至 `SeekParameters.CLOSEST_SYNC` 并按 `60ms` 节流实时 `seekTo`（进度条与时间文字逐帧实时更新），在 `ACTION_UP` / `ACTION_CANCEL`、`SeekBar.onStopTrackingTouch`、离窗/解绑与 `VideoPlayerPool.resetPlayerForPool` 统一恢复 `SeekParameters.EXACT` 后精准落位。
+- **文档、验证与边界**：零 OpenAPI / SDK / SQL / Go 业务代码 / Web 改动；同步更新 [`android/README.md`](../android/README.md) 与本记录；本地已跑 `python -X utf8 tools/check_docs.py` 与 `python -X utf8 tools/check_privacy.py`（未在本地执行 Gradle 构建/单测，编译、单测、lint 与出包交由云端 GitHub Actions 验证；未触碰 `8420` 真库与 `emulator-5554`）。
+
 ## docs(repo): 登记 PR #98 主干合入（master@dbc84433）与 PC / 真机 NX721J 双端云端更新台账（2026-12-21 第七百六十四笔）
 
 执行 AI：Gemini Neon（超高思考强度，PR #98 主干合入、云端双端出包、PC 服务端与真机覆盖装机及交接台账收口）

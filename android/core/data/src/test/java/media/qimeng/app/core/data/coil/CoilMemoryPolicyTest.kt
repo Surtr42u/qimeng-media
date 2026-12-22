@@ -79,8 +79,11 @@ class CoilMemoryPolicyTest {
         dispatchMemoryCacheTrimAction(maxSize, MemoryCacheTrimAction.CLEAR, trimmedSizes::add) { clearCalls++ }
         assertEquals(1, clearCalls)
 
-        // 真实 Coil MemoryCache 冒烟：确认 maxSizeBytes 封顶装配与 trimToSize / clear 均可安全调用
-        val realCache = MemoryCache.Builder().maxSizeBytes(maxSize).build()
+        // 真实 Coil MemoryCache 冒烟：确认 maxSizeBytes 封顶 + 关闭弱引用表装配与 trimToSize / clear 均可安全调用
+        val realCache = MemoryCache.Builder()
+            .maxSizeBytes(maxSize)
+            .weakReferencesEnabled(false)
+            .build()
         assertEquals(maxSize, realCache.maxSize)
         applyMemoryCacheTrimAction(realCache, MemoryCacheTrimAction.TRIM_HALF)
         applyMemoryCacheTrimAction(realCache, MemoryCacheTrimAction.CLEAR)

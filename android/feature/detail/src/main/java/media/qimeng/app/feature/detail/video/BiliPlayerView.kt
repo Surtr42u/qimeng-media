@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.Gravity
@@ -31,6 +32,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -268,6 +270,8 @@ class BiliPlayerView @JvmOverloads constructor(
     private companion object {
         const val GESTURE_NONE = 0
         const val GESTURE_PROGRESS = 1
+        /** 手势拖拽实时 seekTo 最小节流间隔（ms）：高码率/长 GOP 下配合 CLOSEST_SYNC 保持画面跟手不积压解码。 */
+        const val GESTURE_SEEK_THROTTLE_MS = 60L
         const val HIDE_DELAY = 5000L
         const val TOP_INDICATOR_DELAY = 1500L
         const val LONG_PRESS_SPEED = 2f
@@ -491,6 +495,7 @@ class BiliPlayerView @JvmOverloads constructor(
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     isSeekbarDragging = false
+                    ensureExactSeekParameters()
                     val d = duration
                     if (d > 0) {
                         val pos = (seekBar?.progress?.toLong() ?: 0) * d / 1000
@@ -641,8 +646,10 @@ class BiliPlayerView @JvmOverloads constructor(
         // （静音/1x），不快照会把用户已调的静音/倍速打回默认。默认 false 与既有行为逐行一致
         val targetMuted = if (adoptCurrentState) player.volume == 0f else isMuted
         val targetSpeed = if (adoptCurrentState) player.playbackParameters.speed else currentSpeed
+        restoreExactSeekMode()
         playerView.player?.removeListener(playerListener)
         playerView.player = player
+        ensureExactSeekParameters()
         player.addListener(playerListener)
         // W5 #50：全屏覆盖层等 adopt 场景挂载时 READY 转换早已发生（Listener 只报状态变化，
         // 原唯一赋值点 onPlaybackStateChanged 在新视图上永不触发 → 总时长恒 00:00），挂载即补同步
@@ -685,6 +692,7 @@ class BiliPlayerView @JvmOverloads constructor(
      * 视图经播放器听众滞留（surface 交接由调用方在退场序列里调 [rebindPlayer] 完成）。
      */
     fun detachPlayer() {
+        restoreExactSeekMode()
         playerView.player?.removeListener(playerListener)
         playerView.player = null
         // 适配点⑯：退场视图不再保留可见字幕（下次挂载由 syncSubtitleVisibility 重新判定）
@@ -1295,6 +1303,26 @@ class BiliPlayerView @JvmOverloads constructor(
         postDelayed(hideTopIndicatorRunnable, TOP_INDICATOR_DELAY)
     }
 
+    private var lastGestureSeekAtMs = 0L
+    private var isUsingClosestSyncSeek = false
+
+    private fun enterFastSeekMode() {
+        if (isUsingClosestSyncSeek) return
+        (playerView.player as? ExoPlayer)?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        isUsingClosestSyncSeek = true
+    }
+
+    private fun restoreExactSeekMode() {
+        if (!isUsingClosestSyncSeek) return
+        (playerView.player as? ExoPlayer)?.setSeekParameters(SeekParameters.EXACT)
+        isUsingClosestSyncSeek = false
+    }
+
+    private fun ensureExactSeekParameters() {
+        (playerView.player as? ExoPlayer)?.setSeekParameters(SeekParameters.EXACT)
+        isUsingClosestSyncSeek = false
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (playerView.player == null) return false
         gestureDetector.onTouchEvent(event)
@@ -1324,6 +1352,8 @@ class BiliPlayerView @JvmOverloads constructor(
                             gestureType = GESTURE_PROGRESS
                             seekStartPos = playerView.player?.currentPosition ?: 0
                             seekDelta = 0
+                            lastGestureSeekAtMs = 0L
+                            enterFastSeekMode()
                         } else {
                             isGestureDragging = false
                         }
@@ -1347,7 +1377,12 @@ class BiliPlayerView @JvmOverloads constructor(
                                     progressBar.progress = ((newPos * 1000) / d).toInt()
                                     currentTimeText.text = formatMs(newPos)
                                     bottomBar.isVisible = true
-                                    playerView.player?.seekTo(newPos)
+                                    // 拖拽中以 CLOSEST_SYNC + 60ms 节流 seek，UI 进度条与时间文字仍逐帧实时更新。
+                                    val nowMs = SystemClock.elapsedRealtime()
+                                    if (nowMs - lastGestureSeekAtMs >= GESTURE_SEEK_THROTTLE_MS) {
+                                        lastGestureSeekAtMs = nowMs
+                                        playerView.player?.seekTo(newPos)
+                                    }
                                 }
                             }
                             GESTURE_NONE -> { isGestureDragging = false }
@@ -1390,8 +1425,13 @@ class BiliPlayerView @JvmOverloads constructor(
                 if (isGestureDragging) {
                     when (gestureType) {
                         GESTURE_PROGRESS -> {
-                            val newPos = max(0L, min(seekStartPos + seekDelta, duration))
-                            playerView.player?.seekTo(newPos)
+                            // 收尾先切回 SeekParameters.EXACT 再精准落位，绝不残留 CLOSEST_SYNC。
+                            restoreExactSeekMode()
+                            val d = duration
+                            if (d > 0) {
+                                val newPos = max(0L, min(seekStartPos + seekDelta, d))
+                                playerView.player?.seekTo(newPos)
+                            }
                         }
                     }
                     gestureIndicator.isVisible = false
@@ -1401,6 +1441,7 @@ class BiliPlayerView @JvmOverloads constructor(
                         bottomBar.isVisible = false
                     }
                 }
+                restoreExactSeekMode()
                 isGestureDragging = false
                 gestureType = GESTURE_NONE
             }
@@ -1424,6 +1465,7 @@ class BiliPlayerView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        restoreExactSeekMode()
         removeCallbacks(updateProgressRunnable)
         removeCallbacks(hideControllerRunnable)
         removeCallbacks(hideTopIndicatorRunnable)
@@ -1438,6 +1480,7 @@ class BiliPlayerView @JvmOverloads constructor(
 
     /** 跳转到指定位置 */
     fun seekToPosition(pos: Long) {
+        ensureExactSeekParameters()
         playerView.player?.seekTo(pos)
     }
 

@@ -47,6 +47,7 @@ import media.qimeng.app.feature.detail.image.OriginalImageLoadOutcome
 import media.qimeng.app.feature.detail.image.TiledOriginalImageController
 import media.qimeng.app.feature.detail.image.ZoomImageView
 import media.qimeng.app.feature.detail.image.loadOriginalImagePipeline
+import media.qimeng.app.feature.detail.image.rememberTiledBaseBitmapCache
 import media.qimeng.app.feature.detail.image.sampleTopLuminanceAsync
 
 /** 解码失败覆盖层文案区横向内边距（窄文案可读性；舞台中央提示不顶满宽） */
@@ -94,6 +95,7 @@ internal fun ZoomableOriginalImage(
     val originalAccess = remember(entryPoint) { entryPoint?.originalImageLoaderAccess() }
     val originalFileStore = remember(entryPoint) { entryPoint?.originalFileStore() }
     val schedulingSignals = remember(entryPoint) { entryPoint?.schedulingSignals() }
+    val tiledBaseBitmapCache = rememberTiledBaseBitmapCache(context)
     val currentOnLoading by rememberUpdatedState(onImageLoading)
     val currentOnLoaded by rememberUpdatedState(onImageLoaded)
     val currentOnLuminance by rememberUpdatedState(onLuminanceSampled)
@@ -199,6 +201,7 @@ internal fun ZoomableOriginalImage(
                             memoryPressureProvider = {
                                 schedulingSignals?.currentSnapshot()?.memoryPressure ?: MemoryPressure.NORMAL
                             },
+                            tiledBaseBitmapCache = tiledBaseBitmapCache,
                         )
                         when (outcome) {
                             is OriginalImageLoadOutcome.TiledReady -> {

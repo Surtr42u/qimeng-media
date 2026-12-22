@@ -1,6 +1,7 @@
 package media.qimeng.app.navigation
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -25,5 +26,37 @@ class TopLevelDestinationTest {
     fun `四 Tab 路由互不相同`() {
         val routes = TopLevelDestination.entries.map { it.route }
         assertEquals(routes.size, routes.toSet().size)
+    }
+
+    @Test
+    fun `常驻Tab宿主owner解析 - 非HOME在自身entry未登记时不回落residentEntry防止幽灵双VM`() {
+        val homeRoute = TopLevelDestination.HOME.route
+        val residentHomeEntry = "home-entry"
+        val allEntry = "all-entry"
+
+        // HOME 未登记时允许回落 residentEntry；已登记时优先用 registeredEntry
+        assertEquals(
+            residentHomeEntry,
+            resolveResidentTabOwner(homeRoute, homeRoute, registeredEntry = null, residentEntry = residentHomeEntry),
+        )
+        assertEquals(
+            "home-registered",
+            resolveResidentTabOwner(homeRoute, homeRoute, registeredEntry = "home-registered", residentEntry = residentHomeEntry),
+        )
+
+        // 非 HOME（相册/统计/我的）在空窗帧未登记时绝不回落 residentEntry，登记后返回专属 entry
+        assertNull(
+            resolveResidentTabOwner(TopLevelDestination.ALL.route, homeRoute, registeredEntry = null, residentEntry = residentHomeEntry),
+        )
+        assertNull(
+            resolveResidentTabOwner(TopLevelDestination.STATS.route, homeRoute, registeredEntry = null, residentEntry = residentHomeEntry),
+        )
+        assertNull(
+            resolveResidentTabOwner(TopLevelDestination.SETTINGS.route, homeRoute, registeredEntry = null, residentEntry = residentHomeEntry),
+        )
+        assertEquals(
+            allEntry,
+            resolveResidentTabOwner(TopLevelDestination.ALL.route, homeRoute, registeredEntry = allEntry, residentEntry = residentHomeEntry),
+        )
     }
 }

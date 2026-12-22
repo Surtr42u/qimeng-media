@@ -209,13 +209,19 @@ internal fun VideoStage(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val breadcrumbs: PlayerBreadcrumbTracker? = remember(context) {
+    val videoEntryPoint: VideoPlaybackEntryPoint? = remember(context) {
         runCatching {
             EntryPointAccessors.fromApplication(
                 context.applicationContext,
                 VideoPlaybackEntryPoint::class.java,
-            ).playerBreadcrumbTracker()
+            )
         }.getOrNull()
+    }
+    val breadcrumbs: PlayerBreadcrumbTracker? = remember(videoEntryPoint) {
+        videoEntryPoint?.playerBreadcrumbTracker()
+    }
+    val videoHeadPrefetchCache = remember(videoEntryPoint) {
+        videoEntryPoint?.videoHeadPrefetchCache()
     }
     val ownerId = remember(asset.id) { "${asset.id}:${UUID.randomUUID()}" }
     val machine = remember(ownerId) { VideoStageStateMachine() }
@@ -351,6 +357,14 @@ internal fun VideoStage(
                 )?.let { activity.requestedOrientation = it }
             }
         }
+    }
+
+    // 海报态视频头部纯内存预热（最多 2 MiB，严禁落盘）：仅在 NORMAL 内存 + 非弱网 + 非计费网 + Lane P1 下
+    // 预读视频前段；点击起播（stageMode 离开 POSTER）或离开页面时协程自动取消。
+    LaunchedEffect(asset.id, asset.origUrl, stageMode, videoHeadPrefetchCache) {
+        val url = asset.origUrl ?: return@LaunchedEffect
+        if (stageMode != VideoStageMode.POSTER) return@LaunchedEffect
+        videoHeadPrefetchCache?.prefetchHead(url)
     }
 
     // 进度轮询（3d 设计从简）：播放中每 1s 读 ExoPlayer 位置喂 VM 节流策略；

@@ -241,6 +241,9 @@ class SchedulingLaneCoordinator internal constructor(
         )
     }
 
+    /** 当前活跃网络是否为计费网络（由 `:core:data` 单点读取，避免业务模块直接依赖 `ConnectivityManager` 权限）。 */
+    fun isMeteredNetwork(): Boolean = isMeteredProvider()
+
     /** 查询指定通道当前裁决。 */
     fun decisionFor(lane: SchedulingLane): LaneDecision = currentStatus().decisionFor(lane)
 

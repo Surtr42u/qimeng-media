@@ -512,20 +512,20 @@ class DetailViewModelTest {
         val vm = viewModel(repo, batchIndex = batch, originalDiskCachePrefs = prefs)
         vm.heapUsedRatioProvider = { 0.3f }
         runCurrent()
-        // c 仍在挂起，a（6000x6000）降级 DISK_ONLY，d（512x512）进入 MEMORY_AND_DISK
+        // c 仍在挂起，a（6000x6000 超大图）进入 BASE_AND_DISK 底图预热，d（512x512）进入 MEMORY_AND_DISK
         assertEquals(
-            listOf("a" to PreloadMode.DISK_ONLY, "d" to PreloadMode.MEMORY_AND_DISK),
+            listOf("a" to PreloadMode.BASE_AND_DISK, "d" to PreloadMode.MEMORY_AND_DISK),
             vm.uiState.value.preloadTargets.map { it.assetId to it.mode },
         )
         gate.complete(Unit)
         advanceUntilIdle()
-        // c（60MB）返回后同样仅降级 DISK_ONLY，不进内存预热
+        // c（60MB 缺宽高大文件）返回后仅降级 DISK_ONLY，a 维持 BASE_AND_DISK
         assertEquals(
-            listOf("c" to PreloadMode.DISK_ONLY, "a" to PreloadMode.DISK_ONLY, "d" to PreloadMode.MEMORY_AND_DISK),
+            listOf("c" to PreloadMode.DISK_ONLY, "a" to PreloadMode.BASE_AND_DISK, "d" to PreloadMode.MEMORY_AND_DISK),
             vm.uiState.value.preloadTargets.map { it.assetId to it.mode },
         )
 
-        // 切至 OFF 档后，DISK_ONLY 目标立即跳过，仅留普通图 d
+        // 切至 OFF 档后，DISK_ONLY 与 BASE_AND_DISK 目标立即跳过，仅留普通图 d
         prefs.setQuota(OriginalDiskCacheQuota.OFF)
         advanceUntilIdle()
         assertEquals(
