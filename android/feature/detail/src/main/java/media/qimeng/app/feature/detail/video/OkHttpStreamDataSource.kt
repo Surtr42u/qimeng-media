@@ -41,6 +41,19 @@ internal class OkHttpHttpStatusException(
 /** 纯越界异常：服务端 200/206 返回体不足以跳过请求起点时由 [OkHttpStreamDataSource] 映射。 */
 internal class OkHttpPositionOutOfRangeException : IOException("Requested read position is out of range")
 
+/** `OkHttpStreamDataSource.open()` 与 `read()` 共用的异常映射分型（纯 JVM 可测）。 */
+internal enum class StreamIoExceptionKind {
+    HTTP_STATUS,
+    POSITION_OUT_OF_RANGE,
+    GENERIC_IO,
+}
+
+internal fun classifyStreamIoException(error: IOException): StreamIoExceptionKind = when (error) {
+    is OkHttpHttpStatusException -> StreamIoExceptionKind.HTTP_STATUS
+    is OkHttpPositionOutOfRangeException -> StreamIoExceptionKind.POSITION_OUT_OF_RANGE
+    else -> StreamIoExceptionKind.GENERIC_IO
+}
+
 /**
  * 构造符合 RFC 9110 的 HTTP `Range` 请求头：
  * - `position == 0 && length == C.LENGTH_UNSET`：返回 `null`（全量读取无需 Range）；
@@ -438,16 +451,19 @@ internal class OkHttpStreamEngine(
             skipFully(stream, bytesToSkip)
         }
 
-        if (bytesToRead == STREAM_LENGTH_UNSET) {
-            val responseSpan = resolveHttpResponseContentLength(contentLengthHeader, contentRangeHeader)
-            val availableAfterSkip = when {
-                responseSpan == STREAM_LENGTH_UNSET -> STREAM_LENGTH_UNSET
-                responseCode == HTTP_OK && position > 0L -> (responseSpan - position).coerceAtLeast(0L)
-                responseCode == HTTP_PARTIAL_CONTENT && bytesToSkip > 0L -> (responseSpan - bytesToSkip).coerceAtLeast(0L)
-                else -> responseSpan
-            }
-            if (availableAfterSkip != STREAM_LENGTH_UNSET) {
-                bytesToRead = bytesReadInOpen + availableAfterSkip
+        val responseSpan = resolveHttpResponseContentLength(contentLengthHeader, contentRangeHeader)
+        val availableAfterSkip = when {
+            responseSpan == STREAM_LENGTH_UNSET -> STREAM_LENGTH_UNSET
+            responseCode == HTTP_OK && position > 0L -> (responseSpan - position).coerceAtLeast(0L)
+            responseCode == HTTP_PARTIAL_CONTENT && bytesToSkip > 0L -> (responseSpan - bytesToSkip).coerceAtLeast(0L)
+            else -> responseSpan
+        }
+        if (availableAfterSkip != STREAM_LENGTH_UNSET) {
+            val clampedTotal = bytesReadInOpen + availableAfterSkip
+            bytesToRead = if (bytesToRead == STREAM_LENGTH_UNSET) {
+                clampedTotal
+            } else {
+                min(bytesToRead, clampedTotal)
             }
         }
         return true
@@ -680,23 +696,8 @@ internal class OkHttpStreamDataSource private constructor(
                 length = dataSpec.length,
                 allowGzip = (dataSpec.flags and DataSpec.FLAG_ALLOW_GZIP) != 0,
             )
-        } catch (statusError: OkHttpHttpStatusException) {
-            throw HttpDataSource.InvalidResponseCodeException(
-                statusError.responseCode,
-                statusError.responseMessage,
-                null,
-                statusError.responseHeaders,
-                dataSpec,
-                statusError.responseBody,
-            )
-        } catch (_: OkHttpPositionOutOfRangeException) {
-            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         } catch (ioe: IOException) {
-            throw HttpDataSource.HttpDataSourceException.createForIOException(
-                ioe,
-                dataSpec,
-                HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-            )
+            throw mapStreamIoException(ioe, dataSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN)
         }
 
         opened = true
@@ -710,15 +711,35 @@ internal class OkHttpStreamDataSource private constructor(
         val read = try {
             engine.read(buffer, offset, length)
         } catch (ioe: IOException) {
-            throw HttpDataSource.HttpDataSourceException.createForIOException(
-                ioe,
-                spec,
-                HttpDataSource.HttpDataSourceException.TYPE_READ,
-            )
+            throw mapStreamIoException(ioe, spec, HttpDataSource.HttpDataSourceException.TYPE_READ)
         }
         if (read == -1) return C.RESULT_END_OF_INPUT
         bytesTransferred(read)
         return read
+    }
+
+    private fun mapStreamIoException(
+        error: IOException,
+        dataSpec: DataSpec,
+        @HttpDataSource.HttpDataSourceException.Type type: Int,
+    ): IOException = when (classifyStreamIoException(error)) {
+        StreamIoExceptionKind.HTTP_STATUS -> {
+            val statusError = error as OkHttpHttpStatusException
+            HttpDataSource.InvalidResponseCodeException(
+                statusError.responseCode,
+                statusError.responseMessage,
+                null,
+                statusError.responseHeaders,
+                dataSpec,
+                statusError.responseBody,
+            )
+        }
+
+        StreamIoExceptionKind.POSITION_OUT_OF_RANGE ->
+            DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+
+        StreamIoExceptionKind.GENERIC_IO ->
+            HttpDataSource.HttpDataSourceException.createForIOException(error, dataSpec, type)
     }
 
     override fun close() {

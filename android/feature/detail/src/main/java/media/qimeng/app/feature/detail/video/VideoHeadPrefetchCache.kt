@@ -3,7 +3,6 @@ package media.qimeng.app.feature.detail.video
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
-import android.net.ConnectivityManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayOutputStream
 import java.util.LinkedHashMap
@@ -326,13 +325,10 @@ class VideoHeadPrefetchCache @Inject constructor(
 
     private fun isSafeToPrefetchNow(): Boolean {
         val snap = schedulingSignals.currentSnapshot()
-        val isMetered = runCatching {
-            appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
-        }.getOrDefault(false)
         return shouldPrefetchVideoHead(
             memoryPressure = snap.memoryPressure,
             bandwidthTier = snap.bandwidthTier,
-            isMeteredNetwork = isMetered,
+            isMeteredNetwork = laneCoordinator.isMeteredNetwork(),
         )
     }
 

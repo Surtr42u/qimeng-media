@@ -646,8 +646,10 @@ class BiliPlayerView @JvmOverloads constructor(
         // （静音/1x），不快照会把用户已调的静音/倍速打回默认。默认 false 与既有行为逐行一致
         val targetMuted = if (adoptCurrentState) player.volume == 0f else isMuted
         val targetSpeed = if (adoptCurrentState) player.playbackParameters.speed else currentSpeed
+        restoreExactSeekMode()
         playerView.player?.removeListener(playerListener)
         playerView.player = player
+        ensureExactSeekParameters()
         player.addListener(playerListener)
         // W5 #50：全屏覆盖层等 adopt 场景挂载时 READY 转换早已发生（Listener 只报状态变化，
         // 原唯一赋值点 onPlaybackStateChanged 在新视图上永不触发 → 总时长恒 00:00），挂载即补同步

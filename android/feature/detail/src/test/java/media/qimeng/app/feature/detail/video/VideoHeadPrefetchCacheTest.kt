@@ -2,6 +2,7 @@ package media.qimeng.app.feature.detail.video
 
 import android.content.ComponentCallbacks2
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -18,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -248,6 +250,131 @@ class VideoHeadPrefetchCacheTest {
             } finally {
                 engine.close()
             }
+        }
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+    }
+
+    @Test
+    fun `未知总长缓存前缀叠加定长length超实际文件尾 - 续接响应收紧bytesToRead正常EOF不抛EOFException`() {
+        val fullPayload = ByteArray(6 * 1024) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+        val headSize = 4 * 1024
+        val client = OkHttpClient()
+
+        LoopbackHttpServer { req, socket ->
+            val out = socket.getOutputStream()
+            val range = req.headers["range"]
+            // 请求 bytes=4096-9999，但文件真实总长仅 6144：服务端返回实际剩余 2048 字节
+            val slice = fullPayload.copyOfRange(headSize, fullPayload.size)
+            assertEquals("bytes=$headSize-9999", range)
+            out.write(
+                ("HTTP/1.1 206 Partial Content\r\n" +
+                    "Content-Range: bytes $headSize-${fullPayload.size - 1}/${fullPayload.size}\r\n" +
+                    "Content-Length: ${slice.size}\r\n" +
+                    "Connection: close\r\n\r\n").toByteArray(),
+            )
+            out.write(slice)
+            out.flush()
+        }.use { server ->
+            val url = server.url("/media/orig/unknown-total?exp=1&sig=s")
+            val cache = VideoHeadPrefetchCacheCore()
+            cache.put(
+                SignedMediaCacheKeys.stableKey(url)!!,
+                CachedVideoHead(bytes = fullPayload.copyOfRange(0, headSize), totalLength = STREAM_LENGTH_UNSET),
+            )
+            val engine = OkHttpStreamEngine(
+                callFactory = client,
+                headCacheLookup = { u -> cache.get(SignedMediaCacheKeys.stableKey(u) ?: u) },
+            )
+            try {
+                // length=10000 超过真实文件尾 6144；续接后 bytesToRead 应收紧到 6144 并正常返回 EOF
+                assertEquals(10_000L, engine.open(url = url, position = 0L, length = 10_000L))
+                val actual = readAll(engine)
+                assertArrayEquals(fullPayload, actual)
+                assertEquals(1, server.recordedRequests.size)
+            } finally {
+                engine.close()
+            }
+        }
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+    }
+
+    @Test
+    fun `续接阶段服务端返回403或404 - 抛出OkHttpHttpStatusException并按open同口径映射异常分型`() {
+        val headBytes = ByteArray(2048) { 0x42 }
+        val client = OkHttpClient()
+
+        LoopbackHttpServer { req, socket ->
+            val out = socket.getOutputStream()
+            if (req.requestLine.contains("expired")) {
+                out.write(
+                    ("HTTP/1.1 403 Forbidden\r\n" +
+                        "X-Auth: expired\r\n" +
+                        "Content-Length: 7\r\n" +
+                        "Connection: close\r\n\r\nexpired").toByteArray(),
+                )
+            } else {
+                out.write(
+                    ("HTTP/1.1 404 Not Found\r\n" +
+                        "Content-Length: 7\r\n" +
+                        "Connection: close\r\n\r\nmissing").toByteArray(),
+                )
+            }
+            out.flush()
+        }.use { server ->
+            val expiredUrl = server.url("/media/orig/expired-video?exp=1&sig=old")
+            val missingUrl = server.url("/media/orig/missing-video?exp=1&sig=old")
+            val cache = VideoHeadPrefetchCacheCore()
+            cache.put(SignedMediaCacheKeys.stableKey(expiredUrl)!!, CachedVideoHead(headBytes, 10_000L))
+            cache.put(SignedMediaCacheKeys.stableKey(missingUrl)!!, CachedVideoHead(headBytes, 10_000L))
+            val engine = OkHttpStreamEngine(
+                callFactory = client,
+                headCacheLookup = { u -> cache.get(SignedMediaCacheKeys.stableKey(u) ?: u) },
+            )
+
+            // 1. 403 续接失败：保留 403 状态码、响应头与响应体，映射分型为 HTTP_STATUS（对应 InvalidResponseCodeException）
+            try {
+                assertEquals(10_000L, engine.open(url = expiredUrl, position = 0L, length = STREAM_LENGTH_UNSET))
+                val prefix = ByteArray(headBytes.size)
+                assertEquals(headBytes.size, engine.read(prefix, 0, prefix.size))
+                try {
+                    engine.read(ByteArray(256), 0, 256)
+                    fail("Expected OkHttpHttpStatusException(403) on continuation")
+                } catch (statusErr: OkHttpHttpStatusException) {
+                    assertEquals(403, statusErr.responseCode)
+                    assertEquals("expired", statusErr.responseHeaders["X-Auth"]?.firstOrNull())
+                    assertEquals("expired", String(statusErr.responseBody))
+                    assertEquals(StreamIoExceptionKind.HTTP_STATUS, classifyStreamIoException(statusErr))
+                }
+            } finally {
+                engine.close()
+            }
+
+            // 2. 404 续接失败与越界/通用 IO 异常分型验证
+            try {
+                assertEquals(10_000L, engine.open(url = missingUrl, position = 0L, length = STREAM_LENGTH_UNSET))
+                val prefix = ByteArray(headBytes.size)
+                assertEquals(headBytes.size, engine.read(prefix, 0, prefix.size))
+                try {
+                    engine.read(ByteArray(256), 0, 256)
+                    fail("Expected OkHttpHttpStatusException(404) on continuation")
+                } catch (statusErr: OkHttpHttpStatusException) {
+                    assertEquals(404, statusErr.responseCode)
+                    assertEquals(StreamIoExceptionKind.HTTP_STATUS, classifyStreamIoException(statusErr))
+                }
+            } finally {
+                engine.close()
+            }
+
+            assertEquals(
+                StreamIoExceptionKind.POSITION_OUT_OF_RANGE,
+                classifyStreamIoException(OkHttpPositionOutOfRangeException()),
+            )
+            assertEquals(
+                StreamIoExceptionKind.GENERIC_IO,
+                classifyStreamIoException(IOException("network reset")),
+            )
         }
         client.dispatcher.executorService.shutdown()
         client.connectionPool.evictAll()

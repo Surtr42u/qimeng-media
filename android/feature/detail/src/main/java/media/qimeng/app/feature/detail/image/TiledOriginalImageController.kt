@@ -61,10 +61,24 @@ internal enum class LazyDecoderDispatch {
     UNSUPPORTED_OR_RELEASED,
 }
 
+/** 视口调度裁决与单调视口序号（用于守卫异步懒初始化完成后的重放不覆写更新视口）。 */
+internal data class ViewportDispatchResult(
+    val dispatch: LazyDecoderDispatch,
+    val seq: Long,
+)
+
+/** 懒初始化完成结果（含捕获时的视口快照与期望视口序号）。 */
+internal data class LazyDecoderInitResult(
+    val installed: Boolean,
+    val replayViewport: ViewportSnapshot?,
+    val expectedSeq: Long,
+)
+
 /**
- * 纯 JVM 懒初始化区域解码器状态机（单飞异步初始化 + 最新视口重放 + 不可用降级 + 竞态安全释放）：
+ * 纯 JVM 懒初始化区域解码器状态机（单飞异步初始化 + 视口序号守卫重放 + 不可用降级 + 竞态安全释放）：
  * - 首帧不放大（`planSampleSize >= baseLayerSampleSize`）绝不触发解码器创建；
- * - 缩放期间多次请求合并为单飞初始化并只重放最后一次 [lastViewport]；
+ * - 缩放期间多次请求合并为单飞初始化并递增 [viewportSeq]，初始化完成仅当 `viewportSeq == expectedSeq`
+ *   时才重放 [lastViewport]，绝不跨线程覆写主线程已推进的最新视口/层级；
  * - 初始化完成时若控制器已释放，返回 `installed = false` 由调用方即时回收新解码器。
  */
 internal class LazyRegionDecoderState<D : Any> {
@@ -87,33 +101,47 @@ internal class LazyRegionDecoderState<D : Any> {
         private set
 
     private var initInFlight: Boolean = false
+    private var viewportSeq: Long = 0L
+
+    val currentViewportSeq: Long
+        get() = synchronized(lock) { viewportSeq }
 
     fun onViewportRequested(
         viewport: ViewportSnapshot,
         planSampleSize: Int,
         baseLayerSampleSize: Int,
         hasTiles: Boolean,
-    ): LazyDecoderDispatch = synchronized(lock) {
-        if (isReleased) return LazyDecoderDispatch.UNSUPPORTED_OR_RELEASED
+    ): ViewportDispatchResult = synchronized(lock) {
+        viewportSeq += 1L
+        val seq = viewportSeq
+        if (isReleased) return ViewportDispatchResult(LazyDecoderDispatch.UNSUPPORTED_OR_RELEASED, seq)
         lastViewport = viewport
         if (planSampleSize >= baseLayerSampleSize || !hasTiles) {
-            return LazyDecoderDispatch.BASE_ONLY
+            return ViewportDispatchResult(LazyDecoderDispatch.BASE_ONLY, seq)
         }
-        if (decoderUnsupported) return LazyDecoderDispatch.UNSUPPORTED_OR_RELEASED
-        if (decoder != null) return LazyDecoderDispatch.DECODE_TILES
-        if (initInFlight) return LazyDecoderDispatch.INIT_IN_FLIGHT
+        if (decoderUnsupported) return ViewportDispatchResult(LazyDecoderDispatch.UNSUPPORTED_OR_RELEASED, seq)
+        if (decoder != null) return ViewportDispatchResult(LazyDecoderDispatch.DECODE_TILES, seq)
+        if (initInFlight) return ViewportDispatchResult(LazyDecoderDispatch.INIT_IN_FLIGHT, seq)
         initInFlight = true
-        LazyDecoderDispatch.START_INIT
+        ViewportDispatchResult(LazyDecoderDispatch.START_INIT, seq)
     }
 
-    fun onInitSucceeded(created: D): Pair<Boolean, ViewportSnapshot?> = synchronized(lock) {
+    fun onInitSucceeded(created: D): LazyDecoderInitResult = synchronized(lock) {
         initInFlight = false
         if (isReleased || decoder != null) {
-            false to null
+            LazyDecoderInitResult(installed = false, replayViewport = null, expectedSeq = 0L)
         } else {
             decoder = created
-            true to lastViewport
+            LazyDecoderInitResult(
+                installed = true,
+                replayViewport = lastViewport,
+                expectedSeq = viewportSeq,
+            )
         }
+    }
+
+    fun isViewportCurrent(expectedSeq: Long): Boolean = synchronized(lock) {
+        !isReleased && viewportSeq == expectedSeq
     }
 
     fun onInitFailed() {
@@ -134,6 +162,7 @@ internal class LazyRegionDecoderState<D : Any> {
     fun release(): D? = synchronized(lock) {
         if (isReleased) return null
         isReleased = true
+        viewportSeq += 1L
         initInFlight = false
         lastViewport = null
         val active = decoder
@@ -308,36 +337,33 @@ internal class TiledOriginalImageController private constructor(
             displayScale = displayScale,
             baseLayerSampleSize = baseLayerSampleSize,
         )
-        activeSampleSize = plan.sampleSize
+        val requestResult = decoderState.onViewportRequested(
+            viewport = viewport,
+            planSampleSize = plan.sampleSize,
+            baseLayerSampleSize = baseLayerSampleSize,
+            hasTiles = plan.tiles.isNotEmpty(),
+        )
+        synchronized(cacheLock) {
+            if (!decoderState.isViewportCurrent(requestResult.seq)) return
+            activeSampleSize = plan.sampleSize
+            when (requestResult.dispatch) {
+                LazyDecoderDispatch.BASE_ONLY,
+                LazyDecoderDispatch.UNSUPPORTED_OR_RELEASED,
+                -> {
+                    cancelStaleTilesLocked(emptySet())
+                }
 
-        when (
-            decoderState.onViewportRequested(
-                viewport = viewport,
-                planSampleSize = plan.sampleSize,
-                baseLayerSampleSize = baseLayerSampleSize,
-                hasTiles = plan.tiles.isNotEmpty(),
-            )
-        ) {
-            LazyDecoderDispatch.BASE_ONLY,
-            LazyDecoderDispatch.UNSUPPORTED_OR_RELEASED,
-            -> {
-                cancelStaleTiles(emptySet())
-            }
-
-            LazyDecoderDispatch.START_INIT -> {
-                synchronized(cacheLock) {
-                    if (!decoderState.isReleased) {
-                        decoderInitJob = decodeScope.launch {
-                            initializeRegionDecoderAsync()
-                        }
+                LazyDecoderDispatch.START_INIT -> {
+                    decoderInitJob = decodeScope.launch {
+                        initializeRegionDecoderAsync()
                     }
                 }
-            }
 
-            LazyDecoderDispatch.INIT_IN_FLIGHT -> Unit
+                LazyDecoderDispatch.INIT_IN_FLIGHT -> Unit
 
-            LazyDecoderDispatch.DECODE_TILES -> {
-                scheduleTiles(plan)
+                LazyDecoderDispatch.DECODE_TILES -> {
+                    scheduleTilesLocked(plan)
+                }
             }
         }
     }
@@ -410,44 +436,61 @@ internal class TiledOriginalImageController private constructor(
         lease.close()
     }
 
-    private fun cancelStaleTiles(wantedKeys: Set<TileKey>) {
-        synchronized(cacheLock) {
-            if (decoderState.isReleased) return
-            val staleIterator = inFlightJobs.entries.iterator()
-            while (staleIterator.hasNext()) {
-                val entry = staleIterator.next()
-                if (entry.key !in wantedKeys) {
-                    entry.value.cancel()
-                    staleIterator.remove()
-                }
+    private fun cancelStaleTilesLocked(wantedKeys: Set<TileKey>) {
+        if (decoderState.isReleased) return
+        val staleIterator = inFlightJobs.entries.iterator()
+        while (staleIterator.hasNext()) {
+            val entry = staleIterator.next()
+            if (entry.key !in wantedKeys) {
+                entry.value.cancel()
+                staleIterator.remove()
             }
         }
     }
 
-    private fun scheduleTiles(plan: TileViewportPlan) {
+    private fun scheduleTilesLocked(plan: TileViewportPlan) {
+        if (decoderState.isReleased) return
         val wantedKeys = plan.tiles.mapTo(HashSet(plan.tiles.size)) { it.key }
+        cancelStaleTilesLocked(wantedKeys)
+        if (tileCache.maxBytes <= 0L) return
         val toLaunch = ArrayList<PlannedTile>()
-        synchronized(cacheLock) {
-            if (decoderState.isReleased) return
-            val staleIterator = inFlightJobs.entries.iterator()
-            while (staleIterator.hasNext()) {
-                val entry = staleIterator.next()
-                if (entry.key !in wantedKeys) {
-                    entry.value.cancel()
-                    staleIterator.remove()
-                }
+        for (tile in plan.tiles) {
+            if (tileCache.containsKey(tile.key) || inFlightJobs.containsKey(tile.key)) continue
+            toLaunch += tile
+        }
+        for (tile in toLaunch) {
+            val job = decodeScope.launch {
+                decodeAndStoreTile(tile, coroutineContext.job)
             }
-            if (tileCache.maxBytes <= 0L) return
-            for (tile in plan.tiles) {
-                if (tileCache.containsKey(tile.key) || inFlightJobs.containsKey(tile.key)) continue
-                toLaunch += tile
+            inFlightJobs[tile.key] = job
+        }
+    }
+
+    /** 仅当视口序号仍等于 [expectedSeq] 时重放可见瓦片，防止后台初始化线程覆写主线程已推进的最新视口。 */
+    private fun replayViewportIfCurrent(viewport: ViewportSnapshot, expectedSeq: Long) {
+        if (!decoderState.isViewportCurrent(expectedSeq)) return
+        val plan = planVisibleTiles(
+            imageWidth = logicalWidth,
+            imageHeight = logicalHeight,
+            visibleLeft = viewport.visibleLeft,
+            visibleTop = viewport.visibleTop,
+            visibleRight = viewport.visibleRight,
+            visibleBottom = viewport.visibleBottom,
+            displayScale = viewport.displayScale,
+            baseLayerSampleSize = baseLayerSampleSize,
+        )
+        val applied = synchronized(cacheLock) {
+            if (!decoderState.isViewportCurrent(expectedSeq)) return@synchronized false
+            activeSampleSize = plan.sampleSize
+            if (plan.sampleSize >= baseLayerSampleSize || plan.tiles.isEmpty()) {
+                cancelStaleTilesLocked(emptySet())
+            } else {
+                scheduleTilesLocked(plan)
             }
-            for (tile in toLaunch) {
-                val job = decodeScope.launch {
-                    decodeAndStoreTile(tile, coroutineContext.job)
-                }
-                inFlightJobs[tile.key] = job
-            }
+            true
+        }
+        if (applied && decoderState.isViewportCurrent(expectedSeq)) {
+            invalidateCallback?.invoke()
         }
     }
 
@@ -477,23 +520,17 @@ internal class TiledOriginalImageController private constructor(
             return
         }
 
-        val (installed, replayViewport) = synchronized(decoderLock) {
+        val initResult = synchronized(decoderLock) {
             decoderState.onInitSucceeded(created)
         }
-        if (!installed) {
+        if (!initResult.installed) {
             runCatching { if (!created.isRecycled) created.recycle() }
             return
         }
 
-        if (!decoderState.isReleased && replayViewport != null) {
-            updateViewport(
-                visibleLeft = replayViewport.visibleLeft,
-                visibleTop = replayViewport.visibleTop,
-                visibleRight = replayViewport.visibleRight,
-                visibleBottom = replayViewport.visibleBottom,
-                displayScale = replayViewport.displayScale,
-            )
-            invalidateCallback?.invoke()
+        val replayViewport = initResult.replayViewport
+        if (replayViewport != null) {
+            replayViewportIfCurrent(replayViewport, initResult.expectedSeq)
         }
     }
 

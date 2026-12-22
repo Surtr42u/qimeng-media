@@ -301,9 +301,10 @@ class RealOriginalFileStore internal constructor(
                     cancelImmediately = true
                 } else {
                     entry.graceCancelJob = appScope.launch(Dispatchers.Default) {
+                        val selfJob = coroutineContext.job
                         delay(handoffGraceMs)
                         val shouldCancel = synchronized(inFlightGuard) {
-                            if (entry.waiters == 0 && !entry.finished) {
+                            if (entry.graceCancelJob === selfJob && entry.waiters == 0 && !entry.finished) {
                                 if (inFlightDiskDownloads[entry.key] === entry) {
                                     inFlightDiskDownloads.remove(entry.key)
                                 }

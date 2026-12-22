@@ -3,10 +3,7 @@ package media.qimeng.app.core.ui.component
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -48,10 +45,11 @@ fun QimengThumbnail(
     diskCacheEnabled: Boolean = true,
     allowHardware: Boolean = true,
 ) {
-    // 「成功加载过」逐 model 记账：paused 恢复后（或 model 换新）重置，重新参与网络暂停门控
-    var loaded by remember(model) { mutableStateOf(false) }
+    // 「成功加载过」逐 model 记账：改用非 Snapshot 原始布尔数组，paused=false 时写入零 Compose 重组，
+    // 且 paused 从 false→true 重组时仍可准确读到已加载状态，兼顾 120 Hz 性能与公开契约。
+    val loadedRef = remember(model) { booleanArrayOf(false) }
     val context = LocalContext.current
-    val cacheOnly = paused && !loaded
+    val cacheOnly = paused && !loadedRef[0]
     // 禁磁盘、禁硬件位图或暂停网络时须构造请求级 ImageRequest；remember 防 recomposition 重建请求。
     // paused=true 时绝不将 model 置 null，仅禁用网络（networkCachePolicy=DISABLED），
     // 确保 RAM/磁盘已缓存缩略图在快速滑动时 0 灰块秒出。
@@ -68,7 +66,7 @@ fun QimengThumbnail(
     }
     // 占位/错误底：旧版 ?attr/qmColorChipBg → 本项目主题角色映射 secondaryContainer
     // （Theme.kt 映射注释；日 #F0F0F2 / 夜 #2E2E2E 成对），任务L L1 起替代 surfaceVariant；
-    // remember 共享同一 ColorPainter 消除每次重组双分配，且 paused=false 时不写 loaded 避免每张图完成触发冗余重组。
+    // remember 共享同一 ColorPainter 消除每次重组双分配。
     val placeholderColor = MaterialTheme.colorScheme.secondaryContainer
     val placeholderPainter = remember(placeholderColor) { ColorPainter(placeholderColor) }
     AsyncImage(
@@ -77,11 +75,7 @@ fun QimengThumbnail(
         contentScale = ContentScale.Crop,
         placeholder = placeholderPainter,
         error = placeholderPainter,
-        onSuccess = if (paused && !loaded) {
-            { loaded = true }
-        } else {
-            null
-        },
+        onSuccess = { loadedRef[0] = true },
         modifier = modifier,
     )
 }
