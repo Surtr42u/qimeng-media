@@ -1,4 +1,4 @@
-"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-21.1）MCP 契约与 §19/§20/§21/OBS/BL-MCP 核心单测。
+"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-21.2）MCP 契约与 §19/§20/§21/OBS/BL-MCP 核心单测。
 
 覆盖：
 - 精确 19 工具清单、tools/list 体积与估算 token ≤ 4,500、零 unavailable 噪音、严格版本锁；
@@ -130,8 +130,8 @@ class V4ContractAndBudgetTests(unittest.TestCase):
     def test_exact_19_tools_versions_and_zero_unavailable_noise(self):
         self.assertEqual("3.0.0", versions.PLATFORM_VERSION)
         self.assertEqual("4.0.0", versions.TOOL_CONTRACT_VERSION)
-        self.assertEqual("2026-12-21.1", versions.RULES_VERSION)
-        self.assertEqual("2026-12-21.1", versions.RULEPACK_VERSION)
+        self.assertEqual("2026-12-21.2", versions.RULES_VERSION)
+        self.assertEqual("2026-12-21.2", versions.RULEPACK_VERSION)
         self.assertEqual(list(EXPECTED_19_TOOLS), registry.tool_ids())
         self.assertEqual(19, len(registry.TOOLS))
         for retired in (
@@ -163,7 +163,7 @@ class V4ContractAndBudgetTests(unittest.TestCase):
         rules = rulepack.load_rules(RULES)
         self.assertEqual("3.0.0", rules["platform"]["platformVersion"])
         self.assertEqual("4.0.0", rules["platform"]["toolContractVersion"])
-        self.assertEqual("2026-12-21.1", rules["rulepackVersion"])
+        self.assertEqual("2026-12-21.2", rules["rulepackVersion"])
         self.assertEqual([], rulepack.consistency_problems(rules))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,7 +275,7 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B: {len(raw)}")
             self.assertFalse(card.get("truncated", False), f"{scene} unexpectedly truncated")
             self.assertEqual(scene, card["scene"])
-            self.assertEqual("2026-12-21.1", card["rulesVersion"])
+            self.assertEqual("2026-12-21.2", card["rulesVersion"])
 
     def test_scene_aliases_and_unknown_scene(self):
         cases = (

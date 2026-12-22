@@ -1,4 +1,4 @@
-## perf(app,docs): Android 超大图首帧与翻页预热、在途下载接力、120Hz 网格瘦身、常驻 Tab 幽灵双实例根治与视频秒开/拖拽跟手优化（2026-12-22 第七百六十五笔）
+## perf(app,docs): Android 超大图首帧与翻页预热、在途下载接力、120Hz 网格瘦身、常驻 Tab 幽灵双实例根治与视频秒开/拖拽跟手优化（2026-12-22 第七百六十七笔）
 
 执行 AI：Gemini 4 Neon（高思考强度，主控编排与 Android 底层性能实现）
 
@@ -14,6 +14,22 @@
   - 新增 [`VideoHeadPrefetchCache`](../android/feature/detail/src/main/java/media/qimeng/app/feature/detail/video/VideoHeadPrefetchCache.kt)（纯内存严禁落盘，上限 2 条 / 4 MiB，单条最多 `Range: bytes=0-2097151` 预读 `2 MiB`，按 `stableKey` 索引，非 `NORMAL` 水位与 `onTrimMemory` `TRIM_HALF`/`CLEAR` 立即清空）；`VideoStage` 海报态仅在 `NORMAL` 内存 + 非 `SLOW` 弱网 + 非计费网 + `Lane P1` 约束下经 `@VideoStreamClient` 异步单飞预热并在离页/点播时自动取消；`OkHttpStreamEngine` 命中前缀 `0ms` 内存吐出首段并在读穿前缀末尾时无缝发 HTTP `Range` 续接（跳尾读 `moov` 直走原 Range 路径），经 `VideoPlayerPool` 接线并补齐 `VideoHeadPrefetchCacheTest`；
   - `BiliPlayerView` 手势拖拽进度（`GESTURE_PROGRESS`）切至 `SeekParameters.CLOSEST_SYNC` 并按 `60ms` 节流实时 `seekTo`（进度条与时间文字逐帧实时更新），在 `ACTION_UP` / `ACTION_CANCEL`、`SeekBar.onStopTrackingTouch`、离窗/解绑与 `VideoPlayerPool.resetPlayerForPool` 统一恢复 `SeekParameters.EXACT` 后精准落位。
 - **文档、验证与边界**：零 OpenAPI / SDK / SQL / Go 业务代码 / Web 改动；同步更新 [`android/README.md`](../android/README.md) 与本记录；本地已跑 `python -X utf8 tools/check_docs.py` 与 `python -X utf8 tools/check_privacy.py`（未在本地执行 Gradle 构建/单测，编译、单测、lint 与出包交由云端 GitHub Actions 验证；未触碰 `8420` 真库与 `emulator-5554`）。
+
+## feat(tools,docs): MCP 宿主兼容性与调用优化、asset.update 批量化、本地字幕脚手架与启动器本机覆写入口（2026-12-21 第七百六十六笔）
+
+执行 AI：Gemini Neon（高思考强度，MCP 宿主 Schema/注解/只读裁剪/协作取消/批量更新、本地 D-19 字幕脚手架与启动器本机覆写支持）
+
+- **MCP 协议与调用逻辑优化**：`mcp_server.py` 新增单类型 `inputSchema` 投影（消除联合类型数组与无 `items` 数组，兼容 Antigravity/Gemini 等 OpenAPI 3.0 子集宿主）、精准化 `annotations`（仅高危确认 3 工具标 `destructiveHint=true`、只读工具标 `idempotentHint=true`）、`QIMENG_AI_READONLY=1` 与 `QIMENG_AI_DISABLED_TOOLS` 下裁剪 `tools/list` 纯写工具、只读调用取消/超时时经 `ToolContext.cancel_event` 协作终止 `tools_research._execute` 子进程；`execution.py` 按 `RuntimeConfig` 缓存 OpenAPI 能力核对结果；`registry.py` 补足高频复合工具易混参数短描述（全量 19 工具 `tools/list` 维持 ≤4,500 tokens）。
+- **`asset.update` 批量支持与 `twitter.archive` 预检**：`tools_asset.py` 的 `asset.update`（`2.1.0`）新增 `assetIds`（共享字段批量 ≤100）与 `items`（逐项批量 ≤100），批内仅拉取 1 次库/作者索引并保持单件失败隔离与 §19 COS 门禁；`twitter_engine.py` / `twitter_actions.py` 在 `status` 与 `push(dryRun=true)` 联动探测服务端 `localIngestReady` 并输出明确提醒。
+- **本地 D-19 字幕脚手架、安全边界补强与历史脚本清理**：新增 `tools/subtitle_kit/subtitle_tool.py`（`probe`/`transcribe`/`render`/`validate`，静默 `ffmpeg` + `local_files_only=True` 本地缓存 `faster-whisper`、按分辨率缩放 `PlayRes`/字号、默认拒覆与 D-19 校验）与单测 `tools/test_subtitle_kit.py`；`_server-common.cmd` 新增可选加载被 `.gitignore` 忽略的 `.env.local.cmd` 本机环境覆写入口；`tools_query.py` 的 `research_lens` 补齐直传 `file` 路径的 `pathguard`/`QIMENG_AI_STORAGES` 授权读根与链接段校验；清理 `tools/twitter_skill/scripts/` 下 10 个零引用历史单博主一次性脚本（对齐 `VENDORED.md`）。
+- **验证与文档同步**：同步 `tools/ai_maintenance/README.md`、`tools/README.md` 与本记录；运行 `test_ai_*.py`、`test_subtitle_kit.py`、`twitter_skill/tests/test_regressions.py`、`check_docs.py` 与 `check_privacy.py`（均使用隔离合成数据，未向 `8420` 真库写测试数据）。
+
+## docs(tools): 补充字幕/ASR 本地工具链规范并升级规则包至 2026-12-21.2（2026-12-21 第七百六十五笔）
+
+执行 AI：opencode-go-chat/deepseek-v4.1-flash（字幕/ASR 规范补充、规则包版本同步与文档校验）
+
+- **字幕/ASR 本地工具链规范补齐**：`tools/ai_maintenance/rules.json` 的 `subtitles` 与 `sceneGuides.subtitles` 增补本地工具链规则（MCP 19 工具不提供 ASR；生成前检查本机 Python `faster-whisper` 与 HuggingFace 缓存 `Systran/faster-whisper-large-v3`（主力）/ `-small`（快速初检），ffmpeg 静默抽取 16k 单声道 WAV 本地调用；勿重复下载已缓存模型、勿写入本机绝对路径），`tools/ai_maintenance/README.md` 同步增加「字幕 / ASR 本地执行约定（非 MCP 工具）」；规则包与 `rulesVersion` 升至 **`2026-12-21.2`**，同步更新 `versions.py`、现行权威文档版本引用及 4 份测试断言。
+- **验证与边界**：纯规则/文档与版本常量调整，零业务代码、OpenAPI、Schema 与迁移变化；已运行 `python -X utf8 tools/check_docs.py` 与规则包静态校验（`guide("subtitles")` ≤2,048 B、版本一致）；按约定未在本地运行自动单测/构建，未触碰 `8420` 真库与 Android 设备。
 
 ## docs(repo): 登记 PR #98 主干合入（master@dbc84433）与 PC / 真机 NX721J 双端云端更新台账（2026-12-21 第七百六十四笔）
 

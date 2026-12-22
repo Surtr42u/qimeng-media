@@ -354,7 +354,8 @@ def action_push(
             push_queue.append((key, rec, src, actual_hash))
 
         if dry_run:
-            authors_result.append({
+            local_ingest_ready = eng._probe_server_local_ingest_ready(ctx.client)
+            entry_preview = {
                 "name": author_dir.name,
                 "cosDirectory": cos_directory,
                 "toPushCount": len(push_queue),
@@ -364,7 +365,14 @@ def action_push(
                 ],
                 "autoRejectDeletedCount": len(auto_rejected),
                 "alreadyArchivedCount": len(already_archived_keys),
-            })
+                "localIngestReady": local_ingest_ready,
+            }
+            if local_ingest_ready is False:
+                entry_preview["pushWarning"] = (
+                    "服务端未配置 QIMENG_INGEST_LOCAL_ROOTS，正式 push 将被拒绝；"
+                    "请先在 Go 服务端配置包含暂存目录的读根并重启后端。"
+                )
+            authors_result.append(entry_preview)
             totals["ingested"] += len(push_queue)
             totals["rejected"] += len(auto_rejected)
             totals["alreadyPresent"] += len(already_archived_keys)

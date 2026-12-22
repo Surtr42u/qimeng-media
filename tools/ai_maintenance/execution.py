@@ -56,6 +56,7 @@ class RuntimeConfig:
         self._document = None
         self._openapi_sha256 = ""
         self._openapi_paths: list[str] = []
+        self._capability_cache: dict[str, list] = {}
 
     @property
     def rulepack_version(self) -> str:
@@ -77,6 +78,17 @@ class RuntimeConfig:
         if self._document is None:
             self._load_openapi()
         return self._document
+
+    def capability_checks(self, spec: registry.ToolSpec) -> list:
+        """按 spec.id 缓存当前不可变 OpenAPI 快照的能力核对结果，避免每次调用重复扫描。"""
+        if not spec.requirements:
+            return []
+        cached = self._capability_cache.get(spec.id)
+        if cached is not None:
+            return cached
+        checks = registry.capability_checks(spec, self.document())
+        self._capability_cache[spec.id] = checks
+        return checks
 
     def _load_openapi(self) -> None:
         try:
@@ -352,7 +364,7 @@ def _resolve_plan_ref_payload(tool_id, payload, *, env, config):
 
 
 def execute_tool(tool_id: str, payload, *, env=None, config: RuntimeConfig | None = None,
-                 skip_capability: bool = False) -> tuple[registry.ToolSpec, object]:
+                 skip_capability: bool = False, cancel_event=None) -> tuple[registry.ToolSpec, object]:
     """Validate and execute through the same trusted lifecycle as recipe primitives."""
     env = os.environ if env is None else env
     config = config or load_config(env)
@@ -363,8 +375,15 @@ def execute_tool(tool_id: str, payload, *, env=None, config: RuntimeConfig | Non
         payload = _resolve_plan_ref_payload(tool_id, payload, env=env, config=config)
 
     def operation(mark_started):
-        _, result = _execute_tool(tool_id, payload, env=env, config=config,
-                                  skip_capability=skip_capability, mark_started=mark_started)
+        kwargs = {
+            "env": env,
+            "config": config,
+            "skip_capability": skip_capability,
+            "mark_started": mark_started,
+        }
+        if cancel_event is not None:
+            kwargs["cancel_event"] = cancel_event
+        _, result = _execute_tool(tool_id, payload, **kwargs)
         return result
 
     effective_side_fx = False
@@ -383,7 +402,7 @@ def execute_tool(tool_id: str, payload, *, env=None, config: RuntimeConfig | Non
     return spec, result
 
 
-def _execute_tool(tool_id, payload, *, env, config, skip_capability, mark_started):
+def _execute_tool(tool_id, payload, *, env, config, skip_capability, mark_started, cancel_event=None):
     spec = registry.get(tool_id)
     if spec is None:
         raise errors.unknown_tool(tool_id)
@@ -417,7 +436,7 @@ def _execute_tool(tool_id, payload, *, env, config, skip_capability, mark_starte
     document = None
     if not skip_capability and spec.requirements:
         document = config.document()
-        checks = registry.capability_checks(spec, document)
+        checks = config.capability_checks(spec)
         overall = openapi.overall_status(checks)
         if overall == "unavailable":
             raise errors.capability_unavailable(tool_id, [check.to_dict() for check in checks])
@@ -449,6 +468,7 @@ def _execute_tool(tool_id, payload, *, env, config, skip_capability, mark_starte
         read_only_mode=config.read_only_mode,
         granted_permissions=config.granted_permissions,
         extras={"executorBudget": config.budget.report(include_identity=False)},
+        cancel_event=cancel_event,
     )
     mark_started()
     result = handler(context, payload)

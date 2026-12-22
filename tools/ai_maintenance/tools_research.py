@@ -130,8 +130,8 @@ def _pump(stream, sink: list[bytes], limit: int) -> None:
             pass
 
 
-def _execute(argv: list, *, env: dict, timeout: int) -> dict:
-    """运行 argv（列表，shell=False）；超时 kill 并按 124 报告。"""
+def _execute(argv: list, *, env: dict, timeout: int, cancel_event=None) -> dict:
+    """运行 argv（列表，shell=False）；超时或收到取消信号立即 kill 并按 124 报告。"""
     try:
         process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    stdin=subprocess.DEVNULL,
@@ -152,25 +152,62 @@ def _execute(argv: list, *, env: dict, timeout: int) -> dict:
     for thread in threads:
         thread.start()
     timed_out = False
-    try:
-        exit_code = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        process.kill()
+    cancelled = False
+    deadline = started + timeout
+    if cancel_event is None:
         try:
-            exit_code = process.wait(timeout=10)
+            exit_code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            exit_code = 124
+            timed_out = True
+            process.kill()
+            try:
+                exit_code = process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                exit_code = 124
+    else:
+        exit_code = 124
+        while True:
+            if cancel_event.is_set():
+                cancelled = True
+                process.kill()
+                try:
+                    exit_code = process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    exit_code = 124
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                process.kill()
+                try:
+                    exit_code = process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    exit_code = 124
+                break
+            try:
+                exit_code = process.wait(timeout=min(0.1, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
     for thread in threads:
         thread.join(timeout=5)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     return {
-        "exitCode": 124 if timed_out else exit_code,
+        "exitCode": 124 if (timed_out or cancelled) else exit_code,
         "timedOut": timed_out,
+        "cancelled": cancelled,
         "elapsedMs": elapsed_ms,
         "stdout": b"".join(stdout_chunks),
         "stderr": b"".join(stderr_chunks),
     }
+
+
+def _run_execute(ctx: ToolContext, argv: list, payload: dict) -> dict:
+    """兼容仅接受 (argv, env, timeout) 的单测 monkeypatch，仅在存在 cancel_event 时透传。"""
+    kwargs = {"env": _clean_env(ctx), "timeout": _timeout(payload)}
+    if getattr(ctx, "cancel_event", None) is not None:
+        kwargs["cancel_event"] = ctx.cancel_event
+    return _execute(argv, **kwargs)
 
 
 def _text(raw: bytes) -> str:
@@ -429,7 +466,7 @@ def research_image_pipeline(ctx: ToolContext, payload: dict) -> dict:
         argv.append("--deep")
     if payload.get("dryRun") is True:
         argv.append("--dry-run")
-    run = _execute(argv, env=_clean_env(ctx), timeout=_timeout(payload))
+    run = _run_execute(ctx, argv, payload)
     artifact_paths = [out, out.with_name(out.name + ".failures.jsonl")]
     return _result(run, script="run_pipeline.py", args=argv[1:],
                    artifact_paths=artifact_paths, directory=directory,
@@ -516,7 +553,7 @@ def research_image_search(ctx: ToolContext, payload: dict) -> dict:
             raise errors.invalid_input(script_name + " 只接受 jobsPath/jobsRef，不接受 imagePath/artifactRef")
     directory = _output_dir(ctx, payload.get("outDir"), "image-search")
     argv, out, script_file, replacements = _search_argv(ctx, payload, directory)
-    run = _execute(argv, env=_clean_env(ctx), timeout=_timeout(payload))
+    run = _run_execute(ctx, argv, payload)
     display_args = [replacements.get(item, item) for item in argv[1:]]
     return _result(run, script=script_file, args=display_args, artifact_paths=[out],
                    directory=directory,
@@ -541,7 +578,7 @@ def research_author_probe(ctx: ToolContext, payload: dict) -> dict:
             raise errors.invalid_input("fxtwitter 需要 target（handle/主页 URL/帖子 ID）")
         argv = _python() + [str(_script("fxtwitter_probe.py")), target.strip(),
                             "--out", str(out)]
-        run = _execute(argv, env=_clean_env(ctx), timeout=_timeout(payload))
+        run = _run_execute(ctx, argv, payload)
         return _result(run, script="fxtwitter_probe.py", args=argv[1:],
                        artifact_paths=[out], directory=directory,
                        notes=["平台字段（昵称/数字 ID/简介/头像 URL）来自 FxTwitter 公开接口。",
@@ -554,7 +591,7 @@ def research_author_probe(ctx: ToolContext, payload: dict) -> dict:
         raise errors.invalid_input("kemono 需要 creator（服务内作者 ID）")
     argv = _python() + [str(_script("kemono_probe.py")), "--service", service.strip(),
                         "--creator", creator.strip(), "--pretty"]
-    run = _execute(argv, env=_clean_env(ctx), timeout=_timeout(payload))
+    run = _run_execute(ctx, argv, payload)
     result_path = directory / "kemono-result.json"
     if run["exitCode"] == 0 and run["stdout"]:
         _write_log(directory, result_path.name, run["stdout"])
@@ -614,7 +651,7 @@ def research_media_probe(ctx: ToolContext, payload: dict) -> dict:
         if not isinstance(frames, str) or not _FRAMES_RE.match(frames):
             raise errors.invalid_input("frames 必须是逗号分隔的百分比，如 15,50,85")
         argv += ["--frames", frames]
-    run = _execute(argv, env=_clean_env(ctx), timeout=_timeout(payload))
+    run = _run_execute(ctx, argv, payload)
     artifact_paths = [out] + _directory_artifacts(frame_dir, limit=MAX_ARTIFACTS - 2)
     display_args = argv[1:]
     notes = ["帧抽到 <frameDir>/frames（默认工作根），只作识图输入，不入媒体库。",
@@ -662,7 +699,7 @@ def research_avatar_fetch(ctx: ToolContext, payload: dict) -> dict:
                 raise errors.invalid_input(f"urls[{position}] 必须是 http(s) URL")
             argv += ["--url", url]
     argv += ["--out-dir", str(directory), "--manifest", str(manifest)]
-    run = _execute(argv, env=_clean_env(ctx), timeout=_timeout(payload))
+    run = _run_execute(ctx, argv, payload)
     artifact_paths = [manifest] + _directory_artifacts(directory, limit=MAX_ARTIFACTS - 1)
     return _result(run, script="avatar_fetch.py", args=argv[1:],
                    artifact_paths=artifact_paths, directory=directory,

@@ -602,6 +602,19 @@ def _fetch_single_handle(
 # 5 个动作入口：status / fetch / review / reject / push
 # --------------------------------------------------------------------------- #
 
+def _probe_server_local_ingest_ready(api_client) -> bool | None:
+    """静默探测服务端 /api/v1/system/diagnostics 的 localIngestReady；不可达/老版本返回 None。"""
+    if api_client is None:
+        return None
+    try:
+        diag = api_client.get("/api/v1/system/diagnostics")
+    except Exception:
+        return None
+    if isinstance(diag, dict) and isinstance(diag.get("localIngestReady"), bool):
+        return diag["localIngestReady"]
+    return None
+
+
 def action_status(ctx) -> dict:
     """脱敏环境自检 + 依赖状态 + 注册表与暂存区只读概览（绝不回显真实路径或 Cookie）。"""
     env = dict(getattr(ctx, "env", None) or {})
@@ -646,7 +659,10 @@ def action_status(ctx) -> dict:
                 "counts": counts,
             })
 
-    return {
+    api_client = _optional_api_client(ctx)
+    local_ingest_ready = _probe_server_local_ingest_ready(api_client)
+    push_ready = bool(status.get("ready") and local_ingest_ready is not False)
+    out = {
         "action": "status",
         "implemented": True,
         "actions": ["status", "fetch", "review", "reject", "push"],
@@ -654,11 +670,19 @@ def action_status(ctx) -> dict:
         "optionalDependencies": deps,
         "missingDependencies": missing_deps,
         "fetchReady": bool(status["ready"] and not missing_deps),
+        "localIngestReady": local_ingest_ready,
+        "pushReady": push_ready,
         "registryTargetCount": len(reg_targets),
         "registryTargets": reg_targets,
         "stagedAuthors": staged_summary,
         "pushMode": "go_ingest_local_batch_cos_only",
     }
+    if local_ingest_ready is False:
+        out["pushWarning"] = (
+            "服务端未配置本机入库读根（QIMENG_INGEST_LOCAL_ROOTS），"
+            "twitter.archive(action='push') 将被服务端拒绝；请在 Go 服务端环境配置包含暂存目录的读根并重启后端。"
+        )
+    return out
 
 
 def action_fetch(ctx, *, handle: str | None = None, max_tweets: int | None = None, dry_run: bool = False) -> dict:

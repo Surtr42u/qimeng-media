@@ -55,7 +55,7 @@ class MediaDirectoryTest(unittest.TestCase):
 
         client = _FakeClient({"items": [], "nextCursor": None}, [{"id": "lib-1", "name": "合成库"}])
         ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={},
-                          target="127.0.0.1:18080", rulepack_version="2026-12-21.1")
+                          target="127.0.0.1:18080", rulepack_version="2026-12-21.2")
         result = tools_organize.asset_organize(
             ctx, {"assetId": "raw-1", "targetDirectory": "合集/朱诺", "dryRun": True})
         self.assertEqual("dry_run", result["status"])
@@ -71,7 +71,7 @@ class MediaDirectoryTest(unittest.TestCase):
 
         client = _FakeClient({"items": [], "nextCursor": None}, [{"id": "lib-1", "name": "合成库"}])
         ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={},
-                          target="127.0.0.1:18080", rulepack_version="2026-12-21.1")
+                          target="127.0.0.1:18080", rulepack_version="2026-12-21.2")
         result = tools_organize.asset_organize(
             ctx, {"assetId": "raw-1", "targetDirectory": "", "dryRun": True})
         self.assertEqual("dry_run", result["status"])
@@ -80,7 +80,7 @@ class MediaDirectoryTest(unittest.TestCase):
     def test_invalid_directory_is_rejected_before_any_call(self):
         client = _FakeClient({"items": [], "nextCursor": None}, [{"id": "lib-1", "name": "合成库"}])
         ctx = ToolContext(client=client, rules={"mediaOrganize": {}}, env={},
-                          target="127.0.0.1:18080", rulepack_version="2026-12-21.1")
+                          target="127.0.0.1:18080", rulepack_version="2026-12-21.2")
         for value in ("../escape", "/abs/path", "C:\\media", "a//b", "a/./b"):
             with self.assertRaises(errors.ToolError) as caught:
                 tools_media._directory({"directory": value})

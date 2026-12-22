@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-12-21.1",
-  "rulepackVersion": "2026-12-21.1",
+  "rulesVersion": "2026-12-21.2",
+  "rulepackVersion": "2026-12-21.2",
   "platform": {
     "platformVersion": "3.0.0",
     "toolContractVersion": "4.0.0",
@@ -197,7 +197,8 @@
         "命名与优先级：主干必须与视频文件名逐字节一致（含空格/括号/大小写），格式 `.zh.ass`/`.en.ass`/`.ja.ass`；同语言优先级 `.ass > .ssa > .srt > .vtt`，UTF-8 ≤8MiB。",
         "ASS 样式基准：PlayResX/Y 取视频真实宽高，中文字体 Microsoft YaHei Bold、英文字体 Arial Bold，字号=高×0.05，MarginV=高×0.045，MarginLR=宽×0.05，单行中文 ≤18 字，只翻真实对白。",
         "查询与随迁：单件查轨用 asset.detail，批量看用 asset.sequence_gaps；asset.organize 改名/移动与 duplicate.manage 合并自动随迁不冲突字幕，冲突报 warnings 绝不覆盖。",
-        "ASR/字幕生成必须静默后台运行不发声，视频换分辨率须重算 PlayRes 与字号。"
+        "ASR/字幕生成必须静默后台运行不发声，视频换分辨率须重算 PlayRes 与字号。",
+        "本地 ASR 不在 MCP：生成字幕前先检查本机 Python `faster-whisper` 与 HuggingFace 缓存（`Systran/faster-whisper-large-v3` 主力、`-small` 快速初检），ffmpeg 静默抽取 16k 单声道 WAV 后本地调用；勿重复下载已缓存模型、勿把本机绝对路径入库。"
       ]
     },
     "organize": {
@@ -608,7 +609,8 @@
       "外挂字幕不进视频同目录、不注册为媒体库；`5  字幕`（数字 5 + 两个空格）为服务端固定常量，严禁改名。",
       "文件名主干必须与视频文件名逐字节一致（含空格/括号/大小写）；语言段如 `.zh.ass`（默认轨）/ `.en.ass` / `.ja.ass`。",
       "同语言优先级：.ass > .ssa > .srt > .vtt；编码统一 UTF-8，单文件上限 8 MiB。",
-      "asset.organize 改名/移动与 duplicate.manage 合并自动随迁不冲突字幕，冲突报 warnings 绝不覆盖。"
+      "asset.organize 改名/移动与 duplicate.manage 合并自动随迁不冲突字幕，冲突报 warnings 绝不覆盖。",
+      "本地 ASR 不在 MCP：生成字幕前先检查本机 Python `faster-whisper` 与 HuggingFace 缓存（`Systran/faster-whisper-large-v3` 主力、`-small` 快速初检），ffmpeg 静默抽取 16k 单声道 WAV 后本地调用；勿重复下载已缓存模型、勿把本机绝对路径入库。"
     ],
     "assSpec": {
       "PlayResX": "视频真实宽度",

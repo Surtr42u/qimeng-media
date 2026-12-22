@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from urllib import parse
 
-from . import artifact_ref, client as http_client, errors
+from . import artifact_ref, client as http_client, errors, fileref, pathguard
 
 MAX_AUTHOR_PAGE_SIZE = 200
 DEFAULT_AUTHOR_PAGE_SIZE = 50
@@ -329,6 +330,45 @@ def lens_multipart(file_path: str) -> tuple[bytes, str]:
     return head + payload + tail, "multipart/form-data; boundary=" + boundary
 
 
+def _resolve_lens_file_path(ctx, raw_path) -> str:
+    """校验直传 file 位于 QIMENG_AI_READ_ROOTS 或 QIMENG_AI_STORAGES 授权根内且无链接段。"""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise errors.invalid_input("缺少 file")
+    env = dict(getattr(ctx, "env", None) or {})
+    try:
+        resolved = pathguard.resolve_local_path(
+            raw_path, env=env, must_exist=False, kind="file", mode="read"
+        )
+        return str(resolved)
+    except errors.ToolError as first_err:
+        roots = fileref.storages(env)
+        if not roots:
+            raise first_err
+        candidate = Path(raw_path.strip())
+        if not candidate.is_absolute() or ".." in candidate.parts:
+            raise first_err
+        cand_resolved = candidate.resolve(strict=False)
+        matched_root = None
+        for root in roots.values():
+            try:
+                cand_resolved.relative_to(root)
+                matched_root = root
+                break
+            except ValueError:
+                continue
+        if matched_root is None:
+            raise first_err
+        try:
+            candidate.relative_to(matched_root)
+            link_target = candidate
+        except ValueError:
+            link_target = cand_resolved
+        pathguard.assert_no_link_segments(link_target, matched_root, kind="file")
+        if candidate.exists() and (candidate.is_symlink() or pathguard.is_linkish(candidate)):
+            raise errors.path_unsafe("file 不能是符号链接/junction")
+        return str(cand_resolved)
+
+
 def research_lens(ctx, payload: dict) -> dict:
     file_value = payload.get("file")
     ref_value = payload.get("artifactRef")
@@ -343,6 +383,8 @@ def research_lens(ctx, payload: dict) -> dict:
             raise errors.artifact_context_invalid("当前上下文缺少规则版本，无法解析 artifactRef")
         file_value = str(artifact_ref.resolve_path(
             ref_value, env=ctx.env, rulepack_version=ctx.rulepack_version))
+    else:
+        file_value = _resolve_lens_file_path(ctx, file_value)
     body, content_type = lens_multipart(file_value)
     return ctx.client.post(
         "/api/v1/research/lens",

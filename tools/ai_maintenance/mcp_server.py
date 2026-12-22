@@ -81,17 +81,58 @@ def _result_response(request_id, result) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
+def _mcp_input_schema(node):
+    """将含 JSON Schema 联合类型（type: [...]）或无 items 数组的节点投影为单类型 Schema。
+
+    保持运行时 schema.validate 完整兼容，同时确保 Gemini/Antigravity 等 OpenAPI 3.0
+    子集宿主能稳定解析全部工具声明。
+    """
+    if not isinstance(node, dict):
+        return node
+    out: dict = {}
+    for key, value in node.items():
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {prop_k: _mcp_input_schema(prop_v) for prop_k, prop_v in value.items()}
+        elif key == "items" and isinstance(value, dict):
+            out[key] = _mcp_input_schema(value)
+        elif key == "additionalProperties" and isinstance(value, dict):
+            out[key] = _mcp_input_schema(value)
+        else:
+            out[key] = value
+    raw_type = out.get("type")
+    if isinstance(raw_type, list):
+        non_null = [t for t in raw_type if isinstance(t, str) and t != "null"]
+        if "array" in non_null:
+            out["type"] = "array"
+            out.setdefault("items", {"type": "string"})
+        elif "string" in non_null:
+            out["type"] = "string"
+        elif non_null:
+            out["type"] = non_null[0]
+        else:
+            out["type"] = "string"
+    if out.get("type") == "array" and "items" not in out:
+        out["items"] = {"type": "string"}
+    return out
+
+
 def _tool_descriptor(spec: registry.ToolSpec, document, *,
                      granted_permissions=None, env=None) -> dict:
     # Phase 5 D-18 / Wave 3：遵守 ADR-0056 保留 _meta.domain 分组字段，仅高危工具附加 requiresConfirmation。
-    annotations = {"readOnlyHint": spec.read_only, "destructiveHint": spec.side_effects}
+    # annotations 精准区分破坏性操作：仅需 confirm=true 的删除/不可逆合并标 destructiveHint=True，
+    # 避免普通入库/改标签/查询在宿主 UI 频繁触发高危确认弹窗。
+    annotations = {
+        "readOnlyHint": spec.read_only,
+        "destructiveHint": bool(spec.requires_confirmation),
+        "idempotentHint": bool(spec.read_only),
+    }
     meta: dict[str, object] = {"domain": spec.domain}
     if spec.requires_confirmation:
         meta["requiresConfirmation"] = True
     return {
         "name": spec.id,
         "description": spec.description,
-        "inputSchema": spec.input_schema,
+        "inputSchema": _mcp_input_schema(spec.input_schema),
         "annotations": annotations,
         "_meta": meta,
     }
@@ -122,7 +163,7 @@ class McpServer:
         if self.discovery not in ("lazy", "full"):
             raise errors.configuration_error("QIMENG_AI_MCP_DISCOVERY 必须为 lazy 或 full")
         self._published = {spec.id for spec in registry.TOOLS
-                           if _is_discovery_meta_tool(spec.id) or spec.id == "health.check"}
+                           if _is_discovery_meta_tool(spec.id)}
         self._publication_lock = threading.Lock()
         self._initialized = False
         # 写 stdout 与工具执行线程分离：调用期间主循环仍可处理取消通知。
@@ -147,8 +188,11 @@ class McpServer:
                 self.config = execution.load_config(self.env)
             return self.config
 
-    def _default_execute(self, tool_id: str, payload: dict):
-        return execution.execute_tool(tool_id, payload, env=self.env, config=self._load_config())
+    def _default_execute(self, tool_id: str, payload: dict, *, cancel_event=None):
+        return execution.execute_tool(
+            tool_id, payload, env=self.env, config=self._load_config(),
+            cancel_event=cancel_event,
+        )
 
     def handle_message(self, message: dict, cancelled: set) -> dict | None:
         """处理一条 JSON-RPC 消息；通知返回 None。异常在内部转为错误响应。"""
@@ -275,12 +319,20 @@ class McpServer:
     def _tools_list(self) -> dict:
         config = self._load_config()
         document = config.document()
-        return {"tools": [
-            _tool_descriptor(spec, document,
-                             granted_permissions=config.granted_permissions,
-                             env=self.env)
-            for spec in self._visible_tools()
-        ]}
+        tools = []
+        for spec in self._visible_tools():
+            if spec.id in config.disabled:
+                continue
+            # 只读模式下不暴露纯写工具（kind=="write"），省 token 且避免模型误调；
+            # mixed 工具（含只读动作）保留，其写动作仍由执行端 TOOL_DISABLED 拦截。
+            if config.read_only_mode and spec.kind == "write":
+                continue
+            tools.append(_tool_descriptor(
+                spec, document,
+                granted_permissions=config.granted_permissions,
+                env=self.env,
+            ))
+        return {"tools": tools}
 
     def _call_timeout(self, spec, arguments):
         if self._explicit_timeout:
@@ -317,14 +369,21 @@ class McpServer:
             and not unconfirmed_preview
         )
 
+        cancel_event = threading.Event()
+
+        def _invoke():
+            if self._execute == self._default_execute:
+                return self._default_execute(name, arguments, cancel_event=cancel_event)
+            return self._execute(name, arguments)
+
         def worker():
             try:
                 if is_write_call:
                     # 有副作用工具全局串行：异步 dispatch 后不允许两个写入同时落盘。
                     with self._write_tool_lock:
-                        outcome.put(("ok", self._execute(name, arguments)))
+                        outcome.put(("ok", _invoke()))
                 else:
-                    outcome.put(("ok", self._execute(name, arguments)))
+                    outcome.put(("ok", _invoke()))
             except errors.ToolError as exc:
                 outcome.put(("tool_error", exc))
             except (http_client.HTTPStatusError, http_client.NetworkError, http_client.ResponseError) as exc:
@@ -347,8 +406,11 @@ class McpServer:
                             _log("cancel ignored for side-effect tool: " + name)
                             cancel_noted = True
                     else:
+                        cancel_event.set()
                         return _error_response(request_id, CALL_CANCELLED, "Request cancelled")
                 if time.monotonic() >= deadline:
+                    if not is_write_call:
+                        cancel_event.set()
                     _log("tool call timeout: " + name)
                     return _error_response(request_id, CALL_TIMEOUT,
                                            "Tool call timed out: " + name,
