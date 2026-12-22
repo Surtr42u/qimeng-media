@@ -3,13 +3,16 @@ package media.qimeng.app.feature.detail.image
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.ExifInterface
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -198,7 +201,55 @@ internal fun readExifTransform(file: File): ExifTransform = runCatching {
 }.getOrDefault(ExifTransform.NORMAL)
 
 /**
+ * 计算 Android P+ `ImageDecoder.setTargetSize(targetW, targetH)` 的目标像素尺寸：
+ * - 长边 `<= maxLongEdge` 时原样返回（绝不放大）；
+ * - 长边超限时等比缩放使长边精确等于 [maxLongEdge]，短边保底 `>= 1`（防超长细图零宽高异常）。
+ */
+internal fun computeImageDecoderTargetSize(
+    width: Int,
+    height: Int,
+    maxLongEdge: Int = BASE_LAYER_MAX_LONG_SIDE_PX,
+): Pair<Int, Int> {
+    if (width <= 0 || height <= 0) {
+        return width.coerceAtLeast(1) to height.coerceAtLeast(1)
+    }
+    if (maxLongEdge <= 0) return width to height
+    val longEdge = maxOf(width, height)
+    if (longEdge <= maxLongEdge) return width to height
+    return if (width >= height) {
+        val scaledHeight = (height.toDouble() * maxLongEdge.toDouble() / width.toDouble())
+            .roundToInt()
+            .coerceIn(1, maxLongEdge)
+        maxLongEdge to scaledHeight
+    } else {
+        val scaledWidth = (width.toDouble() * maxLongEdge.toDouble() / height.toDouble())
+            .roundToInt()
+            .coerceIn(1, maxLongEdge)
+        scaledWidth to maxLongEdge
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.P)
+private fun decodeBaseBitmapWithImageDecoder(file: File): Bitmap? = runCatching {
+    val source = ImageDecoder.createSource(file)
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_HARDWARE
+        val (targetW, targetH) = computeImageDecoderTargetSize(
+            width = info.size.width,
+            height = info.size.height,
+        )
+        decoder.setTargetSize(targetW, targetH)
+    }
+}.onFailure { error ->
+    Log.w(TAG_IMAGE_DECODER, "ImageDecoder HARDWARE 底图解码失败，回退 BitmapFactory 路径", error)
+}.getOrNull()
+
+private const val TAG_IMAGE_DECODER = "QimengTile"
+
+/**
  * 仅解码屏幕适配底图（长边 `≤ 2048px` + EXIF 方向校正），绝不触发 `BitmapRegionDecoder` 索引扫描。
+ * - API 28+ 优先走原生 `ImageDecoder` + `ALLOCATOR_HARDWARE`（GPU 显存零拷贝，内置 EXIF 旋转与精确缩放）；
+ * - 解码失败/返回空或 `< API 28` 无缝回退 `BitmapFactory` + `applyExifTransformBitmap` 路径；
  * 供首帧直出与 `PreloadMode.BASE_AND_DISK` 邻位底图预热共用。
  */
 internal suspend fun decodeTiledBaseBitmap(
@@ -206,6 +257,21 @@ internal suspend fun decodeTiledBaseBitmap(
     bounds: ProbedImageBounds,
 ): CachedTiledBase? = withContext(Dispatchers.IO) {
     val baseSampleSize = computeBaseLayerSampleSize(bounds.logicalWidth, bounds.logicalHeight)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val hardwareBase = decodeBaseBitmapWithImageDecoder(file)
+        if (hardwareBase != null) {
+            if (!coroutineContext.isActive) {
+                runCatching { if (!hardwareBase.isRecycled) hardwareBase.recycle() }
+                return@withContext null
+            }
+            return@withContext CachedTiledBase(
+                baseBitmap = hardwareBase,
+                baseLayerSampleSize = baseSampleSize,
+                bounds = bounds,
+            )
+        }
+        if (!coroutineContext.isActive) return@withContext null
+    }
     val baseOptions = BitmapFactory.Options().apply {
         inSampleSize = baseSampleSize
         inPreferredConfig = Bitmap.Config.ARGB_8888

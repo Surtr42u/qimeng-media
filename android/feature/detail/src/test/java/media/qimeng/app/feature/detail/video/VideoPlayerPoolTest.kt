@@ -1,6 +1,10 @@
 package media.qimeng.app.feature.detail.video
 
 import android.content.ComponentCallbacks2
+import media.qimeng.app.core.data.prefetch.BandwidthTier
+import media.qimeng.app.core.data.prefetch.MemoryPressure
+import media.qimeng.app.core.model.DetailSubtitle
+import media.qimeng.app.core.model.SubtitleFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -183,5 +187,257 @@ class VideoPlayerPoolTest {
             assertFalse(idleHarness.pool.hasInstance())
             assertNull(idleHarness.pendingIdleAction)
         }
+    }
+
+    @Test
+    fun `海报态预解复用门控严格要求NORMAL内存非弱网非计费网且无在播宿主`() {
+        assertTrue(
+            shouldPreloadPosterVideo(
+                memoryPressure = MemoryPressure.NORMAL,
+                bandwidthTier = BandwidthTier.FAST,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = false,
+            ),
+        )
+        assertTrue(
+            shouldPreloadPosterVideo(
+                memoryPressure = MemoryPressure.NORMAL,
+                bandwidthTier = BandwidthTier.MEDIUM,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = false,
+            ),
+        )
+        assertFalse(
+            shouldPreloadPosterVideo(
+                memoryPressure = MemoryPressure.MODERATE,
+                bandwidthTier = BandwidthTier.FAST,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = false,
+            ),
+        )
+        assertFalse(
+            shouldPreloadPosterVideo(
+                memoryPressure = MemoryPressure.CRITICAL,
+                bandwidthTier = BandwidthTier.FAST,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = false,
+            ),
+        )
+        assertFalse(
+            shouldPreloadPosterVideo(
+                memoryPressure = MemoryPressure.NORMAL,
+                bandwidthTier = BandwidthTier.SLOW,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = false,
+            ),
+        )
+        assertFalse(
+            shouldPreloadPosterVideo(
+                memoryPressure = MemoryPressure.NORMAL,
+                bandwidthTier = BandwidthTier.FAST,
+                isMeteredNetwork = true,
+                hasActivePlayerOwner = false,
+            ),
+        )
+        assertFalse(
+            shouldPreloadPosterVideo(
+                memoryPressure = MemoryPressure.NORMAL,
+                bandwidthTier = BandwidthTier.FAST,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `PosterPreloadTracker 同源命中消费保护在播源 未消费离页与内存压力即时reset`() {
+        val tracker = PosterPreloadTracker<String>()
+        val subs = listOf(
+            DetailSubtitle(
+                lang = "zh",
+                format = SubtitleFormat.ASS,
+                sizeBytes = 1024L,
+                url = "https://nas/s.ass",
+                isDefault = true,
+                label = "中文",
+            ),
+        )
+        var resetCount = 0
+        val addedItems = mutableListOf<String>()
+
+        // 1. 首次海报态预加载：仅距离 0 且门控通过时放行
+        assertTrue(
+            tracker.beginPreload(
+                ownerId = "v1:1",
+                uri = "https://nas/v1.mp4",
+                subtitles = subs,
+                startPositionMs = 0L,
+                createMediaItem = { "item:v1" },
+                onResetPrevious = { resetCount++ },
+                onAddAndInvalidate = { addedItems += it },
+            ),
+        )
+        assertEquals(0, resetCount)
+        assertEquals(listOf("item:v1"), addedItems)
+        assertEquals(
+            0L,
+            tracker.targetStartPositionIfAllowed(
+                rankingData = 0,
+                memoryPressure = MemoryPressure.NORMAL,
+                bandwidthTier = BandwidthTier.FAST,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = false,
+            ),
+        )
+        // 非 0 距离一律不预加载
+        assertNull(
+            tracker.targetStartPositionIfAllowed(
+                rankingData = 1,
+                memoryPressure = MemoryPressure.NORMAL,
+                bandwidthTier = BandwidthTier.FAST,
+                isMeteredNetwork = false,
+                hasActivePlayerOwner = false,
+            ),
+        )
+
+        // 相同参数重复触发幂等短路
+        assertFalse(
+            tracker.beginPreload(
+                ownerId = "v1:1",
+                uri = "https://nas/v1.mp4",
+                subtitles = subs,
+                startPositionMs = 0L,
+                createMediaItem = { "item:v1-dup" },
+                onResetPrevious = { resetCount++ },
+                onAddAndInvalidate = { addedItems += it },
+            ),
+        )
+        assertEquals(1, addedItems.size)
+
+        // 2. 起播同源命中：消费 MediaSource 并置 consumedByPlayer=true
+        val consumed = tracker.consumeForPlayback(
+            uri = "https://nas/v1.mp4",
+            subtitles = subs,
+            getMediaSource = { item -> "source:$item" },
+            onDiscardUnrelated = { resetCount++ },
+        )
+        assertEquals("source:item:v1", consumed)
+        assertTrue(tracker.isConsumedByPlayer)
+
+        // 已消费后，海报离场 cancelForOwner 与非严重内存压力 clearUnconsumed 绝不误杀在播源
+        assertFalse(tracker.cancelForOwner("v1:1") { resetCount++ })
+        assertFalse(tracker.clearUnconsumed { resetCount++ })
+        assertEquals(0, resetCount)
+
+        // 3. 归还池 clearAll 彻底复位
+        tracker.clearAll { resetCount++ }
+        assertEquals(1, resetCount)
+        assertFalse(tracker.hasActivePreload)
+
+        // 4. 未消费项在离页/内存压力/切源错配时均立即 reset
+        assertTrue(
+            tracker.beginPreload(
+                ownerId = "v2:1",
+                uri = "https://nas/v2.mp4",
+                subtitles = emptyList(),
+                startPositionMs = 12_000L,
+                createMediaItem = { "item:v2" },
+                onResetPrevious = { resetCount++ },
+                onAddAndInvalidate = { addedItems += it },
+            ),
+        )
+        assertTrue(tracker.cancelForOwner("v2:1") { resetCount++ })
+        assertEquals(2, resetCount)
+        assertFalse(tracker.hasActivePreload)
+
+        // 模拟切源未命中：丢弃旧预加载并回退 setMediaItem
+        assertTrue(
+            tracker.beginPreload(
+                ownerId = "v3:1",
+                uri = "https://nas/v3.mp4",
+                subtitles = emptyList(),
+                startPositionMs = 0L,
+                createMediaItem = { "item:v3" },
+                onResetPrevious = { resetCount++ },
+                onAddAndInvalidate = { addedItems += it },
+            ),
+        )
+        val miss = tracker.consumeForPlayback(
+            uri = "https://nas/v4.mp4",
+            subtitles = emptyList(),
+            getMediaSource = { "source:$it" },
+            onDiscardUnrelated = { resetCount++ },
+        )
+        assertNull(miss)
+        assertEquals(3, resetCount)
+        assertFalse(tracker.hasActivePreload)
+
+        // 模拟内存压力清理未消费项
+        tracker.beginPreload(
+            ownerId = "v5:1",
+            uri = "https://nas/v5.mp4",
+            subtitles = emptyList(),
+            startPositionMs = 0L,
+            createMediaItem = { "item:v5" },
+            onResetPrevious = { resetCount++ },
+            onAddAndInvalidate = { addedItems += it },
+        )
+        assertTrue(tracker.clearUnconsumed { resetCount++ })
+        assertEquals(4, resetCount)
+    }
+
+    @Test
+    fun `PlayerScrubbingState 进入与多入口退出严格配对并支持强制复位防跨视频残留`() {
+        val state = PlayerScrubbingState()
+        val events = mutableListOf<String>()
+
+        // 未进入时普通退出为 no-op
+        assertFalse(
+            state.exitScrubbing(
+                setScrubbingModeEnabled = { events += "scrub:$it" },
+                setExactSeekParameters = { events += "seek:EXACT" },
+                force = false,
+            ),
+        )
+        assertTrue(events.isEmpty())
+
+        // 手势/进度条开始拖动：设置 CLOSEST_SYNC + 开启 ScrubbingMode（重复进入幂等）
+        assertTrue(
+            state.enterScrubbing(
+                setScrubbingModeEnabled = { events += "scrub:$it" },
+                setFastSeekParameters = { events += "seek:CLOSEST_SYNC" },
+            ),
+        )
+        assertFalse(
+            state.enterScrubbing(
+                setScrubbingModeEnabled = { events += "scrub:$it" },
+                setFastSeekParameters = { events += "seek:CLOSEST_SYNC" },
+            ),
+        )
+        assertTrue(state.isScrubbingActive)
+        assertEquals(listOf("seek:CLOSEST_SYNC", "scrub:true"), events)
+
+        // 拖动结束/取消：先关闭 ScrubbingMode 再恢复 EXACT
+        events.clear()
+        assertTrue(
+            state.exitScrubbing(
+                setScrubbingModeEnabled = { events += "scrub:$it" },
+                setExactSeekParameters = { events += "seek:EXACT" },
+                force = false,
+            ),
+        )
+        assertFalse(state.isScrubbingActive)
+        assertEquals(listOf("scrub:false", "seek:EXACT"), events)
+
+        // 切源/解绑/归还池强制复位（force=true）：即便本地标志已为 false 也强写关闭防残留
+        events.clear()
+        assertTrue(
+            state.exitScrubbing(
+                setScrubbingModeEnabled = { events += "scrub:$it" },
+                setExactSeekParameters = { events += "seek:EXACT" },
+                force = true,
+            ),
+        )
+        assertEquals(listOf("scrub:false", "seek:EXACT"), events)
     }
 }

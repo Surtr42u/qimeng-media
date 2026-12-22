@@ -51,7 +51,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import media.qimeng.app.core.model.NameSuggestion
@@ -66,6 +65,7 @@ import media.qimeng.app.core.ui.component.QimengMediaGrid
 import media.qimeng.app.core.ui.component.QimengPill
 import media.qimeng.app.core.ui.component.QimengWordPillFlow
 import media.qimeng.app.core.ui.component.qimengPinchToColumns
+import media.qimeng.app.core.ui.component.rememberQimengMediaGridState
 import media.qimeng.app.core.ui.icon.BackIcon
 import media.qimeng.app.core.ui.icon.ClearIcon
 import media.qimeng.app.core.ui.icon.SearchIcon
@@ -446,7 +446,7 @@ private fun ResultPhase(
     onPinchEnd: () -> Unit,
     onAssetClick: (MediaAsset) -> Unit,
 ) {
-    val gridState = rememberLazyGridState()
+    val gridState = rememberQimengMediaGridState()
 
     // 切换类型或分区时回顶网格
     LaunchedEffect(state.selectedMediaType, state.selectedZone) {

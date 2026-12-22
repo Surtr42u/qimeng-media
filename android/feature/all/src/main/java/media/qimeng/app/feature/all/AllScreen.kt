@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,7 +61,6 @@ import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.PanelFeedback
 import media.qimeng.app.core.model.PillSpec
 import media.qimeng.app.core.model.Zone
-import media.qimeng.app.core.model.groupByAlbumDim
 import media.qimeng.app.core.model.hasActiveFilters
 import media.qimeng.app.core.ui.component.QimengAuthorSuggestSection
 import media.qimeng.app.core.ui.component.QimengChipRow
@@ -77,6 +75,7 @@ import media.qimeng.app.core.ui.component.QimengTitleRow
 import media.qimeng.app.core.ui.component.QimengValuePillBlock
 import media.qimeng.app.core.ui.component.TabScrollController
 import media.qimeng.app.core.ui.component.qimengPinchToColumns
+import media.qimeng.app.core.ui.component.rememberQimengMediaGridState
 import media.qimeng.app.core.ui.glass.TabDockDefaults
 import media.qimeng.app.core.ui.icon.LabelTagIcon
 import media.qimeng.app.core.ui.theme.QimengShapes
@@ -109,6 +108,7 @@ fun AllScreen(
     viewModel: AlbumViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val gridContent by viewModel.gridContent.collectAsStateWithLifecycle()
     val batchAuthorState by viewModel.batchAuthorState.collectAsStateWithLifecycle()
     val columns by viewModel.albumColumns.collectAsStateWithLifecycle()
     // 万能筛选面板（M4-2A-B3）：面板开关/草稿/标签候选都在 VM 面板流里
@@ -117,9 +117,7 @@ fun AllScreen(
     val pinchColumns by viewModel.pinchColumns.collectAsStateWithLifecycle()
     val displayColumns = pinchColumns ?: columns
     val animatedUrlResolver = remember(viewModel) { viewModel.origUrlResolver::origUrl }
-    val listState = rememberLazyGridState()
-    // nowMs 一次快照：会话内分组标签稳定，不做跨日跳动（与旧版渲染指纹同思路）
-    val nowMs = remember { System.currentTimeMillis() }
+    val listState = rememberQimengMediaGridState()
 
     // 双击「相册」Tab 回顶（400ms 双击窗口判定在壳层，列表页只听广播）
     LaunchedEffect(Unit) {
@@ -372,29 +370,11 @@ fun AllScreen(
                     }
                 }
                 QimengMediaGrid(
-                    // 分组按激活维分派（P9-5）：分区/类型=日期分组，作品=source∪COS 作者，
-                    // 角色=characters∪cosWork，空组键归「其他」恒末位。
-                    // 修复D-1：remember 缓存分组计算；传入服务端 facets 真实全量统计项，
-                    // 确保组头展示真实精确总数，避免分页局部内存数量在滚动中跳增。
-                    // 日期维（分区/类型）的精确总数来自服务端 dateCounts 分桶（协议
-                    // 2026-10-10 加，见 AlbumUiState.dateCounts）：作品/角色维走 facets，
-                    // 日期维走按本地日聚合——两者同口径（都是服务端全量精确计数）。
-                    sections = remember(
-                        state.items, state.activeDim, nowMs,
-                        state.authorOptions, state.characterOptions, state.dateCounts,
-                        state.filter.authors, state.filter.characters,
-                    ) {
-                        val facetCounts = when (state.activeDim) {
-                            AlbumDim.AUTHOR -> state.authorOptions.associate { it.name to it.fileCount }
-                            AlbumDim.CHARACTER -> FourDimPills.characterGroupCounts(
-                                characterOptions = state.characterOptions,
-                                selectedCharacters = state.filter.characters,
-                                hasExplicitAuthorSelection = state.filter.authors.isNotEmpty(),
-                            )
-                            else -> emptyMap()
-                        }
-                        state.items.groupByAlbumDim(state.activeDim, nowMs, facetCounts, state.dateCounts)
-                    },
+                    // 分组（groupByAlbumDim）与扁平化去重（flattenGridCells）已移至 AlbumViewModel
+                    // 在 Dispatchers.Default 后台派生（固定会话内 nowMs + 服务端 facets/dateCounts
+                    // 全量精确计数），主线程零全量遍历。
+                    sections = gridContent.sections,
+                    precomputedCells = gridContent.cells,
                     columns = displayColumns,
                     animatedUrlResolver = animatedUrlResolver,
                     listState = listState,
@@ -403,9 +383,9 @@ fun AllScreen(
                     // 最后一项停在坞体上方，滚入量由旧 180dp 收敛为坞实际占位
                     bottomContentPadding = TabDockDefaults.bottomClearance(),
                     onNearBottom = viewModel::onNearBottom,
-                    // 问题A（2026-09-28）：加载结束重评估信号——翻页成功但新页为空时 totalCount
-                    // 不变，哨兵需靠 tick 重触发（KDoc 见 QimengMediaGrid.reloadTick）
-                    reloadTick = state.reloadTick,
+                    // 问题A（2026-09-28）+ v41 原子对齐：取后台已就绪 gridContent.reloadTick，
+                    // 确保与新 cells 同步到达，避免主线程 reloadTick 先行递增触发翻页哨兵抢跑。
+                    reloadTick = gridContent.reloadTick,
                     // 卡片点击与长按：多选模式下点按切换勾选；常规模式下点击进详情、长按进多选
                     onAssetClick = onAssetClick,
                     onAssetLongClick = onAssetLongClick,

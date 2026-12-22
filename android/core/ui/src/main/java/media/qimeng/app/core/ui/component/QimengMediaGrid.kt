@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -178,8 +179,8 @@ internal fun nearbyThumbnailUrls(cells: List<GridCell>, first: Int, last: Int, c
     }.distinct()
 }
 
-/** 网格格子：组头（跨全列）或资产卡（单列）；[flattenGridCells] 产物。internal 供 JVM 单测锁定 */
-internal data class GridCell(val header: String?, val asset: MediaAsset?)
+/** 网格格子：组头（跨全列）或资产卡（单列）；[flattenGridCells] 产物，可供后台线程预计算后直喂 [QimengMediaGrid]。 */
+data class GridCell(val header: String?, val asset: MediaAsset?)
 
 /**
  * 分组段扁平化 + 按资产 id 防御性去重（exp#5，2026-09-10 ui/expressive 分支）。
@@ -192,11 +193,11 @@ internal data class GridCell(val header: String?, val asset: MediaAsset?)
  * 语义：顺序保持首现位（distinctBy 语义，后现重复丢弃）、跨段去重、组头不参与去重
  * （组头恒渲染）；正常数据（无重复）输出与不去重版本逐格相同——零语义变化，仅在
  * 异常数据下防崩防冲突。组头所在段即便条目全为重复也不删段（空段头保留，防御路径
- * 不做美学裁剪）。纯函数不碰 IO；internal 供 JVM 单测锁定。
+ * 不做美学裁剪）。纯函数不碰 IO，可在后台计算线程提前执行。
  *
  * 回退（exp#5）：调用点改回内联不去重 buildList + 删本函数与 GridCell + 删单测。
  */
-internal fun flattenGridCells(sections: List<GridSection>): List<GridCell> {
+fun flattenGridCells(sections: List<GridSection>): List<GridCell> {
     val seenAssetIds = HashSet<String>()
     return buildList {
         sections.forEach { section ->
@@ -336,13 +337,40 @@ private fun buildDiskOnlyPrefetchRequest(context: Context, url: String): ImageRe
  *   true=列表首格恰为组头时该 18dp 让位——列表顶部无「上一组末卡」，此 18dp 属冗余层，
  *   胶囊/标题行→首组头间距收敛为网格自带顶距 SpaceM=8dp（4-8dp 档）。仅作者集合页开启。
  */
+/** Compose 1.12 原生预组合缓存窗口：提前 560dp 预组合测量、保留身后 280dp 节点，消除 120Hz 急滑抖动。 */
+private val GRID_CACHE_WINDOW_AHEAD = 560.dp
+private val GRID_CACHE_WINDOW_BEHIND = 280.dp
+
+/**
+ * 创建带 Compose 1.12 [LazyLayoutCacheWindow]（ahead=560dp, behind=280dp）的共享网格滚动状态。
+ * 统一供相册/首页/搜索/收藏/历史/作者网格页复用，避免逐屏重复配置。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun rememberQimengMediaGridState(
+    initialFirstVisibleItemIndex: Int = 0,
+    initialFirstVisibleItemScrollOffset: Int = 0,
+): LazyGridState {
+    val cacheWindow = remember {
+        LazyLayoutCacheWindow(
+            ahead = GRID_CACHE_WINDOW_AHEAD,
+            behind = GRID_CACHE_WINDOW_BEHIND,
+        )
+    }
+    return rememberLazyGridState(
+        cacheWindow = cacheWindow,
+        initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
+        initialFirstVisibleItemScrollOffset = initialFirstVisibleItemScrollOffset,
+    )
+}
+
 @Composable
 fun QimengMediaGrid(
     sections: List<GridSection>,
     columns: Int,
     animatedUrlResolver: suspend (String) -> String?,
     modifier: Modifier = Modifier,
-    listState: LazyGridState = rememberLazyGridState(),
+    listState: LazyGridState = rememberQimengMediaGridState(),
     bottomContentPadding: Dp = QimengDimens.SpaceM,
     // 无默认空实现（审查清偿）：默认 {} 让漏传接线静默无反应（D3 同族四页 bug 根因），
     // 必传参数把漏接变成编译错误
@@ -372,9 +400,11 @@ fun QimengMediaGrid(
     caption: ((MediaAsset) -> String?)? = null,
     /** 网格预热与 Fling 调度端口（缺省自动由 Application 获取，单测可显式注入）。 */
     prefetchPort: GridPrefetchPort? = null,
+    /** 调用方已在后台线程预计算好的扁平化格子（非空时跳过主线程 [flattenGridCells] 全量遍历）。 */
+    precomputedCells: List<GridCell>? = null,
 ) {
-    // 扁平化为 (header?, asset?) 序列：组头跨全列，卡片单列（含按 id 防御性去重，见函数 KDoc）
-    val cells = remember(sections) { flattenGridCells(sections) }
+    // 扁平化为 (header?, asset?) 序列：优先直用后台预计算产物，未传入时按 sections 记忆扁平化（含按 id 去重）
+    val cells = precomputedCells ?: remember(sections) { flattenGridCells(sections) }
     val totalCount = cells.size
 
     // 距底哨兵：可见末项接近总尾即回调（LaunchedEffect 挂 listState 一次性收集快照流）。

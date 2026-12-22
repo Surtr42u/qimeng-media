@@ -1,12 +1,17 @@
-# 任务R R2 手工 baseline profile（HSPL=Hot+Startup+PostStartup；官方 manually-create-measure 语法）
-# 覆盖：冷启动（壳+导航）→ 首页首滑（home+共享UI/数据层+SDK反序列化）→ 详情打开（detail+缩放/播放桥）
+# 任务R R2 + v41 手工 baseline profile（HSPL=Hot+Startup+PostStartup；官方 manually-create-measure 语法）
+# 覆盖：冷启动（壳+导航）→ 首页首滑（home+共享UI/数据层+SDK反序列化）→ 详情/相册/作者/搜索/收藏/历史高频页
 # androidx 热点由库 AAR 自带 profile 覆盖（merged_art_profile 实证），不重复手写。
 # 冷启动：app 根包（QimengApplication/MainActivity/session）
 HSPLmedia/qimeng/app/*;->**(**)**
-# 首页首滑 + 详情热点
+# 首页首滑 + 详情 + 高频二级页热点
 HSPLmedia/qimeng/app/navigation/**->**(**)**
 HSPLmedia/qimeng/app/feature/home/**->**(**)**
 HSPLmedia/qimeng/app/feature/detail/**->**(**)**
+HSPLmedia/qimeng/app/feature/all/**->**(**)**
+HSPLmedia/qimeng/app/feature/author/**->**(**)**
+HSPLmedia/qimeng/app/feature/search/**->**(**)**
+HSPLmedia/qimeng/app/feature/favorite/**->**(**)**
+HSPLmedia/qimeng/app/feature/history/**->**(**)**
 HSPLmedia/qimeng/app/core/ui/**->**(**)**
 HSPLmedia/qimeng/app/core/data/**->**(**)**
 HSPLmedia/qimeng/app/core/network/**->**(**)**

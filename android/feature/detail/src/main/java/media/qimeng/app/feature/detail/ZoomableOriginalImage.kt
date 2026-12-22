@@ -1,8 +1,10 @@
 package media.qimeng.app.feature.detail
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -211,12 +213,20 @@ internal fun ZoomableOriginalImage(
                                 if (outcome.precomputedLuminance == null) {
                                     val controller = outcome.controller
                                     launch {
-                                        val sampled = withContext(Dispatchers.Default) {
-                                            val base = controller.baseBitmap
-                                            if (base.isRecycled) null
-                                            else runCatching {
-                                                sampleTopRegionLuminance(base.width, base.height, base::getPixel)
-                                            }.getOrNull()
+                                        val base = controller.baseBitmap
+                                        val isHardwareBase =
+                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                                base.config == Bitmap.Config.HARDWARE
+                                        val sampled = if (isHardwareBase) {
+                                            // HARDWARE 底图驻留 GPU 显存禁止 getPixel()，走缓存缩略图 48×48 轻量软解取色。
+                                            sampleTopLuminanceAsync(context, thumbLoader, thumbUrl, null)
+                                        } else {
+                                            withContext(Dispatchers.Default) {
+                                                if (base.isRecycled) null
+                                                else runCatching {
+                                                    sampleTopRegionLuminance(base.width, base.height, base::getPixel)
+                                                }.getOrNull()
+                                            }
                                         }
                                         sampled?.let { currentOnLuminance(it) }
                                     }

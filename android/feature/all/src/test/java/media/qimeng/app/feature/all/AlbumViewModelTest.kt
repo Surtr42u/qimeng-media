@@ -4,10 +4,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -603,5 +608,182 @@ class AlbumViewModelTest {
         assertEquals(1, repo.facetsCalls.size)
         assertNull(vm.pinchColumns.value)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `后台分组流按激活维与精确计数派生cells且忽略选中态与加载态抖动`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val fixedNowMs = 1_760_000_000_000L
+            val computeDispatcher = StandardTestDispatcher(testScheduler)
+            val stateFlow = MutableStateFlow(AlbumUiState())
+            val emissions = mutableListOf<AlbumGridContent>()
+
+            val collectJob = launch {
+                deriveAlbumGridContentFlow(
+                    uiState = stateFlow,
+                    nowMs = fixedNowMs,
+                    computeDispatcher = computeDispatcher,
+                ).collect { emissions += it }
+            }
+            advanceUntilIdle()
+            assertEquals(1, emissions.size)
+            assertTrue(emissions.last().cells.isEmpty())
+
+            // 1. 写入资产与重复 id（验证后台去重扁平化）以及作者维精确 facets 计数
+            val a1 = asset("a1").copy(source = "作品甲", modifiedAtMs = fixedNowMs - 1_000L)
+            val a2 = asset("a2").copy(source = "作品甲", modifiedAtMs = fixedNowMs - 2_000L)
+            val a1Dup = asset("a1").copy(source = "作品甲", modifiedAtMs = fixedNowMs - 3_000L)
+            stateFlow.value = stateFlow.value.copy(
+                activeDim = AlbumDim.AUTHOR,
+                items = listOf(a1, a2, a1Dup),
+                authorOptions = listOf(
+                    FacetOption(key = "作品甲", name = "作品甲", fileCount = 99, kind = FacetParamKind.SOURCE),
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(2, emissions.size)
+            val authorGrid = emissions.last()
+            assertEquals(1, authorGrid.sections.size)
+            assertTrue(authorGrid.sections[0].label.contains("作品甲"))
+            assertTrue(authorGrid.sections[0].label.contains("99"))
+            // 1 个组头 + 去重后 2 张卡（重复 a1 被滤除）
+            assertEquals(3, authorGrid.cells.size)
+            assertEquals("a1", authorGrid.cells[1].asset?.id)
+            assertEquals("a2", authorGrid.cells[2].asset?.id)
+
+            // 2. 仅切换多选/加载态/横幅文案：distinctUntilChanged 不得触发重复计算
+            stateFlow.value = stateFlow.value.copy(
+                isSelectionMode = true,
+                selectedAssetIds = setOf("a1"),
+                isLoading = true,
+                userNoticeMessage = "notice",
+            )
+            advanceUntilIdle()
+            assertEquals(2, emissions.size)
+
+            // 3. 切到分区维：走日期分组并使用 dateCounts 精确总数
+            stateFlow.value = stateFlow.value.copy(
+                activeDim = AlbumDim.PARTITION,
+                dateCounts = mapOf(
+                    media.qimeng.app.core.model.localDayKey(fixedNowMs) to 42,
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(3, emissions.size)
+            assertTrue(emissions.last().sections.first().label.contains("42"))
+            assertEquals(listOf("a1", "a2"), emissions.last().cells.mapNotNull { it.asset?.id })
+
+            collectJob.cancel()
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `翻页reloadTick与新cells原子同步且空页仅递增reloadTick复用缓存分组不重算`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val fixedNowMs = 1_760_000_000_000L
+            val computeDispatcher = StandardTestDispatcher(testScheduler)
+            val stateFlow = MutableStateFlow(AlbumUiState())
+            val emissions = mutableListOf<AlbumGridContent>()
+            var computeCount = 0
+
+            val collectJob = launch {
+                deriveAlbumGridContentFlow(
+                    uiState = stateFlow,
+                    nowMs = fixedNowMs,
+                    computeDispatcher = computeDispatcher,
+                    onGroupComputed = { computeCount++ },
+                ).collect { emissions += it }
+            }
+            advanceUntilIdle()
+            assertEquals(1, computeCount)
+            assertEquals(0, emissions.last().reloadTick)
+
+            // 1. 首屏落地：items 与 reloadTick=1 同批写入，下游一次原子拿到新 cells 与 reloadTick=1
+            val a1 = asset("p1").copy(source = "作品一", modifiedAtMs = fixedNowMs - 1_000L)
+            stateFlow.value = stateFlow.value.copy(
+                activeDim = AlbumDim.AUTHOR,
+                items = listOf(a1),
+                reloadTick = 1,
+            )
+            // 后台计算尚未推进前，不得提前发射 reloadTick=1 与旧空 cells 的失步中间态
+            assertEquals(0, emissions.last().reloadTick)
+            assertTrue(emissions.last().cells.isEmpty())
+
+            advanceUntilIdle()
+            assertEquals(2, computeCount)
+            assertEquals(1, emissions.last().reloadTick)
+            assertEquals(listOf("p1"), emissions.last().cells.mapNotNull { it.asset?.id })
+
+            // 2. 翻页返回空页（问题 A 场景）：items/分组输入未变，仅 reloadTick 递增至 2
+            //    必须透传新 reloadTick=2 供触底哨兵重评估，同时复用缓存分组（computeCount 不增）
+            stateFlow.value = stateFlow.value.copy(reloadTick = 2)
+            advanceUntilIdle()
+            assertEquals(2, computeCount)
+            assertEquals(2, emissions.last().reloadTick)
+            assertEquals(listOf("p1"), emissions.last().cells.mapNotNull { it.asset?.id })
+
+            // 3. 翻页追加新资产 p2 且 reloadTick=3：新 cells 与 reloadTick=3 原子同步落地
+            val a2 = asset("p2").copy(source = "作品一", modifiedAtMs = fixedNowMs - 2_000L)
+            stateFlow.value = stateFlow.value.copy(
+                items = listOf(a1, a2),
+                reloadTick = 3,
+            )
+            // 后台计算完成前仍保持上一原子快照（p1 + reloadTick=2）
+            assertEquals(2, emissions.last().reloadTick)
+            assertEquals(listOf("p1"), emissions.last().cells.mapNotNull { it.asset?.id })
+
+            advanceUntilIdle()
+            assertEquals(3, computeCount)
+            assertEquals(3, emissions.last().reloadTick)
+            assertEquals(listOf("p1", "p2"), emissions.last().cells.mapNotNull { it.asset?.id })
+
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `AlbumViewModel后台gridContent派生并在刷新期间保持既有列表不闪空`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeMediaRepository()
+            val vm = viewModel(repo)
+            advanceUntilIdle()
+
+            val firstAsset = asset("m1").copy(source = "系列一", modifiedAtMs = System.currentTimeMillis())
+            repo.assetsCalls[0].gate.complete(
+                AssetPageResult(items = listOf(firstAsset), nextCursor = null, totalMatched = 1),
+            )
+            repo.completeFacetsBatch(
+                batch = 0,
+                result = FacetsResult(
+                    partitions = listOf(FacetOption(key = "all", name = "全部", fileCount = 1, kind = FacetParamKind.SOURCE)),
+                    authors = listOf(FacetOption(key = "系列一", name = "系列一", fileCount = 15, kind = FacetParamKind.SOURCE)),
+                    characters = emptyList(),
+                    types = emptyList(),
+                ),
+            )
+            advanceUntilIdle()
+
+            val loaded = withContext(Dispatchers.Default) {
+                withTimeout(3_000L) {
+                    vm.gridContent.first { it.cells.any { cell -> cell.asset?.id == "m1" } }
+                }
+            }
+            assertEquals(listOf("m1"), loaded.cells.mapNotNull { it.asset?.id })
+
+            // 下拉刷新在途：未返回新页前，gridContent 必须保持已有列表绝不闪空
+            vm.refresh()
+            advanceUntilIdle()
+            assertEquals(listOf("m1"), vm.gridContent.value.cells.mapNotNull { it.asset?.id })
+
+            // 切至作品维：后台重排并应用服务端 facets 真实计数 15
+            vm.selectDim(AlbumDim.AUTHOR)
+            val byAuthor = withContext(Dispatchers.Default) {
+                withTimeout(3_000L) {
+                    vm.gridContent.first { content ->
+                        content.sections.firstOrNull()?.label?.contains("系列一") == true
+                    }
+                }
+            }
+            assertTrue(byAuthor.sections.first().label.contains("15"))
+        }
 }
 

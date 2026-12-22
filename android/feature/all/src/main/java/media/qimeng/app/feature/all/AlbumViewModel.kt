@@ -5,15 +5,24 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -38,6 +47,8 @@ import media.qimeng.app.core.model.FacetParamKind
 import media.qimeng.app.core.model.FacetsQuery
 import media.qimeng.app.core.model.FacetsResult
 import media.qimeng.app.core.model.FilterPanelUiState
+import media.qimeng.app.core.model.FourDimPills
+import media.qimeng.app.core.model.GridSection
 import media.qimeng.app.core.model.LIST_LOAD_FAILED_MESSAGE
 import media.qimeng.app.core.model.LIST_PAGE_SIZE
 import media.qimeng.app.core.model.MediaAsset
@@ -47,11 +58,14 @@ import media.qimeng.app.core.model.PanelFeedback
 import media.qimeng.app.core.model.RankingPeriod
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.Zone
+import media.qimeng.app.core.model.groupByAlbumDim
 import media.qimeng.app.core.model.orderTagsByName
 import media.qimeng.app.core.model.panelDraft
 import media.qimeng.app.core.model.toRegularAuthorSeeds
 import media.qimeng.app.core.model.withOtherBucketLast
 import media.qimeng.app.core.model.withPanelDraft
+import media.qimeng.app.core.ui.component.GridCell
+import media.qimeng.app.core.ui.component.flattenGridCells
 
 /** 相册页聚合状态（原「全部」页；2026-09-05 导航四化后为相册 Tab 内容） */
 data class AlbumUiState(
@@ -87,6 +101,103 @@ data class AlbumUiState(
     /** 操作反馈通知文案（横幅展示） */
     val userNoticeMessage: String? = null,
 )
+
+/** 相册网格后台预计算产物（分组段 + 去重扁平化网格格 + 同步对齐的加载完成代次），消除主线程全量遍历与翻页哨兵抢跑。 */
+data class AlbumGridContent(
+    val sections: List<GridSection> = emptyList(),
+    val cells: List<GridCell> = emptyList(),
+    /** 与本快照严格同步的加载完成计数：避免主线程 state.reloadTick 先行递增而后台 cells 尚未就绪引发翻页抢跑。 */
+    val reloadTick: Int = 0,
+)
+
+/** 参与相册分组计算的最小不可变切片（隔离选中态/加载态/面板开关抖动，防无效重算）。 */
+internal data class AlbumGroupingInput(
+    val items: List<MediaAsset>,
+    val activeDim: AlbumDim,
+    val authorOptions: List<FacetOption>,
+    val characterOptions: List<FacetOption>,
+    val dateCounts: Map<String, Int>,
+    val selectedAuthors: Set<FacetOption>,
+    val selectedCharacters: Set<FacetOption>,
+)
+
+/** 后台网格派生管线输入：将分组切片与 `reloadTick` 打包，保证 `cells` 与 `reloadTick` 按序原子对齐。 */
+private data class AlbumGridPipelineInput(
+    val grouping: AlbumGroupingInput,
+    val reloadTick: Int,
+)
+
+/** 纯函数：按激活维执行 `groupByAlbumDim` + `flattenGridCells`（在后台线程运行）。 */
+internal fun computeAlbumGridContent(
+    input: AlbumGroupingInput,
+    nowMs: Long,
+): AlbumGridContent {
+    if (input.items.isEmpty()) return AlbumGridContent()
+    val facetCounts = when (input.activeDim) {
+        AlbumDim.AUTHOR -> input.authorOptions.associate { it.name to it.fileCount }
+        AlbumDim.CHARACTER -> FourDimPills.characterGroupCounts(
+            characterOptions = input.characterOptions,
+            selectedCharacters = input.selectedCharacters,
+            hasExplicitAuthorSelection = input.selectedAuthors.isNotEmpty(),
+        )
+        else -> emptyMap()
+    }
+    val sections = input.items.groupByAlbumDim(
+        dim = input.activeDim,
+        nowMs = nowMs,
+        facetCounts = facetCounts,
+        dateCounts = input.dateCounts,
+    )
+    val cells = flattenGridCells(sections)
+    return AlbumGridContent(sections = sections, cells = cells)
+}
+
+/**
+ * 在 [computeDispatcher]（默认 `Dispatchers.Default`）上派生相册分组与扁平化网格单元：
+ * - `distinctUntilChanged` 仅对参与分组的 7 字段或 `reloadTick` 变化触发下游（勾选/展开/加载态变化零开销）；
+ * - 仅当 `AlbumGroupingInput` 真正变化时重算 `groupByAlbumDim + flattenGridCells`；纯 `reloadTick` 递增
+ *   （如翻页返回空页的问题 A 场景）复用缓存的 `sections`/`cells` 并原子携带新 `reloadTick` 发射，杜绝翻页抢跑；
+ * - `mapLatest` 在快速切维/连续翻页时自动取消过期计算，防止旧结果乱序覆盖新态。
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun deriveAlbumGridContentFlow(
+    uiState: StateFlow<AlbumUiState>,
+    nowMs: Long,
+    computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    onGroupComputed: (() -> Unit)? = null,
+): Flow<AlbumGridContent> = flow {
+    var cachedGrouping: AlbumGroupingInput? = null
+    var cachedContent: AlbumGridContent? = null
+    uiState
+        .map { state ->
+            AlbumGridPipelineInput(
+                grouping = AlbumGroupingInput(
+                    items = state.items,
+                    activeDim = state.activeDim,
+                    authorOptions = state.authorOptions,
+                    characterOptions = state.characterOptions,
+                    dateCounts = state.dateCounts,
+                    selectedAuthors = state.filter.authors,
+                    selectedCharacters = state.filter.characters,
+                ),
+                reloadTick = state.reloadTick,
+            )
+        }
+        .distinctUntilChanged()
+        .mapLatest { input ->
+            val base = if (input.grouping == cachedGrouping && cachedContent != null) {
+                cachedContent!!
+            } else {
+                onGroupComputed?.invoke()
+                computeAlbumGridContent(input.grouping, nowMs).also { computed ->
+                    cachedGrouping = input.grouping
+                    cachedContent = computed
+                }
+            }
+            base.copy(reloadTick = input.reloadTick)
+        }
+        .collect(::emit)
+}.flowOn(computeDispatcher)
 
 /** 批量关联作者抽屉状态 */
 data class BatchAuthorUiState(
@@ -125,6 +236,26 @@ class AlbumViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(AlbumUiState())
     val uiState: StateFlow<AlbumUiState> = _uiState.asStateFlow()
+
+    /** 会话内固定时间快照：保持「会话内分组标签稳定，不做跨日跳动」契约。 */
+    private val sessionNowMs: Long = System.currentTimeMillis()
+
+    /**
+     * 后台派生的相册分组与扁平化网格单元（在 `Dispatchers.Default` 计算 `groupByAlbumDim` +
+     * `flattenGridCells`，消除 `AllScreen` 主线程全量遍历；`SharingStarted.Eagerly` 确保从详情页
+     * 返回或切维重载期间沿用既有网格直至新快照就绪，绝不把已有列表闪空）。
+     * 必须声明在 init 之前，避免 Main.immediate 构造期初始化顺序问题。
+     */
+    val gridContent: StateFlow<AlbumGridContent> =
+        deriveAlbumGridContentFlow(
+            uiState = _uiState,
+            nowMs = sessionNowMs,
+            computeDispatcher = Dispatchers.Default,
+        ).stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = AlbumGridContent(),
+        )
 
     private val _panelState = MutableStateFlow(FilterPanelUiState())
     val panelState: StateFlow<FilterPanelUiState> = _panelState.asStateFlow()
