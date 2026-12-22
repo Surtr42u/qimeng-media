@@ -683,7 +683,8 @@ class CliHTTPTest(unittest.TestCase):
         with temp_dir() as directory:
             image = Path(directory) / "synthetic.png"
             image.write_bytes(PNG_BYTES)
-            status, stdout, stderr = self.run_cli(["research", "lens", "--file", str(image)])
+            env = dict(self.api_env(), QIMENG_AI_READ_ROOTS=str(directory))
+            status, stdout, stderr = self.run_cli(["research", "lens", "--file", str(image)], env=env)
             self.assertEqual(0, status)
             self.assertEqual("", stderr)
             post = StubHandler.posts[-1]
@@ -702,7 +703,7 @@ class CliHTTPTest(unittest.TestCase):
             self.assertNotIn("synthetic-image-marker", stdout)
             self.assertNotIn(SYNTHETIC_TOKEN, stdout + stderr)
 
-            status, stdout, stderr = self.run_cli(["research", "lens", "--file", str(image), "--json"])
+            status, stdout, stderr = self.run_cli(["research", "lens", "--file", str(image), "--json"], env=env)
             self.assertEqual(0, status)
             payload = json.loads(stdout)
             self.assertEqual("ok", payload["status"])
@@ -717,7 +718,8 @@ class CliHTTPTest(unittest.TestCase):
         with temp_dir() as directory:
             image = Path(directory) / "synthetic.jpg"
             image.write_bytes(PNG_BYTES)
-            status, stdout, stderr = self.run_cli(["research", "lens", "--file", str(image)])
+            env = dict(self.api_env(), QIMENG_AI_READ_ROOTS=str(directory))
+            status, stdout, stderr = self.run_cli(["research", "lens", "--file", str(image)], env=env)
         self.assertEqual(1, status)
         self.assertEqual("", stdout)
         payload = json.loads(stderr)
@@ -738,13 +740,14 @@ class CliHTTPTest(unittest.TestCase):
             with open(oversized, "wb") as handle:
                 handle.truncate(cli.MAX_LENS_BYTES + 1)
             missing = Path(directory) / "missing.jpg"
+            env = dict(self.api_env(), QIMENG_AI_READ_ROOTS=str(directory))
             for path, hint in (
                 (str(wrong), "JPEG/PNG/WebP"),
                 (str(empty), "空文件"),
                 (str(oversized), "20MiB"),
                 (str(missing), "无法读取"),
             ):
-                status, stdout, stderr = self.run_cli(["research", "lens", "--file", path])
+                status, stdout, stderr = self.run_cli(["research", "lens", "--file", path], env=env)
                 self.assertEqual(2, status)
                 self.assertEqual("", stdout)
                 payload = json.loads(stderr)

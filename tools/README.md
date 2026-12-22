@@ -19,13 +19,14 @@
 | `tools/discover_lan.py` | 局域网 UDP 18421 发现调试客户端（不发 token） | 见 [server/README](../server/README.md#局域网发现) |
 | `tools/ui-preview/` | Web 144 项合成夹具独立预览服务器（不连真库） | [ui-preview/README.md](ui-preview/README.md) |
 | `tools/research_kit/` / `research_sidecar/` | 低 token 识图/作者核实批处理工具包 & 本机 Google Lens sidecar | [research_kit/README.md](research_kit/README.md)、[research_sidecar/README.md](research_sidecar/README.md) |
+| `tools/subtitle_kit/` | 本机外挂字幕与静默 `faster-whisper` ASR 脚手架（`probe`/`transcribe`/`render`/`validate`，遵循 D-19 拓扑） | [subtitle_kit/README.md](subtitle_kit/README.md) |
 | `tools/twitter_skill/` | 外部参考技能副本（Phase 5 起原生抓取已内置 `ai_maintenance` `twitter.archive`） | [twitter_skill/README.md](twitter_skill/README.md) |
 
 ---
 
 ## AI 工具平台与研究指引
 
-- **现行入口（`3.0.0 / 4.0.0 / 2026-12-21.1`）**：优先用 `guide(scene)` 按场景加载 ≤2 KB 作战清单或 `qai task <recipe>` 取精简任务卡（6 配方：`author.discover`/`work.research`/`author.profile`/`media.ingest`/`pack.ingest`/`media.batch`），已补 `duplicate.manage` 成对忽略对齐（`ignores`/`ignore`/`unignore`，写操作仅限管理员会话），并在 Wave 2–3 完成 6 大超长模块无环 Facade 拆分（`package`/`tools_research_work`/`twitter_engine`/`recipes`/`media_naming`/`model_output`）、遗留仅单测符号清理与 `tools/list` 体积压缩（`13,930 B / 3,980 tokens`，保留 `_meta.domain`）；详细配置、19 工具、本机入库自检/诊断包查阅、upload 批量串联元数据、`sequence_gaps(compact=true)` 与 `nextAction` 自愈边界（含 `SOURCE_BUSY`/`INCOMPLETE_MEDIA`/`VIDEO_PROBE_TIMEOUT`/`CONFLICT`）见 [工具说明](ai_maintenance/README.md#4-环境变量与凭据配置) 与 [工具说明「本机入库与安全边界」](ai_maintenance/README.md#5-filerefartifactref-与安全边界)，分发见 [AI_PLATFORM_DISTRIBUTION.md](../docs/AI_PLATFORM_DISTRIBUTION.md)。支持可选 `QIMENG_RUNTIME_ENDPOINT_FILE` 跟随 `BL-PORT-1` 自动回退端口（`QIMENG_API_BASE` 未设或为 `auto` 时安全只读本机 `http` 回环 `runtime-endpoint.json`，详见 [SECURITY](../docs/SECURITY.md#host-校验桌面壳与局域网发现)）。
+- **现行入口（`3.0.0 / 4.0.0 / 2026-12-21.2`）**：优先用 `guide(scene)` 按场景加载 ≤2 KB 作战清单或 `qai task <recipe>` 取精简任务卡（6 配方：`author.discover`/`work.research`/`author.profile`/`media.ingest`/`pack.ingest`/`media.batch`），已补 `duplicate.manage` 成对忽略对齐（`ignores`/`ignore`/`unignore`，写操作仅限管理员会话），并在 Wave 2–3 完成 6 大超长模块无环 Facade 拆分（`package`/`tools_research_work`/`twitter_engine`/`recipes`/`media_naming`/`model_output`）、遗留仅单测符号清理与 `tools/list` 体积压缩（`13,930 B / 3,980 tokens`，保留 `_meta.domain`）；详细配置、19 工具、本机入库自检/诊断包查阅、upload 批量串联元数据、`sequence_gaps(compact=true)` 与 `nextAction` 自愈边界（含 `SOURCE_BUSY`/`INCOMPLETE_MEDIA`/`VIDEO_PROBE_TIMEOUT`/`CONFLICT`）见 [工具说明](ai_maintenance/README.md#4-环境变量与凭据配置) 与 [工具说明「本机入库与安全边界」](ai_maintenance/README.md#5-filerefartifactref-与安全边界)，分发见 [AI_PLATFORM_DISTRIBUTION.md](../docs/AI_PLATFORM_DISTRIBUTION.md)。支持可选 `QIMENG_RUNTIME_ENDPOINT_FILE` 跟随 `BL-PORT-1` 自动回退端口（`QIMENG_API_BASE` 未设或为 `auto` 时安全只读本机 `http` 回环 `runtime-endpoint.json`，详见 [SECURITY](../docs/SECURITY.md#host-校验桌面壳与局域网发现)）。
 - **命名与研究规范**：组图命名纯规划引擎位于 [ai_maintenance/media_naming.py](ai_maintenance/media_naming.py)（半角圆括号 `(1)..(n)`、补最小空号，常规未识别作者归 `其他搁置`）；识图与作者核实方法学见 [IMAGE_RESEARCH.md](IMAGE_RESEARCH.md)、[AUTHOR_RESEARCH.md](AUTHOR_RESEARCH.md) 与 [MEDIA_RESEARCH_IMPORT.md](MEDIA_RESEARCH_IMPORT.md)。
 
 ---

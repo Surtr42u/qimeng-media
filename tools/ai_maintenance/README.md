@@ -1,4 +1,4 @@
-# 绮梦影库 AI 工具平台（`3.0.0` / 契约 `4.0.0` / 规则包 `2026-12-21.1` / 19 工具）
+# 绮梦影库 AI 工具平台（`3.0.0` / 契约 `4.0.0` / 规则包 `2026-12-21.2` / 19 工具）
 
 > 本目录是外部 AI 的**独立工具核心**（仅依赖 Python 3.13 标准库）：`rules.json` 规则源 + 19 个高内聚工具注册表 + 11 场景 `guide(scene)` 两层漏斗 + 统一 CLI / stdio MCP 适配器 + 原生 `twitter.archive` 引擎。
 >
@@ -12,7 +12,7 @@ Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强�
 | 领域 | 工具（19 个） | 职责摘要 |
 |---|---|---|
 | `system`（3） | `guide`、`read_ref`、`health.check` | 11 场景隔离作战清单（≤2,048 B UTF-8）、`resultRef`/`artifactRef` 有界续读、`healthz`/`readyz`、本机入库自检（`localIngestReady` + 脱敏 `localIngestWarnings`，默认 `includeEnv=true` 轻量探测 `/api/v1/system/diagnostics` 且失败优雅降级）及可选系统诊断（`includeDiagnostics`）、服务端日志（`includeServerLogs`）、客户端日志（`includeClientLogs`）与自动诊断包只读查阅（`includeDiagnosticBundles`/`diagnosticBundleId`/`trigger`，404/403/5xx 优雅降级；MCP `logLimit` 默认 `50` / 最大 `200`，且 `includeClientLogs=true` 时拒绝 `logLevel="debug"`；CLI/内部兼容别名 `system.diagnose`/`system.logs`/`client.logs`） |
-| `media`（11） | `library.manage`、`asset.query`、`asset.detail`、`asset.update`、`asset.ingest`、`asset.organize`、`asset.sequence_gaps`、`asset.trash`、`duplicate.manage`、`files.browse`、`twitter.archive` | 库管理与白名单、资产查询（含 `cosOnly`/`includeCos`/收件箱）、详情与字幕/改标签/出处角色标注、入库（默认 `mode="local"` 整批 ≤100 项，支持 `folder` 展开、COS 门禁及临时后缀/0 字节前置拦截 `INCOMPLETE_MEDIA` 与 `skippedIncomplete`，Go 侧需 `library.write`；可选 `mode="upload"` 支持单文件与批量 ≤100 项兜底，Go 侧需 `asset.upload`，上传后自动串联 `asset.update` 写入 `source`/`characters`/`characterEntries`/`tags`/`authorIds`/`newAuthorNames` 并回读校验，串联元数据需 `asset.write`、新建标签需 `tag.write`，上传成功但元数据失败返 `status="partial"` 与指向 `asset.update` 的 `nextAction`）、批量整理/改名/缺号自省（`asset.sequence_gaps` 支持 `compact=true` 省略 `items` 省 token）、回收站、重复资产管理（`list` 同指纹体检、`similar` / 别名 `duplicate.similar` 只读视觉相似候选审阅且 `read` 放行无需 `confirm`、`ignores` / 别名 `duplicate.ignores` 只读查看成对允许记录且 `read` 放行无需 `confirm`、`ignore` / 别名 `duplicate.ignore` 批量允许整组或单对并支持 `dryRun=true`、`unignore` / 别名 `duplicate.unignore` 幂等撤销单对允许并支持 `dryRun=true`——后两者服务端仅管理员会话、AI 凭据透传 403 `FORBIDDEN_SCOPE`——以及 `merge` 同指纹合并；遵循 `D-13` 严禁自动删重或跨 SHA-256 合并）、本地授权文件 `fileRef` 发现（`action='search'` 自动标注 `ageSeconds` / `likelyIncomplete` / `incompleteReason` 与 `incompleteCount` / `warning`）、原生 X/Twitter COS 归档 |
+| `media`（11） | `library.manage`、`asset.query`、`asset.detail`、`asset.update`、`asset.ingest`、`asset.organize`、`asset.sequence_gaps`、`asset.trash`、`duplicate.manage`、`files.browse`、`twitter.archive` | 库管理与白名单、资产查询（含 `cosOnly`/`includeCos`/收件箱）、详情与字幕/批量改标签出处角色作者（`asset.update` 支持单件 `assetId` 或批量 `assetIds`/`items` ≤100 并在批内复用库/作者索引）、入库（默认 `mode="local"` 整批 ≤100 项，支持 `folder` 展开、COS 门禁及临时后缀/0 字节前置拦截 `INCOMPLETE_MEDIA` 与 `skippedIncomplete`，Go 侧需 `library.write`；可选 `mode="upload"` 支持单文件与批量 ≤100 项兜底，Go 侧需 `asset.upload`，上传后自动串联 `asset.update` 写入 `source`/`characters`/`characterEntries`/`tags`/`authorIds`/`newAuthorNames` 并回读校验，串联元数据需 `asset.write`、新建标签需 `tag.write`，上传成功但元数据失败返 `status="partial"` 与指向 `asset.update` 的 `nextAction`）、批量整理/改名/缺号自省（`asset.sequence_gaps` 支持 `compact=true` 省略 `items` 省 token）、回收站、重复资产管理（`list` 同指纹体检、`similar` / 别名 `duplicate.similar` 只读视觉相似候选审阅且 `read` 放行无需 `confirm`、`ignores` / 别名 `duplicate.ignores` 只读查看成对允许记录且 `read` 放行无需 `confirm`、`ignore` / 别名 `duplicate.ignore` 批量允许整组或单对并支持 `dryRun=true`、`unignore` / 别名 `duplicate.unignore` 幂等撤销单对允许并支持 `dryRun=true`——后两者服务端仅管理员会话、AI 凭据透传 403 `FORBIDDEN_SCOPE`——以及 `merge` 同指纹合并；遵循 `D-13` 严禁自动删重或跨 SHA-256 合并）、本地授权文件 `fileRef` 发现（`action='search'` 自动标注 `ageSeconds` / `likelyIncomplete` / `incompleteReason` 与 `incompleteCount` / `warning`）、原生 X/Twitter COS 归档（`status`/`push(dryRun)` 联动探测服务端 `localIngestReady`） |
 | `author`（3） | `author.query`、`author.upsert`、`author.avatar.update` | 作者/X handle 检索（COS 只读 `profile.xProfile`）、建档/改名/档案更新/合并、离线头像缓存写入（魔数 ≤2 MiB + 乐观锁） |
 | `research`（2） | `research.work`、`research.tool` | 单图/视频只读作品研究（零业务写入、候选恒 unconfirmed）、底层研究/抽帧原语适配 |
 
@@ -23,7 +23,7 @@ Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强�
 
 | 模块组 | 文件 | 职责 |
 |---|---|---|
-| 规则与版本 | `rules.json`、`versions.py`、`rulepack.py`、`guides.py`、`env_paths.py` | 唯一手写规则源（`2026-12-21.1`）、分离版本常量、11 场景 `guide(scene)` 与 `QIMENG_*` 环境变量脱敏声明 |
+| 规则与版本 | `rules.json`、`versions.py`、`rulepack.py`、`guides.py`、`env_paths.py` | 唯一手写规则源（`2026-12-21.2`）、分离版本常量、11 场景 `guide(scene)` 与 `QIMENG_*` 环境变量脱敏声明 |
 | 协议与执行 | `openapi.py`、`registry.py`、`execution.py`、`plans.py`、`client.py`、`validation.py` | OpenAPI 分块解析与逐工具能力核对、注册表/权限/确认/预算统一 dispatch、唯一安全 HTTP 客户端 |
 | 业务处理器 | `tools_library.py`、`tools_ingest_v2.py`、`tools_organize.py`、`tools_duplicates.py`、`tools_author_v2.py`、`tools_query.py`、`tools_author.py`、`tools_asset.py`、`tools_files.py`、`tools_trash.py`、`tools_research.py`、`tools_research_work.py`、`research_work_urls.py`、`research_work_collector.py`、`twitter_engine.py`、`twitter_store.py`、`twitter_actions.py`、`tools_twitter.py`、`tools_media.py` | 19 个工具处理器、`research.work` URL 解析与采集器子模块、原生 `twitter.archive` 引擎与存储/动作子模块（零 ADB、仅入电脑 COS 库，抓取依赖惰性导入）及精简后的共享辅助模块 |
 | 媒体与安全原语 | `media_naming.py`、`media_naming_parser.py`、`media_naming_locks.py`、`media_scan.py`、`media_primitives.py`、`pathguard.py`、`safefile.py`、`fileref.py`、`artifact_ref.py` | 组图编号纯规划引擎（Facade + 解析/索引 + 并发锁子模块）、只读内容扫描/抽帧/拼图、读写根与链接/TOCTOU 防护、`fileRef`/`artifactRef` |
@@ -79,9 +79,13 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
   - token 只读环境、全程脱敏、子进程研究脚本剥离 `QIMENG_API_*` 且 `shell=False`；
   - 副作用执行前落未决预留，中断后由可信端 `admin task reconcile` 只读 GET 回读核销，不自动重放写请求；`8420` 真库严禁测试写入。
 
+### 字幕 / ASR 本地执行约定（非 MCP 工具）
+
+19 个 MCP 工具不包含 ASR/音频转写能力，字幕转写由可信本机静默执行（优先使用标准化脚手架 [`tools/subtitle_kit/subtitle_tool.py`](../subtitle_kit/subtitle_tool.py) 的 `probe` / `transcribe` / `render` / `validate`）：生成前先检查本机系统 Python 已安装 `faster-whisper` 且 HuggingFace 缓存存在 `Systran/faster-whisper-large-v3`（正式转写主力）或 `Systran/faster-whisper-small`（快速初检/短片判断），用 ffmpeg 抽取 16k 单声道 WAV 后本地调用，不重复下载已缓存模型。自带硬字幕作品按画面字幕时间窗转写，仅生成 `.zh.ass` 中文翻译（`Original Script` 标注硬字幕来源、`Timing Source` 标注硬字幕时间窗）；普通英语对白生成 `.zh.ass` + `.en.ass`，格式、样式与落盘拓扑严格按 `guide("subtitles")` / D-19 执行。不得把本机绝对路径或私人目录写入仓库。
+
 ## 6. MCP stdio 适配器配置
 
-`mcp_server.py` 暴露 JSON-RPC 2.0 over stdio（`initialize`/`ping`/`tools/list`/`tools/call`/`notifications/cancelled`），与 CLI 共用同一注册表、权限门禁与错误结构。建议先以只读配置验证连接（占位符不含真实 token）：
+`mcp_server.py` 暴露 JSON-RPC 2.0 over stdio（`initialize`/`ping`/`tools/list`/`tools/call`/`notifications/cancelled`），与 CLI 共用同一注册表、权限门禁与错误结构；对宿主自动投影单类型 `inputSchema`（消除联合类型数组与无 `items` 数组，兼容 Antigravity/Gemini 等 OpenAPI 3.0 子集宿主）、仅高危确认工具标 `destructiveHint=true`、只读/禁用模式自动裁剪 `tools/list` 纯写工具、按不可变快照缓存 OpenAPI 能力核对，并在只读调用取消或超时时协作终止本地研究子进程。建议先以只读配置验证连接（占位符不含真实 token）：
 
 ```json
 {
@@ -108,7 +112,7 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 |---|---|---|
 | `platformVersion` (`3.0.0`) | 工具包发行版本 | 新增/修复工具；不单独使计划失效 |
 | `toolContractVersion` (`4.0.0`) | 工具 ID/Schema/错误契约 | 变化后旧计划拒绝（`PLAN_VERSION_MISMATCH`） |
-| `rulepackVersion` (`2026-12-21.1`) | `rules.json` 规则版本 | 规则变化后旧计划须重建 |
+| `rulepackVersion` (`2026-12-21.2`) | `rules.json` 规则版本 | 规则变化后旧计划须重建 |
 | `openapiSha256` | OpenAPI 字节指纹 | 仅来源追踪；工具按各自声明端点/字段独立核对兼容性 |
 
 - **Just-in-Time `nextAction` 自愈引导**：`errors.py`（`recovery_hint_for_code`）与 `execution.py`/`mcp_server.py`/`tools_ingest_v2.py` 统一为 `SOURCE_BUSY`、`INCOMPLETE_MEDIA`、`VIDEO_PROBE_TIMEOUT`（HTTP 503 探测超时可重试，勿误判截断或重下）、`LIBRARY_MEDIA_TYPE_DISALLOWED`、`DUPLICATE_ASSET`、`TARGET_EXISTS`、`CONFLICT`、`FILE_REF_STALE`、`FORBIDDEN_SCOPE` 注入可执行的中文 `nextAction`（含 `asset.ingest` 批量结果的 `items[].nextAction` 与 `mode="upload"` 元数据半成功指引）。

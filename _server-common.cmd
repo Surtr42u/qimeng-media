@@ -37,6 +37,8 @@ rem every launcher mode on the installed web build.
 set QIMENG_WEB_STATIC_DIR=%~dp0web\dist
 set DESKTOP_EXE=%~dp0desktop\src-tauri\target\release\qimeng-media-desktop.exe
 set QIMENG_ACTIVE_PORT=8420
+rem Optional machine-local env overrides (gitignored by .env.*, e.g. QIMENG_INGEST_LOCAL_ROOTS).
+if exist "%~dp0.env.local.cmd" call "%~dp0.env.local.cmd"
 
 if /i "%~1"=="nobrowser" goto nobrowser
 if /i "%~1"=="desktop" goto desktop

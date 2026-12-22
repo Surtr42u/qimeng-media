@@ -29,3 +29,4 @@ class ToolContext:
     disabled_tools: frozenset[str] = frozenset()
     read_only_mode: bool = False
     granted_permissions: frozenset[str] = frozenset()
+    cancel_event: Any = None
