@@ -6,9 +6,12 @@ import (
 )
 
 func TestPreparedSeedsReadOnlyAndEmpty(t *testing.T) {
+	smartW := WeightsForMode(ModeSmart)
+	focusedW := WeightsForMode(ModeFocused)
+	exploreW := WeightsForMode(ModeExplore)
 	for _, items := range [][]Item{nil, {}, compatibilityItems("mixed")[:1], compatibilityItems("mixed")} {
 		before := append([]Item(nil), items...)
-		for _, prefs := range []*Weights{nil, {}, {TagRelevance: 0.3, Discovery: 0.7, MaxRandom: 0.4}} {
+		for _, prefs := range []*Weights{nil, {}, &smartW, &focusedW, &exploreW, {Discovery: 0.35, MaxRandom: 0.4}} {
 			p := Params{Now: fixedNow, Prefs: prefs}
 			prepared := Prepare(items, p)
 			for _, seed := range []int{1, 0, 42, -1, 1} {
@@ -17,9 +20,9 @@ func TestPreparedSeedsReadOnlyAndEmpty(t *testing.T) {
 				if got := prepared.Items(seed, 0); !reflect.DeepEqual(got, want) {
 					t.Fatal("shared preparation changed fields/order")
 				}
-				ids := prepared.IDs(seed, 0)
+				gotIDs := prepared.IDs(seed, 0)
 				for i, it := range want {
-					if ids[i] != it.AssetID {
+					if gotIDs[i] != it.AssetID {
 						t.Fatal("ID mismatch")
 					}
 				}

@@ -176,7 +176,12 @@ func (s *Server) GetApiV1StatsTopTags(w http.ResponseWriter, r *http.Request, pa
 	}
 	items := make([]gen.TopTagItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, gen.TopTagItem{Tag: row.Tag, Views: int(row.Views)})
+		items = append(items, gen.TopTagItem{
+			TagId: row.TagID,
+			Tag:   row.Tag,
+			Scope: gen.TagScope(row.Scope),
+			Views: int(row.Views),
+		})
 	}
 	writeJSON(w, http.StatusOK, items)
 }

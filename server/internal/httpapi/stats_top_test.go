@@ -266,23 +266,37 @@ func TestStatsTopAuthors(t *testing.T) {
 	}
 }
 
-// TestStatsTopTags 常看标签：窗口内带标签资产的 open 次数倒序 + 窗口裁剪。
+// TestStatsTopTags 常看标签：窗口内带标签资产的 open 次数倒序 + 窗口裁剪 + 返回 tagId/scope。
 func TestStatsTopTags(t *testing.T) {
 	env := newTestEnv(t)
+	ctx := context.Background()
+	now := store.FormatTimestamp(env.clock.Now())
 	a, b, c := testFiles[0], testFiles[1], testFiles[2]
-	idA := createTag(t, env, "甲标签")
-	idB := createTag(t, env, "乙标签")
-	bind := func(asset, ids string) {
+
+	// a.jpg/b.jpg 为图集资产 → 归 image 标签池；c.mp4 为视频资产 → 归 video 标签池。
+	tagA, err := env.q.CreateScopedTag(ctx, db.CreateScopedTagParams{
+		ID: uuid.NewString(), Scope: "image", Name: "甲标签", CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("创建图集标签失败: %v", err)
+	}
+	tagB, err := env.q.CreateScopedTag(ctx, db.CreateScopedTagParams{
+		ID: uuid.NewString(), Scope: "video", Name: "乙标签", CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("创建视频标签失败: %v", err)
+	}
+	bind := func(assetID, tagID string) {
 		t.Helper()
-		resp := env.do(t, http.MethodPut, "/api/v1/assets/"+asset+"/tags", `{"tagIds":[`+ids+`]}`)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			t.Fatalf("绑定期望 204，得到 %d", resp.StatusCode)
+		if err := env.q.AddAssetTag(ctx, db.AddAssetTagParams{
+			AssetID: assetID, TagID: tagID, CreatedAt: now, Origin: store.OriginClient,
+		}); err != nil {
+			t.Fatalf("绑定标签失败: %v", err)
 		}
 	}
-	bind(a.id, `"`+idA+`"`)
-	bind(b.id, `"`+idA+`"`)
-	bind(c.id, `"`+idB+`"`)
+	bind(a.id, tagA.ID)
+	bind(b.id, tagA.ID)
+	bind(c.id, tagB.ID)
 
 	// 甲标签（a+b）：窗口内 2 次 + 窗外 1 次；乙标签（c）：3 次
 	postViewEvent(t, env, a.id, gen.Open, "tt-s1", env.clock.Now())
@@ -306,12 +320,71 @@ func TestStatsTopTags(t *testing.T) {
 		return items
 	}
 	all := fetch("")
-	if len(all) != 2 || all[0].Tag != "乙标签" || all[0].Views != 3 || all[1].Tag != "甲标签" || all[1].Views != 3 {
-		t.Fatalf("缺省榜期望 [乙标签×3 甲标签×3]（同分 tag 名序），得到 %v", all)
+	if len(all) != 2 ||
+		all[0].TagId != tagB.ID || all[0].Tag != "乙标签" || all[0].Scope != gen.TagScopeVideo || all[0].Views != 3 ||
+		all[1].TagId != tagA.ID || all[1].Tag != "甲标签" || all[1].Scope != gen.TagScopeImage || all[1].Views != 3 {
+		t.Fatalf("缺省榜期望 [乙标签(video)×3 甲标签(image)×3]，得到 %+v", all)
 	}
 	b7 := fetch("?range=7d")
-	if len(b7) != 2 || b7[0].Views != 3 || b7[1].Views != 2 {
-		t.Fatalf("range=7d 期望 [乙标签×3 甲标签×2]（窗外裁剪），得到 %v", b7)
+	if len(b7) != 2 || b7[0].TagId != tagB.ID || b7[0].Views != 3 || b7[1].TagId != tagA.ID || b7[1].Views != 2 {
+		t.Fatalf("range=7d 期望 [乙标签×3 甲标签×2]（窗外裁剪），得到 %+v", b7)
+	}
+}
+
+// TestStatsTopTagsSeparatesSameNameAcrossScopes：
+// 锁定 T-03 常看标签按 tagId + scope 独立聚合，视频与图集同名标签（如「丝袜」）分开返回不合并。
+func TestStatsTopTagsSeparatesSameNameAcrossScopes(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	now := store.FormatTimestamp(env.clock.Now())
+	imgAsset, vidAsset := testFiles[0], testFiles[2]
+
+	imgTag, err := env.q.CreateScopedTag(ctx, db.CreateScopedTagParams{
+		ID: "tag-img-same", Scope: "image", Name: "丝袜", CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("创建图集同名标签失败: %v", err)
+	}
+	vidTag, err := env.q.CreateScopedTag(ctx, db.CreateScopedTagParams{
+		ID: "tag-vid-same", Scope: "video", Name: "丝袜", CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("创建视频同名标签失败: %v", err)
+	}
+	if err := env.q.AddAssetTag(ctx, db.AddAssetTagParams{
+		AssetID: imgAsset.id, TagID: imgTag.ID, CreatedAt: now, Origin: store.OriginClient,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.q.AddAssetTag(ctx, db.AddAssetTagParams{
+		AssetID: vidAsset.id, TagID: vidTag.ID, CreatedAt: now, Origin: store.OriginClient,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 图集丝袜看 3 次，视频丝袜看 1 次
+	postViewEvent(t, env, imgAsset.id, gen.Open, "same-1", env.clock.Now())
+	postViewEvent(t, env, imgAsset.id, gen.Open, "same-2", env.clock.Now())
+	postViewEvent(t, env, imgAsset.id, gen.Open, "same-3", env.clock.Now())
+	postViewEvent(t, env, vidAsset.id, gen.Open, "same-4", env.clock.Now())
+
+	resp := env.do(t, http.MethodGet, "/api/v1/stats/top-tags", "")
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("top-tags 期望 200，得到 %d", resp.StatusCode)
+	}
+	var items []gen.TopTagItem
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		t.Fatalf("解析 top-tags 失败: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("跨池同名标签应分开返回 2 条，得到 %+v", items)
+	}
+	if items[0].TagId != imgTag.ID || items[0].Tag != "丝袜" || items[0].Scope != gen.TagScopeImage || items[0].Views != 3 {
+		t.Fatalf("首条应为图集池丝袜×3，得到 %+v", items[0])
+	}
+	if items[1].TagId != vidTag.ID || items[1].Tag != "丝袜" || items[1].Scope != gen.TagScopeVideo || items[1].Views != 1 {
+		t.Fatalf("次条应为视频池丝袜×1，得到 %+v", items[1])
 	}
 }
 

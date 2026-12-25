@@ -14,8 +14,8 @@ import (
 	"qimeng-media/server/internal/store"
 )
 
-// GetApiV1Recommendations 推荐流：十维自适应加权评分 + 同分桶打散 +
-// 视频图片混合（参数语义见 openapi：seed 0=稳定序 / >0=刷新打散）。
+// GetApiV1Recommendations 推荐流：动态自适应推荐 v2 + 同分桶打散 +
+// 滑动窗口防连刷 + 视频图片混合（参数语义见 openapi：seed 0=基础序 / >0=刷新打散）。
 func (s *Server) GetApiV1Recommendations(w http.ResponseWriter, r *http.Request, params gen.GetApiV1RecommendationsParams) {
 	limit, ok := resolvePageLimit(w, params.Limit)
 	if !ok {
@@ -33,9 +33,9 @@ func (s *Server) GetApiV1Recommendations(w http.ResponseWriter, r *http.Request,
 	if params.MediaType != nil {
 		mediaType = sql.NullString{String: string(*params.MediaType), Valid: true}
 	}
-	// COS 推荐模式（协议 cosOnly，旧版「COS 推荐模式」语义）：恒传 0/1——
+	// COS 推荐模式（协议 cosOnly，ADR-0060 100% 物理隔离）：恒传 0/1——
 	// recommend.sql 的双分支谓词依赖两值逻辑，NULL 会让两侧分支同时不成立、
-	// 整库被排除（browse.sql 三态开关注释同因）。
+	// 整库被排除。
 	cosOnly := int64(0)
 	if params.CosOnly != nil && *params.CosOnly {
 		cosOnly = 1
@@ -45,7 +45,7 @@ func (s *Server) GetApiV1Recommendations(w http.ResponseWriter, r *http.Request,
 	// 一次调用内统一一个日界，跨零点请求不漂移。
 	day := store.FormatDay(s.now())
 
-	// 推荐偏好快照：无论命中缓存与否都要装载——权重变化即换键（缓存键维度）。
+	// 推荐偏好快照：无论命中缓存与否都要装载——模式变化即换键（缓存键维度）。
 	prefs := s.recommendPrefsFromSettings(r.Context())
 
 	// 共用顺序快照，页摘要现读；只有返回给客户端的资产写展示计数。
@@ -85,29 +85,40 @@ func (s *Server) computeRecommendPage(ctx context.Context, day string, seed int,
 	return out, ids, next, nil
 }
 
-// recommendPrefsFromSettings 从 KV 设置装载用户推荐偏好；无记录或解析
-// 失败返回 nil（nil = 算法使用设计默认权重——回收逻辑仍生效，
-// DOMAIN_RULES §1.2）。解析失败只警告：偏好是纯调参项，不值得 500。
+// recommendPrefsFromSettings 从 KV 设置装载用户推荐偏好；无记录或解析失败返回 nil
+// （nil = 算法使用默认 smart 模式）。平滑兼容存量旧 9 字段 JSON，绝不报错 500。
 func (s *Server) recommendPrefsFromSettings(ctx context.Context) *recommend.Weights {
 	raw, err := s.q.GetSetting(ctx, settingKeyRecommendPrefs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
-		s.logger.Warn("读取推荐偏好失败，使用默认权重", "err", err)
+		s.logger.Warn("读取推荐偏好失败，使用默认智能推荐模式", "err", err)
 		return nil
 	}
 	var stored gen.RecommendPrefs
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
-		s.logger.Warn("推荐偏好 JSON 解析失败，使用默认权重", "err", err)
+		s.logger.Warn("推荐偏好 JSON 解析失败，使用默认智能推荐模式", "err", err)
 		return nil
 	}
-	return weightsFromPrefs(&stored)
+	mode := resolveStoredRecommendMode(&stored)
+	w := recommend.WeightsForMode(mode)
+	return &w
 }
 
-// weightsFromPrefs 把存储格式（gen.RecommendPrefs，字段可空）翻译为
-// 算法 Weights：nil 字段回落到设计默认值（字段级补全，与旧项目
-// customPrefs?x ?: default 语义一致）。
+// resolveStoredRecommendMode 从已反序列化的 RecommendPrefs 解析 v2 模式：
+// 若存在合法 mode 直接采用；否则把存量 9 字段平滑映射到最接近的模式。
+func resolveStoredRecommendMode(p *gen.RecommendPrefs) recommend.Mode {
+	if p == nil {
+		return recommend.DefaultMode()
+	}
+	if p.Mode != nil && p.Mode.Valid() {
+		return recommend.Mode(*p.Mode)
+	}
+	return recommend.MapLegacyWeightsToMode(*weightsFromPrefs(p))
+}
+
+// weightsFromPrefs 把旧 9 字段偏好翻译为 recommend.Weights（nil 字段回落默认值）。
 func weightsFromPrefs(p *gen.RecommendPrefs) *recommend.Weights {
 	base := recommend.DefaultWeights()
 	w := recommend.Weights{
@@ -132,15 +143,8 @@ func paramOr(def float64, v *float64) float64 {
 	return *v
 }
 
-// recommendPrefsFingerprint 权重快照的缓存键指纹：JSON 序列化（Weights 全是
-// 导出 float64 字段，文本化稳定），nil 权重同样得到稳定串。指纹只用于键判等，
-// 不用于解析还原。
+// recommendPrefsFingerprint 推荐偏好的缓存键指纹：v2 直接使用生效模式名
+// （smart / focused / explore），确保 nil 与默认 smart 共享同一快照键。
 func recommendPrefsFingerprint(w *recommend.Weights) string {
-	b, err := json.Marshal(w)
-	if err != nil {
-		// Weights 无自定义类型，序列化按构造不会失败；兜底返回空串（退化为
-		// 「所有 nil 权重同一键」的保守判等，不会错命中不同权重）
-		return ""
-	}
-	return string(b)
+	return string(recommend.ResolveMode(w))
 }
