@@ -57,8 +57,8 @@ export function AppShell() {
 
   // 全局单源历史栈同步（BL-NAV-1）：必须早于子组件点击/返回动作完成更新。
   useLayoutEffect(() => {
-    syncNavigationHistory(locationKey, navigationType)
-  }, [locationKey, navigationType])
+    syncNavigationHistory(locationKey, navigationType, `${pathname}${search}`)
+  }, [locationKey, navigationType, pathname, search])
 
   // 持有最新路由信息供全局 Esc 与桌面壳侧键契约读取，避免反复重绑监听器。
   const navContextRef = useRef({ navigate, pathname, search, state: navState })

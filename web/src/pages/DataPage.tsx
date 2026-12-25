@@ -11,7 +11,7 @@ import { useDataDashboard } from '@/hooks/use-data-dashboard'
 import { useBrowsingReview } from '@/hooks/use-browsing-review'
 import { LOCALE_ZH } from '@/lib/constants'
 import { STATS_SEGMENTS, statsReadMessage } from '@/lib/stats-contract'
-import { BROWSING_REVIEW_PATH, AUTHORS_PATH, COLLECTION_AUTHOR, COLLECTION_TAG, MAINTENANCE_FILES_PATH, RANK_AUTHORS, RANK_TAGS, collectionPath, rankPath } from '@/lib/route-keys'
+import { BROWSING_REVIEW_PATH, AUTHORS_PATH, COLLECTION_AUTHOR, COLLECTION_TAG, MAINTENANCE_FILES_PATH, RANK_AUTHORS, RANK_TAGS, collectionPath, rankPath, tagCollectionPath } from '@/lib/route-keys'
 
 const METRIC_ICONS: Record<string, typeof Eye> = { views: Eye, plays: Play, time: Clock3, average: Repeat2 }
 
@@ -56,7 +56,7 @@ export default function DataPage() {
       {overview || overviewQuery.isPending ? <DonutCard title="浏览量占比" sub={`按类型的浏览次数 · ${current.label}`} slices={data.viewSlices} loading={overviewQuery.isPending} emptyText="此窗口暂无浏览记录" centerValue={overview?.windowTotals.viewCount.toLocaleString(LOCALE_ZH)} centerLabel="浏览次数" /> : <section className="donut-card"><h3>浏览量占比</h3><p className="rank-note">统计概览尚不可用，恢复读取后显示。</p></section>}
     </div>
     <div className="data-rank-grid">
-      <section className="rank-card" aria-label="标签榜"><div className="workspace-card-head"><h3><Tags aria-hidden="true" />标签榜</h3><Link to={rankPath(RANK_TAGS, current.trends)}>查看全部</Link></div><p className="rank-note">Top 5 · 窗口浏览次数</p><StatsQueryContent query={tagQuery} label="标签榜"><RankRowList rows={data.tagRows} onSelect={name => navigate(collectionPath(COLLECTION_TAG, name))} /></StatsQueryContent></section>
+      <section className="rank-card" aria-label="标签榜"><div className="workspace-card-head"><h3><Tags aria-hidden="true" />标签榜</h3><Link to={rankPath(RANK_TAGS, current.trends)}>查看全部</Link></div><p className="rank-note">Top 5 · 窗口浏览次数</p><StatsQueryContent query={tagQuery} label="标签榜"><RankRowList rows={data.tagRows} onSelectRow={row => navigate(row.id ? tagCollectionPath(row.id, row.name) : collectionPath(COLLECTION_TAG, row.name))} /></StatsQueryContent></section>
       <section className="rank-card" aria-label="作者榜"><div className="workspace-card-head"><h3><Users aria-hidden="true" />作者榜</h3><Link to={rankPath(RANK_AUTHORS, current.trends)}>查看全部</Link></div><p className="rank-note">Top 5 · 窗口浏览次数</p><StatsQueryContent query={authorQuery} label="作者榜"><RankRowList rows={data.authorRows} onSelect={name => navigate(collectionPath(COLLECTION_AUTHOR, name))} /></StatsQueryContent></section>
       <section className="rank-card" aria-label="作者总览"><div className="workspace-card-head"><h3><Users aria-hidden="true" />作者总览</h3><Link to={AUTHORS_PATH}>管理作者</Link></div><p className="rank-note">{authorsQuery.data ? `${authorsQuery.data.length} 位作者 · 已关注 ${data.followedCount}` : '作者管理预览'}</p><StatsQueryContent query={authorsQuery} label="作者总览"><RankRowList rows={data.authorOverviewRows} onSelect={name => navigate(collectionPath(COLLECTION_AUTHOR, name))} /></StatsQueryContent></section>
     </div>

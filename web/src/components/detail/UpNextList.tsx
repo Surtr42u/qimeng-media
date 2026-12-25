@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router'
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { Shuffle } from 'lucide-react'
 import type { AssetSummary } from '@/api/generated'
 import { usePrefetchAssetDetail, useUpNextList, type MediaType } from '@/hooks/use-assets'
 import { formatDuration } from '@/lib/format'
+import { resolveUpNextNavigation } from '@/lib/navigation-back'
 import { assetDetailWithSearch, readBackdropKey, type OverlayDetailState } from '@/lib/route-keys'
 import { QueryNotice } from '@/components/ui/query-notice'
 
@@ -26,6 +27,7 @@ export function UpNextList({
   const [seed, setSeed] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const prefetch = usePrefetchAssetDetail()
+  const navigate = useNavigate()
   // P1（E1 返工）：行跳转原样携带当前查询串（?tab/?period）——叠加组导航
   // 统一走 assetDetailWithSearch，否则详情→详情丢查询串，底衬 HomePage 翻回
   // recommend、CosRecommendTab 卸载（换一批 seed 丢失），返回时流已重置
@@ -63,26 +65,42 @@ export function UpNextList({
       </div>
       {isError && <QueryNotice message="推荐读取失败" retained={items.length > 0} busy={isFetching} onRetry={() => { void refetch() }} />}
       <div className="upnext-list" ref={listRef} tabIndex={0} role="region" aria-label="接下来播放列表" aria-busy={isFetching}>
-        {items.map((a, i) => (
-          <Link
-            className="upnext-row"
-            key={a.id}
-            to={assetDetailWithSearch(a.id, search)}
-            state={{ ids: navIds, index: i, ...(backdrop ? { backdrop } : {}) } satisfies OverlayDetailState}
-            onPointerDown={(event) => prefetch(a.id, event.pointerType, event.button)}
-          >
-            <span className="upnext-thumb">
-              {a.thumbUrl ? <img src={a.thumbUrl} alt={a.fileName ?? ''} loading="lazy" /> : null}
-              {a.mediaType === 'video' && a.durationMs ? (
-                <i className="upnext-dur">{formatDuration(a.durationMs)}</i>
-              ) : null}
-            </span>
-            <span className="upnext-info">
-              <span className="upnext-title" title={a.cosWork ?? a.fileName}>{a.cosWork ?? a.fileName}</span>
-              <span className="upnext-up">{a.authorNames?.[0] ?? a.source ?? ''}</span>
-            </span>
-          </Link>
-        ))}
+        {items.map((a, i) => {
+          const targetTo = assetDetailWithSearch(a.id, search)
+          const linkState: OverlayDetailState = { ids: navIds, index: i, ...(backdrop ? { backdrop } : {}) }
+          const onRowClick = (event: MouseEvent<HTMLAnchorElement>): void => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+            const action = resolveUpNextNavigation(targetTo)
+            if (action.kind === 'pop') {
+              event.preventDefault()
+              navigate(action.delta)
+            } else if (action.kind === 'replace') {
+              event.preventDefault()
+              navigate(targetTo, { state: linkState, replace: true })
+            }
+          }
+          return (
+            <Link
+              className="upnext-row"
+              key={a.id}
+              to={targetTo}
+              state={linkState}
+              onClick={onRowClick}
+              onPointerDown={(event) => prefetch(a.id, event.pointerType, event.button)}
+            >
+              <span className="upnext-thumb">
+                {a.thumbUrl ? <img src={a.thumbUrl} alt={a.fileName ?? ''} loading="lazy" /> : null}
+                {a.mediaType === 'video' && a.durationMs ? (
+                  <i className="upnext-dur">{formatDuration(a.durationMs)}</i>
+                ) : null}
+              </span>
+              <span className="upnext-info">
+                <span className="upnext-title" title={a.cosWork ?? a.fileName}>{a.cosWork ?? a.fileName}</span>
+                <span className="upnext-up">{a.authorNames?.[0] ?? a.source ?? ''}</span>
+              </span>
+            </Link>
+          )
+        })}
         {items.length === 0 && !isError ? <p className="grid-empty">{isPending ? '推荐加载中…' : '暂无推荐'}</p> : null}
       </div>
     </div>

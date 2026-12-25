@@ -40,7 +40,7 @@ export default function AlbumsPage() {
   const ui = useFourDimPanelUi()
   const [panelOpen, setPanelOpen] = useState(false)
 
-  const panel = usePanelFilters()
+  const panel = usePanelFilters(filters.mediaType)
   const hasFilter = hasFourDimFilter(filters) || isPanelActive(panel.state)
 
   // 本地日界的固定偏移（协议 tzOffsetMinutes）：请求参数、分组标签、日键三者同值——
@@ -184,8 +184,13 @@ export default function AlbumsPage() {
           hidden={!panelOpen}
           state={panel.state}
           tagPool={panel.tagPool}
+          tagScope={panel.tagScope}
+          scopeLocked={panel.scopeLocked}
+          showHidden={panel.showHidden}
           tagInputOpen={panel.tagInputOpen}
           setFilter={panel.setFilter}
+          onChangeTagScope={panel.setTagScope}
+          onToggleShowHidden={panel.toggleShowHidden}
           onToggleTag={panel.toggleTag}
           onRemoveTag={panel.removeTag}
           onOpenTagInput={panel.openTagInput}

@@ -19,6 +19,7 @@ import { useTags } from '@/hooks/use-tags'
 import { DEFAULT_PAGE_SIZE, LOCALE_ZH } from '@/lib/constants'
 import { formatFacetOptions } from '@/lib/four-dim-filters'
 import { assetDetail, assetDetailNavState, buildAssetNavContext } from '@/lib/route-keys'
+import { tagScopeLabel } from '@/lib/tag-tree'
 import {
   parseCollectionFilterParams,
   writeCollectionFilterParams,
@@ -59,17 +60,19 @@ export default function CollectionPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const showNewWorks = searchParams.get('section') === 'updates'
   const requestedAuthorId = searchParams.get('authorId')
+  const requestedTagId = searchParams.get('tagId')
   const isAuthor = kind === 'author'
   const kindLabel = isAuthor ? '作者' : '标签'
 
-  const { data: tags, isLoading: tagsLoading } = useTags()
+  const { data: tags, isLoading: tagsLoading } = useTags({ includeHidden: true })
   const { data: authors, isLoading: authorsLoading } = useAuthors()
 
-  // 按名字找实体：tag.name === 参数名 / author.displayName === 参数名（找不到 → 空态）。
-  // 作者反查两段式：先 displayName 精确匹配（作者管理页入口传原始名），失败再剥
-  // 「 ·COS」后缀匹配——数据页/榜单行经 authorDisplayName 渲染，COS 作者名带
-  // 「 ·COS」后缀，原精确匹配恒失败 → 空态（2026-09-05 反馈③的根因）。
-  const tag = isAuthor ? undefined : tags?.find((t) => t.name === name)
+  // 按 tagId（跨池同名精确消歧）或名称反查标签；按 authorId 或显示名反查作者
+  const tag = isAuthor
+    ? undefined
+    : requestedTagId
+      ? tags?.find((t) => t.id === requestedTagId)
+      : tags?.find((t) => t.name === name)
   const authorMatches = authors?.filter(a => a.displayName === name || a.displayName === stripCosSuffix(name)) ?? []
   const author = isAuthor
     ? requestedAuthorId ? authors?.find(a => a.id === requestedAuthorId)
@@ -226,7 +229,7 @@ export default function CollectionPage() {
       <div className="page-head">
         <h2>{isAuthor ? '作者主页' : name}</h2>
         <p>
-          {kindLabel} · {count} 个文件
+          {!isAuthor && tag?.scope ? `${tagScopeLabel(tag.scope)}标签` : kindLabel} · {count} 个文件
         </p>
       </div>
       {isAuthor && author?.id && <CreatorProfileCard key={author.id} author={{ ...author, id: author.id }} />}

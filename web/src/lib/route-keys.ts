@@ -83,6 +83,11 @@ export function authorCollectionPath(authorId: string, displayName: string): str
   return `${collectionPath(COLLECTION_AUTHOR, displayName)}?${new URLSearchParams({ authorId })}`
 }
 
+/** 标签集合页显式携 tagId，跨 video/image 同名标签不串池。 */
+export function tagCollectionPath(tagId: string, name: string): string {
+  return `${collectionPath(COLLECTION_TAG, name)}?${new URLSearchParams({ tagId })}`
+}
+
 /**
  * 资产详情路由匹配模式（router.tsx 叠加组子路由段、assetDetail() 派生与
  * isAssetDetailPath 判定的单一来源——模板串全库仅此一处）。

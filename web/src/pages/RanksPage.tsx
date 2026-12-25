@@ -21,6 +21,7 @@ import {
   RANK_PAGE_TITLES,
   RANK_TAGS,
   collectionPath,
+  tagCollectionPath,
 } from '@/lib/route-keys'
 
 type RankKey = typeof RANK_CONTENT | typeof RANK_TAGS | typeof RANK_AUTHORS
@@ -81,9 +82,13 @@ export default function RanksPage() {
           <p className="rank-note">按窗口浏览</p>
           <RankRowList
             rows={key === RANK_TAGS ? tagRows : authorRows}
-            onSelect={(n) =>
+            onSelectRow={(row) =>
               navigate(
-                collectionPath(key === RANK_TAGS ? COLLECTION_TAG : COLLECTION_AUTHOR, n),
+                key === RANK_TAGS
+                  ? row.id
+                    ? tagCollectionPath(row.id, row.name)
+                    : collectionPath(COLLECTION_TAG, row.name)
+                  : collectionPath(COLLECTION_AUTHOR, row.name),
               )
             }
           />

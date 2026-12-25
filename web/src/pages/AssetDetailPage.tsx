@@ -156,7 +156,8 @@ export default function AssetDetailPage() {
       if (target < 0 || target >= nav.ids.length) return
       const nextState: OverlayDetailState = { ids: nav.ids, index: target, origUrls: nav.origUrls }
       if (backdrop) nextState.backdrop = backdrop
-      navigate(assetDetailWithSearch(nav.ids[target], search), { state: nextState })
+      // T-07：同列表左右换件原地替换当前详情历史项，反复 1↔2 对比后按一次返回直回上级列表
+      navigate(assetDetailWithSearch(nav.ids[target], search), { state: nextState, replace: true })
     },
     [nav, navigate, search, backdrop],
   )
@@ -338,7 +339,7 @@ export default function AssetDetailPage() {
                 挂详情页的原因与待拍板口径见 FileOpsButton 头注释 */}
             <FileOpsButton asset={d} />
           </div>
-          <AssetTagRow assetId={assetId!} tags={d.tags ?? []} />
+          <AssetTagRow assetId={assetId!} mediaType={d.mediaType} tags={d.tags ?? []} />
         </div>
         <aside className="detail-side">
           <AuthorCard authors={d.authors ?? []} />
