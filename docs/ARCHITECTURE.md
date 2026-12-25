@@ -1,7 +1,7 @@
 # ARCHITECTURE - 架构总纲
 
 > 本文维护当前系统结构与模块边界。协议、安全、领域分别由各自规范负责；不以本文覆盖其语义。技术选型的"为什么"见 `docs/adr/`，业务规则见 `docs/DOMAIN_RULES.md`。
-> 维护日期：2026-12-21。变更经过见 CHANGELOG 与 git 历史。
+> 维护日期：2026-12-25。变更经过见 CHANGELOG 与 git 历史。
 
 ## 阅读范围
 
@@ -298,7 +298,7 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 - **搜索语义**：共享 Go 搜索层对「名称 + 合同编号」按独立数字段匹配，`(n)` 定位组图页码；非数字关键词保持既有文件名/文件夹/标签/作者/角色/出处多字段子串搜索；Web/Android 使用同一 API 语义，客户端不重复实现匹配规则。
 - **研究边界**：本地历史探针退役；Go provider/Lens 网关为可选能力且默认关闭；不为 Fake-IP 放行地址段、不放宽 SSRF、不新增默认外网抓取；Lens sidecar 未使用不自动运行。外部 AI 自身联网研究优先，结果只通过受控业务工具写入。
 
-实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：独立 AI 工具层现已演进至 `3.0.0 / 4.0.0 / 2026-12-21.2`（19 工具 + 11 场景 `guide(scene)`），原 Go 维护 worker 与设备结果包通道已分别于 Phase 5 / Phase 1 退役；现行边界与工具契约见 [AI 平台现行任务书](AI_PLATFORM_TASKBOOK.md) 与 [工具手册](../tools/ai_maintenance/README.md)，真实新模型盲测、NAS 执行器与真机整理仍待现场验收。
+实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：独立 AI 工具层现已演进至 `3.0.0 / 4.0.0 / 2026-12-21.2`（19 工具 + 11 场景 `guide(scene)`，PR #101 已补 MCP 宿主单类型 Schema 投影、`asset.update` 批量化与本地字幕脚手架），原 Go 维护 worker 与设备结果包通道已分别于 Phase 5 / Phase 1 退役；现行边界与工具契约见 [AI 平台现行任务书](AI_PLATFORM_TASKBOOK.md) 与 [工具手册](../tools/ai_maintenance/README.md)，下一阶段双域层级标签支持（`T-04`）见 [NEXT_PHASE_TASKBOOK](NEXT_PHASE_TASKBOOK.md)，真实新模型盲测、NAS 执行器与真机整理仍待现场验收。
 
 ### 维护任务账本与设备结果包（历史表保留，代码与端点已退役）
 

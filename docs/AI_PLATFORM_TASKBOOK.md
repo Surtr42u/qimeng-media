@@ -1,7 +1,7 @@
 # 绮梦影库 · 外部 AI 接入平台现行任务与边界契约
 
 > [!NOTE]
-> **现状与归档说明（2026-12-21）**：Phase 1–7、PR #88–#90 与 PR #92 均已合入 `master@061ef641`（schema `0030`）并于 2026-12-21 完成三端静默装机；Wave 1–3 加固与收官完成后工具平台维持 `3.0.0 / 4.0.0 / 2026-12-21.2`（19 工具 + 11 场景 `guide(scene)`，`tools/list` 紧凑体积 `13,930 B / 3,980 tokens`，详见 [`HANDOVER.md`](HANDOVER.md)）。已彻底退役 Android 内嵌 Go 服务端、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）。原 2026-11-07 平台基线任务书的完整历史阶段指令（`§0`–`§18`）已原样归档至 [`history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md`](history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md)，本文仅保留现行生效的架构边界、命名/整理硬契约与 `§19`–`§21` 运维约束。
+> **现状与归档说明（2026-12-25）**：主干已推进至 `master@87a77cca`（schema `0030`，含 Phase 1–7、PR #88–#92、Wave 1–3/Phase 2b 与 PR #101 MCP 宿主单类型 Schema 投影/`asset.update` 批量化/本地 `tools/subtitle_kit` 脚手架）；工具平台维持 `3.0.0 / 4.0.0 / 2026-12-21.2`（19 工具 + 11 场景 `guide(scene)`，`tools/list` 维持 `≤ 4,500 tokens`，详见 [`HANDOVER.md`](HANDOVER.md)）。后续双域层级标签支持（`T-04`）见 [`NEXT_PHASE_TASKBOOK.md`](NEXT_PHASE_TASKBOOK.md)。已彻底退役 Android 内嵌 Go 服务端、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）。原 2026-11-07 平台基线任务书的历史指令（`§0`–`§18`）已归档至 [`history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md`](history/AI_PLATFORM_TASKBOOK_V2_ARCHIVE.md)，本文仅保留现行生效的架构边界、命名/整理硬契约与 `§19`–`§21` 运维约束。
 
 - **唯一权威关联**：协议见 [`api/openapi.yaml`](../api/openapi.yaml)，架构决策见 [`ADR-0056`](adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](adr/0057-AI客户端凭据与细粒度权限模型.md)，工具实现与配置清单见 [`tools/ai_maintenance/README.md`](../tools/ai_maintenance/README.md)，分发见 [`AI_PLATFORM_DISTRIBUTION.md`](AI_PLATFORM_DISTRIBUTION.md)，现行装机与待验收边界见 [`HANDOVER.md`](HANDOVER.md)（已结项重构台账归档见 [`重构归档`](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)）。
 
