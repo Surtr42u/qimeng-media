@@ -308,3 +308,20 @@ func TestRecommendationsCosOnly(t *testing.T) {
 		t.Errorf("b.jpg（无作品子目录）cosWork 应为 null，得到 %v", *w)
 	}
 }
+
+// TestRecommendationsModeSwitchUsesDistinctCacheKey：
+// 切换推荐模式（smart/focused/explore）应平滑生效且不触发 500，缓存键随模式隔离。
+func TestRecommendationsModeSwitchUsesDistinctCacheKey(t *testing.T) {
+	env := newTestEnv(t)
+	for _, mode := range []string{"smart", "focused", "explore"} {
+		resp := env.do(t, http.MethodPut, "/api/v1/recommendations/prefs", `{"mode":"`+mode+`"}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("切换 mode=%s 期望 204，得到 %d", mode, resp.StatusCode)
+		}
+		items := recList(t, env, "?seed=5")
+		if len(items) != 3 {
+			t.Fatalf("mode=%s 推荐流期望 3 条，得到 %d", mode, len(items))
+		}
+	}
+}

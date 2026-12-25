@@ -1,57 +1,33 @@
 package recommend
 
 import (
-	"fmt"
 	"math"
 	"reflect"
 	"testing"
-	"time"
 )
 
 // 1.00、0.96、0.92……每对相邻分差都小于 0.05，但整条链不是同分桶。
-// 使用单一媒体，隔离视频/图片混合对分数顺序的有意影响。
+// 直接验证 shuffleBuckets 以桶首最高分为锚，不按相邻分差链式延伸。
 func TestRecommendBucketCannotChainAcrossScoreRange(t *testing.T) {
-	items := make([]Item, 21)
-	groups := make(map[string]int, len(items))
-	for i := range items {
-		items[i] = makeItem(fmt.Sprintf("chain-%02d", i), "image", fixedNow)
-		items[i].Stats.BrowseSeconds = int64(1000 - i*40)
-		groups[items[i].AssetID] = i / 2
+	rows := make([]scoredItem, 21)
+	groups := make([]int, len(rows))
+	for i := range rows {
+		rows[i] = scoredItem{index: i, score: 1.0 - float64(i)*0.04}
+		groups[i] = i / 2
 	}
 	for seed := 1; seed <= 32; seed++ {
-		got := Recommend(items, Params{Now: fixedNow, Seed: seed, Prefs: &Weights{BrowseDepth: 1}})
-		if len(got) != len(items) || !containsAll(ids(got), ids(items)) {
-			t.Fatal("打散必须保留完整候选")
-		}
-		for i, it := range got {
-			if groups[it.AssetID] != i/2 {
-				t.Fatalf("seed=%d 发生跨桶打散: %v", seed, ids(got))
+		got := append([]scoredItem(nil), rows...)
+		shuffleBuckets(got, seed)
+		for pos, si := range got {
+			if groups[si.index] != pos/2 {
+				t.Fatalf("seed=%d 发生跨桶打散: %+v", seed, got)
 			}
 		}
-		again := Recommend(items, Params{Now: fixedNow, Seed: seed, Prefs: &Weights{BrowseDepth: 1}})
+		again := append([]scoredItem(nil), rows...)
+		shuffleBuckets(again, seed)
 		if !reflect.DeepEqual(got, again) {
 			t.Fatal("同 seed 必须可复现")
 		}
-	}
-}
-
-func TestRecommendScoreKeepsFixedDimensions(t *testing.T) {
-	lastViewed := fixedNow.Add(-2 * 24 * time.Hour)
-	it := makeItem("score", "image", fixedNow)
-	it.Tags = []string{"alpha", "beta"}
-	it.FileName = "alpha-gamma.jpg"
-	it.Stats = Stats{ViewCount: 2, PlayCount: 3, BrowseSeconds: 10, LastViewedAt: &lastViewed}
-	it.LikeCount, it.ShownToday = 1, 2
-	prefs := DefaultWeights()
-	prefs.MaxRandom = 0 // 随机项另外由同 seed 可复现测试约束。
-	got := scoreItem(&it, tagsFor(it), resolveWeights(&prefs, true, true, true),
-		map[string]float64{"alpha": 1, "beta": 0.5, "gamma": 0.25},
-		map[string]bool{"alpha": true, "beta": true, "delta": true},
-		normDenominators{maxEngagement: 10, maxBrowseSeconds: 100, maxLikes: 2}, Params{Now: fixedNow})
-	// 三标签平均相关度 7/12、Jaccard 1/2；固定维度共 0.571333…，展示两次扣 1.6。
-	const want = -1.0286666666666666
-	if math.Abs(got-want) > 1e-12 {
-		t.Fatalf("固定评分维度改变: got %.15f want %.15f", got, want)
 	}
 }
 
@@ -59,20 +35,30 @@ func TestRecommendDoesNotRewriteManualTagsOrInputOrder(t *testing.T) {
 	items := []Item{makeItem("z", "image", fixedNow), makeItem("a", "video", fixedNow)}
 	items[0].FileName = "Alpha-系列.jpg"
 	items[0].Tags = []string{"Manual", "Manual", "alpha"}
+	items[0].TagDetails = []TagDetail{{TagID: "t1", Scope: "image", Name: "Manual"}}
+	items[0].Characters = []string{"CharA"}
+	items[0].Authors = []AuthorRef{{AuthorID: "au1", AuthorType: "regular", Followed: true}}
+	items[0].DatedEvents = []DatedEvent{{Day: "2026-08-21", ViewCount: 2, BrowseSeconds: 30}}
 	items[1].Tags = []string{"video"}
+
 	before := make([]Item, len(items))
 	copy(before, items)
 	for i := range before {
 		before[i].Tags = append([]string(nil), items[i].Tags...)
+		before[i].TagDetails = append([]TagDetail(nil), items[i].TagDetails...)
+		before[i].Characters = append([]string(nil), items[i].Characters...)
+		before[i].Authors = append([]AuthorRef(nil), items[i].Authors...)
+		before[i].DatedEvents = append([]DatedEvent(nil), items[i].DatedEvents...)
 	}
+
 	got := Recommend(items, Params{Now: fixedNow, Seed: 42})
 	if !reflect.DeepEqual(items, before) {
-		t.Fatal("推荐不得改写输入标签或顺序")
+		t.Fatal("推荐不得改写输入切片或顺序")
 	}
 	for _, result := range got {
 		for _, input := range before {
 			if result.AssetID == input.AssetID && !reflect.DeepEqual(result.Tags, input.Tags) {
-				t.Fatal("推断标签不得冒充手动标签写入输出")
+				t.Fatal("输出条目的标签字段不得被改写")
 			}
 		}
 	}

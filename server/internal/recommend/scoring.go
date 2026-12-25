@@ -1,232 +1,355 @@
 package recommend
 
 import (
-	"sort"
-	"strings"
+	"math"
+	"slices"
 	"time"
-	"unicode/utf8"
 )
 
-// 评分维度常量（DOMAIN_RULES §1.1，逐字遵守）。
+// 动态自适应评分常量（ADR-0060）：所有核心系数集中具名管理。
 const (
-	// dayDuration 是一天的时长，所有"距今天数"折算的基准。
+	// dayDuration 是一天的时长，用于时间间隔折算。
 	dayDuration = 24 * time.Hour
-	// relevanceEmptyDefault 标签相关性在"无备选标签或无已浏览标签"时的默认分。
-	relevanceEmptyDefault = 0.2
-	// collectionEmptyDefault 标签合集在"无标签或偏好集为空"时的默认分。
-	collectionEmptyDefault = 0.15
-	// recencyNeverOpened 从未浏览文件的 recency 默认分（冷启动口径 §1.5）。
-	recencyNeverOpened = 0.3
-	// discoveryDivisor 发现维度浏览数归一化除数（viewCount/5 封顶 1）。
-	discoveryDivisor = 5
-	// topTagCount 偏好标签集截取数（Top-20；Jaccard 比较用的是值降序前 20）。
-	topTagCount = 20
-	// inferredTagMaxLen 文件名推断标签的长度上限。按字符数计（非字节）：
-	// 旧项目 Kotlin 的 String.length 按 UTF-16 码元计数（中文 1 字=1），
-	// 用 UTF-8 字节数判定会把中文 6~15 字（≥18 字节）的标签误丢。
-	inferredTagMaxLen = 16
+	// dayLayout 与 store.DayLayout 保持一致（纯包不依赖 store）。
+	dayLayout = "2006-01-02"
+
+	// 双层时间兴趣画像常量：
+	//   - interestHalfLifeDays：近期带日行为 30 天指数半衰期；
+	//   - legacyInterestFloor：远期与 day IS NULL 历史迁入行为长期底色下限；
+	//   - shortTermMaxBoost：当近期带日行为占比趋近 100% 时，近期超额兴趣的平滑增益上限。
+	interestHalfLifeDays = 30.0
+	legacyInterestFloor  = 0.35
+	shortTermMaxBoost    = 0.50
+
+	// 分 media_type P90 log1p 归一化常量：
+	//   - percentileRankP90：P90 顺序统计分位；
+	//   - minP90Floor：最小正分位下限，保证 log1p(p90) >= ln(2) > 0 绝不除零；
+	//   - 桶内无正值样本时的安全正兜底值。
+	percentileRankP90       = 0.90
+	minP90Floor             = 1.0
+	fallbackP90Engage       = 1.0
+	fallbackP90DwellVideo   = 60.0
+	fallbackP90DwellImage   = 15.0
+	fallbackP90DwellAnim    = 20.0
+	implicitEngageShare     = 0.60
+	implicitDwellShare      = 0.40
+	explicitFavShare        = 0.55
+	explicitLikeShare       = 0.35
+	explicitFollowShare     = 0.35
+	itemLoveExplicitBase    = 0.25
+	itemLoveExplicitGateAdd = 0.35
+
+	// 冷却回温曲线常量：
+	//   - rewarmCooldownHours：刚打开过（<12h）轻度冷却窗口；
+	//   - rewarmStartDays / rewarmEndDays：3d–30d 经典回温窗口；
+	//   - rewarmNostalgiaHalfLifeDays：超过 30 天后高喜爱度内容的缓衰减半衰期。
+	rewarmNeverViewed           = 0.45
+	rewarmCooldownHours         = 12.0
+	rewarmCooldownFloor         = 0.05
+	rewarmCooldownCeiling       = 0.20
+	rewarmStartDays             = 3.0
+	rewarmEndDays               = 30.0
+	rewarmPeakBase              = 0.45
+	rewarmPeakLoveScale         = 0.55
+	rewarmNostalgiaBase         = 0.40
+	rewarmNostalgiaLoveScale    = 0.35
+	rewarmNostalgiaHalfLifeDays = 90.0
+
+	// 发现与新鲜度常量：
+	//   - discoveryDivisor：观看次数达 5 次后未看发现分归零；
+	//   - freshnessHalfLifeDays：首次入库新鲜度 14 天平滑半衰期。
+	discoveryDivisor      = 5.0
+	freshnessHalfLifeDays = 14.0
 )
 
-// ageDays 把"距今"换算为浮点天数（与旧项目 (now-t)/86400000f 同口径）。
-func ageDays(t, now time.Time) float64 {
-	return float64(now.Sub(t)) / float64(dayDuration)
+// mediaBucketNorms 保存某一 media_type 桶的实时 P90 软上限。
+type mediaBucketNorms struct {
+	p90Engage float64
+	p90Dwell  float64
+	hasDwell  bool
 }
 
-// tagsFor 返回一项资产的完整标签集：库内手动标签 + 文件名推断标签。
-// 与旧项目 MediaBrowserLogic.tagsFor（MediaBrowserLogic.kt:368-374）语义
-// 逐条对齐：
-//   - manual 标签原样并入：不 trim、不限长（DB 标签名是什么用什么；
-//     tags.name 唯一约束已保证非空，库内无脏数据路径）；
-//   - 推断标签：去扩展名后按 '_'/'-'/' ' 切分、trim + lowercase、非空且
-//     字符数 ≤16（utf8.RuneCountInString 对齐旧项目 UTF-16 码元计数）；
-//   - 两集合按字符串原值去重（大小写敏感，旧项目 Set 语义），保留首次
-//     出现顺序（确定性；评分对集合顺序不敏感）；
-//   - 推断标签只做评分素材，不写回库（DOMAIN_RULES §7 标签不写入媒体文件）。
-func tagsFor(item Item) []string {
-	out := make([]string, 0, len(item.Tags)+3)
-	seen := make(map[string]bool, len(item.Tags)+3)
-	for _, t := range item.Tags {
-		if seen[t] {
-			continue
-		}
-		seen[t] = true
-		out = append(out, t)
-	}
-	base := item.FileName
-	if i := strings.LastIndex(base, "."); i >= 0 {
-		base = base[:i]
-	}
-	for _, part := range strings.FieldsFunc(base, func(r rune) bool {
-		return r == '_' || r == '-' || r == ' '
-	}) {
-		tag := strings.ToLower(strings.TrimSpace(part))
-		if tag == "" || utf8.RuneCountInString(tag) > inferredTagMaxLen {
-			continue
-		}
-		if seen[tag] {
-			continue
-		}
-		seen[tag] = true
-		out = append(out, tag)
-	}
-	return out
+// itemSignals 是单条资产在 Prepare 阶段预计算的与 seed 无关的行为信号。
+type itemSignals struct {
+	effectiveEngage float64
+	effectiveDwell  float64
+	implicitScore   float64
+	explicitScore   float64
+	itemLove        float64
 }
 
-// tagRelevanceMap 是"标签→归一化相关度"：仅统计 viewCount>0 的文件
-// （浏览行为被视作兴趣信号，从未浏览的不参与），频次 / 最大频次归一化，
-// 规则照旧项目 buildTagRelevanceMap。
-func buildTagRelevanceMap(items []Item, tagsByItem [][]string) map[string]float64 {
-	counts := make(map[string]int)
+// buildItemSignals 计算全候选池的双层时间衰减行为、分媒体类型 P90 log1p 归一化、
+// 显式信号密度统计与单资产综合喜爱度（itemLove）。
+func buildItemSignals(items []Item, now time.Time) ([]itemSignals, int) {
+	n := len(items)
+	signals := make([]itemSignals, n)
+	if n == 0 {
+		return signals, 0
+	}
+
+	// 第 1 遍：统计全池近期带日事件占比（recentRatio），用于平滑调节短期画像比重。
+	nowDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	var totalDatedOps, totalLegacyOps float64
 	for i := range items {
 		it := &items[i]
-		if it.Stats.ViewCount <= 0 {
-			continue
+		datedV, datedP := 0, 0
+		for _, ev := range it.DatedEvents {
+			datedV += ev.ViewCount
+			datedP += ev.PlayCount
 		}
-		for _, tag := range tagsByItem[i] {
-			counts[tag]++
+		legacyV := max(0, it.Stats.ViewCount-datedV)
+		legacyP := max(0, it.Stats.PlayCount-datedP)
+		totalDatedOps += float64(datedV + datedP)
+		totalLegacyOps += float64(legacyV + legacyP)
+	}
+	recentRatio := 0.0
+	if totalOps := totalDatedOps + totalLegacyOps; totalOps > 0 {
+		recentRatio = totalDatedOps / totalOps
+	}
+	shortBoost := 1.0 + shortTermMaxBoost*recentRatio
+
+	// 第 2 遍：按双层时间画像计算每条资产的 effectiveEngage/effectiveDwell，
+	// 并收集分 media_type 桶的正值样本与显式点赞正值样本。
+	engageByBucket := make(map[string][]float64, 3)
+	dwellByBucket := make(map[string][]float64, 3)
+	positiveLikes := make([]float64, 0, n/8)
+	explicitActiveCount := 0
+
+	for i := range items {
+		it := &items[i]
+		eng, dwl := temporalWeightedActivity(it, nowDate, shortBoost)
+		signals[i].effectiveEngage = eng
+		signals[i].effectiveDwell = dwl
+
+		bucket := mediaBucketKey(it.MediaType)
+		if eng > 0 {
+			engageByBucket[bucket] = append(engageByBucket[bucket], eng)
+		}
+		if dwl > 0 {
+			dwellByBucket[bucket] = append(dwellByBucket[bucket], dwl)
+		}
+		if it.LikeCount > 0 {
+			positiveLikes = append(positiveLikes, float64(it.LikeCount))
+		}
+		if hasExplicitSignal(it) {
+			explicitActiveCount++
 		}
 	}
-	if len(counts) == 0 {
-		return nil
-	}
-	maxCount := 0
-	for _, c := range counts {
-		if c > maxCount {
-			maxCount = c
+
+	// 计算各 media_type 桶的 P90 软上限与显式点赞 P90。
+	normsByBucket := make(map[string]mediaBucketNorms, 3)
+	for _, bucket := range []string{mediaTypeVideo, mediaTypeImage, mediaTypeAnimatedImage} {
+		normsByBucket[bucket] = mediaBucketNorms{
+			p90Engage: percentile90(engageByBucket[bucket], fallbackP90Engage),
+			p90Dwell:  percentile90(dwellByBucket[bucket], fallbackDwellForBucket(bucket)),
+			hasDwell:  len(dwellByBucket[bucket]) > 0,
 		}
 	}
-	m := make(map[string]float64, len(counts))
-	for tag, c := range counts {
-		m[tag] = float64(c) / float64(maxCount)
+	p90Likes := percentile90(positiveLikes, 1.0)
+	gate := explicitGate(explicitActiveCount)
+
+	// 第 3 遍：计算归一化后的 implicitScore、explicitScore 与综合喜爱度 itemLove。
+	for i := range items {
+		it := &items[i]
+		bn := normsByBucket[mediaBucketKey(it.MediaType)]
+		engNorm := log1pNorm(signals[i].effectiveEngage, bn.p90Engage)
+		dwlNorm := log1pNorm(signals[i].effectiveDwell, bn.p90Dwell)
+		if bn.hasDwell {
+			signals[i].implicitScore = implicitEngageShare*engNorm + implicitDwellShare*dwlNorm
+		} else {
+			signals[i].implicitScore = engNorm
+		}
+		expScore := explicitSignalScore(it, p90Likes)
+		signals[i].explicitScore = expScore
+		signals[i].itemLove = math.Min(1.0, signals[i].implicitScore+expScore*(itemLoveExplicitBase+itemLoveExplicitGateAdd*gate))
 	}
-	return m
+	return signals, explicitActiveCount
 }
 
-// topTagsOf 取相关度降序前 Top-20 的标签集合（偏好标签集，Jaccard 用）。
-// 同相关度按字典序；有界选择与旧版字典序后稳定降序全量排序严格同输出。
-func topTagsOf(m map[string]float64) map[string]bool {
-	if len(m) == 0 {
-		return nil
-	}
-	// 只消费Top-20集合，维护固定大小的有序候选即可；不为全部标签分配切片和排序两次。
-	type weightedTag struct {
-		name   string
-		weight float64
-	}
-	var selected [topTagCount]weightedTag
-	n := 0
-	for tag, weight := range m {
-		better := func(i int) bool {
-			return weight > selected[i].weight || (weight == selected[i].weight && tag < selected[i].name)
-		}
-		if n == topTagCount && !better(n-1) {
-			continue
-		}
-		at := sort.Search(n, better)
-		if n < topTagCount {
-			n++
-		}
-		copy(selected[at+1:n], selected[at:n-1])
-		selected[at] = weightedTag{tag, weight}
-	}
-	top := make(map[string]bool, n)
-	for _, tag := range selected[:n] {
-		top[tag.name] = true
-	}
-	return top
-}
-
-// tagRelevanceScore 标签相关性：标签在已浏览文件中出现频次的归一化
-// 平均（缺省 0），封顶 1；空标签或空相关度表 → 默认 0.2。
-func tagRelevanceScore(tags []string, relevance map[string]float64) float64 {
-	if len(tags) == 0 || len(relevance) == 0 {
-		return relevanceEmptyDefault
-	}
-	sum := 0.0
-	for _, t := range tags {
-		sum += relevance[t]
-	}
-	avg := sum / float64(len(tags))
-	if avg > 1 {
-		return 1
-	}
-	return avg
-}
-
-// tagCollectionScore 标签合集：与 Top-20 偏好标签集的 Jaccard 相似度；
-// 空标签或偏好集为空 → 默认 0.15。
-func tagCollectionScore(tags []string, topTags map[string]bool) float64 {
-	if len(tags) == 0 || len(topTags) == 0 {
-		return collectionEmptyDefault
-	}
-	intersection, union := 0, 0
-	for _, t := range tags {
-		if topTags[t] {
-			intersection++
-		}
-	}
-	// 并集 = 标签数 + 偏好集数 − 交集（tags 无重复，topTags 是集合）
-	union = len(tags) + len(topTags) - intersection
-	if union <= 0 {
-		return 0
-	}
-	return float64(intersection) / float64(union)
-}
-
-// recencyScore 浏览时效：距上次浏览天数衰减
-// （<1d=1.0 <3d=0.8 <7d=0.5 <30d=0.2 更久=0；从未浏览=0.3）。
-// 分段值逐字遵守 DOMAIN_RULES §1.1。
-func recencyScore(lastViewed *time.Time, now time.Time) float64 {
-	if lastViewed == nil {
-		return recencyNeverOpened
-	}
-	return decayByAge(ageDays(*lastViewed, now),
-		recencyDay, recencyThreeDays, recencyWeek, recencyMonth)
-}
-
-// freshnessScore 新鲜度：入库时间衰减
-// （<1d=1.0 <3d=0.7 <7d=0.4 <30d=0.2 更久=0）。分段值逐字遵守。
-// 零值 CreatedAt 的 ageDays 极大 → 0 分，与旧项目 indexedAtMillis<=0→0 等价。
-func freshnessScore(createdAt, now time.Time) float64 {
-	return decayByAge(ageDays(createdAt, now),
-		freshnessDay, freshnessThreeDays, freshnessWeek, freshnessMonth)
-}
-
-// 衰减龄期阈值（天数，DOMAIN_RULES §1.1 逐字遵守：<1d / <3d / <7d / <30d）。
-const (
-	decayBoundaryDay   = 1.0  // <1d 档
-	decayBoundaryThree = 3.0  // <3d 档
-	decayBoundaryWeek  = 7.0  // <7d 档
-	decayBoundaryMonth = 30.0 // <30d 档
-)
-
-// decayByAge 是四段衰减曲线的公共形状（分数值由调用方传入——
-// recency 与 freshness 的分段值不同，分别为 DOMAIN_RULES §1.1 两列）。
-func decayByAge(age float64, d1, d3, d7, d30 float64) float64 {
-	switch {
-	case age < decayBoundaryDay:
-		return d1
-	case age < decayBoundaryThree:
-		return d3
-	case age < decayBoundaryWeek:
-		return d7
-	case age < decayBoundaryMonth:
-		return d30
+func mediaBucketKey(mediaType string) string {
+	switch mediaType {
+	case mediaTypeVideo:
+		return mediaTypeVideo
+	case mediaTypeAnimatedImage:
+		return mediaTypeAnimatedImage
 	default:
-		return 0
+		return mediaTypeImage
 	}
 }
 
-// 衰减分段值（DOMAIN_RULES §1.1 逐字遵守；同类分次出现故提常量）。
-const (
-	// recency 列：<1d / <3d / <7d / <30d
-	recencyDay       = 1.0
-	recencyThreeDays = 0.8
-	recencyWeek      = 0.5
-	recencyMonth     = 0.2
-	// freshness 列：<1d / <3d / <7d / <30d
-	freshnessDay       = 1.0
-	freshnessThreeDays = 0.7
-	freshnessWeek      = 0.4
-	freshnessMonth     = 0.2
-)
+func fallbackDwellForBucket(bucket string) float64 {
+	switch bucket {
+	case mediaTypeVideo:
+		return fallbackP90DwellVideo
+	case mediaTypeAnimatedImage:
+		return fallbackP90DwellAnim
+	default:
+		return fallbackP90DwellImage
+	}
+}
+
+// temporalWeightedActivity 按「30 天半衰期近期衰减 + 0.35 历史底色」汇总单资产有效行为量。
+func temporalWeightedActivity(it *Item, nowDate time.Time, shortBoost float64) (float64, float64) {
+	var datedViews, datedPlays int
+	var datedDwell int64
+	var weightedEngage, weightedDwell float64
+
+	for _, ev := range it.DatedEvents {
+		datedViews += ev.ViewCount
+		datedPlays += ev.PlayCount
+		datedDwell += ev.BrowseSeconds
+
+		decay := temporalDecayWeight(ev.Day, nowDate, shortBoost)
+		if ops := ev.ViewCount + ev.PlayCount; ops > 0 {
+			weightedEngage += float64(ops) * decay
+		}
+		if ev.BrowseSeconds > 0 {
+			weightedDwell += float64(ev.BrowseSeconds) * decay
+		}
+	}
+
+	legacyViews := max(0, it.Stats.ViewCount-datedViews)
+	legacyPlays := max(0, it.Stats.PlayCount-datedPlays)
+	legacyDwell := max(int64(0), it.Stats.BrowseSeconds-datedDwell)
+	if ops := legacyViews + legacyPlays; ops > 0 {
+		weightedEngage += float64(ops) * legacyInterestFloor
+	}
+	if legacyDwell > 0 {
+		weightedDwell += float64(legacyDwell) * legacyInterestFloor
+	}
+	return weightedEngage, weightedDwell
+}
+
+func temporalDecayWeight(day string, nowDate time.Time, shortBoost float64) float64 {
+	evDate, err := time.Parse(dayLayout, day)
+	if err != nil {
+		return legacyInterestFloor
+	}
+	age := nowDate.Sub(evDate).Hours() / 24.0
+	if age < 0 {
+		age = 0
+	}
+	decay := math.Exp(-math.Ln2 * age / interestHalfLifeDays)
+	if decay <= legacyInterestFloor {
+		return legacyInterestFloor
+	}
+	return legacyInterestFloor + (decay-legacyInterestFloor)*shortBoost
+}
+
+// percentile90 返回升序样本的 P90 顺序统计量（下取整索引，天然抗单条极值污染）。
+func percentile90(vals []float64, fallback float64) float64 {
+	if len(vals) == 0 {
+		return math.Max(fallback, minP90Floor)
+	}
+	slices.Sort(vals)
+	idx := int(float64(len(vals)-1) * percentileRankP90)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(vals) {
+		idx = len(vals) - 1
+	}
+	return math.Max(vals[idx], minP90Floor)
+}
+
+func log1pNorm(x, p90 float64) float64 {
+	if x <= 0 {
+		return 0
+	}
+	if p90 < minP90Floor {
+		p90 = minP90Floor
+	}
+	v := math.Log1p(x) / math.Log1p(p90)
+	if v > 1.0 {
+		return 1.0
+	}
+	return v
+}
+
+func hasExplicitSignal(it *Item) bool {
+	if it.IsFavorite || it.LikeCount > 0 {
+		return true
+	}
+	for _, au := range it.Authors {
+		if au.Followed {
+			return true
+		}
+	}
+	return false
+}
+
+func explicitSignalScore(it *Item, p90Likes float64) float64 {
+	score := 0.0
+	if it.IsFavorite {
+		score += explicitFavShare
+	}
+	if it.LikeCount > 0 {
+		score += explicitLikeShare * log1pNorm(float64(it.LikeCount), p90Likes)
+	}
+	for _, au := range it.Authors {
+		if au.Followed {
+			score += explicitFollowShare
+			break
+		}
+	}
+	if score > 1.0 {
+		return 1.0
+	}
+	return score
+}
+
+// rewarmScore 冷却回温曲线：
+//   - 从未看过：中性基础分 0.45（配合高 discovery 与特征亲和自然推荐）；
+//   - <12h 刚打开过：轻度冷却（0.05..0.20）避免刚看完立刻重推；
+//   - 12h–3d：平滑过渡至中性基线；
+//   - 3d–30d：高喜爱度内容进入回温峰值窗口自然浮现重温；
+//   - >30d：怀旧缓衰减，高喜爱度经典维持正基线而非跌零。
+func rewarmScore(viewCount int, lastViewed *time.Time, itemLove float64, now time.Time) float64 {
+	if viewCount <= 0 || lastViewed == nil || lastViewed.IsZero() {
+		return rewarmNeverViewed
+	}
+	age := now.Sub(*lastViewed)
+	if age < 0 {
+		age = 0
+	}
+	ageHours := age.Hours()
+	ageDays := ageHours / 24.0
+
+	switch {
+	case ageHours < rewarmCooldownHours:
+		ratio := ageHours / rewarmCooldownHours
+		return rewarmCooldownFloor + (rewarmCooldownCeiling-rewarmCooldownFloor)*ratio
+	case ageDays < rewarmStartDays:
+		spanHours := rewarmStartDays*24.0 - rewarmCooldownHours
+		ratio := (ageHours - rewarmCooldownHours) / spanHours
+		return rewarmCooldownCeiling + (rewarmNeverViewed-rewarmCooldownCeiling)*ratio
+	case ageDays <= rewarmEndDays:
+		return math.Min(1.0, rewarmPeakBase+rewarmPeakLoveScale*itemLove)
+	default:
+		decay := math.Exp(-math.Ln2 * (ageDays - rewarmEndDays) / rewarmNostalgiaHalfLifeDays)
+		return rewarmNostalgiaBase + rewarmNostalgiaLoveScale*itemLove*decay
+	}
+}
+
+func discoveryScore(viewCount int) float64 {
+	if viewCount <= 0 {
+		return 1.0
+	}
+	v := 1.0 - math.Min(float64(viewCount)/discoveryDivisor, 1.0)
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// freshnessScore 新鲜度：按首次入库时间 14 天半衰期平滑衰减；零值时间返回 0。
+func freshnessScore(createdAt, now time.Time) float64 {
+	if createdAt.IsZero() || now.IsZero() {
+		return 0
+	}
+	age := float64(now.Sub(createdAt)) / float64(dayDuration)
+	if age < 0 {
+		age = 0
+	}
+	return math.Exp(-math.Ln2 * age / freshnessHalfLifeDays)
+}

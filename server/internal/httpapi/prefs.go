@@ -1,9 +1,9 @@
-// prefs.go：推荐偏好读写端点（M3）。
+// prefs.go：推荐偏好读写端点（ADR-0060 v2 三模式 + 旧 9 字段过渡兼容）。
 //
-// 存储：kv_settings 表（migrations/0003），键 recommend_prefs，值为
-// gen.RecommendPrefs 的 JSON（与 openapi RecommendPrefs 结构一致）。
-// 无记录时 GET 回显设计默认值（recommend.DefaultWeights()——
-// DOMAIN_RULES §1.3 均衡推荐），PUT 权值一律钳制到 [0,1]。
+// 存储：kv_settings 表（migrations/0003），键 recommend_prefs，持久化精简 JSON
+// `{"mode":"smart"|"focused"|"explore"}`。读取存量旧 9 字段 JSON 或旧客户端
+// 仅提交 9 权重时平滑映射至最接近模式；GET 同时回显 mode 与对应模式代表性
+// 已弃用数值，确保新客户端只读 mode、旧客户端反序列化不崩。
 package httpapi
 
 import (
@@ -17,21 +17,19 @@ import (
 )
 
 // settingKeyRecommendPrefs 是推荐偏好在 kv_settings 表的键名。
-// 取值范围约定见 migrations/0003_settings_kv.up.sql（<功能点>_<设置名>）。
 const settingKeyRecommendPrefs = "recommend_prefs"
 
-// clampWeightRange 权重值域上限（DOMAIN_RULES §1.3：权重是"分配比例"，
-// 允许超过 1 会破坏"权重合计收敛"的假设，故钳制而非仅校验）。
+// clampWeightRange 旧 9 字段过渡映射时的权值上限 [0, 1]。
 const clampWeightRange = 1.0
 
-// GetApiV1RecommendationsPrefs 读取推荐偏好：有存储返回存储值，
-// 无记录/解析失败返回设计默认值（字段指针全部填充，客户端可盲读）。
+// GetApiV1RecommendationsPrefs 读取推荐偏好：返回生效 mode，并附带该模式代表性的
+// 已弃用 9 权重数值以兼容过渡期旧客户端。
 func (s *Server) GetApiV1RecommendationsPrefs(w http.ResponseWriter, r *http.Request) {
-	wgt := recommend.DefaultWeights()
-	if stored := s.recommendPrefsFromSettings(r.Context()); stored != nil {
-		wgt = *stored
-	}
+	mode := recommend.ResolveMode(s.recommendPrefsFromSettings(r.Context()))
+	wgt := recommend.WeightsForMode(mode)
+	genMode := gen.RecommendMode(mode)
 	writeJSON(w, http.StatusOK, gen.RecommendPrefs{
+		Mode:          &genMode,
 		TagRelevance:  ptr(wgt.TagRelevance),
 		TagCollection: ptr(wgt.TagCollection),
 		Engagement:    ptr(wgt.Engagement),
@@ -44,16 +42,28 @@ func (s *Server) GetApiV1RecommendationsPrefs(w http.ResponseWriter, r *http.Req
 	})
 }
 
-// PutApiV1RecommendationsPrefs 更新推荐偏好：body 按 RecommendPrefs
-// 解析，非 nil 字段钳制 [0,1]（防客户端乱传破坏评分量纲），序列化后
-// 落 kv_settings，成功 204。
+// PutApiV1RecommendationsPrefs 更新推荐偏好：
+//   - 若请求含 mode，强校验合法性（非法返回 400 INVALID_PARAM）并持久化 `{"mode":"..."}`；
+//   - 若旧客户端未传 mode 仅提交 9 权重，平滑映射至最接近的模式并持久化 `{"mode":"..."}`。
 func (s *Server) PutApiV1RecommendationsPrefs(w http.ResponseWriter, r *http.Request) {
 	var body gen.RecommendPrefs
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	clampPrefs(&body)
-	raw, err := json.Marshal(body)
+	var targetMode recommend.Mode
+	if body.Mode != nil {
+		if !body.Mode.Valid() {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "mode 取值不合法（仅支持 smart/focused/explore）")
+			return
+		}
+		targetMode = recommend.Mode(*body.Mode)
+	} else {
+		clampPrefs(&body)
+		targetMode = recommend.MapLegacyWeightsToMode(*weightsFromPrefs(&body))
+	}
+
+	genMode := gen.RecommendMode(targetMode)
+	raw, err := json.Marshal(gen.RecommendPrefs{Mode: &genMode})
 	if err != nil {
 		s.internalErr(w, "序列化推荐偏好", err)
 		return
@@ -69,7 +79,7 @@ func (s *Server) PutApiV1RecommendationsPrefs(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// clampPrefs 把全部非 nil 权值钳制到 [0,1]（maxRandom 同为权重语义）。
+// clampPrefs 把全部非 nil 权值钳制到 [0,1]（供旧 9 字段兼容映射使用）。
 func clampPrefs(p *gen.RecommendPrefs) {
 	clamp := func(v **float64) {
 		if *v == nil {

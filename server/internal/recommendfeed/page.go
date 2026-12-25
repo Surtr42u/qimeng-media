@@ -59,6 +59,7 @@ func (c *Cache) ordered(ctx context.Context, q *db.Queries, key Key, prefs *reco
 func mediaType(key Key) sql.NullString {
 	return sql.NullString{String: key.MediaType, Valid: key.MediaType != ""}
 }
+
 func cosOnly(key Key) int64 {
 	if key.CosOnly {
 		return 1
@@ -74,7 +75,7 @@ func loadOrder(ctx context.Context, q *db.Queries, key Key, prefs *recommend.Wei
 	}
 	queryElapsed := time.Since(start)
 	ids := orderItems(items, key.Seed, prefs, now)
-	slog.Info("推荐顺序冷算分段耗时", "seed", key.Seed, "candidates", len(ids),
+	slog.Info("推荐顺序冷算分段耗时", "seed", key.Seed, "cosOnly", key.CosOnly, "mode", string(recommend.ResolveMode(prefs)), "candidates", len(ids),
 		"query", queryElapsed.Round(time.Millisecond).String(), "algorithm", (time.Since(start) - queryElapsed).Round(time.Millisecond).String())
 	return ids, nil
 }
@@ -87,13 +88,84 @@ func loadItems(ctx context.Context, q *db.Queries, key Key) ([]recommend.Item, e
 	items := make([]recommend.Item, len(input.Rows))
 	for i, row := range input.Rows {
 		items[i] = recommend.Item{
-			AssetID: row.AssetID, FileName: row.FileName, MediaType: row.MediaType,
-			CreatedAt: parseTime(row.CreatedAt), ModifiedAt: parseTime(row.Mtime),
-			Tags: input.TagsByAsset[row.AssetID], LikeCount: int(row.LikeCount), ShownToday: number(row.ShownToday),
-			Stats: recommend.Stats{ViewCount: int(row.ViewCount), PlayCount: int(row.PlayCount), BrowseSeconds: int64(number(row.BrowseSeconds)), LastViewedAt: lastViewed(row.LastViewedAt)},
+			AssetID:     row.AssetID,
+			FileName:    row.FileName,
+			MediaType:   row.MediaType,
+			CreatedAt:   parseTime(row.CreatedAt),
+			ModifiedAt:  parseTime(row.Mtime),
+			IsFavorite:  row.IsFavorite,
+			Source:      nullStringValue(row.Source),
+			CosWork:     nullStringValue(row.CosWork),
+			Tags:        input.TagsByAsset[row.AssetID],
+			TagDetails:  toRecommendTagDetails(input.TagDetailsByAsset[row.AssetID]),
+			Characters:  input.CharactersByAsset[row.AssetID],
+			Authors:     toRecommendAuthors(input.AuthorsByAsset[row.AssetID]),
+			DatedEvents: toRecommendDatedEvents(input.DatedEventsByAsset[row.AssetID]),
+			LikeCount:   int(row.LikeCount),
+			ShownToday:  number(row.ShownToday),
+			Stats: recommend.Stats{
+				ViewCount:     int(row.ViewCount),
+				PlayCount:     int(row.PlayCount),
+				BrowseSeconds: row.BrowseSeconds,
+				LastViewedAt:  lastViewed(row.LastViewedAt),
+			},
 		}
 	}
 	return items, nil
+}
+
+func toRecommendTagDetails(raw []store.RecommendationTagDetail) []recommend.TagDetail {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]recommend.TagDetail, len(raw))
+	for i, td := range raw {
+		out[i] = recommend.TagDetail{
+			TagID:    td.TagID,
+			Scope:    td.Scope,
+			Name:     td.Name,
+			ParentID: td.ParentID,
+		}
+	}
+	return out
+}
+
+func toRecommendAuthors(raw []store.RecommendationAuthor) []recommend.AuthorRef {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]recommend.AuthorRef, len(raw))
+	for i, au := range raw {
+		out[i] = recommend.AuthorRef{
+			AuthorID:   au.AuthorID,
+			AuthorType: au.AuthorType,
+			Followed:   au.Followed,
+		}
+	}
+	return out
+}
+
+func toRecommendDatedEvents(raw []store.RecommendationDatedEvent) []recommend.DatedEvent {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]recommend.DatedEvent, len(raw))
+	for i, ev := range raw {
+		out[i] = recommend.DatedEvent{
+			Day:           ev.Day,
+			ViewCount:     ev.ViewCount,
+			PlayCount:     ev.PlayCount,
+			BrowseSeconds: ev.BrowseSeconds,
+		}
+	}
+	return out
+}
+
+func nullStringValue(ns sql.NullString) string {
+	if !ns.Valid {
+		return ""
+	}
+	return ns.String
 }
 
 // Recommend 保持输入只读；同一输入供不同 seed 各自完整评分，顺序不混用。
@@ -108,6 +180,7 @@ func parseTime(raw string) time.Time {
 	}
 	return t
 }
+
 func lastViewed(value any) *time.Time {
 	raw, ok := value.(string)
 	if !ok || raw == "" {
