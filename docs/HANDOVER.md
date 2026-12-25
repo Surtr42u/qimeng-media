@@ -15,7 +15,7 @@
   - **已合入集成分支 `feat/next-phase-v2`（Wave A + Wave B `W1`–`W6` 全量落盘）**：① Wave A（`4eb492a0` / `f91614fa`，schema `0031`、`ADR-0060`、OpenAPI、云端 `codegen.yml` Run `51749812953`）；② `W2`（`7e49af09`：双域层级标签业务/sidecar 导入 CLI/AI 标签权限收口/确定性备选端口池）；③ `W3`（`c3642651`：动态自适应推荐算法 v2/6 维搜索补全/常看标签 `tagId`+`scope` 聚合）；④ `W4`（`efdc7cb1`：Web 双域层级标签 UI、搜索 `tag` 徽标、推荐 3 模式卡片与 `T-07` 详情返回根修）；⑤ `W5`（`824e519a`：Android `versionCode=42` 双域层级标签/搜索 `tag` 徽标/推荐 3 模式/多端点自适应池与 Wi-Fi 同 `instanceId` 自愈，Tauri 桌面追端口与多端点回退）；⑥ `W6`（`20f6e3c1`：MCP `2026-12-25.1` 双域层级标签与端点发现适配、全量权威文档现态同步）。
   - **仍在途 / 待办**：Wave C 独立只读 `@verifier` 终审与 PR 全套云端 CI 验证中；待全绿合入 `master` 后，再按授权出包、热备并执行 `import-tag-sidecar` 生产植入。
 - **独立旁路 / 硬件外置非阻断事项**：
-  1. **`OBS-2` Android 视频偶发卡顿/重缓冲**：2026-12-22 已整理只读取证报告 [OBS-2-EVIDENCE-20261222.md](OBS-2-EVIDENCE-20261222.md)（暂存主工作区未提交），记录了 12-22 21:46–21:48 两条 `Video rebuffer`、服务端 `/media/orig` 慢请求与相关代码事实；独立排期，不与下一阶段总控任务书耦合。
+  1. **`OBS-2` Android 视频偶发卡顿/重缓冲**：2026-12-22 已整理只读取证报告 `docs/OBS-2-EVIDENCE-20261222.md`（暂存主工作区未提交），记录了 12-22 21:46–21:48 两条 `Video rebuffer`、服务端 `/media/orig` 慢请求与相关代码事实；独立排期，不与下一阶段总控任务书耦合。
   2. **播放器大文件、仓外项目与未来 NAS 验收**：`BiliPlayerView.kt` 与 `video-player.tsx` 暂不提前拆；仓外 `shiguang-bot` 仓库按需处理 `BL-MCP-4` / `bot_recent_groups`；日常三端交互回归、真实 FlClash 代理研究、蜂窝↔Wi-Fi 实网切网、离线 `restore-snapshot` 实机演练与未来购置 NAS 硬件后的部署/掉电/`0600`/`0700` 挂载卷权限复验仍按需推进。
 - **主工作区未跟踪文件保护**：`inv2.json`、`server/.zcode-server.pid`、`server/console-buffer-20261207.txt` 及 `docs/OBS-2-EVIDENCE-20261222.md` 为本机现场未跟踪文件，提交时一律使用显式 `git add <files>`，**严禁 `git add -A` 或覆盖删除**。
 

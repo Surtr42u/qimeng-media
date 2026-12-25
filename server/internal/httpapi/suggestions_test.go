@@ -349,8 +349,13 @@ func TestSelectWeightedEmptySuggestionsTagQuotaAndBias(t *testing.T) {
 	nonTagPools := [][]weightedCandidate{
 		buildNonTagPool(gen.SearchSuggestionTypeSource, []db.ListWeightedSourceSuggestionPoolRow{
 			{Name: "热门出处", AssetCount: 100, OpenCount: 200},
-			{Name: "冷门出处", AssetCount: 1, OpenCount: 0},
 			{Name: "中热出处", AssetCount: 15, OpenCount: 20},
+			{Name: "冷门出处", AssetCount: 1, OpenCount: 0},
+			{Name: "冷门出处2", AssetCount: 1, OpenCount: 0},
+			{Name: "冷门出处3", AssetCount: 1, OpenCount: 0},
+			{Name: "冷门出处4", AssetCount: 1, OpenCount: 0},
+			{Name: "冷门出处5", AssetCount: 1, OpenCount: 0},
+			{Name: "冷门出处6", AssetCount: 1, OpenCount: 0},
 		}),
 		buildNonTagPool(gen.SearchSuggestionTypeCharacter, []db.ListWeightedCharacterSuggestionPoolRow{
 			{Name: "热门角色", AssetCount: 80, OpenCount: 180},

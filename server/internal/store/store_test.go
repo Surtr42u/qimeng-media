@@ -301,6 +301,22 @@ func idForIndex(i int) string {
 // 第八步验证 0001 down（业务表全删）。
 func TestMigrateDownThenUp(t *testing.T) {
 	conn, _ := openTestDB(t) // 已 up
+	if !columnExists(t, conn, "tags", "scope") || !columnExists(t, conn, "tags", "parent_id") || !columnExists(t, conn, "tags", "hidden") {
+		t.Fatal("0031 tags.scope/parent_id/hidden 列缺失")
+	}
+	if !objExists(t, conn, "index", "idx_tags_scope_parent") {
+		t.Fatal("0031 索引 idx_tags_scope_parent 缺失")
+	}
+	// 先验证 0031 down 可逆且不影响 0030 表/索引。
+	if err := MigrateDown(conn, 1); err != nil {
+		t.Fatalf("MigrateDown(0031) 失败: %v", err)
+	}
+	if columnExists(t, conn, "tags", "scope") || columnExists(t, conn, "tags", "parent_id") || columnExists(t, conn, "tags", "hidden") {
+		t.Fatal("0031 down 后 tags 扩展列未回退")
+	}
+	if objExists(t, conn, "index", "idx_tags_scope_parent") {
+		t.Fatal("0031 down 后索引 idx_tags_scope_parent 未回退")
+	}
 	if !tableExists(t, conn, "duplicate_ignores") {
 		t.Fatal("0030 duplicate_ignores 表缺失")
 	}

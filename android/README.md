@@ -68,11 +68,7 @@
 ## 登录与局域网连接
 
 - **局域网发现与地址记忆**：DataStore 记忆最近 5 个成功地址（去重、新到旧，不存密码）。登录页先探记忆地址，再广播 IPv4 局域网（协议见 [服务端局域网发现](../server/README.md#局域网发现)）；冷启动等权限完成后再发包，手填/显式选择不被迟到发现覆盖，发现仅填登录候选、绝不自动登录或切服。
-- **同实例多端点池与 Wi-Fi 局域网无感自愈（`T-08`，修订 `D-07`）**：
-  - **多端点池与无损迁移**：`DataStoreServerConfigDataSource` 持久化同实例多端点列表 `saved_endpoints`（含 `lan`/`tailscale`/`tunnel`/`custom`、`label`、`lastVerifiedAtMs`）与会话 `bound_instance_id`（登出/401/换新实例清除），首次升级自动无损迁移既有 `primary_server_url`/`fallback_server_url`；
-  - **分网路由与局域网自愈**：Wi-Fi/以太网活跃端不可达时，按序探活「池内其他局域网端点 → 同主机短备选端口（`8420/18420/28420/38420`）→ UDP `18421` 局域网广播发现 → 池内 Tailscale/穿透远程端点」；纯蜂窝网络直接跳过私网地址探活 Tailscale/公网穿透 HTTPS 端点，回 Wi-Fi 自动回切低延迟局域网端；
-  - **两步零泄露铁律**：任何候选切换前必须先用独立 `@AnonymousProbeClient`（零 Auth、禁重定向、8 KiB 上限）匿名 `GET /api/v1/instance` 严格校验 `instanceId == boundInstanceId`（不匹配即中止、零发 Token），匹配后再 `POST /api/v1/auth/verify` 验证会话方原子切换活跃地址并原地记住自愈端点（单飞 + 失败冷却，401/403 永不触发切服）；
-  - **无感续接**：切址后 API、Coil 缓存（已剥 origin）、SSE、离线事件队列与同 `targetInstanceId` 上传队列自动续接。
+- **同实例多端点池与 Wi-Fi 自愈（`T-08`，修订 `D-07`）**：`DataStoreServerConfigDataSource` 持久化多端点列表 `saved_endpoints`（`lan`/`tailscale`/`tunnel`/`custom`、`label`、`lastVerifiedAtMs`）与 `bound_instance_id`（登出/401/换实例清除），升级自动无损迁移旧 `primary`/`fallback`。Wi-Fi/以太网活跃端不可达时按「其他 LAN 端点 → 短备选端口 `8420/18420/28420/38420` → UDP `18421` → Tailscale/穿透端」自愈；纯蜂窝跳过私网直连远程端，回 Wi-Fi 自动回切。任何候选切换前须经独立 `@AnonymousProbeClient`（零 Auth、禁重定向、8 KiB 上限）匿名 `GET /api/v1/instance` 严校 `instanceId == boundInstanceId`（不匹配即中止、零发 Token），再 `POST /api/v1/auth/verify` 确认会话方原子切址并记住自愈端（单飞+冷却，401/403 不切服）；切址后 API/Coil/SSE/离线事件/上传队列自动续接。
 
 ---
 

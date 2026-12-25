@@ -23,10 +23,10 @@ const (
 
 	// 分 media_type P90 log1p 归一化常量：
 	//   - percentileRankP90：P90 顺序统计分位；
-	//   - minP90Floor：最小正分位下限，保证 log1p(p90) >= ln(2) > 0 绝不除零；
+	//   - minP90Floor：最小正分位下限（0.1，低于 0.35 历史底色避免压扁存量单次行为桶，且 log1p(0.1)>0 绝不除零）；
 	//   - 桶内无正值样本时的安全正兜底值。
 	percentileRankP90       = 0.90
-	minP90Floor             = 1.0
+	minP90Floor             = 0.10
 	fallbackP90Engage       = 1.0
 	fallbackP90DwellVideo   = 60.0
 	fallbackP90DwellImage   = 15.0

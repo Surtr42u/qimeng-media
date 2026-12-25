@@ -62,7 +62,7 @@ interface DetailRepository {
     ): TagChip = throw UnsupportedOperationException("updateTag 未实现")
 
     /** 删除标签（含子标签且未指定策略时抛 [TagHasChildrenException]）。 */
-    suspend fun deleteTag(tagId: String, childPolicy: TagDeleteChildPolicy? = null) =
+    suspend fun deleteTag(tagId: String, childPolicy: TagDeleteChildPolicy? = null): Unit =
         throw UnsupportedOperationException("deleteTag 未实现")
 
     /** 标签整体替换（PUT /assets/{id}/tags；替换式绑定是唯一标签端点——DOMAIN_RULES §7） */
