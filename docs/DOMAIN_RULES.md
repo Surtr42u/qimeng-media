@@ -7,13 +7,13 @@
 
 | 任务 | 读取专题 |
 |---|---|
-| §1 推荐算法（10 维自适应加权评分） | [recommendation](domain/recommendation.md) |
+| §1 推荐算法（动态自适应 v2 + 3 模式 + COS 隔离） | [recommendation](domain/recommendation.md) |
 | §2 排行榜 | [recommendation](domain/recommendation.md) |
 | §3 筛选体系（枚举全表） | [filtering](domain/filtering.md) |
 | §4 出处与角色匹配引擎（SourceMatcher 规则） | [matching](domain/matching.md) |
 | §5 统计口径 | [statistics](domain/statistics.md) |
 | §6 作者体系（两套隔离的来源） | [authors](domain/authors.md) |
-| §7 标签/收藏/点赞/时间轴 | [engagement](domain/engagement.md) |
+| §7 双域层级标签/收藏/点赞/时间轴 | [engagement](domain/engagement.md) |
 | §8 浏览与分组展示规则 | [browsing](domain/browsing.md) |
 | §9 文件操作规则（新需求，2026-08-22 确认） | [files](domain/files.md) |
 | §10 历史便携迁移与溯源/作者总表规则（原 `qimeng_backup.json` 已退役） | [migration](domain/migration.md) |
@@ -25,7 +25,7 @@
 
 下列原章节标题保留为旧链接与文中 §编号的定位入口。
 
-## 1. 推荐算法（10 维自适应加权评分）
+## 1. 推荐算法（动态自适应 v2 + 3 模式 + COS 隔离）
 
 见 [§1 专题正文](domain/recommendation.md)。
 
@@ -49,7 +49,7 @@
 
 见 [§6 专题正文](domain/authors.md)。
 
-## 7. 标签/收藏/点赞/时间轴
+## 7. 双域层级标签/收藏/点赞/时间轴
 
 见 [§7 专题正文](domain/engagement.md)。
 

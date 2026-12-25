@@ -16,9 +16,9 @@
 - **统计聚合榜单口径**（GET /stats/most-viewed、/stats/top-authors、/stats/top-tags，2026-09-09 协议批 P2 新增；range 窗口一律复用上方固定窗口表，起点=窗口首日本地日历日 00:00，all=不设窗口）：
   - **常看文件**：metric=views = 窗口内 kind='open' 事件次数倒序；metric=seconds = 窗口内 dwell 事件 seconds 累加倒序，**无 dwell 事件的文件不参与 seconds 榜**；榜单响应与 metric 对应（value 字段统一承载）。
   - **常看作者**：窗口内该作者关联资产的 open 次数倒序；资产×作者多对多，一次 open 对每个关联作者各计一次；**COS 作者按其 COS 关联资产计**（asset_authors 对 COS 作者只含 COS 关联，前缀隔离天然成立，无需额外过滤）。
-  - **常看标签**：窗口内带该标签资产的 open 次数倒序（按标签名聚合）。
+  - **常看标签**：窗口内带该标签资产的 `open` 次数倒序，按 **`tags.id`（`tagId`）+ `scope`** 分别聚合（跨 `video`/`image` 同名标签分开计数，响应 `TopTagItem` 携带 `tagId`/`tag`/`scope`/`views`）。
   - **现存资产限定**：三个榜单一律内连接 assets——事件流无 FK、可能引用已删资产（ADR-0005），其历史计数仍由总览类纯计数承载，但榜单须返回文件信息，已删资产不可入榜。
-  - **同分 tie-break** = 主键字典序升序（assetId/authorId/tag 名），保证分页与跨端渲染排序确定。
+  - **同分 tie-break** = 主键字典序升序（`assetId`/`authorId`/`tagId`），保证分页与跨端渲染排序确定。
 - **来源桶口径**（/stats/trends 的 source 参数与 /stats/overview 的 sourceNormalCount/sourceCosCount，2026-09-09 协议批 P2 新增）：**引用 §6 既有分区判定，不新造口径**——normal=不关联 COS 作者的资产（NOT EXISTS asset_authors×authors type='cos'）、cos=关联 COS 作者的资产（EXISTS 同谓词）；库存两计数之和恒等于 totalFiles。
 - **平均浏览次数**（/stats/overview 的 avgViewsPerFile，2026-09-09 协议批 P2 新增）：窗口内现存资产的 open 事件总数 ÷ 窗口内至少一次 open 的**不同**现存文件数；窗口由 overview 的 range 参数决定，缺省 all=全时段累计口径；**分母 0 → null**（不返回 0，空库/无浏览的空态语义）。
 - **分类型大小**（/stats/overview 的 per_type_size_bytes，2026-09-14 新增）：现存资产按 media_type 分组各求和 size_bytes，键=image/video/animated_image 三协议值；image 键**不含** animated_image（与 imageCount「动图并入图片」的计数口径不同——大小是物理占用，动图独立成键才可与分类型行各值对账，per_type 各键之和 = totalSizeBytes）；空库/该类型无资产 → 0。

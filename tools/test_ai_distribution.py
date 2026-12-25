@@ -370,7 +370,7 @@ class DistributionTests(unittest.TestCase):
         self.assertFalse(any(".bak-" in p or p.endswith(".bak") for p in paths))
         self.assertEqual("3.0.0", manifest["platformVersion"])
         self.assertEqual("4.0.0", manifest["toolContractVersion"])
-        self.assertEqual("2026-12-21.2", manifest["rulepackVersion"])
+        self.assertEqual("2026-12-25.1", manifest["rulepackVersion"])
 
     def test_build_failure_leaves_no_partial_output(self) -> None:
         output = self.root / "atomic-out"
