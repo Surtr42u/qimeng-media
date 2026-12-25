@@ -52,26 +52,88 @@ class DataStoreServerConfigDataSource @Inject constructor(
     @Volatile
     private var cachedBoundInstanceId: String? = null
 
+    @Volatile
+    private var cachedSavedEndpoints: List<SavedEndpoint> = emptyList()
+
     init {
-        // 进程冷启动预热：把持久化的 token/主备地址/实例身份灌进内存缓存
+        // 进程冷启动预热：把持久化的 token/主备地址/端点池/实例身份灌进内存缓存
         appScope.launch {
             hydrateCaches(dataStore.data.first())
         }
     }
 
     /**
-     * 任何 Flow 订阅方读到 DataStore 快照前均先同步刷新全部 5 项内存缓存，
+     * 任何 Flow 订阅方读到 DataStore 快照前均先同步刷新全部内存缓存，
      * 消除冷启动期「token 流先发射而 init 协程尚未完成预热，导致切网协调器同步读 current*() 拿到 null」的竞态。
      */
     private val syncedData: Flow<Preferences> = dataStore.data.onEach(::hydrateCaches)
 
     private fun hydrateCaches(snapshot: Preferences) {
         val activeUrl = snapshot[KEY_SERVER_URL]?.ifEmpty { null }
+        val primaryUrl = snapshot[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: activeUrl
+        val fallbackUrl = snapshot[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
         cachedToken = snapshot[KEY_TOKEN]
         cachedServerUrl = activeUrl
-        cachedPrimaryServerUrl = snapshot[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: activeUrl
-        cachedFallbackServerUrl = snapshot[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
+        cachedPrimaryServerUrl = primaryUrl
+        cachedFallbackServerUrl = fallbackUrl
         cachedBoundInstanceId = snapshot[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null }
+        cachedSavedEndpoints = resolveEndpoints(snapshot, primaryUrl, fallbackUrl)
+    }
+
+    private fun resolveEndpoints(
+        snapshot: Preferences,
+        primaryUrl: String?,
+        fallbackUrl: String?,
+    ): List<SavedEndpoint> {
+        val decoded = SavedEndpointCodec.decode(snapshot[KEY_SAVED_ENDPOINTS])
+        if (decoded.isNotEmpty()) return decoded
+        // 无缝迁移老配置：将既有 primary_server_url 与 fallback_server_url 推导为 SavedEndpoint 列表
+        return buildList {
+            listOfNotNull(primaryUrl, fallbackUrl)
+                .mapNotNull(ServerAddress::normalize)
+                .distinct()
+                .forEach { url ->
+                    val kind = EndpointKind.inferFromUrl(url)
+                    add(SavedEndpoint(url = url, kind = kind, label = SavedEndpoint.defaultLabelFor(kind)))
+                }
+        }
+    }
+
+    private fun writeEndpointsAndSyncLegacy(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        endpoints: List<SavedEndpoint>,
+    ) {
+        val cleaned = endpoints
+            .mapNotNull { ep ->
+                val norm = ServerAddress.normalize(ep.url) ?: return@mapNotNull null
+                ep.copy(
+                    url = norm,
+                    label = ep.label.trim().ifEmpty { SavedEndpoint.defaultLabelFor(ep.kind) },
+                )
+            }
+            .distinctBy { it.url }
+            .take(SavedEndpoint.MAX_SAVED_ENDPOINTS)
+        if (cleaned.isEmpty()) {
+            prefs.remove(KEY_SAVED_ENDPOINTS)
+            cachedSavedEndpoints = emptyList()
+            return
+        }
+        prefs[KEY_SAVED_ENDPOINTS] = SavedEndpointCodec.encode(cleaned)
+        val existingPrimaryUrl = prefs[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null }
+        val primary = cleaned.firstOrNull { it.url == existingPrimaryUrl }
+            ?: cleaned.firstOrNull { it.kind.isLanLike() }
+            ?: cleaned.first()
+        val fallback = cleaned.firstOrNull { it.url != primary.url }
+        prefs[KEY_PRIMARY_SERVER_URL] = primary.url
+        cachedPrimaryServerUrl = primary.url
+        if (fallback != null) {
+            prefs[KEY_FALLBACK_SERVER_URL] = fallback.url
+            cachedFallbackServerUrl = fallback.url
+        } else {
+            prefs.remove(KEY_FALLBACK_SERVER_URL)
+            cachedFallbackServerUrl = null
+        }
+        cachedSavedEndpoints = cleaned
     }
 
     // distinctUntilChanged：DataStore 的 data Flow 在任一键变更时都会重发射整个 preferences 快照，
@@ -88,6 +150,15 @@ class DataStoreServerConfigDataSource @Inject constructor(
 
     override val boundInstanceId: Flow<String?> =
         syncedData.map { it[KEY_BOUND_INSTANCE_ID]?.ifEmpty { null } }.distinctUntilChanged()
+
+    override val savedEndpoints: Flow<List<SavedEndpoint>> = syncedData
+        .map { prefs ->
+            val activeUrl = prefs[KEY_SERVER_URL]?.ifEmpty { null }
+            val primaryUrl = prefs[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: activeUrl
+            val fallbackUrl = prefs[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
+            resolveEndpoints(prefs, primaryUrl, fallbackUrl)
+        }
+        .distinctUntilChanged()
 
     override val rememberedNasUrl: Flow<String> =
         syncedData.map { it[KEY_REMEMBERED_NAS_URL].orEmpty() }.distinctUntilChanged()
@@ -110,6 +181,8 @@ class DataStoreServerConfigDataSource @Inject constructor(
     override fun currentFallbackServerUrl(): String? = cachedFallbackServerUrl?.ifEmpty { null }
 
     override fun currentBoundInstanceId(): String? = cachedBoundInstanceId?.ifEmpty { null }
+
+    override fun currentSavedEndpoints(): List<SavedEndpoint> = cachedSavedEndpoints
 
     override suspend fun updateServerUrl(url: String) {
         dataStore.edit { prefs ->
@@ -137,9 +210,93 @@ class DataStoreServerConfigDataSource @Inject constructor(
     override suspend fun updateFallbackServerUrl(url: String?) {
         val clean = url?.trim()?.ifEmpty { null }
         dataStore.edit { prefs ->
-            if (clean == null) prefs.remove(KEY_FALLBACK_SERVER_URL) else prefs[KEY_FALLBACK_SERVER_URL] = clean
+            val oldFallback = prefs[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
+            val activeUrl = prefs[KEY_SERVER_URL]?.ifEmpty { null }
+            val primaryUrl = prefs[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: activeUrl
+            val existing = resolveEndpoints(prefs, primaryUrl, oldFallback)
+            if (clean == null) {
+                prefs.remove(KEY_FALLBACK_SERVER_URL)
+                cachedFallbackServerUrl = null
+                val remaining = if (oldFallback != null && oldFallback != primaryUrl) {
+                    existing.filterNot { it.url == oldFallback }
+                } else {
+                    existing
+                }
+                if (prefs[KEY_SAVED_ENDPOINTS] != null) {
+                    writeEndpointsAndSyncLegacy(prefs, remaining)
+                }
+            } else {
+                prefs[KEY_FALLBACK_SERVER_URL] = clean
+                cachedFallbackServerUrl = clean
+                val normalized = ServerAddress.normalize(clean)
+                if (normalized != null) {
+                    val kind = EndpointKind.inferFromUrl(normalized)
+                    val updated = existing.toMutableList()
+                    val existingIdx = updated.indexOfFirst { it.url == normalized }
+                    if (existingIdx < 0) {
+                        updated += SavedEndpoint(
+                            url = normalized,
+                            kind = kind,
+                            label = SavedEndpoint.defaultLabelFor(kind),
+                        )
+                    }
+                    writeEndpointsAndSyncLegacy(prefs, updated)
+                }
+            }
         }
-        cachedFallbackServerUrl = clean
+    }
+
+    override suspend fun updateSavedEndpoints(endpoints: List<SavedEndpoint>) {
+        dataStore.edit { prefs ->
+            writeEndpointsAndSyncLegacy(prefs, endpoints)
+        }
+    }
+
+    override suspend fun upsertSavedEndpoint(endpoint: SavedEndpoint, replaceUrl: String?) {
+        val normUrl = ServerAddress.normalize(endpoint.url) ?: return
+        val normReplace = replaceUrl?.let(ServerAddress::normalize)
+        dataStore.edit { prefs ->
+            val activeUrl = prefs[KEY_SERVER_URL]?.ifEmpty { null }
+            val primaryUrl = prefs[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: activeUrl
+            val fallbackUrl = prefs[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
+            val list = resolveEndpoints(prefs, primaryUrl, fallbackUrl).toMutableList()
+            val clean = endpoint.copy(
+                url = normUrl,
+                label = endpoint.label.trim().ifEmpty { SavedEndpoint.defaultLabelFor(endpoint.kind) },
+            )
+            val existingSameIdx = list.indexOfFirst { it.url == normUrl }
+            val replaceIdx = normReplace?.let { target -> list.indexOfFirst { it.url == target } } ?: -1
+            when {
+                existingSameIdx >= 0 -> {
+                    val prev = list[existingSameIdx]
+                    list[existingSameIdx] = clean.copy(
+                        label = endpoint.label.trim().ifEmpty { prev.label },
+                        lastVerifiedAtMs = maxOf(prev.lastVerifiedAtMs, clean.lastVerifiedAtMs),
+                    )
+                    if (replaceIdx >= 0 && replaceIdx != existingSameIdx) {
+                        list.removeAt(replaceIdx)
+                    }
+                }
+                replaceIdx >= 0 -> {
+                    list[replaceIdx] = clean
+                }
+                else -> {
+                    list += clean
+                }
+            }
+            writeEndpointsAndSyncLegacy(prefs, list)
+        }
+    }
+
+    override suspend fun removeSavedEndpoint(url: String) {
+        val target = ServerAddress.normalize(url) ?: url.trim()
+        dataStore.edit { prefs ->
+            val activeUrl = prefs[KEY_SERVER_URL]?.ifEmpty { null }
+            val primaryUrl = prefs[KEY_PRIMARY_SERVER_URL]?.ifEmpty { null } ?: activeUrl
+            val fallbackUrl = prefs[KEY_FALLBACK_SERVER_URL]?.ifEmpty { null }
+            val remaining = resolveEndpoints(prefs, primaryUrl, fallbackUrl).filterNot { it.url == target }
+            writeEndpointsAndSyncLegacy(prefs, remaining)
+        }
     }
 
     override suspend fun updateBoundInstanceId(instanceId: String?) {
@@ -190,6 +347,9 @@ class DataStoreServerConfigDataSource @Inject constructor(
 
         /** 当前会话绑定的服务端实例 UUID（GET /api/v1/instance 持久化身份，清会话同步清除）。 */
         val KEY_BOUND_INSTANCE_ID = stringPreferencesKey("bound_instance_id")
+
+        /** 同实例已保存多端点列表（SavedEndpoint JSON 数组；T-08 第 2 层）。 */
+        val KEY_SAVED_ENDPOINTS = stringPreferencesKey("saved_endpoints")
 
         /** 登录 token 键（POST /auth/login 返回；ADR-0021 多设备并发会话）。 */
         val KEY_TOKEN = stringPreferencesKey("token")

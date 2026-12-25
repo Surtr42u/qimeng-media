@@ -16,7 +16,7 @@ import media.qimeng.app.core.model.SourceKeys
 import media.qimeng.app.core.model.ThumbnailCacheProgress
 import media.qimeng.app.core.model.MostViewedEntry
 import media.qimeng.app.core.model.RankingEntry
-import media.qimeng.app.core.model.RecommendPrefsValues
+import media.qimeng.app.core.model.RecommendMode
 import media.qimeng.app.core.model.StatsOverviewValues
 import media.qimeng.app.core.model.StatsTotals
 import media.qimeng.app.core.model.STATS_PROTOCOL_UPDATE_MESSAGE
@@ -256,60 +256,54 @@ class SdkStatsRepository @Inject constructor(
             else -> media.qimeng.sdk.apis.DefaultApi.RangeApiV1StatsTopTagsGet.month
         }
         val items = withContext(Dispatchers.IO) { api.apiV1StatsTopTagsGet(range = sdkRange, limit = limit) }
-        return items.map { item -> TopTagEntry(tag = item.tag, views = item.views ?: 0) }
+        return items.map { item ->
+            TopTagEntry(
+                tagId = item.tagId,
+                tag = item.tag,
+                scope = item.scope.toDomain(),
+                views = item.views,
+            )
+        }
     }
 }
 
-/** [RecommendPrefsRepository] 实现（GET/PUT 均走生成 SDK；协议批 2026-09-09 起
- *  prefs 九字段为 format:double 原生 Double，旧「okhttp 直发绕 BigDecimal」绕行
- *  已随根修撤除——#7 待拍板条目闭环） */
+/**
+ * [RecommendPrefsRepository] v2 实现（ADR-0060）：
+ * PUT 请求显式将 9 个已弃用数值字段置 null，确保 Moshi 序列化仅发送 `{"mode":"..."}`。
+ */
 @Singleton
 class SdkRecommendPrefsRepository @Inject constructor(
     private val apiFactory: BusinessApiFactory,
 ) : RecommendPrefsRepository {
 
-    override suspend fun prefs(): RecommendPrefsValues {
+    override suspend fun prefs(): RecommendMode {
         Log.d(SdkMediaRepository.LOG_TAG, "GET /recommendations/prefs")
         val api = withContext(Dispatchers.IO) { apiFactory.create() }
         val prefs = withContext(Dispatchers.IO) { api.apiV1RecommendationsPrefsGet() }
-        return prefs.toValues()
+        return prefs.mode.toDomain()
     }
 
-    override suspend fun putPrefs(values: RecommendPrefsValues) {
-        Log.d(SdkMediaRepository.LOG_TAG, "PUT /recommendations/prefs ${values.toLogString()}")
+    @Suppress("DEPRECATION")
+    override suspend fun putPrefs(mode: RecommendMode) {
+        Log.d(SdkMediaRepository.LOG_TAG, "PUT /recommendations/prefs mode=${mode.apiValue}")
         val api = withContext(Dispatchers.IO) { apiFactory.create() }
         withContext(Dispatchers.IO) {
             api.apiV1RecommendationsPrefsPut(
                 recommendPrefs = RecommendPrefs(
-                    tagRelevance = values.tagRelevance,
-                    tagCollection = values.tagCollection,
-                    engagement = values.engagement,
-                    recency = values.recency,
-                    likeScore = values.likeScore,
-                    discovery = values.discovery,
-                    freshness = values.freshness,
-                    browseDepth = values.browseDepth,
-                    maxRandom = values.maxRandom,
+                    mode = mode.toSdk(),
+                    tagRelevance = null,
+                    tagCollection = null,
+                    engagement = null,
+                    recency = null,
+                    likeScore = null,
+                    discovery = null,
+                    freshness = null,
+                    browseDepth = null,
+                    maxRandom = null,
                 ),
             )
         }
     }
-
-    private fun RecommendPrefs.toValues(): RecommendPrefsValues = RecommendPrefsValues(
-        tagRelevance = tagRelevance ?: 0.0,
-        tagCollection = tagCollection ?: 0.0,
-        engagement = engagement ?: 0.0,
-        recency = recency ?: 0.0,
-        likeScore = likeScore ?: 0.0,
-        discovery = discovery ?: 0.0,
-        freshness = freshness ?: 0.0,
-        browseDepth = browseDepth ?: 0.0,
-        maxRandom = maxRandom ?: 0.0,
-    )
-
-    private fun RecommendPrefsValues.toLogString(): String =
-        "tagRel=$tagRelevance tagColl=$tagCollection engage=$engagement recency=$recency " +
-            "like=$likeScore discov=$discovery fresh=$freshness depth=$browseDepth random=$maxRandom"
 }
 
 /** [SystemInfoRepository] SDK 实现（C6：version 字段单值端口） */

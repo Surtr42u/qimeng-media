@@ -10,13 +10,16 @@ import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.ViewEventKind
 import media.qimeng.sdk.apis.DefaultApi
 import media.qimeng.sdk.infrastructure.ClientException
 import media.qimeng.sdk.models.ApiV1AssetsAssetIdFavoritePutRequest
 import media.qimeng.sdk.models.ApiV1AssetsAssetIdTagsPutRequest
-import media.qimeng.sdk.models.ApiV1TagsPostRequest
+import media.qimeng.sdk.models.CreateTagRequest
 import media.qimeng.sdk.models.MoveRequest
+import media.qimeng.sdk.models.UpdateTagRequest
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -89,13 +92,83 @@ class SdkDetailRepository @Inject constructor(
         return tags.map(SdkDetailMappers::toTagChip)
     }
 
-    override suspend fun createTag(name: String): TagChip {
+    override suspend fun tagsByScope(scope: TagScope, includeHidden: Boolean): List<TagChip> {
         val api = apiFactory.create()
-        logRequest("POST /tags", "name=$name")
-        val tag = withContext(Dispatchers.IO) {
-            api.apiV1TagsPost(ApiV1TagsPostRequest(name = name))
+        logRequest("GET /tags", "scope=${scope.apiValue} includeHidden=$includeHidden")
+        val tags = withContext(Dispatchers.IO) {
+            api.apiV1TagsGet(scope = scope.toSdk(), includeHidden = includeHidden)
+        }
+        return tags.map(SdkDetailMappers::toTagChip)
+    }
+
+    override suspend fun createTag(name: String): TagChip =
+        createScopedTag(name = name, scope = TagScope.VIDEO, parentId = null, hidden = false)
+
+    override suspend fun createScopedTag(
+        name: String,
+        scope: TagScope,
+        parentId: String?,
+        hidden: Boolean,
+    ): TagChip {
+        val api = apiFactory.create()
+        logRequest("POST /tags", "name=$name scope=${scope.apiValue} parentId=$parentId hidden=$hidden")
+        val tag = try {
+            withContext(Dispatchers.IO) {
+                api.apiV1TagsPost(
+                    CreateTagRequest(
+                        name = name,
+                        scope = scope.toSdk(),
+                        parentId = parentId,
+                        hidden = hidden,
+                    ),
+                )
+            }
+        } catch (e: ClientException) {
+            if (TagErrorParser.isTagExistsConflict(e)) throw TagNameConflictException(name)
+            throw e
         }
         return SdkDetailMappers.toTagChip(tag)
+    }
+
+    override suspend fun updateTag(
+        tagId: String,
+        name: String?,
+        parentId: String?,
+        clearParent: Boolean,
+        hidden: Boolean?,
+    ): TagChip {
+        val api = apiFactory.create()
+        logRequest("PATCH /tags/$tagId", "clearParent=$clearParent hidden=$hidden")
+        val tag = try {
+            withContext(Dispatchers.IO) {
+                api.apiV1TagsTagIdPatch(
+                    tagId = tagId,
+                    updateTagRequest = UpdateTagRequest(
+                        name = name,
+                        parentId = if (clearParent) null else parentId,
+                        clearParent = if (clearParent) true else null,
+                        hidden = hidden,
+                    ),
+                )
+            }
+        } catch (e: ClientException) {
+            if (name != null && TagErrorParser.isTagExistsConflict(e)) throw TagNameConflictException(name)
+            throw e
+        }
+        return SdkDetailMappers.toTagChip(tag)
+    }
+
+    override suspend fun deleteTag(tagId: String, childPolicy: TagDeleteChildPolicy?) {
+        val api = apiFactory.create()
+        logRequest("DELETE /tags/$tagId", "childPolicy=${childPolicy?.apiValue ?: "none"}")
+        try {
+            withContext(Dispatchers.IO) {
+                api.apiV1TagsTagIdDelete(tagId = tagId, childPolicy = childPolicy?.toSdk())
+            }
+        } catch (e: ClientException) {
+            TagErrorParser.parseHasChildren(tagId, e)?.let { throw it }
+            throw e
+        }
     }
 
     override suspend fun replaceAssetTags(assetId: String, tagIds: List<String>) {

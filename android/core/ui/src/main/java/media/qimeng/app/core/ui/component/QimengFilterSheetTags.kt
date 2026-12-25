@@ -2,71 +2,148 @@ package media.qimeng.app.core.ui.component
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import media.qimeng.app.core.model.PendingTagDelete
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.TagSummary
+import media.qimeng.app.core.model.TagTreeNode
+import media.qimeng.app.core.model.toTagSummaryTree
 import media.qimeng.app.core.ui.R
 import media.qimeng.app.core.ui.theme.QimengDimens
 
-/**
- * 筛选面板「标签流」区块（U10-3 自 QimengFilterSheet.kt 拆出使各文件回落 600 行警戒线内，
- * 行为与文案零变化；标签胶囊视觉同批对齐旧版，见 [TagChip] KDoc）。
- */
+private const val HIDDEN_TAG_ALPHA = 0.65f
+private val SCOPE_PILL_HEIGHT = 26.dp
 
-/** 标签流：按钮多选（选中实底/未选中软底，与单选胶囊同一套胶囊语言）+ 长按删除（确认框）+ 添加行 */
+/**
+ * 筛选面板「双域层级标签」区块（ADR-0060）：
+ * - 顶行：视频标签 / 图集标签作用域切换胶囊（已选 mediaType 时自动锁定）+ 右侧「显示隐藏」开关；
+ * - 树形渐进展示：默认仅铺开一级根标签，带子集根标签附展开角标与子集计数，点击展开 2/3 级；
+ * - 长按删除：若服务端返回 409 TAG_HAS_CHILDREN 则弹出 3 选 1 引导框。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TagsSection(
     tags: List<TagSummary>,
     selectedIds: List<String>,
+    tagScope: TagScope,
+    tagScopeLocked: Boolean,
+    showHiddenTags: Boolean,
+    pendingTagDelete: PendingTagDelete?,
+    onSelectTagScope: (TagScope) -> Unit,
+    onToggleShowHiddenTags: () -> Unit,
     onToggleTag: (String) -> Unit,
     onDeleteTag: (String) -> Unit,
     onAddTag: (String) -> Unit,
+    onHidePendingTag: () -> Unit,
+    onDeletePendingTagWithPolicy: (TagDeleteChildPolicy) -> Unit,
+    onDismissPendingTagDelete: () -> Unit,
 ) {
     SectionLabel(stringResource(R.string.ui_filter_tags_section))
+    TagScopeToolbar(
+        tagScope = tagScope,
+        tagScopeLocked = tagScopeLocked,
+        showHiddenTags = showHiddenTags,
+        onSelectTagScope = onSelectTagScope,
+        onToggleShowHiddenTags = onToggleShowHiddenTags,
+    )
+
     var showAddDialog by remember { mutableStateOf(false) }
-    // 长按删除确认框（P2-2b 恢复旧版 v1.16 口径）：挂起待删标签，确认后才回调删除
     var pendingDelete by remember { mutableStateOf<TagSummary?>(null) }
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceM),
-        verticalArrangement = Arrangement.spacedBy(QimengDimens.SpaceM),
-    ) {
-        tags.forEach { tag ->
-            TagChip(
-                label = tag.name,
-                selected = tag.id in selectedIds,
-                onClick = { onToggleTag(tag.id) },
-                // 长按不直接删：先弹确认框（旧仓库 MediaFilterSheet.kt L239-250 实读，P2-2b 对齐）
-                onLongClick = { pendingDelete = tag },
-            )
+    var expandedIds by remember(tagScope) { mutableStateOf(setOf<String>()) }
+    val treeRoots = remember(tags, showHiddenTags) {
+        tags.toTagSummaryTree(includeHidden = showHiddenTags)
+    }
+
+    if (treeRoots.isEmpty()) {
+        Text(
+            text = "当前作用域暂无标签",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = QimengDimens.SpaceS),
+        )
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceM),
+                verticalArrangement = Arrangement.spacedBy(FILTER_PILL_ROW_SPACING),
+            ) {
+                treeRoots.forEach { node ->
+                    key(node.item.id) {
+                        val hasChildren = node.children.isNotEmpty()
+                        val expanded = node.item.id in expandedIds
+                        TagChip(
+                            label = if (node.item.hidden) "${node.item.name} · 隐" else node.item.name,
+                            selected = node.item.id in selectedIds,
+                            hidden = node.item.hidden,
+                            expandCount = if (hasChildren) node.descendantCount else null,
+                            expanded = expanded,
+                            onClick = { onToggleTag(node.item.id) },
+                            onToggleExpand = if (hasChildren) {
+                                {
+                                    expandedIds = if (expanded) expandedIds - node.item.id
+                                    else expandedIds + node.item.id
+                                }
+                            } else {
+                                null
+                            },
+                            onLongClick = { pendingDelete = node.item },
+                        )
+                    }
+                }
+            }
+            // 已展开的 2 级与 3 级子标签分组呈现，避免 77 个图集标签默认铺满整屏
+            treeRoots.filter { it.children.isNotEmpty() && it.item.id in expandedIds }.forEach { root ->
+                ExpandedChildrenBlock(
+                    parentNode = root,
+                    selectedIds = selectedIds,
+                    expandedIds = expandedIds,
+                    onToggleExpand = { id ->
+                        expandedIds = if (id in expandedIds) expandedIds - id else expandedIds + id
+                    },
+                    onToggleTag = onToggleTag,
+                    onRequestDelete = { pendingDelete = it },
+                )
+            }
         }
     }
+
     AddTagRow(onClick = { showAddDialog = true })
     if (showAddDialog) {
         AddTagDialog(
+            scopeLabel = tagScope.label,
             onConfirm = { name ->
                 onAddTag(name)
                 showAddDialog = false
@@ -84,57 +161,200 @@ internal fun TagsSection(
             onDismiss = { pendingDelete = null },
         )
     }
+    pendingTagDelete?.let { pending ->
+        QimengTagDeleteChoicesDialog(
+            pending = pending,
+            onHideInstead = onHidePendingTag,
+            onDeleteWithPolicy = onDeletePendingTagWithPolicy,
+            onDismiss = onDismissPendingTagDelete,
+        )
+    }
 }
 
-/**
- * 标签胶囊：点击切换选中、长按删除（确认框）。
- * U10-3 观感对齐：字号 14sp→12sp（[FILTER_PILL_FONT_SIZE]）并去掉选中态 SemiBold 加重
- * （旧版 styles.xml QimengTagChip textSize=12sp 无 bold）、高度固定 30dp（[QimengDimens.ChipHeight]），
- * 未选中底色 surfaceVariant→secondaryContainer（旧 qmColorChipBg→secondaryContainer 槽映射见
- * Theme.kt）——与单选胶囊 [FilterPill] 完全同一套胶囊语言（旧 GUIDE_UI「与筛选药丸同一套胶囊语言」）。
- *
- * 保留手绘容器（不走 M3 芯片标准件）是任务 H1 审查记档的**例外**（M3 芯片家族没有长按参数）：
- * 两轮标准件替换实测均破坏功能——① FilterChip 常态态 + 外层 combinedClickable：m3 1.4 芯片内层
- * 手势吞掉外层长按，且长按抬起被误转成点击（模拟器实证）；② FilterChip enabled=false 纯视觉化 +
- * 外层 combinedClickable：连单击都到不了外层（m3 1.4 禁用 Surface 仍拦截手势节点，实测）。
- * 待 M3 提供带长按的芯片标准件或内层手势可穿透后再收编。
- */
+@Composable
+private fun TagScopeToolbar(
+    tagScope: TagScope,
+    tagScopeLocked: Boolean,
+    showHiddenTags: Boolean,
+    onSelectTagScope: (TagScope) -> Unit,
+    onToggleShowHiddenTags: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = QimengDimens.SpaceS),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS),
+    ) {
+        TagScope.entries.forEach { scope ->
+            val selected = scope == tagScope
+            Surface(
+                onClick = { if (!tagScopeLocked && !selected) onSelectTagScope(scope) },
+                enabled = !tagScopeLocked || selected,
+                shape = RoundedCornerShape(QimengDimens.PillCornerRadius),
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.height(SCOPE_PILL_HEIGHT),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = QimengDimens.SpaceM),
+                ) {
+                    Text(
+                        text = scope.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Box(modifier = Modifier.weight(1f))
+        Surface(
+            onClick = onToggleShowHiddenTags,
+            shape = RoundedCornerShape(QimengDimens.PillCornerRadius),
+            color = if (showHiddenTags) MaterialTheme.colorScheme.tertiaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.height(SCOPE_PILL_HEIGHT),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = QimengDimens.SpaceM),
+            ) {
+                Text(
+                    text = if (showHiddenTags) "隐藏已显" else "显示隐藏",
+                    fontSize = 11.sp,
+                    color = if (showHiddenTags) MaterialTheme.colorScheme.onTertiaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExpandedChildrenBlock(
+    parentNode: TagTreeNode<TagSummary>,
+    selectedIds: List<String>,
+    expandedIds: Set<String>,
+    onToggleExpand: (String) -> Unit,
+    onToggleTag: (String) -> Unit,
+    onRequestDelete: (TagSummary) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(QimengDimens.CardCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = QimengDimens.SpaceM),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = QimengDimens.SpaceM, vertical = QimengDimens.SpaceS),
+            verticalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS),
+        ) {
+            Text(
+                text = "└ ${parentNode.item.name} · 子标签",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS),
+                verticalArrangement = Arrangement.spacedBy(FILTER_PILL_ROW_SPACING),
+            ) {
+                parentNode.children.forEach { child ->
+                    key(child.item.id) {
+                        val hasGrand = child.children.isNotEmpty()
+                        val expanded = child.item.id in expandedIds
+                        TagChip(
+                            label = if (child.item.hidden) "${child.item.name} · 隐" else child.item.name,
+                            selected = child.item.id in selectedIds,
+                            hidden = child.item.hidden,
+                            expandCount = if (hasGrand) child.descendantCount else null,
+                            expanded = expanded,
+                            onClick = { onToggleTag(child.item.id) },
+                            onToggleExpand = if (hasGrand) { { onToggleExpand(child.item.id) } } else null,
+                            onLongClick = { onRequestDelete(child.item) },
+                        )
+                    }
+                }
+            }
+            parentNode.children.filter { it.children.isNotEmpty() && it.item.id in expandedIds }.forEach { child ->
+                ExpandedChildrenBlock(
+                    parentNode = child,
+                    selectedIds = selectedIds,
+                    expandedIds = expandedIds,
+                    onToggleExpand = onToggleExpand,
+                    onToggleTag = onToggleTag,
+                    onRequestDelete = onRequestDelete,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TagChip(
     label: String,
     selected: Boolean,
+    hidden: Boolean,
+    expandCount: Int?,
+    expanded: Boolean,
     onClick: () -> Unit,
+    onToggleExpand: (() -> Unit)?,
     onLongClick: () -> Unit,
 ) {
-    Box(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .alpha(if (hidden && !selected) HIDDEN_TAG_ALPHA else 1f)
             .clip(RoundedCornerShape(QimengDimens.PillCornerRadius))
             .background(
                 if (selected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.secondaryContainer,
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .height(QimengDimens.ChipHeight)
-            .padding(horizontal = QimengDimens.ChipHorizontalPadding),
-        contentAlignment = Alignment.Center,
+            .height(QimengDimens.ChipHeight),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = FILTER_PILL_FONT_SIZE,
-                fontWeight = FontWeight.Normal,
-            ),
-            color = if (selected) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(
+                    start = QimengDimens.ChipHorizontalPadding,
+                    end = if (expandCount != null) QimengDimens.SpaceXS else QimengDimens.ChipHorizontalPadding,
+                ),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = FILTER_PILL_FONT_SIZE,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = if (selected) MaterialTheme.colorScheme.onPrimary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expandCount != null && onToggleExpand != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clickable(onClick = onToggleExpand)
+                    .padding(start = QimengDimens.SpaceXXS, end = QimengDimens.SpaceM),
+            ) {
+                Text(
+                    text = if (expanded) "$expandCount ⌃" else "$expandCount ⌄",
+                    fontSize = 10.sp,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
-/** 「+ 添加标签」行（实录逐字文案；旧版为 primary 色全宽文本行）——任务 H1 换 M3 TextButton 标准件 */
 @Composable
 private fun AddTagRow(onClick: () -> Unit) {
     TextButton(
@@ -142,7 +362,6 @@ private fun AddTagRow(onClick: () -> Unit) {
         shape = RoundedCornerShape(QimengDimens.PillCornerRadius),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        // TextButton 默认内容居中，旧版实录是左对齐全宽文本行——Text 撑满后回左对齐
         Text(
             text = stringResource(R.string.ui_filter_add_tag),
             style = MaterialTheme.typography.labelLarge,
@@ -152,15 +371,17 @@ private fun AddTagRow(onClick: () -> Unit) {
     }
 }
 
-/** 添加标签对话框（旧版 AlertDialog：标题「添加标签」/输入提示「标签名称」/添加·取消；空名不提交） */
 @Composable
-private fun AddTagDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+private fun AddTagDialog(
+    scopeLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = stringResource(R.string.ui_filter_add_tag_dialog_title)) },
+        title = { Text(text = "${stringResource(R.string.ui_filter_add_tag_dialog_title)}（$scopeLabel）") },
         text = {
-            // core:ui 自家消费胶囊输入框（G6）；label 走 placeholder 语义，对齐 Web
             QimengCapsuleTextField(
                 value = name,
                 onValueChange = { name = it },
@@ -186,11 +407,6 @@ private fun AddTagDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
     )
 }
 
-/**
- * 长按删除标签确认对话框（修复轮 P2-2b 恢复旧版 v1.16 口径）：文案逐字照旧仓库
- * MediaFilterSheet.kt L239-250（标题「删除标签」/正文警示级联解除文件关联/「删除」「取消」），
- * 确认后才回调删除。
- */
 @Composable
 private fun DeleteTagDialog(tag: TagSummary, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(

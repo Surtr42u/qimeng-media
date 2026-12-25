@@ -27,6 +27,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import media.qimeng.app.core.model.AlbumPanelDraft
+import media.qimeng.app.core.model.PendingTagDelete
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.ui.R
 import media.qimeng.app.core.ui.theme.QimengDimens
@@ -90,6 +93,15 @@ fun QimengFilterSheet(
     onDeleteTag: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    tagScope: TagScope = TagScope.VIDEO,
+    tagScopeLocked: Boolean = false,
+    showHiddenTags: Boolean = false,
+    pendingTagDelete: PendingTagDelete? = null,
+    onSelectTagScope: (TagScope) -> Unit = {},
+    onToggleShowHiddenTags: () -> Unit = {},
+    onHidePendingTag: () -> Unit = {},
+    onDeletePendingTagWithPolicy: (TagDeleteChildPolicy) -> Unit = {},
+    onDismissPendingTagDelete: () -> Unit = {},
 ) {
     // 跳过半开档直接全开：旧版 BottomSheetDialog 打开即固定 62% 屏高（实录 filter_sheet.txt
     // 首帧 sheet 顶就位），半开档会让面板文案只露出一半，与实录形态不符
@@ -156,6 +168,12 @@ fun QimengFilterSheet(
                 TagsSection(
                     tags = tags,
                     selectedIds = draft.tagIds,
+                    tagScope = tagScope,
+                    tagScopeLocked = tagScopeLocked,
+                    showHiddenTags = showHiddenTags,
+                    pendingTagDelete = pendingTagDelete,
+                    onSelectTagScope = onSelectTagScope,
+                    onToggleShowHiddenTags = onToggleShowHiddenTags,
                     onToggleTag = { id ->
                         // 点选=切换选中；多选不关面板（草稿语义，与旧版一致）
                         val next = if (id in draft.tagIds) draft.tagIds - id else draft.tagIds + id
@@ -163,6 +181,9 @@ fun QimengFilterSheet(
                     },
                     onDeleteTag = onDeleteTag,
                     onAddTag = onAddTag,
+                    onHidePendingTag = onHidePendingTag,
+                    onDeletePendingTagWithPolicy = onDeletePendingTagWithPolicy,
+                    onDismissPendingTagDelete = onDismissPendingTagDelete,
                 )
             }
             PanelFeedbackLine(text = message)

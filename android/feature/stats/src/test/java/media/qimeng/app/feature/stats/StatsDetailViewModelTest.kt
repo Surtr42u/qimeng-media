@@ -70,7 +70,7 @@ class StatsDetailViewModelTest {
     @Test fun `作者标签摘要保留未截断总数`() = runTest {
         val repository = StatsTestRepository().apply {
             authorsProvider = { _, limit -> assertEquals(15, limit); listOf(TopAuthorEntry("a", "甲", 2)) }
-            tagsProvider = { _, limit -> assertEquals(10, limit); listOf(TopTagEntry("标签", 1)) }
+            tagsProvider = { _, limit -> assertEquals(10, limit); listOf(TopTagEntry(tagId = "t-1", tag = "标签", scope = TagScope.IMAGE, views = 1)) }
         }
         val vm = StatsDetailViewModel(handle(StatsDetailMode.AUTHORS_TAGS), repository, MediaBatchIndex())
         advanceUntilIdle()

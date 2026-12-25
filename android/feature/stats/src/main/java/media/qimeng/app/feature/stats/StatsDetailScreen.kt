@@ -23,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,8 +43,6 @@ import com.patrykandpatrick.vico.core.cartesian.marker.CartesianMarkerController
 import media.qimeng.app.core.model.MediaTypeKeys
 import media.qimeng.app.core.model.SourceKeys
 import media.qimeng.app.core.model.StatsRangeOption
-import media.qimeng.app.core.model.TopAuthorEntry
-import media.qimeng.app.core.model.TopTagEntry
 import media.qimeng.app.core.model.detailTitleSuffix
 import media.qimeng.app.core.ui.component.Dimens
 import media.qimeng.app.core.ui.component.QimengEmptyState
@@ -469,7 +468,11 @@ private fun RankingCard(
             modifier = Modifier.padding(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(RANK_ROW_SPACING_DP.dp),
         ) {
-            (rows.ifEmpty { listOf(RANK_EMPTY_ROW) }).forEach { row -> RankRow(row = row) }
+            (rows.ifEmpty { listOf(RANK_EMPTY_ROW) }).forEach { row ->
+                key(row.rowKey.ifEmpty { "${row.rank}:${row.title}" }) {
+                    RankRow(row = row)
+                }
+            }
         }
     }
 }
@@ -507,13 +510,32 @@ private fun RankRow(row: RankRowUi) {
                 modifier = Modifier.width(RANK_COLUMN_WIDTH_DP.dp),
             )
             Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(
-                    text = row.title,
-                    fontSize = ROW_TITLE_SP.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = row.title,
+                        fontSize = ROW_TITLE_SP.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (!row.badge.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                text = row.badge,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
                 if (!row.subtitle.isNullOrEmpty()) {
                     Text(
                         text = row.subtitle,

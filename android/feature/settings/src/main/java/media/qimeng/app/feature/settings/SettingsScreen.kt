@@ -113,7 +113,7 @@ fun SettingsScreen(
             item(key = "preferences") {
                 QimengSettingsGroup("使用偏好") {
                     QimengSettingsRow(PaletteColorIcon, APPEARANCE_TITLE, "${stringResource(listOf(R.string.settings_appearance_system, R.string.settings_appearance_light, R.string.settings_appearance_dark)[appearanceMode.ordinal])} · ${stringResource(listOf(R.string.settings_tab_material_liquid, R.string.settings_tab_material_frosted, R.string.settings_tab_material_solid, R.string.settings_tab_material_classic)[tabBarMaterial.ordinal])}", { showThemePage = true })
-                    QimengSettingsRow(TuneSlidersIcon, ROW_PREFS, if (state.prefsLoading) "正在读取…" else if (state.prefsLoadFailed) "读取失败，点击重试" else state.appliedPreset?.label ?: "自定义偏好", viewModel::openPrefsSheet)
+                    QimengSettingsRow(TuneSlidersIcon, ROW_PREFS, if (state.prefsLoading) "正在读取…" else if (state.prefsLoadFailed) "读取失败，点击重试" else state.recommendMode?.label ?: "智能推荐", viewModel::openPrefsSheet)
                 }
             }
             item(key = "about") {
@@ -145,13 +145,13 @@ fun SettingsScreen(
     }
     if (state.prefsSheetOpen) {
         PrefsBottomSheet(
-            appliedPreset = state.appliedPreset,
+            appliedMode = state.recommendMode,
             applying = state.prefsApplying,
             loading = state.prefsLoading,
             loadFailed = state.prefsLoadFailed,
             writeError = state.writeError,
             onRetryLoad = viewModel::retryLoadPrefs,
-            onApply = viewModel::applyPreset,
+            onApply = viewModel::applyMode,
             onDismiss = viewModel::closePrefsSheet,
         )
     }

@@ -17,6 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import media.qimeng.app.core.ui.theme.isQimengDarkTheme
@@ -119,8 +120,8 @@ fun StatsScreen(
                     when (entry.kind) {
                         // 作者条目→作者集合页（authorId 真实 id，/stats/top-authors 响应字段）
                         TopAuthorTagEntry.Kind.AUTHOR -> onOpenAuthor(entry.id, entry.name)
-                        // 标签条目→搜索页携词（转义在壳层导航构建处统一处理）
-                        TopAuthorTagEntry.Kind.TAG -> onOpenTagSearch(entry.id)
+                        // 标签条目→搜索页携词（跨类型检索标签名，list key 使用 tagId）
+                        TopAuthorTagEntry.Kind.TAG -> onOpenTagSearch(entry.query)
                     }
                 },
             )
@@ -349,34 +350,56 @@ private fun TopAuthorsTagsCard(
                 loading -> CompactText(LOADING_TEXT)
                 empty -> CompactEmptyText()
                 else -> mixed.forEach { entry ->
-                    CompactRow(
-                        text = entry.name,
-                        value = entry.views.toDisplayText() + VIEW_SUFFIX,
-                        onClick = { onEntryClick(entry) },
-                    )
+                    key(entry.kind, entry.id) {
+                        CompactRow(
+                            text = entry.name,
+                            badge = entry.scope?.shortLabel,
+                            value = entry.views.toDisplayText() + VIEW_SUFFIX,
+                            onClick = { onEntryClick(entry) },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** 常看卡紧凑行：名称左对齐 + 数值右对齐（单行省略）；条目可点击（J1 跳转链） */
+/** 常看卡紧凑行：名称左对齐 + 可选作用域轻徽标 + 数值右对齐（单行省略）；条目可点击（J1 跳转链） */
 @Composable
-private fun CompactRow(text: String, value: String, onClick: () -> Unit) {
+private fun CompactRow(text: String, badge: String?, value: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Z4 批：名称 Bold、数值 12sp Bold 主色（旧 stats.xml 常看行）
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier.weight(1f),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!badge.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = badge,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),

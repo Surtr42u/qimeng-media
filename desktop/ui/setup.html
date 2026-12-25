@@ -22,18 +22,20 @@
     h1 { font-size: 19px; font-weight: 600; }
     .sub { font-size: 12px; color: #8A8A93; margin-bottom: 20px; }
     label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
-    input {
+    input, textarea {
       width: 100%;
       padding: 10px 12px;
       font-size: 14px;
+      font-family: inherit;
       border: 1px solid #D9D9DE;
       border-radius: 8px;
       background: #FFFFFF;
       color: #1B1B1F;
       outline: none;
     }
-    input:focus { border-color: #DDBC98; box-shadow: 0 0 0 2px rgba(221, 188, 152, .35); }
-    .hint { font-size: 12px; color: #8A8A93; margin: 8px 0 16px; }
+    textarea { font-size: 12px; resize: none; line-height: 1.45; }
+    input:focus, textarea:focus { border-color: #DDBC98; box-shadow: 0 0 0 2px rgba(221, 188, 152, .35); }
+    .hint { font-size: 12px; color: #8A8A93; margin: 6px 0 12px; }
     .error {
       display: none;
       font-size: 12px;
@@ -69,10 +71,16 @@
     </div>
     <p class="sub">连接到你的 NAS 媒体库服务器</p>
 
-    <label for="server-url">服务器地址</label>
+    <label for="server-url">主服务器地址</label>
     <input id="server-url" type="text" placeholder="http://192.0.2.8:8420"
            autocomplete="off" spellcheck="false" autofocus />
     <p class="hint">与手机 App 登录页填同一个地址；端口是服务端默认的 8420</p>
+
+    <label for="fallback-urls">备用地址（可选，每行一个）</label>
+    <textarea id="fallback-urls" rows="2"
+              placeholder="https://nas.example.ts.net:8420&#10;https://qimeng.example.com"
+              autocomplete="off" spellcheck="false"></textarea>
+    <p class="hint">主地址不可达且实例 ID 匹配时自动回退</p>
 
     <div id="error" class="error"></div>
     <button id="save" type="button">保存并连接</button>
@@ -82,6 +90,7 @@
     // 纯静态页 + withGlobalTauri 注入的全局 API，无需前端构建步骤（字段名以 Tauri 2 官方文档为准）
     const invoke = window.__TAURI__?.core?.invoke;
     const input = document.getElementById('server-url');
+    const fallbackInput = document.getElementById('fallback-urls');
     const button = document.getElementById('save');
     const errorBox = document.getElementById('error');
 
@@ -95,8 +104,17 @@
       showError('未检测到 Tauri 运行环境，请通过应用窗口打开本页');
       button.disabled = true;
     } else {
-      // 回显已保存地址（切换服务器场景）
-      invoke('get_server_url').then((url) => { if (url) input.value = url; }).catch(() => {});
+      // 回显已保存地址与备用地址（切换服务器场景）
+      invoke('get_server_config')
+        .then((cfg) => {
+          if (cfg?.server_url) input.value = cfg.server_url;
+          if (Array.isArray(cfg?.fallback_urls) && cfg.fallback_urls.length > 0) {
+            fallbackInput.value = cfg.fallback_urls.join('\n');
+          }
+        })
+        .catch(() => {
+          invoke('get_server_url').then((url) => { if (url) input.value = url; }).catch(() => {});
+        });
     }
 
     async function submit() {
@@ -104,9 +122,13 @@
       errorBox.style.display = 'none';
       button.disabled = true;
       button.textContent = '连接中…';
+      const fallbackUrls = fallbackInput.value
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
       try {
         // 成功后由 Rust 侧负责打开主窗口并关闭本窗口
-        await invoke('save_server_url', { url: input.value });
+        await invoke('save_server_url', { url: input.value, fallbackUrls });
       } catch (e) {
         // Rust 侧 Err(String) 是面向用户的中文提示
         showError(typeof e === 'string' ? e : (e?.message ?? String(e)));

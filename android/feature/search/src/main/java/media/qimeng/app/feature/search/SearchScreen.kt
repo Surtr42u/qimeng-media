@@ -398,7 +398,7 @@ private fun SuggestPhase(
     onPickWord: (String) -> Unit,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(suggestions, key = { "${it.kind.name}:${it.name}" }) { suggestion ->
+        items(suggestions, key = { "${it.kind.name}:${it.parentName.orEmpty()}:${it.name}" }) { suggestion ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -419,7 +419,7 @@ private fun SuggestPhase(
                 Text(text = suggestion.name, style = MaterialTheme.typography.bodyMedium)
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
-                    text = suggestion.kind.badgeLabel,
+                    text = suggestion.badgeLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Normal),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

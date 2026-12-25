@@ -200,6 +200,13 @@ object ClientPrefsModule {
     @IoDispatcher
     fun provideIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
 
+    @Provides
+    @Singleton
+    fun provideLanEndpointDiscoverer(
+        discovery: media.qimeng.app.core.data.repository.LanServerDiscovery,
+    ): media.qimeng.app.core.network.LanEndpointDiscoverer =
+        media.qimeng.app.core.network.LanEndpointDiscoverer { hints -> discovery.discover(hints) }
+
     /** 客户端偏好持久化文件名（client_prefs.preferences_pb） */
     private const val CLIENT_PREFS_FILE_NAME = "client_prefs"
 }
