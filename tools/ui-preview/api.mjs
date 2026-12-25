@@ -1,9 +1,15 @@
-import { authors, createCatalog, libraries, tags } from './fixtures/catalog.mjs'
+import { authors, createCatalog, DAY_MS, libraries, tags } from './fixtures/catalog.mjs'
 import { assetPage, facets, offsetPage, trends } from './browse.mjs'
 
 const totals = (viewCount = 0, playCount = 0, seconds = 0) => ({ viewCount, playCount, seconds })
 const balanced = { tagRelevance: .22, tagCollection: .15, engagement: .1, recency: .15, likeScore: .05, discovery: .2, freshness: .05, browseDepth: .03, maxRandom: .3 }
 const reply = (body, status = 200, headers = {}) => ({ status, body, headers })
+const clampTopLimit = raw => {
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value < 1) return 20
+  return Math.min(50, Math.floor(value))
+}
+const windowDays = range => ({ '7d': 7, day: 30, '90d': 90, week: 84, month: 730, quarter: 730, year: 1825, all: Infinity }[range] ?? Infinity)
 
 /** 有界内存演示API；只读合成夹具，支持的演示写入重启即复原，无后端转发。 */
 export function createPreviewApi(now = Date.now()) {
@@ -13,15 +19,65 @@ export function createPreviewApi(now = Date.now()) {
   let clientConfig = { scan: { workers: 0, thumbEdge: 800 }, upload: { maxBytesMb: 2147483647, autoAccept: true } }
   let prefs = { ...balanced }
   const overview = range => {
-    const points = trends(range, now)
+    const effectiveRange = range || 'all'
+    const points = trends(effectiveRange, now)
     const sum = items => items.reduce((result, item) => totals(result.viewCount + item.viewCount, result.playCount + item.playCount, result.seconds + item.seconds), totals())
     const window = sum(points)
     const mediaTypeWindowTotals = Object.fromEntries(['image', 'video', 'animated_image'].map(key => [key, sum(points.map(point => point.mediaTypes[key]))]))
     const sourceWindowTotals = Object.fromEntries(['normal', 'cos'].map(key => [key, sum(points.map(point => point.sources[key]))]))
-    return { totalFiles: catalog.length, totalSizeBytes: catalog.reduce((sum, asset) => sum + asset.sizeBytes, 0), stillImageCount: catalog.filter(asset => asset.mediaType === 'image').length,
-      imageCount: catalog.filter(asset => asset.mediaType !== 'video').length, animatedImageCount: catalog.filter(asset => asset.mediaType === 'animated_image').length, videoCount: catalog.filter(asset => asset.mediaType === 'video').length,
-      windowTotals: window, mediaTypeWindowTotals,
-      sourceWindowTotals, viewedFilesCount: 61, viewedAuthorsCount: 6, viewedTagsCount: 4, avgViewsPerFile: window.viewCount / 61 }
+    const sumBytes = items => items.reduce((acc, asset) => acc + asset.sizeBytes, 0)
+    const totalSizeBytes = sumBytes(catalog)
+    const sourceNormalCount = catalog.filter(asset => !asset.cos).length
+    const sourceCosCount = catalog.length - sourceNormalCount
+    const perTypeSizeBytes = {
+      image: sumBytes(catalog.filter(asset => asset.mediaType === 'image')),
+      video: sumBytes(catalog.filter(asset => asset.mediaType === 'video')),
+      animated_image: sumBytes(catalog.filter(asset => asset.mediaType === 'animated_image')),
+    }
+    const perSourceSizeBytes = {
+      normal: sumBytes(catalog.filter(asset => !asset.cos)),
+      cos: sumBytes(catalog.filter(asset => asset.cos)),
+    }
+    const days = windowDays(effectiveRange)
+    const inWindow = Number.isFinite(days) ? catalog.filter(asset => Date.parse(asset.addedAt) >= now - days * DAY_MS) : catalog
+    const everViewedFilesCount = Math.min(catalog.length, 112)
+    return {
+      totalFiles: catalog.length,
+      totalSizeBytes,
+      stillImageCount: catalog.filter(asset => asset.mediaType === 'image').length,
+      imageCount: catalog.filter(asset => asset.mediaType !== 'video').length,
+      animatedImageCount: catalog.filter(asset => asset.mediaType === 'animated_image').length,
+      videoCount: catalog.filter(asset => asset.mediaType === 'video').length,
+      sourceNormalCount,
+      sourceCosCount,
+      per_type_size_bytes: perTypeSizeBytes,
+      per_source_size_bytes: perSourceSizeBytes,
+      libraryHealth: {
+        everViewedFilesCount,
+        neverViewedFilesCount: catalog.length - everViewedFilesCount,
+        authoredFilesCount: Math.min(catalog.length, 128),
+        taggedFilesCount: Math.min(catalog.length, 118),
+        unorganizedFilesCount: 12,
+      },
+      engagement: {
+        favoriteFilesCount: catalog.filter(asset => asset.isFavorite).length,
+        windowFavoritesCount: inWindow.filter(asset => asset.isFavorite).length,
+        totalLikesCount: catalog.reduce((acc, asset) => acc + asset.likeCount, 0),
+        likedFilesCount: catalog.filter(asset => asset.likeCount > 0).length,
+        windowLikesCount: inWindow.reduce((acc, asset) => acc + asset.likeCount, 0),
+      },
+      libraryGrowth: {
+        windowAddedFilesCount: inWindow.length,
+        windowAddedSizeBytes: sumBytes(inWindow),
+      },
+      windowTotals: window,
+      mediaTypeWindowTotals,
+      sourceWindowTotals,
+      viewedFilesCount: 61,
+      viewedAuthorsCount: 6,
+      viewedTagsCount: 4,
+      avgViewsPerFile: window.viewCount / 61,
+    }
   }
   return (pathname, method = 'GET', params = new URLSearchParams(), body = {}) => {
     if (pathname === '/api/v1/stats/review' && method === 'GET') return reply(reviewFixture(params.get('range') ?? '7d'))
@@ -46,7 +102,33 @@ export function createPreviewApi(now = Date.now()) {
     }
     if (pathname === '/api/v1/stats/overview' && method === 'GET') return reply(overview(params.get('range')))
     if (pathname === '/api/v1/stats/trends' && method === 'GET') return reply(trends(params.get('range'), now))
-    if (pathname === '/api/v1/stats/top-tags' && method === 'GET') return reply(tags.map((tag, index) => ({ tag: tag.name, views: 90 - index * 13 })))
+    if (pathname === '/api/v1/stats/most-viewed' && method === 'GET') {
+      const metric = params.get('metric') || 'views'
+      if (metric !== 'views' && metric !== 'seconds') return reply({ code: 'INVALID_PARAM', message: 'metric 取值不合法' }, 400)
+      const limit = clampTopLimit(params.get('limit'))
+      const items = catalog
+        .map(asset => ({
+          assetId: asset.id,
+          fileName: asset.fileName,
+          mediaType: asset.mediaType,
+          thumbUrl: asset.thumbUrl,
+          value: metric === 'seconds'
+            ? asset.viewCount * (asset.mediaType === 'video' ? 18 : asset.mediaType === 'animated_image' ? 9 : 6)
+            : asset.viewCount,
+        }))
+        .sort((a, b) => b.value - a.value || a.assetId.localeCompare(b.assetId))
+        .slice(0, limit)
+      return reply(items)
+    }
+    if (pathname === '/api/v1/stats/top-tags' && method === 'GET') {
+      const limit = clampTopLimit(params.get('limit'))
+      return reply(tags.map((tag, index) => ({
+        tagId: tag.id,
+        tag: tag.name,
+        scope: index % 2 === 0 ? 'image' : 'video',
+        views: 90 - index * 13,
+      })).slice(0, limit))
+    }
     if (pathname === '/api/v1/stats/top-authors' && method === 'GET') return reply(people.slice(0, 5).map((author, index) => ({ authorId: author.id, displayName: author.displayName, views: 116 - index * 13 })))
     if (pathname === '/api/v1/config') {
       if (method === 'GET') return reply(clientConfig)

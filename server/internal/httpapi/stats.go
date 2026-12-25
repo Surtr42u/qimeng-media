@@ -54,6 +54,24 @@ func (s *Server) GetApiV1StatsOverview(w http.ResponseWriter, r *http.Request, p
 		SourceWindowTotals:    protocolStatsMap(data.Sources),
 		PerTypeSizeBytes:      &gen.StatsSizeByType{Image: ptr(data.Assets.ImageSizeBytes), Video: ptr(data.Assets.VideoSizeBytes), AnimatedImage: ptr(data.Assets.AnimatedImageSizeBytes)},
 		PerSourceSizeBytes:    &gen.StatsSizeBySource{Normal: ptr(data.Sizes.NormalSizeBytes), Cos: ptr(data.Sizes.CosSizeBytes)},
+		LibraryHealth: &gen.StatsLibraryHealth{
+			EverViewedFilesCount:  int(data.Health.EverViewedFilesCount),
+			NeverViewedFilesCount: int(data.Health.NeverViewedFilesCount),
+			AuthoredFilesCount:    int(data.Health.AuthoredFilesCount),
+			TaggedFilesCount:      int(data.Health.TaggedFilesCount),
+			UnorganizedFilesCount: int(data.Health.UnorganizedFilesCount),
+		},
+		Engagement: &gen.StatsEngagementSummary{
+			FavoriteFilesCount:   int(data.Favorites.FavoriteFilesCount),
+			WindowFavoritesCount: int(data.Favorites.WindowFavoritesCount),
+			TotalLikesCount:      data.Likes.TotalLikesCount,
+			LikedFilesCount:      int(data.Likes.LikedFilesCount),
+			WindowLikesCount:     int(data.Likes.WindowLikesCount),
+		},
+		LibraryGrowth: &gen.StatsLibraryGrowth{
+			WindowAddedFilesCount: int(data.Growth.WindowAddedFilesCount),
+			WindowAddedSizeBytes:  data.Growth.WindowAddedSizeBytes,
+		},
 	})
 }
 

@@ -31,6 +31,9 @@ Web/Android 共用服务端 `statsread` 装载与 `stats` 纯函数，不维护�
 - `overview.imageCount` 保留包含动图的旧兼容语义。新增 `stillImageCount`（静图）与 `animatedImageCount`（动图）；与 videoCount 构成互斥分类，数量、物理大小及窗口浏览按相同媒体键展示，不用 total-image-video 反推。
 - `viewedFilesCount/viewedAuthorsCount/viewedTagsCount` 分别是窗口内至少一次 open 的不同现存文件及其当前关联作者/标签全量数；与平均浏览的分子/分母在同一 SQL 语句求得，独立于榜单 limit。客户端不以均值或 Top N 长度反推。零活动返回精确 0，平均值分母 0 仍为 null。
 - `windowTotals/mediaTypeWindowTotals/sourceWindowTotals` 由服务端日统计按窗口汇总，类型恒带 image/video/animated_image，来源恒带 normal/cos；`viewCount` 只计 open，`playCount` 单列播放，`seconds` 是整数停留秒数。「浏览」字段不再与播放混加。库存与窗口选择正交。
+- `libraryHealth`（静态现存资产库存健康度，不随 `range` 变化）：全部限定现存 `assets`（已删资产及孤儿事件不计入）；`everViewedFilesCount`（历史至少 1 次 `open`）+ `neverViewedFilesCount`（历史 0 次 `open`）恒等于 `totalFiles`；`authoredFilesCount` 为至少关联 1 位作者（常规或 COS）的现存文件数，`taggedFilesCount` 为至少带 1 个标签的现存文件数，`unorganizedFilesCount` 为既无作者也无标签的待整理文件数；空库全部返回精确 `0`。
+- `engagement`（现存资产收藏与点赞汇总）：内连接现存 `assets`；收藏侧 `favoriteFilesCount` 为当前已收藏总数、`windowFavoritesCount` 按 `favorites.created_at >= fromTs` 计窗口新增（`all` 等于全量）；点赞侧 `totalLikesCount` 为累计点赞总次、`likedFilesCount` 为至少获赞 1 次的不同文件数、`windowLikesCount` 按 `likes.day` 落入服务端本地日窗口 `[fromDay, toDay]` 计增量（`all` 等于 `totalLikesCount`）；空库全部返回精确 `0`。
+- `libraryGrowth`（窗口入库增量）：统计现存资产中 `assets.created_at >= fromTs` 的文件数 `windowAddedFilesCount` 与字节总和 `windowAddedSizeBytes`（`all` 窗口等于 `totalFiles` 与 `totalSizeBytes`）；空库返回精确 `0`。
 - `trends` 每桶增加 `mediaTypes/sources`，一次未过滤请求提供全部同轴维度。服务端只选一次整体数据的日期轴及 all 动态粒度，各维度按真实 start/end 归桶并补零；不逐维选择粒度、按下标拼不同响应。原过滤参数与数组响应仍兼容，过滤后的维度之和等于该响应总量。没有日统计时返回 []。
 - `statsread` 按天/类型/来源读取 SQL 聚合行，不装载全量资产或原始事件；窗口及日界由同一入口供总览、趋势、各榜单复用。为避免现有数据库 immediate 事务取得写锁，只读多查询不另开事务；不承诺总览、趋势与榜单跨请求的严格快照，同一窗口持续写入时允许正常变化。
 - 双端请求失败显示明确错误和同档重试，不把故障显示成零值/空态。新版客户端遇旧服务端缺少新字段时明确提示同步更新服务端；不回退错误反推。旧客户端仍可消费原字段，新服务端无需修改事件/schema 或重建历史。
