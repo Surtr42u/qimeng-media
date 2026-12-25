@@ -43,33 +43,28 @@ data class GlassColors(
     val innerShade: Color,
 )
 
-/** 暗色玻璃：靛夜体 + 白纱受光（2026-10-04 批三定稿——按日间逻辑同构：compact 小胶囊
- *  与普通档共用同一玻璃体（日间即如此，无小件专档），选中染色统一 0.20 染在体上；
- *  批二的「compact 近全透 0.18」实验撤回——透明体上任何选中染色都读作阴影块（用户
- *  反馈「选取的时候有阴影啥的」根因），日间成立的前提正是体先立住、染只是体上的
- *  一层色。夜间相对日间只保留两处提档：体 0.80→0.66（纯黑底上稍透）、高光纱 0.14→0.20
- *  /受光边 0.32→0.42/镜面池 0.22→0.26（compact 靠这几笔光立玻璃感）。加厚档不动） */
+/** 暗色玻璃（Obsidian Clean）：净澈暗炭玻璃体 + 克制白纱受光，消除旧靛紫体与暗炭页底的割裂感。 */
 private val DarkGlass = GlassColors(
-    fill = Color(0xFF262C44).copy(alpha = 0.66f),
-    fillStrong = Color(0xFF1E2438).copy(alpha = 0.92f),
-    edgeTop = Color(0xFFFFFFFF).copy(alpha = 0.42f),
-    edgeBottom = Color(0xFFFFFFFF).copy(alpha = 0.08f),
-    sheen = Color(0xFFFFFFFF).copy(alpha = 0.20f),
-    shadow = Color(0xFF04050A).copy(alpha = 0.45f),
-    specular = Color(0xFFFFFFFF).copy(alpha = 0.26f),
-    innerShade = Color(0xFF04050A).copy(alpha = 0.32f),
+    fill = Color(0xFF1A1D26).copy(alpha = 0.74f),
+    fillStrong = Color(0xFF161820).copy(alpha = 0.92f),
+    edgeTop = Color.White.copy(alpha = 0.24f),
+    edgeBottom = Color.White.copy(alpha = 0.06f),
+    sheen = Color.White.copy(alpha = 0.14f),
+    shadow = Color(0xFF06070B).copy(alpha = 0.42f),
+    specular = Color.White.copy(alpha = 0.18f),
+    innerShade = Color(0xFF06070B).copy(alpha = 0.26f),
 )
 
-/** 日间玻璃：提高白色体遮盖，减轻中性阴影，避免紫灰内影使白面显脏；几何与交互不变。 */
+/** 日间玻璃（Obsidian Clean）：净澈白面玻璃，匹配 #F7F8FA / #FFFFFF 画廊底色。 */
 private val LightGlass = GlassColors(
-    fill = Color(0xFFFFFFFF).copy(alpha = 0.92f),
-    fillStrong = Color(0xFFFFFFFF).copy(alpha = 0.97f),
-    edgeTop = Color(0xFFFFFFFF).copy(alpha = 0.95f),
-    edgeBottom = Color(0xFFC7CCD4).copy(alpha = 0.22f),
-    sheen = Color(0xFFFFFFFF).copy(alpha = 0.55f),
-    shadow = Color(0xFF20242A).copy(alpha = 0.06f),
-    specular = Color(0xFFFFFFFF).copy(alpha = 0.90f),
-    innerShade = Color(0xFF20242A).copy(alpha = 0.025f),
+    fill = Color(0xFFFFFFFF).copy(alpha = 0.90f),
+    fillStrong = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+    edgeTop = Color.White.copy(alpha = 0.96f),
+    edgeBottom = Color(0xFFD5DAE3).copy(alpha = 0.34f),
+    sheen = Color.White.copy(alpha = 0.56f),
+    shadow = Color(0xFF18191F).copy(alpha = 0.06f),
+    specular = Color.White.copy(alpha = 0.88f),
+    innerShade = Color(0xFF18191F).copy(alpha = 0.02f),
 )
 
 /** 主题感知的玻璃配色入口（玻璃件唯一取色口，禁止 feature 直引 DarkGlass/LightGlass） */

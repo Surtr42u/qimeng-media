@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +45,8 @@ import media.qimeng.app.core.ui.R
 import media.qimeng.app.core.ui.theme.QimengDimens
 
 private const val HIDDEN_TAG_ALPHA = 0.65f
-private val SCOPE_PILL_HEIGHT = 26.dp
+private val SCOPE_PILL_HEIGHT = 28.dp
+private val SCOPE_SEGMENTED_WIDTH = 156.dp
 
 /**
  * 筛选面板「双域层级标签」区块（ADR-0060）：
@@ -186,30 +188,17 @@ private fun TagScopeToolbar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS),
     ) {
-        TagScope.entries.forEach { scope ->
-            val selected = scope == tagScope
-            Surface(
-                onClick = { if (!tagScopeLocked && !selected) onSelectTagScope(scope) },
-                enabled = !tagScopeLocked || selected,
-                shape = RoundedCornerShape(QimengDimens.PillCornerRadius),
-                color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.height(SCOPE_PILL_HEIGHT),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = QimengDimens.SpaceM),
-                ) {
-                    Text(
-                        text = scope.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
+        QimengSegmentedPill(
+            options = TagScope.entries.map { it.label },
+            selectedIndex = TagScope.entries.indexOf(tagScope).coerceAtLeast(0),
+            onSelect = { index ->
+                val scope = TagScope.entries.getOrNull(index) ?: return@QimengSegmentedPill
+                if (!tagScopeLocked && scope != tagScope) onSelectTagScope(scope)
+            },
+            enabled = !tagScopeLocked,
+            trackHeight = SCOPE_PILL_HEIGHT,
+            modifier = Modifier.width(SCOPE_SEGMENTED_WIDTH),
+        )
         Box(modifier = Modifier.weight(1f))
         Surface(
             onClick = onToggleShowHiddenTags,
