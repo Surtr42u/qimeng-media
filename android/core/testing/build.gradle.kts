@@ -12,8 +12,9 @@ android {
 }
 
 dependencies {
-    // api：消费方测试直接 import AuthRepository/LoginResult 与 junit/coroutines-test，不必重复声明
+    // api：消费方测试直接 import AuthRepository/LoginResult/SavedEndpoint 与 junit/coroutines-test，不必重复声明
     api(project(":core:data"))
+    api(project(":core:network"))
     api(libs.junit)
     api(libs.kotlinx.coroutines.test)
     implementation(libs.kotlinx.coroutines.android)
