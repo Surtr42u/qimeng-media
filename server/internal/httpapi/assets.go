@@ -78,6 +78,10 @@ func (s *Server) GetApiV1Assets(w http.ResponseWriter, r *http.Request, params g
 	if addedSince != "" {
 		filters.AddedSince = nullStr(addedSince)
 	}
+	if err := s.expandTagFilterGroups(r.Context(), params.TagIds, &filters); err != nil {
+		s.internalErr(w, "展开标签子树筛选", err)
+		return
+	}
 
 	// Asc/Desc 只差查询本身；行搬运与后处理见 queryListRows / buildListPage。
 	rows, ok := s.queryListRows(r.Context(), w, asc, sortKey, limit, cur, filters)

@@ -21,6 +21,8 @@ const (
 	// runtimeEndpointFile 是 DataDir 下记录当前进程实际监听端点的 JSON 文件名，
 	// 供 Windows 启动器与桌面壳在端口回退时发现真实本地端口并防止同库双实例。
 	runtimeEndpointFile = "runtime-endpoint.json"
+	// fallbackPortsEnv 允许通过逗号分隔端口列表覆写确定性短备选端口池（T-08）。
+	fallbackPortsEnv = "QIMENG_FALLBACK_PORTS"
 	// fallbackListenMaxAttempts 控制 OS 随机端口偶发撞到局域网发现端口（18421）时的最大重试次数。
 	fallbackListenMaxAttempts = 5
 	// Windows Winsock 错误码（与跨平台 syscall.EADDRINUSE/EACCES 互补，无需按平台拆文件）：
@@ -32,13 +34,18 @@ const (
 	runtimeEndpointMaxReadBytes = 16 << 10
 )
 
-// runtimeEndpoint 落盘于 <DataDir>/runtime-endpoint.json，记录本进程真实监听端口。
+// defaultFallbackPorts 是首选端口冲突/受限时的确定性短备选端口池（T-08）：
+// 跨度 10000 避开 Windows winnat 常见连续 100 端口动态保留段，也避开 18421 局域网发现端口。
+var defaultFallbackPorts = []int{18420, 28420, 38420}
+
+// runtimeEndpoint 落盘于 <DataDir>/runtime-endpoint.json，记录本进程真实监听端口与实例身份。
 type runtimeEndpoint struct {
-	PID       int    `json:"pid"`
-	Port      int    `json:"port"`
-	Listen    string `json:"listen"`
-	LocalURL  string `json:"localUrl"`
-	StartedAt string `json:"startedAt"`
+	PID        int    `json:"pid"`
+	Port       int    `json:"port"`
+	Listen     string `json:"listen"`
+	LocalURL   string `json:"localUrl"`
+	InstanceID string `json:"instanceId,omitempty"`
+	StartedAt  string `json:"startedAt"`
 }
 
 // isPortBindConflictError 跨平台识别端口占用（EADDRINUSE / 10048）与权限/保留段拒绝（EACCES / 10013）。
@@ -56,10 +63,39 @@ func isPortBindConflictError(err error) bool {
 	return false
 }
 
+// parseFallbackPorts 解析确定性短备选端口池：
+// raw 为空返回 defaultFallbackPorts；非空按逗号拆分，忽略非法项、跳过 18421 并去重保序。
+func parseFallbackPorts(raw string) []int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		out := make([]int, len(defaultFallbackPorts))
+		copy(out, defaultFallbackPorts)
+		return out
+	}
+	seen := make(map[int]struct{})
+	var ports []int
+	for _, token := range strings.Split(trimmed, ",") {
+		p, err := strconv.Atoi(strings.TrimSpace(token))
+		if err != nil || p < 1 || p > 65535 || p == landiscovery.Port {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		ports = append(ports, p)
+	}
+	return ports
+}
+
 // listenWithFallback 优先绑定首选地址 addr；若绑定失败且属于端口占用或保留段拒绝，
-// 且 autoFallback=true，则在同一 host 上绑定 OS 分配的随机空闲端口（避开 18421 局域网发现端口）。
-// 返回实际监听器、解析后的实际监听地址（含 :0 解析结果）、是否触发回退与错误。
+// 且 autoFallback=true，则在同一 host 上先按序尝试确定性短备选端口池（默认 18420/28420/38420，
+// 支持 QIMENG_FALLBACK_PORTS 覆写），全部不可用时再兜底 OS 随机空闲端口（避开 18421）。
 func listenWithFallback(addr string, autoFallback bool) (net.Listener, string, bool, error) {
+	return listenWithFallbackPorts(addr, autoFallback, parseFallbackPorts(os.Getenv(fallbackPortsEnv)))
+}
+
+func listenWithFallbackPorts(addr string, autoFallback bool, fallbackPorts []int) (net.Listener, string, bool, error) {
 	host, _, splitErr := net.SplitHostPort(addr)
 	ln, err := net.Listen("tcp", addr)
 	if err == nil {
@@ -68,6 +104,22 @@ func listenWithFallback(addr string, autoFallback bool) (net.Listener, string, b
 	}
 	if !autoFallback || !isPortBindConflictError(err) || splitErr != nil {
 		return nil, "", false, err
+	}
+
+	preferredPort := extractPort(addr)
+	for _, candidatePort := range fallbackPorts {
+		if candidatePort < 1 || candidatePort > 65535 || candidatePort == preferredPort || candidatePort == landiscovery.Port {
+			continue
+		}
+		candidateAddr := net.JoinHostPort(host, strconv.Itoa(candidatePort))
+		fbLn, fbErr := net.Listen("tcp", candidateAddr)
+		if fbErr == nil {
+			actualAddr := formatBoundListenAddr(host, true, fbLn)
+			return fbLn, actualAddr, true, nil
+		}
+		if !isPortBindConflictError(fbErr) {
+			return nil, "", false, fmt.Errorf("绑定备选端口 %d 失败: %w", candidatePort, fbErr)
+		}
 	}
 
 	fallbackTarget := net.JoinHostPort(host, "0")
@@ -125,13 +177,14 @@ func localURLForListen(actualAddr string, port int) string {
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-func buildRuntimeEndpoint(pid, port int, actualListen string, startedAt time.Time) runtimeEndpoint {
+func buildRuntimeEndpoint(pid, port int, actualListen, instanceID string, startedAt time.Time) runtimeEndpoint {
 	return runtimeEndpoint{
-		PID:       pid,
-		Port:      port,
-		Listen:    actualListen,
-		LocalURL:  localURLForListen(actualListen, port),
-		StartedAt: startedAt.UTC().Format(time.RFC3339),
+		PID:        pid,
+		Port:       port,
+		Listen:     actualListen,
+		LocalURL:   localURLForListen(actualListen, port),
+		InstanceID: strings.TrimSpace(instanceID),
+		StartedAt:  startedAt.UTC().Format(time.RFC3339),
 	}
 }
 

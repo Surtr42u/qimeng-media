@@ -24,7 +24,7 @@ func seedAssetWithTag(t *testing.T, e *testEnv, assetID, fileName, tagName strin
 		t.Fatalf("造资产失败: %v", err)
 	}
 	tagID := "tag-" + tagName
-	if _, err := e.q.CreateTag(t.Context(), db.CreateTagParams{ID: tagID, Name: tagName, CreatedAt: now}); err != nil {
+	if _, err := e.q.CreateScopedTag(t.Context(), db.CreateScopedTagParams{ID: tagID, Scope: "image", Name: tagName, CreatedAt: now}); err != nil {
 		t.Fatalf("造标签失败: %v", err)
 	}
 	if err := e.q.AddAssetTag(t.Context(), db.AddAssetTagParams{AssetID: assetID, TagID: tagID, CreatedAt: now}); err != nil {
@@ -66,7 +66,7 @@ func TestTagSync_handlerMutationsBumpTime(t *testing.T) {
 	}
 
 	// 替换式 PUT：同资产新建+挂另一标签
-	if _, err := e.q.CreateTag(t.Context(), db.CreateTagParams{ID: "tag-put", Name: "PUT标签", CreatedAt: sentinel}); err != nil {
+	if _, err := e.q.CreateScopedTag(t.Context(), db.CreateScopedTagParams{ID: "tag-put", Scope: "image", Name: "PUT标签", CreatedAt: sentinel}); err != nil {
 		t.Fatalf("造 PUT 标签失败: %v", err)
 	}
 	setSentinel()

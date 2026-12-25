@@ -16,6 +16,7 @@ import (
 
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/store"
+	"qimeng-media/server/internal/store/db"
 )
 
 func createTag(t *testing.T, env *testEnv, name string) string {
@@ -24,6 +25,20 @@ func createTag(t *testing.T, env *testEnv, name string) string {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("创建标签 %s 期望 201，得到 %d", name, resp.StatusCode)
+	}
+	var tag gen.Tag
+	if err := json.NewDecoder(resp.Body).Decode(&tag); err != nil {
+		t.Fatalf("解析标签响应失败: %v", err)
+	}
+	return *tag.Id
+}
+
+func createScopedTag(t *testing.T, env *testEnv, name, scope string) string {
+	t.Helper()
+	resp := env.do(t, http.MethodPost, "/api/v1/tags", `{"name":"`+name+`","scope":"`+scope+`"}`)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("创建作用域标签 %s(%s) 期望 201，得到 %d", name, scope, resp.StatusCode)
 	}
 	var tag gen.Tag
 	if err := json.NewDecoder(resp.Body).Decode(&tag); err != nil {
@@ -86,8 +101,9 @@ func TestTagPoolLifecycle(t *testing.T) {
 
 func TestAssetTagsReplace(t *testing.T) {
 	env := newTestEnv(t)
-	id1 := createTag(t, env, "标签一")
-	id2 := createTag(t, env, "标签二")
+	id1 := createScopedTag(t, env, "标签一", "image")
+	id2 := createScopedTag(t, env, "标签二", "image")
+	vidTag := createScopedTag(t, env, "视频专用", "video")
 	asset, ok := env.assetIDByName(t, "a.jpg")
 	if !ok {
 		t.Fatal("测试前置失败：a.jpg 不在列表")
@@ -110,6 +126,13 @@ func TestAssetTagsReplace(t *testing.T) {
 	}
 	if n := detailTags(t); n != 2 {
 		t.Errorf("详情应显示 2 个标签，得到 %d", n)
+	}
+	// 跨作用域标签（视频池标签挂图片资产）→ 400 且原绑定保持
+	if code := put(`{"tagIds":["` + vidTag + `"]}`); code != http.StatusBadRequest {
+		t.Errorf("跨作用域绑定期望 400，得到 %d", code)
+	}
+	if n := detailTags(t); n != 2 {
+		t.Errorf("跨作用域失败后绑定应保持 2 个，得到 %d", n)
 	}
 	// 替换式：只挂 id1 → 详情只剩 1 个
 	if code := put(`{"tagIds":["` + id1 + `"]}`); code != http.StatusNoContent {
@@ -144,9 +167,9 @@ func TestAssetTagsReplace(t *testing.T) {
 // （后创建的标签在前），跨批次由刷新后的关联时间主导。
 func TestAssetTagsDetailOrder(t *testing.T) {
 	env := newTestEnv(t)
-	id1 := createTag(t, env, "标签一") // t0
+	id1 := createScopedTag(t, env, "标签一", "image") // t0
 	env.clock.advance(time.Hour)
-	id2 := createTag(t, env, "标签二") // t0+1h（后创建 → 批次内 tie-break 排前）
+	id2 := createScopedTag(t, env, "标签二", "image") // t0+1h（后创建 → 批次内 tie-break 排前）
 	asset, ok := env.assetIDByName(t, "a.jpg")
 	if !ok {
 		t.Fatal("测试前置失败：a.jpg 不在列表")
@@ -254,8 +277,8 @@ func TestTimelineTagsCRUD(t *testing.T) {
 // 资产不存在 / 标签池无此名 → 404。
 func TestAssetTagUnbindSingle(t *testing.T) {
 	env := newTestEnv(t)
-	id1 := createTag(t, env, "标签一")
-	id2 := createTag(t, env, "标签二")
+	id1 := createScopedTag(t, env, "标签一", "image")
+	id2 := createScopedTag(t, env, "标签二", "image")
 	asset, ok := env.assetIDByName(t, "a.jpg")
 	if !ok {
 		t.Fatal("测试前置失败：a.jpg 不在列表")
@@ -406,5 +429,252 @@ func TestTimelineTagColor(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("不存在 tagId 期望 404，得到 %d", resp.StatusCode)
+	}
+}
+
+// TestHierarchicalTagsAPI_ScopesPatchDeleteAndDetail 覆盖 T-01 完整 HTTP 契约：
+// 双域创建与同名共存、GET scope/includeHidden 过滤、PATCH 改名/调父/显式 null vs 省略/clearParent/隐标签、
+// DELETE 409 TAG_HAS_CHILDREN 计数与 promote/cascade 策略、资产详情回带 scope/parentId/hidden。
+func TestHierarchicalTagsAPI_ScopesPatchDeleteAndDetail(t *testing.T) {
+	env := newTestEnv(t)
+	imgA, _ := env.assetIDByName(t, "a.jpg")
+	vidC, _ := env.assetIDByName(t, "c.mp4")
+
+	// 1. 双域同名共存 + 非法 scope 400。
+	vidRoot := createScopedTag(t, env, "高跟鞋", "video")
+	imgRoot := createScopedTag(t, env, "高跟鞋", "image")
+	if resp := env.do(t, http.MethodPost, "/api/v1/tags", `{"name":"坏域","scope":"audio"}`); resp.StatusCode != http.StatusBadRequest {
+		_ = resp.Body.Close()
+		t.Fatalf("非法 scope 期望 400，得到 %d", resp.StatusCode)
+	} else {
+		_ = resp.Body.Close()
+	}
+
+	// 2. 3 级图集子树 + 隐标签创建 + 4 级拒绝。
+	createBody := func(body string) gen.Tag {
+		t.Helper()
+		resp := env.do(t, http.MethodPost, "/api/v1/tags", body)
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("创建标签失败: body=%s status=%d", body, resp.StatusCode)
+		}
+		var tg gen.Tag
+		if err := json.NewDecoder(resp.Body).Decode(&tg); err != nil {
+			t.Fatalf("解析标签失败: %v", err)
+		}
+		return tg
+	}
+	imgChild := createBody(`{"name":"长靴","scope":"image","parentId":"` + imgRoot + `"}`)
+	imgGrand := createBody(`{"name":"过膝靴","scope":"image","parentId":"` + *imgChild.Id + `","hidden":true}`)
+	if resp := env.do(t, http.MethodPost, "/api/v1/tags", `{"name":"四级靴","scope":"image","parentId":"`+*imgGrand.Id+`"}`); resp.StatusCode != http.StatusBadRequest {
+		_ = resp.Body.Close()
+		t.Fatalf("4 级深度期望 400，得到 %d", resp.StatusCode)
+	} else {
+		_ = resp.Body.Close()
+	}
+
+	// 3. GET /api/v1/tags?scope=image 默认不含隐标签；includeHidden=true 包含全部 3 个。
+	listTags := func(query string) []gen.Tag {
+		t.Helper()
+		resp := env.do(t, http.MethodGet, "/api/v1/tags"+query, "")
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /tags%s 期望 200，得到 %d", query, resp.StatusCode)
+		}
+		var out []gen.Tag
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("解析标签列表失败: %v", err)
+		}
+		return out
+	}
+	if visible := listTags("?scope=image"); len(visible) != 2 {
+		t.Fatalf("image 可见标签应 2 个，得到 %d", len(visible))
+	}
+	if allImg := listTags("?scope=image&includeHidden=true"); len(allImg) != 3 {
+		t.Fatalf("image 含隐标签应 3 个，得到 %d", len(allImg))
+	}
+	if resp := env.do(t, http.MethodGet, "/api/v1/tags?scope=bad", ""); resp.StatusCode != http.StatusBadRequest {
+		_ = resp.Body.Close()
+		t.Fatalf("非法 scope 过滤期望 400，得到 %d", resp.StatusCode)
+	} else {
+		_ = resp.Body.Close()
+	}
+
+	// 4. 绑定三级标签自动补齐祖先，且详情回带 scope / parentId / hidden。
+	resp := env.do(t, http.MethodPut, "/api/v1/assets/"+imgA+"/tags", `{"tagIds":["`+*imgGrand.Id+`"]}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("绑定过膝靴期望 204，得到 %d", resp.StatusCode)
+	}
+	detail := env.assetDetail(t, imgA)
+	if detail.Tags == nil || len(*detail.Tags) != 3 {
+		t.Fatalf("详情应返回自动补齐后的 3 个标签，得到 %+v", detail.Tags)
+	}
+	for _, tg := range *detail.Tags {
+		if tg.Scope == nil || *tg.Scope != gen.TagScopeImage || tg.Hidden == nil {
+			t.Fatalf("详情标签缺少 scope/hidden: %+v", tg)
+		}
+		if *tg.Name == "过膝靴" && (tg.ParentId == nil || *tg.ParentId != *imgChild.Id || !*tg.Hidden) {
+			t.Fatalf("详情过膝靴 parentId/hidden 异常: %+v", tg)
+		}
+	}
+
+	// 5. PATCH：省略 parentId 不改父级；显式 "parentId": null 升级顶级；clearParent: true 优先升级顶级。
+	patch := func(id, body string) (*http.Response, gen.Tag) {
+		r := env.do(t, http.MethodPatch, "/api/v1/tags/"+id, body)
+		var tg gen.Tag
+		if r.StatusCode == http.StatusOK {
+			_ = json.NewDecoder(r.Body).Decode(&tg)
+		}
+		return r, tg
+	}
+	r, patched := patch(*imgGrand.Id, `{"hidden":false}`)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK || patched.ParentId == nil || *patched.ParentId != *imgChild.Id || *patched.Hidden || patched.FileCount == nil || *patched.FileCount != 1 {
+		t.Fatalf("省略 parentId 的 PATCH 应保持父级并回带 fileCount=1: status=%d tag=%+v", r.StatusCode, patched)
+	}
+	r, patched = patch(*imgGrand.Id, `{"parentId":null}`)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK || patched.ParentId != nil {
+		t.Fatalf("显式 parentId:null 应升级顶级: status=%d tag=%+v", r.StatusCode, patched)
+	}
+	// 挂回 imgChild 后用 clearParent:true 覆盖同时传入的 parentId。
+	r, _ = patch(*imgGrand.Id, `{"parentId":"`+*imgChild.Id+`"}`)
+	_ = r.Body.Close()
+	r, patched = patch(*imgGrand.Id, `{"parentId":"`+*imgChild.Id+`","clearParent":true}`)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK || patched.ParentId != nil {
+		t.Fatalf("clearParent:true 应优先升级顶级: status=%d tag=%+v", r.StatusCode, patched)
+	}
+	// 挂回 imgChild 以验证删父策略与删父联删子孙。
+	r, _ = patch(*imgGrand.Id, `{"parentId":"`+*imgChild.Id+`"}`)
+	_ = r.Body.Close()
+
+	// 6. DELETE /api/v1/assets/{id}/tags/{tag} 删父联删子孙。
+	resp = env.do(t, http.MethodDelete, "/api/v1/assets/"+imgA+"/tags/"+url.PathEscape("长靴"), "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("解绑长靴期望 204，得到 %d", resp.StatusCode)
+	}
+	detail = env.assetDetail(t, imgA)
+	if detail.Tags == nil || len(*detail.Tags) != 1 || *(*detail.Tags)[0].Name != "高跟鞋" {
+		t.Fatalf("解绑长靴后应联删过膝靴仅留高跟鞋，得到 %+v", detail.Tags)
+	}
+
+	// 7. DELETE /api/v1/tags/{tagId} 含子标签未传 childPolicy → 409 TAG_HAS_CHILDREN。
+	resp = env.do(t, http.MethodDelete, "/api/v1/tags/"+imgRoot, "")
+	var errPayload struct {
+		Code    string         `json:"code"`
+		Details map[string]any `json:"details"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&errPayload)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || errPayload.Code != codeTagHasChildren {
+		t.Fatalf("删有子父标签期望 409 TAG_HAS_CHILDREN，得到 %d %+v", resp.StatusCode, errPayload)
+	}
+	if errPayload.Details["childCount"] != float64(2) || errPayload.Details["affectedAssetCount"] != float64(1) {
+		t.Fatalf("409 details 计数异常: %+v", errPayload.Details)
+	}
+
+	// 非法 childPolicy → 400。
+	resp = env.do(t, http.MethodDelete, "/api/v1/tags/"+imgRoot+"?childPolicy=bogus", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("非法 childPolicy 期望 400，得到 %d", resp.StatusCode)
+	}
+
+	// promote 删 imgChild → imgGrand 升级至 imgRoot。
+	resp = env.do(t, http.MethodDelete, "/api/v1/tags/"+*imgChild.Id+"?childPolicy=promote", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("promote 删除期望 204，得到 %d", resp.StatusCode)
+	}
+	// cascade 删 imgRoot → imgRoot 与 imgGrand 全删，视频同名标签完好。
+	resp = env.do(t, http.MethodDelete, "/api/v1/tags/"+imgRoot+"?childPolicy=cascade", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("cascade 删除期望 204，得到 %d", resp.StatusCode)
+	}
+	if rem := listTags("?scope=image&includeHidden=true"); len(rem) != 0 {
+		t.Fatalf("cascade 后 image 池应清空，剩 %d", len(rem))
+	}
+	// 视频同名标签仍可绑定 c.mp4。
+	resp = env.do(t, http.MethodPut, "/api/v1/assets/"+vidC+"/tags", `{"tagIds":["`+vidRoot+`"]}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("视频同名标签应完好并可绑定 c.mp4，得到 %d", resp.StatusCode)
+	}
+}
+
+// TestAssetListSubtreeTagFilter 验证 GET /api/v1/assets?tagIds= 的嵌套子树展开语义：
+// 选父标签即可命中仅挂子孙标签的资产，支持 fuzzy / exact 与 dateCounts=true。
+func TestAssetListSubtreeTagFilter(t *testing.T) {
+	env := newTestEnv(t)
+	imgA, _ := env.assetIDByName(t, "a.jpg")
+	imgB, _ := env.assetIDByName(t, "b.jpg")
+	stamp := store.FormatTimestamp(env.clock.Now())
+
+	root := createScopedTag(t, env, "高跟鞋", "image")
+	resp := env.do(t, http.MethodPost, "/api/v1/tags", `{"name":"过膝靴","scope":"image","parentId":"`+root+`"}`)
+	var child gen.Tag
+	_ = json.NewDecoder(resp.Body).Decode(&child)
+	_ = resp.Body.Close()
+	other := createScopedTag(t, env, "丝袜", "image")
+
+	// 直接往 DB 写资产仅挂子标签（故意不写父标签行），证明查询侧子树展开独立生效。
+	if err := env.q.AddAssetTag(t.Context(), db.AddAssetTagParams{
+		AssetID: imgA, TagID: *child.Id, CreatedAt: stamp, Origin: store.OriginClient,
+	}); err != nil {
+		t.Fatalf("直插子标签失败: %v", err)
+	}
+	if err := env.q.AddAssetTag(t.Context(), db.AddAssetTagParams{
+		AssetID: imgA, TagID: other, CreatedAt: stamp, Origin: store.OriginClient,
+	}); err != nil {
+		t.Fatalf("直插第二标签失败: %v", err)
+	}
+	if err := env.q.AddAssetTag(t.Context(), db.AddAssetTagParams{
+		AssetID: imgB, TagID: other, CreatedAt: stamp, Origin: store.OriginClient,
+	}); err != nil {
+		t.Fatalf("直插 b.jpg 标签失败: %v", err)
+	}
+
+	fetchNames := func(query string) ([]string, int) {
+		t.Helper()
+		r := env.do(t, http.MethodGet, "/api/v1/assets"+query, "")
+		defer func() { _ = r.Body.Close() }()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("GET /assets%s 期望 200，得到 %d", query, r.StatusCode)
+		}
+		var page gen.AssetPage
+		if err := json.NewDecoder(r.Body).Decode(&page); err != nil {
+			t.Fatalf("解析列表失败: %v", err)
+		}
+		var out []string
+		if page.Items != nil {
+			for _, it := range *page.Items {
+				out = append(out, *it.FileName)
+			}
+		}
+		total := 0
+		if page.TotalMatched != nil {
+			total = *page.TotalMatched
+		}
+		return out, total
+	}
+
+	// 按父标签 root 筛选 → 命中仅挂子标签的 a.jpg（且 totalMatched=1）。
+	got, total := fetchNames("?tagIds=" + root + "&dateCounts=true")
+	if len(got) != 1 || got[0] != "a.jpg" || total != 1 {
+		t.Fatalf("父标签子树筛选应命中 a.jpg(total=1)，得到 %v (total=%d)", got, total)
+	}
+	// exact 模式 [root, other] → 仅 a.jpg 同时命中两棵子树。
+	got, total = fetchNames("?tagIds=" + root + "&tagIds=" + other + "&tagMode=exact")
+	if len(got) != 1 || got[0] != "a.jpg" || total != 1 {
+		t.Fatalf("exact 双子树交集应仅命中 a.jpg，得到 %v (total=%d)", got, total)
+	}
+	// fuzzy 模式 [root, other] → 并集命中 a.jpg 与 b.jpg。
+	got, total = fetchNames("?tagIds=" + root + "&tagIds=" + other + "&tagMode=fuzzy")
+	if len(got) != 2 || total != 2 {
+		t.Fatalf("fuzzy 双子树并集应命中 2 条，得到 %v (total=%d)", got, total)
 	}
 }

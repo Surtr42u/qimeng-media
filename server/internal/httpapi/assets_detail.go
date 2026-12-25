@@ -34,10 +34,17 @@ func (s *Server) fetchAssetRefs(ctx context.Context, assetID string) (tags []gen
 	for _, t := range tagRows {
 		fc := 0 // 关联文件数：标签池级统计属 /tags 端点职责，详情处无意义
 		id, name := t.ID, t.Name
+		scope := gen.TagScope(t.Scope)
+		hidden := t.Hidden != 0
+		var parentID *string
+		if t.ParentID.Valid && t.ParentID.String != "" {
+			pid := t.ParentID.String
+			parentID = &pid
+		}
 		// Origin 恒透传（列 NOT NULL，含 legacy 哨兵=不可考，前端词表映射
 		// 决定是否展示）；时间经 provenanceMillis 归一不可考哨兵。
 		tags = append(tags, gen.AssetDetailTag{
-			Id: &id, Name: &name, FileCount: &fc,
+			Id: &id, Name: &name, Scope: &scope, ParentId: parentID, Hidden: &hidden, FileCount: &fc,
 			Origin:          ptr(t.Origin),
 			CreatedAtMillis: provenanceMillis(sql.NullString{String: t.CreatedAt, Valid: true}),
 		})

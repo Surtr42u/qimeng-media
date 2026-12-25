@@ -267,3 +267,59 @@ func TestAdminAndInvalidBearerUnchanged(t *testing.T) {
 		t.Fatalf("管理员会话期望 200，得到 %d: %s", status, body)
 	}
 }
+
+// TestAIClientTagManagementAdminOnly 锁定 T-04 安全红线：AI 凭据持有 tag.write 与
+// asset.delete 仍不能调用 PATCH/DELETE /api/v1/tags/{tagId}（返回 403 FORBIDDEN_SCOPE
+// 并记审计），仅管理员会话可改树/隐标签/删标签池。
+func TestAIClientTagManagementAdminOnly(t *testing.T) {
+	env := newAIHTTPEnv(t)
+	client, token := env.createClient(t, "tagger", []aiauth.Scope{
+		aiauth.ScopeRead, aiauth.ScopeTagWrite, aiauth.ScopeAssetDelete,
+	}, nil)
+
+	// AI 持有 tag.write 允许新建标签。
+	status, body := env.request(t, http.MethodPost, "/api/v1/tags", token,
+		strings.NewReader(`{"name":"ai-scoped-tag","scope":"image"}`), "application/json", nil)
+	if status != http.StatusCreated {
+		t.Fatalf("AI 新建标签期望 201，得到 %d: %s", status, body)
+	}
+	var created gen.Tag
+	if err := json.Unmarshal(body, &created); err != nil || created.Id == nil {
+		t.Fatalf("解析新建标签失败: %v (%s)", err, body)
+	}
+	tagID := *created.Id
+
+	// AI 调用 PATCH / DELETE 标签池均返回 403 FORBIDDEN_SCOPE。
+	status, body = env.request(t, http.MethodPatch, "/api/v1/tags/"+tagID, token,
+		strings.NewReader(`{"hidden":true}`), "application/json", nil)
+	if status != http.StatusForbidden || aiErrorCode(t, body) != codeForbiddenScope {
+		t.Fatalf("AI PATCH 标签期望 403 FORBIDDEN_SCOPE，得到 %d: %s", status, body)
+	}
+	status, body = env.request(t, http.MethodDelete, "/api/v1/tags/"+tagID, token, nil, "", nil)
+	if status != http.StatusForbidden || aiErrorCode(t, body) != codeForbiddenScope {
+		t.Fatalf("AI DELETE 标签期望 403 FORBIDDEN_SCOPE，得到 %d: %s", status, body)
+	}
+
+	// 审计记录两次被拒的管理操作（action=admin）。
+	rows := env.audits(t, client.ID)
+	deniedAdmin := 0
+	for _, r := range rows {
+		if r.StatusCode == http.StatusForbidden && r.Action == "admin" {
+			deniedAdmin++
+		}
+	}
+	if deniedAdmin != 2 {
+		t.Fatalf("期望 2 条被拒 admin 审计，得到 %d: %+v", deniedAdmin, rows)
+	}
+
+	// 管理员会话允许 PATCH 与 DELETE。
+	status, body = env.request(t, http.MethodPatch, "/api/v1/tags/"+tagID, env.adminToken,
+		strings.NewReader(`{"hidden":true}`), "application/json", nil)
+	if status != http.StatusOK {
+		t.Fatalf("管理员 PATCH 标签期望 200，得到 %d: %s", status, body)
+	}
+	status, body = env.request(t, http.MethodDelete, "/api/v1/tags/"+tagID, env.adminToken, nil, "", nil)
+	if status != http.StatusNoContent {
+		t.Fatalf("管理员 DELETE 标签期望 204，得到 %d: %s", status, body)
+	}
+}
