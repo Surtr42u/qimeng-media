@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import media.qimeng.app.core.ui.icon.BackIcon
@@ -119,6 +120,7 @@ internal fun DetailActionButton(
     danger: Boolean = false,
     singleLine: Boolean = false,
     contentHorizontalPadding: Dp = QimengDimens.ChipHorizontalPadding,
+    contentItemSpacing: Dp = QimengDimens.SpaceS,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     content: @Composable RowScope.() -> Unit,
@@ -187,7 +189,7 @@ internal fun DetailActionButton(
                         vertical = QimengDimens.SpaceS,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(contentItemSpacing, Alignment.CenterHorizontally),
                 content = content,
             )
         }
@@ -205,10 +207,15 @@ internal fun CapsuleText(text: String) {
     val singleLine = LocalCapsuleSingleLine.current
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
+        style = if (singleLine) {
+            MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
+        } else {
+            MaterialTheme.typography.labelLarge
+        },
         fontWeight = FontWeight.Bold,
         maxLines = if (singleLine) 1 else Int.MAX_VALUE,
         softWrap = !singleLine,
+        overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip,
     )
 }
 

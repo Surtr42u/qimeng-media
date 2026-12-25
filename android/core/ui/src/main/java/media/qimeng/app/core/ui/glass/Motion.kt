@@ -42,71 +42,62 @@ object QimengMotion {
     /** 退场曲线：缓起步→加速离场（元素「果断让位」） */
     private val EmphasizedAccelerate: Easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
-    // ── 覆盖页（子页推入/返回，共享轴 X·纯位移编排）──────────────────
-    // 2026-10-03 叠层残影根修（用户反馈「返回有残留视觉导致叠层，我的页最明显」）：
-    // 共享轴的 fade 分量是给「各自独立成层」的页面准备的；本 App 架构=常驻层 + 半透明
-    // 玻璃卡（我的页行卡 0.76 透明度），进出页面若透明度渐变，下层玻璃卡透出叠在
-    // 渐隐页面上=叠层残影。iOS 返回干净的本质：**进出页面全程不透明**，下层由位移
-    // 逐步揭示。故 overlay 族去除全部 fade 分量，纯位移驱动（iOS push/pop 手感）。
+    // ── 覆盖页（pushed 子页推入/返回：全不透明纯位移，杜绝常驻层叠影与左缘露隙）──
 
-    /** 子页进场：30% 屏滑入（350ms 减速曲线；全程不透明，覆盖揭示下层） */
+    /** 子页进场：自右缘平滑滑入（220ms 减速曲线；全程不透明，覆盖揭示下层） */
     fun overlayEnter(): EnterTransition = slideInHorizontally(
         animationSpec = tween(ENTER_MS, easing = EmphasizedDecelerate),
-        initialOffsetX = { (it * ENTER_TRAVEL).toInt() },
+        initialOffsetX = { it },
     )
 
-    /** 子页覆盖下的原页退场：8% 反向让位视差（200ms 加速曲线；不透明度不变） */
+    /** 子页覆盖下的原页保持稳态（220ms 不位移不透明，杜绝左缘露常驻 Tab 或半透明叠影） */
     fun overlayExit(): ExitTransition = slideOutHorizontally(
-        animationSpec = tween(EXIT_MS, easing = EmphasizedAccelerate),
-        targetOffsetX = { -(it * EXIT_TRAVEL).toInt() },
-    )
-
-    /** 返回时原页回位：从 8% 让位处滑回（350ms 减速曲线；不透明度不变） */
-    fun overlayPopEnter(): EnterTransition = slideInHorizontally(
-        animationSpec = tween(ENTER_MS, easing = EmphasizedDecelerate),
-        initialOffsetX = { -(it * EXIT_TRAVEL).toInt() },
-    )
-
-    /** 子页返回退场：滑回右缘 30% 屏（350ms 加速曲线；全程不透明，位移揭示下层——
-     *  iOS pop 手感，玻璃卡不透出无残影） */
-    fun overlayPopExit(): ExitTransition = slideOutHorizontally(
         animationSpec = tween(ENTER_MS, easing = EmphasizedAccelerate),
-        targetOffsetX = { (it * ENTER_TRAVEL).toInt() },
+        targetOffsetX = { 0 },
     )
 
-    // ── 详情页（媒体消费沉浸面：缩放「走来」语感）─────────────────────
+    /** 返回时下层原页保持稳态（200ms 不位移不透明） */
+    fun overlayPopEnter(): EnterTransition = slideInHorizontally(
+        animationSpec = tween(POP_EXIT_MS, easing = EmphasizedDecelerate),
+        initialOffsetX = { 0 },
+    )
 
-    /** 详情进场：0.94 缩放 + 淡入（320ms 减速曲线） */
+    /** 子页返回退场：向右缘完整滑出（200ms 加速曲线；全程不透明，流畅揭示下层） */
+    fun overlayPopExit(): ExitTransition = slideOutHorizontally(
+        animationSpec = tween(POP_EXIT_MS, easing = EmphasizedAccelerate),
+        targetOffsetX = { it },
+    )
+
+    // ── 详情页（媒体消费沉浸面：轻缩放 + 淡入淡出）─────────────────────
+
+    /** 详情进场：0.95 缩放 + 淡入（220ms 减速曲线） */
     fun detailEnter(): EnterTransition = scaleIn(
         animationSpec = tween(DETAIL_ENTER_MS, easing = EmphasizedDecelerate),
         initialScale = DETAIL_ENTER_SCALE,
     ) + fadeIn(animationSpec = tween(DETAIL_ENTER_MS, easing = EmphasizedDecelerate))
 
-    /** 详情退场：缩回 0.96 + 淡出（200ms 加速曲线，退出比进入克制） */
+    /** 详情退场：缩回 0.96 + 淡出（180ms 加速曲线，退出比进入更克制） */
     fun detailPopExit(): ExitTransition = scaleOut(
-        animationSpec = tween(EXIT_MS, easing = EmphasizedAccelerate),
+        animationSpec = tween(DETAIL_EXIT_MS, easing = EmphasizedAccelerate),
         targetScale = DETAIL_EXIT_SCALE,
-    ) + fadeOut(animationSpec = tween(EXIT_MS, easing = EmphasizedAccelerate))
+    ) + fadeOut(animationSpec = tween(DETAIL_EXIT_MS, easing = EmphasizedAccelerate))
 
-    // ── 时长/位移常量（研究基准见类 KDoc；具名单源禁散写）──────────────
+    // ── 时长/缩放常量（具名单源，克制干脆 ≈200ms 档）────────────────────
 
-    /** 进场时长（ms；页面级质感区 300–400 取中上） */
-    private const val ENTER_MS = 350
+    /** 覆盖页进场时长（ms） */
+    private const val ENTER_MS = 220
 
-    /** 被覆盖页退场时长（ms；进出不对称：退比进快，让位不抢戏） */
-    private const val EXIT_MS = 200
-
-    /** 进场滑程（屏宽比例；30% 足够建立方向感又不拖沓） */
-    private const val ENTER_TRAVEL = 0.30f
-
-    /** 退场让位滑程（屏宽比例；8% 轻让位，主从层级） */
-    private const val EXIT_TRAVEL = 0.08f
+    /** 覆盖页返回退场时长（ms） */
+    private const val POP_EXIT_MS = 200
 
     /** 详情页进场时长（ms） */
-    private const val DETAIL_ENTER_MS = 320
+    private const val DETAIL_ENTER_MS = 220
+
+    /** 详情页退场时长（ms） */
+    private const val DETAIL_EXIT_MS = 180
 
     /** 详情页入场初始缩放 */
-    private const val DETAIL_ENTER_SCALE = 0.94f
+    private const val DETAIL_ENTER_SCALE = 0.95f
 
     /** 详情页退场目标缩放（比入场略大：退出比进入克制） */
     private const val DETAIL_EXIT_SCALE = 0.96f

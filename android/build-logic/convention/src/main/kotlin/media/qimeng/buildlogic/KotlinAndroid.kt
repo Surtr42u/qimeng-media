@@ -13,7 +13,10 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 // Android 17（API 37）2026-06-16 稳定发布，AGP 9.2.1 支持上限 API 37，androidx 2026-08 wave
 // （compose 1.12/navigation 2.10/lifecycle 2.11/activity 1.13/androidx.hilt 1.4）AAR 元数据
 // 硬门禁要求 37。targetSdk 保持 36 单独评估（备忘录 a-s3-agp9-upgrade-memo.md §2），minSdk 26 不动。
-internal const val ANDROID_COMPILE_SDK = 37
+// compileSdk 37.1（release(37) minorApiLevel = 1）：material3 1.5.0 正式版与 Compose 1.13.x
+// AAR 元数据要求 compileSdk 37.1（AGP 9.3.1 支持）；targetSdk 保持 37、minSdk 保持 26 不动。
+internal const val ANDROID_COMPILE_SDK_MAJOR = 37
+internal const val ANDROID_COMPILE_SDK_MINOR = 1
 internal const val ANDROID_MIN_SDK = 26
 
 /**
@@ -22,7 +25,11 @@ internal const val ANDROID_MIN_SDK = 26
  */
 internal fun Project.configureKotlinAndroid(commonExtension: CommonExtension) {
     commonExtension.apply {
-        compileSdk = ANDROID_COMPILE_SDK
+        compileSdk {
+            version = release(ANDROID_COMPILE_SDK_MAJOR) {
+                minorApiLevel = ANDROID_COMPILE_SDK_MINOR
+            }
+        }
 
         defaultConfig.apply {
             minSdk = ANDROID_MIN_SDK

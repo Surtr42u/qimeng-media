@@ -77,29 +77,25 @@ private val CHROME_CONTENT_FADE = tween<Float>(
  */
 private const val CHROME_BAR_SOLID_ALPHA = 0xF2 / 0xFF.toFloat()
 
-/** 四胶囊图标字形边长（任务Y Y2 对齐旧版 fragment_media_detail.xml:108-144 四枚 40dp
- *  ImageView 减 9dp padding = 22dp 实际字形；全局默认 QimengDimens.IconDefaultSize=24dp
- *  不动，仅底部 chrome 四胶囊显式取本档） */
-private val CHROME_GLYPH_SIZE = 22.dp
+/** 四胶囊图标字形边长（窄屏微调至 18dp，与 13sp 加粗文案视觉平衡，411dp/360dp 均宽松不挤） */
+private val CHROME_GLYPH_SIZE = 18.dp
 
-/** 四胶囊容器水平内边距（任务Y Y2 对齐旧版 fragment_media_detail.xml:103/:105
- *  detailBottomDock paddingStart/End=24dp） */
-private val CHROME_DOCK_PADDING_HORIZONTAL = 24.dp
+/** 四胶囊容器水平内边距（对齐全局 ScreenPaddingHorizontal=16dp，为窄屏等宽四槽释放 +16dp） */
+private val CHROME_DOCK_PADDING_HORIZONTAL = 16.dp
 
 /** 四胶囊容器下内边距（任务Y Y2 对齐旧版 fragment_media_detail.xml:106 paddingBottom=10dp；
  *  2026-09-15 用户反馈「四个胶囊适度往上一点」上调至 18dp（+8dp 抬升，渐变底随行加高），
  *  旧版 10dp 对齐沿革记档；上内边距 6dp = 旧版 :104 paddingTop，同 QimengDimens.SpaceS 档不另开） */
 private val CHROME_DOCK_PADDING_BOTTOM = 18.dp
 
-/**
- * 四胶囊内容水平 padding 覆盖档（修复B 2026-09-14）：等宽四槽（weight(1f)+spacedBy）下
- * 胶囊内容固有宽 = 默认 ChipHorizontalPadding 14×2 + 图标 22 + 间隙 6 + labelBold 两字
- * ≈28 ≈ 84dp，已超 411dp 宽屏的等分槽宽 (411-48-24)/4 ≈ 84.75dp 的临界，「收藏/标签/作者」
- * 实测折成两行竖排（证据 .walk/u7/04_detail_capsules.png）——压至 10dp 后内容宽 ≈76dp <
- * 槽宽，单行居中。2026-09-14 用户「均匀统一+留间隔」拍板的配套档；胶囊件默认档
- * ChipHorizontalPadding=14dp 不动（其他场景零变化）。
- */
-private val CHROME_CAPSULE_CONTENT_H_PADDING = 10.dp
+/** 四胶囊间水平间隔（6dp，兼顾窄屏余量与均匀隔断感） */
+private val CHROME_CAPSULE_GAP = QimengDimens.SpaceS
+
+/** 四胶囊内容水平 padding（6dp，配合 18dp 图标/4dp 间距/13sp 文案，保证「已收藏」「1.2万」在 411dp 与 360dp 单行舒展） */
+private val CHROME_CAPSULE_CONTENT_H_PADDING = 6.dp
+
+/** 四胶囊内图标与文案间距（4dp） */
+private val CHROME_CAPSULE_ITEM_SPACING = QimengDimens.SpaceXS
 
 /** chrome 图标按下压缩档（GUIDE_UI L173 按下反馈 0.92→1.0，旧版 addPressAnimation 同数值） */
 private const val CHROME_PRESSED_SCALE = 0.92f
@@ -271,7 +267,7 @@ internal fun DetailBottomChrome(
             // [CHROME_CAPSULE_CONTENT_H_PADDING]），槽内余量 + 8dp 构成胶囊间可视空隙。
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceM),
+                horizontalArrangement = Arrangement.spacedBy(CHROME_CAPSULE_GAP),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // 点赞N（icon+计数文字胶囊；激活 primary 实底，content 沿用原互动行点赞钮结构）
@@ -282,6 +278,7 @@ internal fun DetailBottomChrome(
                     // 修复B：等宽四槽防折行（档位注释见常量与 CapsuleText）
                     singleLine = true,
                     contentHorizontalPadding = CHROME_CAPSULE_CONTENT_H_PADDING,
+                    contentItemSpacing = CHROME_CAPSULE_ITEM_SPACING,
                     modifier = Modifier.weight(1f),
                     onClick = onToggleLike,
                 ) {
@@ -301,6 +298,7 @@ internal fun DetailBottomChrome(
                     ),
                     singleLine = true,
                     contentHorizontalPadding = CHROME_CAPSULE_CONTENT_H_PADDING,
+                    contentItemSpacing = CHROME_CAPSULE_ITEM_SPACING,
                     modifier = Modifier.weight(1f),
                     onClick = onToggleFavorite,
                 ) {
@@ -322,6 +320,7 @@ internal fun DetailBottomChrome(
                     contentDescription = stringResource(R.string.detail_chrome_tag),
                     singleLine = true,
                     contentHorizontalPadding = CHROME_CAPSULE_CONTENT_H_PADDING,
+                    contentItemSpacing = CHROME_CAPSULE_ITEM_SPACING,
                     modifier = Modifier.weight(1f),
                     onClick = onOpenTagSheet,
                 ) {
@@ -339,6 +338,7 @@ internal fun DetailBottomChrome(
                     contentDescription = stringResource(R.string.detail_authors_title),
                     singleLine = true,
                     contentHorizontalPadding = CHROME_CAPSULE_CONTENT_H_PADDING,
+                    contentItemSpacing = CHROME_CAPSULE_ITEM_SPACING,
                     modifier = Modifier.weight(1f),
                     onClick = onOpenAuthorSheet,
                 ) {

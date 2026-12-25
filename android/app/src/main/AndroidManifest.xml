@@ -39,6 +39,7 @@
     <application
         android:name=".QimengApplication"
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:largeHeap="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"

@@ -63,6 +63,7 @@ import media.qimeng.app.core.model.TabBarMaterial
 import media.qimeng.app.core.ui.component.TabScrollController
 import media.qimeng.app.core.ui.glass.FloatingTabDock
 import media.qimeng.app.core.ui.glass.GlassNavItem
+import media.qimeng.app.core.ui.glass.QimengMotion
 import media.qimeng.app.core.ui.glass.qimengBackdropSource
 import media.qimeng.app.core.ui.glass.rememberQimengBackdropState
 import media.qimeng.app.core.ui.theme.softDaylightBackground
@@ -367,14 +368,52 @@ fun QimengNavHost(
             // 「退出后旧页内容叠层残留 1~2s 才消失」（release 包逐帧实证）。snap() 第一帧
             // 即把退出页 alpha 硬置 0/进入页置 1：无论转场滞留多久都无叠影，视觉仍是
             // 瞬时交换，L2 拍板口径不变。
-            // 2026-10-03 动效批撤回（用户拍板）：450/451 两批子页转场在常驻层架构下与
-            // 半透明玻璃页面叠印出残影叠层（上传页返回「我的」最明显），根因是转场期间
-            // 双页面同屏——常驻层+空壳路由的结构性冲突，调参无解；恢复全路由 snap 瞬切
-            // （叠影拍板原口径）。QimengMotion 规范文件保留作未来架构演进参考，暂无消费方
-            enterTransition = { fadeIn(snap()) },
-            exitTransition = { fadeOut(snap()) },
-            popEnterTransition = { fadeIn(snap()) },
-            popExitTransition = { fadeOut(snap()) },
+            // 历史（2026-10-03）曾因半透明玻璃卡叠影临时退回全路由 snap；
+            // 现已为所有 pushed 覆盖路由统一包裹 OpaqueOverlayRoute 不透明主题底幕，
+            // 四 Tab 跳板与详情兄弟滑切维持 0ms snap 瞬切（零叠影零闪烁），
+            // pushed 覆盖路由与详情页安全启用 QimengMotion 平滑进退场（约 200ms）。
+            enterTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isTopLevelRoute(from) && isTopLevelRoute(to) -> fadeIn(snap())
+                    from == DetailRoutes.DETAIL_ROUTE && to == DetailRoutes.DETAIL_ROUTE -> fadeIn(snap())
+                    to == DetailRoutes.DETAIL_ROUTE -> QimengMotion.detailEnter()
+                    isTopLevelRoute(to) -> fadeIn(snap())
+                    else -> QimengMotion.overlayEnter()
+                }
+            },
+            exitTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isTopLevelRoute(from) && isTopLevelRoute(to) -> fadeOut(snap())
+                    from == DetailRoutes.DETAIL_ROUTE && to == DetailRoutes.DETAIL_ROUTE -> fadeOut(snap())
+                    isTopLevelRoute(from) -> fadeOut(snap())
+                    else -> QimengMotion.overlayExit()
+                }
+            },
+            popEnterTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isTopLevelRoute(from) && isTopLevelRoute(to) -> fadeIn(snap())
+                    from == DetailRoutes.DETAIL_ROUTE && to == DetailRoutes.DETAIL_ROUTE -> fadeIn(snap())
+                    isTopLevelRoute(to) -> fadeIn(snap())
+                    else -> QimengMotion.overlayPopEnter()
+                }
+            },
+            popExitTransition = {
+                val from = initialState.destination.route
+                val to = targetState.destination.route
+                when {
+                    isTopLevelRoute(from) && isTopLevelRoute(to) -> fadeOut(snap())
+                    from == DetailRoutes.DETAIL_ROUTE && to == DetailRoutes.DETAIL_ROUTE -> fadeOut(snap())
+                    from == DetailRoutes.DETAIL_ROUTE -> QimengMotion.detailPopExit()
+                    isTopLevelRoute(from) -> fadeOut(snap())
+                    else -> QimengMotion.overlayPopExit()
+                }
+            },
             // X1 根修（2026-09-12 任务X，问题1/2/3/4 总根因）：detail 路由内容区不再被
             // 内容让位钉位。旧版详情页「始终 edge-to-edge 全屏布局，系统栏显隐不触发
             // 布局」（GUIDE_UI L162/L272-275）；钉位架构下沉浸切换会经内容 padding
@@ -426,48 +465,56 @@ fun QimengNavHost(
                     },
                 ),
             ) { entry ->
-                SearchScreen(
-                    initialQuery = entry.arguments?.getString(Routes.KEY_SEARCH_QUERY)
-                        ?.takeUnless { it.isBlank() },
-                    onBack = { navController.popBackStack() },
-                    onOpenAsset = { assetId ->
-                        navController.navigate(DetailRoutes.detailRoute(assetId))
-                    },
-                )
+                OpaqueOverlayRoute {
+                    SearchScreen(
+                        initialQuery = entry.arguments?.getString(Routes.KEY_SEARCH_QUERY)
+                            ?.takeUnless { it.isBlank() },
+                        onBack = { navController.popBackStack() },
+                        onOpenAsset = { assetId ->
+                            navController.navigate(DetailRoutes.detailRoute(assetId))
+                        },
+                    )
+                }
             }
             composable(
                 route = Routes.FAVORITE,
             ) {
-                FavoriteScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenAsset = { assetId ->
-                        navController.navigate(DetailRoutes.detailRoute(assetId))
-                    },
-                )
+                OpaqueOverlayRoute {
+                    FavoriteScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenAsset = { assetId ->
+                            navController.navigate(DetailRoutes.detailRoute(assetId))
+                        },
+                    )
+                }
             }
             composable(
                 route = Routes.HISTORY,
             ) {
-                HistoryScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenAsset = { assetId ->
-                        navController.navigate(DetailRoutes.detailRoute(assetId))
-                    },
-                )
+                OpaqueOverlayRoute {
+                    HistoryScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenAsset = { assetId ->
+                            navController.navigate(DetailRoutes.detailRoute(assetId))
+                        },
+                    )
+                }
             }
             composable(
                 route = Routes.AUTHORS,
             ) {
-                AuthorScreen(
-                    onBack = { navController.popBackStack() },
-                    // 行点击进作者集合页（任务G G1b 接线：Web /app/collection/author/{name}
-                    // 等价物；路由带 id+名字双参数，见 AuthorCollectionRoutes 注释）
-                    onAuthorClick = { authorId, displayName ->
-                        navController.navigate(
-                            AuthorCollectionRoutes.authorCollectionRoute(authorId, displayName),
-                        )
-                    },
-                )
+                OpaqueOverlayRoute {
+                    AuthorScreen(
+                        onBack = { navController.popBackStack() },
+                        // 行点击进作者集合页（任务G G1b 接线：Web /app/collection/author/{name}
+                        // 等价物；路由带 id+名字双参数，见 AuthorCollectionRoutes 注释）
+                        onAuthorClick = { authorId, displayName ->
+                            navController.navigate(
+                                AuthorCollectionRoutes.authorCollectionRoute(authorId, displayName),
+                            )
+                        },
+                    )
+                }
             }
             // 作者集合页（任务G G1b）：路由契约单源在 feature:author（DetailRoutes 同范式，
             // feature 禁依赖 :app，壳层反向引用合法）；路由参数由页面 ViewModel 经
@@ -475,160 +522,182 @@ fun QimengNavHost(
             composable(
                 route = AuthorCollectionRoutes.AUTHOR_COLLECTION_ROUTE,
             ) {
-                AuthorCollectionScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenAsset = { assetId ->
-                        navController.navigate(DetailRoutes.detailRoute(assetId))
-                    },
-                )
+                OpaqueOverlayRoute {
+                    AuthorCollectionScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenAsset = { assetId ->
+                            navController.navigate(DetailRoutes.detailRoute(assetId))
+                        },
+                    )
+                }
             }
             composable(Routes.UPLOAD) {
-                UploadScreen(
-                    sharedUris = sharedUris,
-                    onSharedConsumed = onSharedConsumed,
-                    onDone = { navController.popBackStack() },
-                    onOpenLibraries = { navController.navigate(Routes.LIBRARY_MANAGE) },
-                    onOpenArchiveSettings = { navController.navigate(Routes.INBOX) },
-                )
+                OpaqueOverlayRoute {
+                    UploadScreen(
+                        sharedUris = sharedUris,
+                        onSharedConsumed = onSharedConsumed,
+                        onDone = { navController.popBackStack() },
+                        onOpenLibraries = { navController.navigate(Routes.LIBRARY_MANAGE) },
+                        onOpenArchiveSettings = { navController.navigate(Routes.INBOX) },
+                    )
+                }
             }
             // 服务器设置子页（U10-4）：设置页「服务器」入口行进本页；pushed 覆盖页——
             // 底栏隐藏与幕帘由既有 currentRoute 机制自动生效，无需额外处理
             composable(Routes.SERVER) {
-                ServerSettingsScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                OpaqueOverlayRoute {
+                    ServerSettingsScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             // 上传归档文件夹设置子页（StagingRepository.archivePath；pushed 覆盖页）
             composable(Routes.INBOX) {
-                InboxSettingsScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                OpaqueOverlayRoute {
+                    InboxSettingsScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             // 数据管理 hub（U10-6）：上传/库管理/归档目录/作者 TXT 导入/词表维护/缩略图缓存 + 离线事件同步
             composable(Routes.DATA_MANAGE) {
-                DataManageScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenUpload = { navController.navigate(Routes.UPLOAD) },
-                    onOpenLibraryManage = { navController.navigate(Routes.LIBRARY_MANAGE) },
-                    onOpenArchiveSettings = { navController.navigate(Routes.INBOX) },
-                    onOpenAuthorTxtImport = { navController.navigate(Routes.AUTHOR_TXT_IMPORT) },
-                    onOpenThumbCache = { navController.navigate(Routes.THUMBNAIL_CACHE) },
-                    onOpenVocabularyEdit = { navController.navigate(Routes.VOCABULARY_EDIT) },
-                )
+                OpaqueOverlayRoute {
+                    DataManageScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenUpload = { navController.navigate(Routes.UPLOAD) },
+                        onOpenLibraryManage = { navController.navigate(Routes.LIBRARY_MANAGE) },
+                        onOpenArchiveSettings = { navController.navigate(Routes.INBOX) },
+                        onOpenAuthorTxtImport = { navController.navigate(Routes.AUTHOR_TXT_IMPORT) },
+                        onOpenThumbCache = { navController.navigate(Routes.THUMBNAIL_CACHE) },
+                        onOpenVocabularyEdit = { navController.navigate(Routes.VOCABULARY_EDIT) },
+                    )
+                }
             }
             // 库管理子页（U10-6）：库表 + 注册媒体目录表单（Web 文件管理页对齐物）
             composable(Routes.LIBRARY_MANAGE) {
-                LibraryManageScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                OpaqueOverlayRoute {
+                    LibraryManageScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             // 作者 TXT 导入子页（U10-6b）：片段列表 + 选 TXT 导入 + 移除/重放
             // （Web TxtAuthorImportCard 对齐物）
             composable(Routes.AUTHOR_TXT_IMPORT) {
-                AuthorTxtImportScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                OpaqueOverlayRoute {
+                    AuthorTxtImportScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             // 缩略图缓存子页（2026-09-16 用户反馈）：缩略图生成进度 + 缓存上限档位合并页
             // （自我的页「缓存区」QuotaCard 迁入 feature:manage；pushed 覆盖页，底栏隐藏
             // 与幕帘由既有 currentRoute 机制自动生效）
             composable(Routes.THUMBNAIL_CACHE) {
-                ThumbnailCacheScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                OpaqueOverlayRoute {
+                    ThumbnailCacheScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             // 词表维护子页（ADR-0035）：直连当前已连接服务端检索词表编辑（内存编辑 + 整体保存）
             composable(Routes.VOCABULARY_EDIT) {
-                VocabularyEditScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                OpaqueOverlayRoute {
+                    VocabularyEditScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             // 统计详情页（任务I I3）：路由契约单源在 feature:stats（DetailRoutes/AuthorCollectionRoutes
             // 同范式），mode/range 参数由页面 ViewModel 经 SavedStateHandle 读取，此处无需展开 arguments
             composable(StatsDetailRoutes.STATS_DETAIL_ROUTE) {
-                // 统计族跳转回调组单源（RES R1 去重，构造见 [statsNavLinks]）
-                val links = statsNavLinks(navController)
-                StatsDetailScreen(
-                    onBack = { navController.popBackStack() },
-                    // 任务J J1 详情页跳转链（GUIDE_UI L218-224）：seconds 榜条目→详情页
-                    // （批次上下文已由 StatsDetailViewModel.enterDetail 写入 Top20 快照）、
-                    // 作者条目→作者集合页、标签条目→搜索页携词
-                    onOpenAsset = links.onOpenAsset,
-                    onOpenAuthor = links.onOpenAuthor,
-                    onOpenTagSearch = links.onOpenTagSearch,
-                )
+                OpaqueOverlayRoute {
+                    // 统计族跳转回调组单源（RES R1 去重，构造见 [statsNavLinks]）
+                    val links = statsNavLinks(navController)
+                    StatsDetailScreen(
+                        onBack = { navController.popBackStack() },
+                        // 任务J J1 详情页跳转链（GUIDE_UI L218-224）：seconds 榜条目→详情页
+                        // （批次上下文已由 StatsDetailViewModel.enterDetail 写入 Top20 快照）、
+                        // 作者条目→作者集合页、标签条目→搜索页携词
+                        onOpenAsset = links.onOpenAsset,
+                        onOpenAuthor = links.onOpenAuthor,
+                        onOpenTagSearch = links.onOpenTagSearch,
+                    )
+                }
             }
             // 详情页（M4-3）：滑切换件的返回栈语义=popUpTo 换顶、栈深恒 1（见 onOpenAsset
             // 内注释；任务Z Z5 对齐旧版单实例语义。launchSingleTop 不适用：换件必须生成
             // 全新 entry，W7 沉浸交接单依赖新实例 rememberSaveable 初值链消费）。
-            // 进出转场继承 NavHost 顶层 fade*（snap()）瞬时语义（任务U9：None 改 snap 根修
-            // 「退出后旧页叠层残留」，L2 拍板「无内容转场」口径同样覆盖 pushed 路由）。
             composable(
                 route = DetailRoutes.DETAIL_ROUTE,
             ) { entry ->
-                DetailScreen(
-                    assetId = entry.arguments?.getString(DetailRoutes.KEY_ASSET_ID).orEmpty(),
-                    onBack = { navController.popBackStack() },
-                    onOpenAsset = { assetId ->
-                        // 兄弟资产滑动换件：批次清单就是当前清单（任务W W3 推荐栏退役后
-                        // 壳层只管导航，无换批语义）。
-                        // 任务Z Z5（2026-09-12 用户反馈 #4「旧版左右滑动完依旧可以直接返回
-                        // 主页，新版是返回上一个」）：旧版=单 Fragment moveBy 原地换内容，按
-                        // 返回恒 closeDetail→popBackStack 回来路页（MediaDetailFragment.kt
-                        // :232-236/:757-769）；新版此前 push 叠栈=滑 N 次栈里 N 个 detail 实例、
-                        // 返回回上一个，与旧版相悖（GUIDE_UI L278「浏览历史栈」经调研在旧代码
-                        // 中并无实现，该规格行过期记档）。popUpTo(模式串, inclusive)=先弹掉
-                        // 栈顶当前 detail 再 push 新实例，栈深恒 1：返回=pop 回来路页（首页/
-                        // 搜索/作者集合…），逐字对齐旧版，顺带根治滑切叠栈增长。popUpTo(route)
-                        // 对模式串的匹配已核 navigation 2.9.8 字节码：NavDestinationImpl
-                        // .hasRoute 首分支=destination.route 精确等值（与 X1 isDetailDestination
-                        // 同机制），与实例参数无关，栈顶 detail 必命中；万一未命中仅日志降级
-                        // 「Ignoring popBackStack」且 navigate 照常 push，无崩溃风险。
-                        // W7 沉浸交接单不受影响：换件目标仍是全新 entry，rememberSaveable
-                        // 初值链照常消费置位；返回恢复的旧实例不走该链（W7 原语义）。
-                        navController.navigate(DetailRoutes.detailRoute(assetId)) {
-                            popUpTo(DetailRoutes.DETAIL_ROUTE) { inclusive = true }
-                        }
-                    },
-                    // 作者 Sheet「进入作者主页」进作者集合页（任务G G1b 接线；原始名不带 ·COS 后缀）
-                    onOpenAuthor = { authorId, displayName ->
-                        navController.navigate(
-                            AuthorCollectionRoutes.authorCollectionRoute(authorId, displayName),
-                        )
-                    },
-                    // 作者 Sheet「编辑作者与来源」进资产编辑页（2026-09-25 上传挂靠退役批）
-                    onEditAsset = { assetId ->
-                        navController.navigate(AssetEditRoutes.assetEditRoute(assetId))
-                    },
-                    // 作者编辑返回结果信号（2026-10-11，Navigation 标准「返回结果」模式）：
-                    // 置位侧在下方编辑路由的 onSaved。getStateFlow 绑本详情 entry 的
-                    // savedStateHandle（勿挂 start entry——常驻层 home entry 与本页无关，
-                    // 见本函数 KDoc §常驻层 owner）；消费回执写回同一 handle 复位
-                    authorsEdited = entry.savedStateHandle
-                        .getStateFlow(DetailRoutes.KEY_AUTHORS_EDITED, false)
-                        .collectAsStateWithLifecycle(),
-                    onAuthorsEditedConsumed = {
-                        entry.savedStateHandle[DetailRoutes.KEY_AUTHORS_EDITED] = false
-                    },
-                )
+                OpaqueOverlayRoute {
+                    DetailScreen(
+                        assetId = entry.arguments?.getString(DetailRoutes.KEY_ASSET_ID).orEmpty(),
+                        onBack = { navController.popBackStack() },
+                        onOpenAsset = { assetId ->
+                            // 兄弟资产滑动换件：批次清单就是当前清单（任务W W3 推荐栏退役后
+                            // 壳层只管导航，无换批语义）。
+                            // 任务Z Z5（2026-09-12 用户反馈 #4「旧版左右滑动完依旧可以直接返回
+                            // 主页，新版是返回上一个」）：旧版=单 Fragment moveBy 原地换内容，按
+                            // 返回恒 closeDetail→popBackStack 回来路页（MediaDetailFragment.kt
+                            // :232-236/:757-769）；新版此前 push 叠栈=滑 N 次栈里 N 个 detail 实例、
+                            // 返回回上一个，与旧版相悖（GUIDE_UI L278「浏览历史栈」经调研在旧代码
+                            // 中并无实现，该规格行过期记档）。popUpTo(模式串, inclusive)=先弹掉
+                            // 栈顶当前 detail 再 push 新实例，栈深恒 1：返回=pop 回来路页（首页/
+                            // 搜索/作者集合…），逐字对齐旧版，顺带根治滑切叠栈增长。popUpTo(route)
+                            // 对模式串的匹配已核 navigation 2.9.8 字节码：NavDestinationImpl
+                            // .hasRoute 首分支=destination.route 精确等值（与 X1 isDetailDestination
+                            // 同机制），与实例参数无关，栈顶 detail 必命中；万一未命中仅日志降级
+                            // 「Ignoring popBackStack」且 navigate 照常 push，无崩溃风险。
+                            // W7 沉浸交接单不受影响：换件目标仍是全新 entry，rememberSaveable
+                            // 初值链照常消费置位；返回恢复的旧实例不走该链（W7 原语义）。
+                            navController.navigate(DetailRoutes.detailRoute(assetId)) {
+                                popUpTo(DetailRoutes.DETAIL_ROUTE) { inclusive = true }
+                            }
+                        },
+                        // 作者 Sheet「进入作者主页」进作者集合页（任务G G1b 接线；原始名不带 ·COS 后缀）
+                        onOpenAuthor = { authorId, displayName ->
+                            navController.navigate(
+                                AuthorCollectionRoutes.authorCollectionRoute(authorId, displayName),
+                            )
+                        },
+                        // 作者 Sheet「编辑作者与来源」进资产编辑页（2026-09-25 上传挂靠退役批）
+                        onEditAsset = { assetId ->
+                            navController.navigate(AssetEditRoutes.assetEditRoute(assetId))
+                        },
+                        // 作者编辑返回结果信号（2026-10-11，Navigation 标准「返回结果」模式）：
+                        // 置位侧在下方编辑路由的 onSaved。getStateFlow 绑本详情 entry 的
+                        // savedStateHandle（勿挂 start entry——常驻层 home entry 与本页无关，
+                        // 见本函数 KDoc §常驻层 owner）；消费回执写回同一 handle 复位
+                        authorsEdited = entry.savedStateHandle
+                            .getStateFlow(DetailRoutes.KEY_AUTHORS_EDITED, false)
+                            .collectAsStateWithLifecycle(),
+                        onAuthorsEditedConsumed = {
+                            entry.savedStateHandle[DetailRoutes.KEY_AUTHORS_EDITED] = false
+                        },
+                    )
+                }
             }
             // 资产编辑页（2026-09-25）：路由契约单源在 feature:detail（DetailRoutes 同范式），
             // assetId 参数由 AssetEditViewModel 经 SavedStateHandle 读取，此处无需展开 arguments。
             // pushed 覆盖页——底栏隐藏与幕帘由既有 currentRoute 机制自动生效
             composable(AssetEditRoutes.ASSET_EDIT_ROUTE) {
-                AssetEditScreen(
-                    onBack = { navController.popBackStack() },
-                    // 保存成功返回与手动返回同一条 pop 路径（语义分开供页面注入）。
-                    // 保存成功先把「作者已编辑」结果位写到上一 entry（详情页，push 链必然
-                    // 是它）再 pop——详情页据此回读，加新作者返回即可见（缺此位用户返回
-                    // 会看到旧作者列表）；手动返回不置位（无改动不需要回读）
-                    onSaved = {
-                        navController.previousBackStackEntry
-                            ?.savedStateHandle
-                            ?.set(DetailRoutes.KEY_AUTHORS_EDITED, true)
-                        navController.popBackStack()
-                    },
-                )
+                OpaqueOverlayRoute {
+                    AssetEditScreen(
+                        onBack = { navController.popBackStack() },
+                        // 保存成功返回与手动返回同一条 pop 路径（语义分开供页面注入）。
+                        // 保存成功先把「作者已编辑」结果位写到上一 entry（详情页，push 链必然
+                        // 是它）再 pop——详情页据此回读，加新作者返回即可见（缺此位用户返回
+                        // 会看到旧作者列表）；手动返回不置位（无改动不需要回读）
+                        onSaved = {
+                            navController.previousBackStackEntry
+                                ?.savedStateHandle
+                                ?.set(DetailRoutes.KEY_AUTHORS_EDITED, true)
+                            navController.popBackStack()
+                        },
+                    )
+                }
             }
         }
 
@@ -751,17 +820,13 @@ fun QimengNavHost(
                     }
                 }
             }
-            // 幕帘：pushed 路由（detail/search/...）在顶时垫在 NavHost 与常驻层之间。
-            // ① 视觉：部分 pushed 屏根容器无背景（如 SearchScreen 的裸 Column），改前透出
-            //   的是 Scaffold 背景色；常驻层就位后透出的会变成当前 Tab 屏——幕帘以 Scaffold
-            //   同款 background 色补底，逐像素保真。② 输入：pushed 屏非交互区下压的触摸
-            //   全量吞掉，防穿透到常驻层造成幽灵滚动（zIndex=2 盖过当前 Tab 的 zIndex=1）
+            // 输入隔离层：pushed 路由在顶时仅拦截穿透触摸（不再叠实色幕帘——各覆盖页均已由
+            // OpaqueOverlayRoute 自带不透明底幕，滑入/缩放退场期间可自然揭示常驻 Tab 且零叠影）。
             if (overlayRouteShowing) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(2f)
-                        .background(MaterialTheme.colorScheme.background)
                         .blockTouches(),
                 )
             }
@@ -826,6 +891,20 @@ internal fun <T> resolveResidentTabOwner(
 
 /** 顶层路由集合（底栏可见性判定用） */
 private val topLevelRoutes = TopLevelDestination.entries.map { it.route }.toSet()
+
+private fun isTopLevelRoute(route: String?): Boolean = route != null && route in topLevelRoutes
+
+/** 所有 pushed 覆盖路由的统一不透明主题底幕，确保进退场动画零透明叠影。 */
+@Composable
+private fun OpaqueOverlayRoute(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        content()
+    }
+}
 
 /**
  * 统计族（统计页/统计详情页）详情跳转回调组（RES R1 去重）：两页的三回调接线原本逐字重复，

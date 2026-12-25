@@ -155,8 +155,8 @@ object QimengDimens {
 
     // ---------- 筛选面板（M4-2A-B3；来源=旧仓库 MediaFilterSheet.kt 布局代码，无旧 dimens.xml） ----------
 
-    /** 0.62：滚动区最大高度占屏比（旧版 show()：scroll 高 = heightPixels * 0.62f；无量纲系数） */
-    const val FilterSheetHeightFraction: Float = 0.62f
+    /** 0.78：滚动区最大高度占屏比（对齐 GUIDE_UI 弹层 ≤80% 上限口径，为双域层级标签树展开留足阅读空间） */
+    const val FilterSheetHeightFraction: Float = 0.78f
 
     /** 20dp：面板内容左右内边距（旧版 content setPadding(20,12,20,12) 横段） */
     val FilterSheetPaddingHorizontal: Dp = 20.dp

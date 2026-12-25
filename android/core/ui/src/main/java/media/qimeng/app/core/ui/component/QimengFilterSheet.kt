@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -109,8 +110,13 @@ fun QimengFilterSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        // U10-3：旧版 BottomSheetDialog 无把手视图，去掉 M3 默认顶部拖拽把手（下滑关闭手势仍保留）
-        dragHandle = null,
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                width = 36.dp,
+                height = 4.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+        },
     ) {
         Column(modifier = modifier.fillMaxWidth()) {
             // 滚动区高度封顶=旧版 62% 屏高（show(): scroll LayoutParams heightPixels*0.62f），
