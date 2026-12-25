@@ -12,10 +12,40 @@ use std::path::Path;
 /// 配置文件名（app_config_dir 下）
 pub const CONFIG_FILE_NAME: &str = "server.json";
 
-/// 服务器配置。字段故意只有一个：壳的职责只有"记住并加载这个地址"。
+/// 服务器配置。兼容旧版仅含 `server_url` 的 `server.json`，可选记录绑定实例 ID 与备用地址池。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub server_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_urls: Vec<String>,
+}
+
+/// 规整可选 `instance_id`：trim 后空串视为未绑定。
+pub fn normalize_instance_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 规整备用地址列表：逐项调用 `normalize_server_url`、忽略空项/非法项、排除主地址并去重。
+pub fn normalize_fallback_urls(raw: &[String], primary: &str) -> Vec<String> {
+    let primary_norm = normalize_server_url(primary).ok();
+    let mut out = Vec::new();
+    for item in raw {
+        let Ok(norm) = normalize_server_url(item) else {
+            continue;
+        };
+        if primary_norm.as_deref() == Some(norm.as_str()) {
+            continue;
+        }
+        if out.iter().any(|existing: &String| existing == &norm) {
+            continue;
+        }
+        out.push(norm);
+    }
+    out
 }
 
 /// 规范化用户输入的服务器地址，返回可直接加载的规范形态（`scheme://host[:port]`，无路径无 query）。
@@ -104,9 +134,15 @@ pub fn navigation_allowed(server: &tauri::Url, target: &tauri::Url) -> bool {
 /// 由调用方走"首次启动"流程（手工改坏的配置自然退化成重新设置，不再单独报错）。
 pub fn load_config(dir: &Path) -> Option<ServerConfig> {
     let text = fs::read_to_string(dir.join(CONFIG_FILE_NAME)).ok()?;
-    let cfg: ServerConfig = serde_json::from_str(&text).ok()?;
-    normalize_server_url(&cfg.server_url).ok()?;
-    Some(cfg)
+    let raw: ServerConfig = serde_json::from_str(&text).ok()?;
+    let server_url = normalize_server_url(&raw.server_url).ok()?;
+    let instance_id = normalize_instance_id(raw.instance_id.as_deref());
+    let fallback_urls = normalize_fallback_urls(&raw.fallback_urls, &server_url);
+    Some(ServerConfig {
+        server_url,
+        instance_id,
+        fallback_urls,
+    })
 }
 
 /// 保存配置（目录不存在则创建）。错误信息面向设置窗直接展示，用中文。
@@ -280,27 +316,66 @@ mod tests {
     // ---------- 配置读写 ----------
 
     #[test]
-    fn 配置roundtrip() {
+    fn 配置roundtrip_与旧单字段兼容() {
         let dir = std::env::temp_dir().join(format!("qm_desktop_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         // 无配置 → None
         assert!(load_config(&dir).is_none());
-        // 保存后可读回
-        save_config(&dir, &ServerConfig {
-            server_url: "http://192.0.2.8:8420".to_string(),
-        })
-        .expect("保存应成功");
+        // 旧版单字段 server.json 无损兼容
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(CONFIG_FILE_NAME),
+            r#"{"server_url":"http://192.0.2.8:8420/"}"#,
+        )
+        .unwrap();
         assert_eq!(
             load_config(&dir),
             Some(ServerConfig {
                 server_url: "http://192.0.2.8:8420".to_string(),
+                instance_id: None,
+                fallback_urls: vec![],
             })
         );
+        // 保存含 instance_id 与 fallback_urls 的配置后可读回并规整
+        let full = ServerConfig {
+            server_url: "http://192.0.2.8:8420".to_string(),
+            instance_id: Some("inst-001".to_string()),
+            fallback_urls: vec![
+                "https://nas.example.ts.net:8420".to_string(),
+                "https://qimeng.example.com".to_string(),
+            ],
+        };
+        save_config(&dir, &full).expect("保存应成功");
+        assert_eq!(load_config(&dir), Some(full));
         // 坏 JSON / 坏地址 → None（走首次启动兜底）
         fs::write(dir.join(CONFIG_FILE_NAME), "{oops").unwrap();
         assert!(load_config(&dir).is_none());
         fs::write(dir.join(CONFIG_FILE_NAME), r#"{"server_url":"ftp://x"}"#).unwrap();
         assert!(load_config(&dir).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 规整备用地址_去重排除主地址与非法项() {
+        let raw = vec![
+            "".to_string(),
+            "ftp://bad.example".to_string(),
+            "http://192.0.2.8:8420/".to_string(),
+            "https://nas.example.ts.net:8420/".to_string(),
+            "https://NAS.example.ts.net:8420".to_string(),
+            "https://qimeng.example.com".to_string(),
+        ];
+        assert_eq!(
+            normalize_fallback_urls(&raw, "http://192.0.2.8:8420"),
+            vec![
+                "https://nas.example.ts.net:8420".to_string(),
+                "https://qimeng.example.com".to_string(),
+            ]
+        );
+        assert_eq!(normalize_instance_id(Some("  ")), None);
+        assert_eq!(
+            normalize_instance_id(Some(" inst-1 ")),
+            Some("inst-1".to_string())
+        );
     }
 }

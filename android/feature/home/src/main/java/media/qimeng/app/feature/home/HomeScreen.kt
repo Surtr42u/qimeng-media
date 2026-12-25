@@ -335,6 +335,10 @@ fun HomeScreen(
         QimengFilterSheet(
             draft = state.filterPanel.draft,
             tags = state.filterPanel.tags,
+            tagScope = state.filterPanel.tagScope,
+            tagScopeLocked = state.filterPanel.tagScopeLocked,
+            showHiddenTags = state.filterPanel.showHiddenTags,
+            pendingTagDelete = state.filterPanel.pendingTagDelete,
             message = state.filterPanel.message?.let { feedback ->
                 when (feedback) {
                     is PanelFeedback.TagExists -> stringResource(UiR.string.ui_filter_tag_exists, feedback.name)
@@ -344,8 +348,13 @@ fun HomeScreen(
             onDraftChange = viewModel::updatePanelDraft,
             onReset = viewModel::resetPanelDraft,
             onApply = viewModel::applyPanelDraft,
+            onSelectTagScope = viewModel::selectFilterTagScope,
+            onToggleShowHiddenTags = viewModel::toggleShowHiddenTags,
             onAddTag = viewModel::addTag,
             onDeleteTag = viewModel::deleteTag,
+            onHidePendingTag = viewModel::hidePendingTag,
+            onDeletePendingTagWithPolicy = viewModel::deletePendingTagWithPolicy,
+            onDismissPendingTagDelete = viewModel::dismissPendingTagDelete,
             onDismiss = viewModel::dismissFilterSheet,
         )
     }

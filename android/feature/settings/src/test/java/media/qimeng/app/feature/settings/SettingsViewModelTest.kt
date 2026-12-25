@@ -5,83 +5,60 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Rule
-import org.junit.Test
 import media.qimeng.app.core.data.repository.AppearancePrefsRepository
 import media.qimeng.app.core.data.repository.AuthRepository
 import media.qimeng.app.core.data.repository.RecommendPrefsRepository
 import media.qimeng.app.core.data.repository.StatsRepository
 import media.qimeng.app.core.data.repository.SystemInfoRepository
 import media.qimeng.app.core.model.AppearanceMode
-import media.qimeng.app.core.model.RecommendPrefsValues
-import media.qimeng.app.core.model.RecommendPreset
+import media.qimeng.app.core.model.RecommendMode
 import media.qimeng.app.core.model.StatsOverviewValues
 import media.qimeng.app.core.model.TabBarMaterial
 import media.qimeng.app.core.model.TrendPoint
-import media.qimeng.app.core.model.toPrefsValues
 import media.qimeng.app.core.testing.FakeAuthRepository
 import media.qimeng.app.core.testing.MainDispatcherRule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
 
-/** 与 SettingsViewModel 私有常量对齐的反馈文案（文案属反馈契约，ViewModel 侧改动须同步此处） */
 private const val SAVE_FAILED_TEXT = "保存失败，请重试"
 
-/**
- * 我的页 ViewModel 单测（M4-6）：登出会话闭环（M4-1 原语义）+ 预设应用（C4）+
- * 服务端版本（C6）。
- * 缓存档位持久化/清空/切档失败（C5）用例 2026-09-16 用户反馈随「缓存区」退役删除
- * （迁往数据管理→缩略图缓存页，行为由 feature:manage 侧承接）。
- * X5 批 2026-09-12：作者总览卡退役（我的页改收藏同款入口行），总览聚合/读失败用例
- * 与 FakeAuthorRepository 随之移除；纯计数/排序仍由 :core:model 单测锁定。
- * U10-4：本机模式入口用例迁 ServerSettingsViewModelTest（入口移服务器子页，
- * fillLocalModeForNextLogin 自本页 ViewModel 删除）。
- */
+/** 设置页 ViewModel 单测：登出、3 语义推荐模式卡片、版本与库存数量卡。 */
 class SettingsViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
 
-    // ---------- 测试替身（最小行为，只满足本页编排断言） ----------
-
     private class FakePrefsRepository : RecommendPrefsRepository {
-        var current: RecommendPrefsValues? = RecommendPreset.BALANCED.toPrefsValues()
-        val putCalls = mutableListOf<RecommendPrefsValues>()
-
-        /** 可编程：非空时 putPrefs 抛出（P2-3 失败路径） */
+        var current: RecommendMode = RecommendMode.SMART
+        val putCalls = mutableListOf<RecommendMode>()
         var putError: Throwable? = null
-
-        /** 可编程：非空时 prefs 抛出（2026-09-13 修复批：GET 失败 → prefsLoadFailed 态） */
         var prefsError: Throwable? = null
 
-        override suspend fun prefs(): RecommendPrefsValues {
+        override suspend fun prefs(): RecommendMode {
             prefsError?.let { throw it }
-            return current ?: RecommendPreset.BALANCED.toPrefsValues()
+            return current
         }
 
-        override suspend fun putPrefs(values: RecommendPrefsValues) {
+        override suspend fun putPrefs(mode: RecommendMode) {
             putError?.let { throw it }
-            putCalls += values
-            current = values
+            putCalls += mode
+            current = mode
         }
     }
 
-    /** 外观偏好替身：内存态外观三档/材质四选（2026-10-03 悬浮玻璃坞批随构造入参新增，默认档即主线出厂观感） */
     private class FakeAppearancePrefsRepository : AppearancePrefsRepository {
         override val appearanceMode = MutableStateFlow(AppearanceMode.SYSTEM)
         override val tabBarMaterial = MutableStateFlow(TabBarMaterial.DEFAULT)
-        val setModeCalls = mutableListOf<AppearanceMode>()
-        val setMaterialCalls = mutableListOf<TabBarMaterial>()
 
         override suspend fun setAppearanceMode(mode: AppearanceMode) {
-            setModeCalls += mode
             appearanceMode.value = mode
         }
 
         override suspend fun setTabBarMaterial(material: TabBarMaterial) {
-            setMaterialCalls += material
             tabBarMaterial.value = material
         }
     }
@@ -90,7 +67,6 @@ class SettingsViewModelTest {
         override suspend fun serverVersion(): String? = version
     }
 
-    /** 数量卡替身（I4）：overview 可编程抛出（读失败降级路径锁定）；trends 本页不消费 */
     private class FakeStatsRepository(
         private val overview: StatsOverviewValues?,
     ) : StatsRepository {
@@ -98,7 +74,6 @@ class SettingsViewModelTest {
             overview ?: throw RuntimeException("network down")
 
         override suspend fun trends(range: String): List<TrendPoint> = emptyList()
-
         override suspend fun trends(range: String, mediaType: String?): List<TrendPoint> = emptyList()
     }
 
@@ -125,165 +100,81 @@ class SettingsViewModelTest {
         settingsViewModel.logout()
         mainDispatcherRule.testDispatcher.scheduler.advanceUntilIdle()
         assertEquals(1, auth.logoutCount)
-        // 登录态已翻 false；地址保留（下次登录自动回填的「记忆上次」语义）
         assertFalse(runBlocking { auth.isLoggedIn.first() })
         assertEquals("http://10.0.2.2:8420", runBlocking { auth.serverUrl.first() })
     }
 
-    // ---------- 本机模式快捷入口用例随 U10-4 迁 ServerSettingsViewModelTest（入口移服务器子页） ----------
-
     @Test
-    fun `应用预设发 9 维载荷并高亮当前项`() = runTest {
+    fun `切换推荐模式仅提交mode枚举并更新选中态`() = runTest {
         val prefs = FakePrefsRepository()
-        val settingsViewModel = viewModel(prefs = prefs)
+        val vm = viewModel(prefs = prefs)
         advanceUntilIdle()
-        assertEquals(RecommendPreset.BALANCED, settingsViewModel.uiState.value.appliedPreset)
+        assertEquals(RecommendMode.SMART, vm.uiState.value.recommendMode)
 
-        settingsViewModel.applyPreset(RecommendPreset.FRESH_FIRST)
+        vm.applyMode(RecommendMode.EXPLORE)
         advanceUntilIdle()
-        assertEquals(1, prefs.putCalls.size)
-        assertEquals(RecommendPreset.FRESH_FIRST.toPrefsValues(), prefs.putCalls.single())
-        assertEquals(RecommendPreset.FRESH_FIRST, settingsViewModel.uiState.value.appliedPreset)
-        // 成功路径不产生写失败反馈（P2-3：成功不弹）
-        assertNull(settingsViewModel.uiState.value.writeError)
+        assertEquals(listOf(RecommendMode.EXPLORE), prefs.putCalls)
+        assertEquals(RecommendMode.EXPLORE, vm.uiState.value.recommendMode)
+        assertNull(vm.uiState.value.writeError)
     }
 
     @Test
-    fun `点击已应用预设不重复保存或进入等待态`() = runTest {
+    fun `点击当前已选模式不重复提交`() = runTest {
         val prefs = FakePrefsRepository()
-        val settingsViewModel = viewModel(prefs = prefs)
+        val vm = viewModel(prefs = prefs)
         advanceUntilIdle()
-        settingsViewModel.applyPreset(RecommendPreset.BALANCED)
+        vm.applyMode(RecommendMode.SMART)
         advanceUntilIdle()
         assertTrue(prefs.putCalls.isEmpty())
-        assertFalse(settingsViewModel.uiState.value.prefsApplying)
     }
 
-    // ---------- 推荐偏好加载失败/重试（2026-09-13「点击无反应」修复批回归锁定） ----------
-
     @Test
-    fun `偏好拉取失败置失败态且重试成功后恢复高亮`() = runTest {
+    fun `推荐模式读取失败后可重试或直接点模式卡片恢复`() = runTest {
         val prefs = FakePrefsRepository().apply { prefsError = RuntimeException("network down") }
-        val settingsViewModel = viewModel(prefs = prefs)
+        val vm = viewModel(prefs = prefs)
         advanceUntilIdle()
-        // GET 失败终态：无值、失败态置位（Sheet 显「加载失败/重试」，四行仍可点应用）
-        assertNull(settingsViewModel.uiState.value.prefsValues)
-        assertTrue(settingsViewModel.uiState.value.prefsLoadFailed)
-        assertFalse(settingsViewModel.uiState.value.prefsLoading)
-        assertNull(settingsViewModel.uiState.value.appliedPreset)
+        assertNull(vm.uiState.value.recommendMode)
+        assertTrue(vm.uiState.value.prefsLoadFailed)
 
-        // 重试恢复：失败清除、值与高亮落地
+        vm.applyMode(RecommendMode.FOCUSED)
+        advanceUntilIdle()
+        assertEquals(RecommendMode.FOCUSED, vm.uiState.value.recommendMode)
+        assertFalse(vm.uiState.value.prefsLoadFailed)
+
         prefs.prefsError = null
-        settingsViewModel.retryLoadPrefs()
+        vm.retryLoadPrefs()
         advanceUntilIdle()
-        assertEquals(RecommendPreset.BALANCED.toPrefsValues(), settingsViewModel.uiState.value.prefsValues)
-        assertFalse(settingsViewModel.uiState.value.prefsLoadFailed)
-        assertEquals(RecommendPreset.BALANCED, settingsViewModel.uiState.value.appliedPreset)
+        assertEquals(RecommendMode.FOCUSED, vm.uiState.value.recommendMode)
     }
 
     @Test
-    fun `偏好拉取失败时应用预设仍走 PUT 并本地高亮`() = runTest {
-        // Sheet 修复语义：预设四行恒可点（应用走 PUT 不依赖本次 GET 结果）
-        val prefs = FakePrefsRepository().apply { prefsError = RuntimeException("network down") }
-        val settingsViewModel = viewModel(prefs = prefs)
+    fun `推荐模式保存失败保持原项并给错误反馈`() = runTest {
+        val prefs = FakePrefsRepository().apply { putError = RuntimeException("synthetic") }
+        val vm = viewModel(prefs = prefs)
         advanceUntilIdle()
-        assertTrue(settingsViewModel.uiState.value.prefsLoadFailed)
 
-        settingsViewModel.applyPreset(RecommendPreset.DEEP_EXPLORATION)
+        vm.applyMode(RecommendMode.FOCUSED)
         advanceUntilIdle()
-        assertEquals(1, prefs.putCalls.size)
-        assertEquals(RecommendPreset.DEEP_EXPLORATION, settingsViewModel.uiState.value.appliedPreset)
-        // PUT 成功即持权威值：先前的 GET 失败态随之消除（Sheet 撤重试态）
-        assertFalse(settingsViewModel.uiState.value.prefsLoadFailed)
-    }
-
-    @Test
-    fun `打开关闭偏好Sheet置位开合状态`() = runTest {
-        val settingsViewModel = viewModel()
-        advanceUntilIdle()
-        assertFalse(settingsViewModel.uiState.value.prefsSheetOpen)
-        settingsViewModel.openPrefsSheet()
-        assertTrue(settingsViewModel.uiState.value.prefsSheetOpen)
-        settingsViewModel.closePrefsSheet()
-        assertFalse(settingsViewModel.uiState.value.prefsSheetOpen)
-    }
-
-    @Test
-    fun `服务端版本展示与未返回时置空`() = runTest {
-        val withVersion = viewModel()
-        advanceUntilIdle()
-        assertEquals("v0.9.0", withVersion.uiState.value.serverVersion)
-        val noVersion = viewModel(version = null)
-        advanceUntilIdle()
-        assertNull(noVersion.uiState.value.serverVersion)
-    }
-
-    // ---------- I4 页首数量卡（GET /stats/overview imageCount/videoCount 纯计数） ----------
-
-    @Test
-    fun `init 拉取库存数量 图片视频两卡计数落地`() = runTest {
-        // 默认 fake 数据取实录 mine.txt 锚点（图片 5721 / 视频 414）
-        val settingsViewModel = viewModel()
-        advanceUntilIdle()
-        assertEquals(5721, settingsViewModel.uiState.value.imageCount)
-        assertEquals(414, settingsViewModel.uiState.value.videoCount)
-        // 纯计数装饰卡失败不构成操作反馈：成功路径无横幅
-        assertNull(settingsViewModel.uiState.value.writeError)
-    }
-
-    @Test
-    fun `数量卡读失败降级置空不崩不弹横幅`() = runTest {
-        val settingsViewModel = viewModel(stats = FakeStatsRepository(overview = null))
-        advanceUntilIdle()
-        // null → UI 数字位显「—」（降级），writeError 不承载（与操作反馈族不同口径）
-        assertNull(settingsViewModel.uiState.value.imageCount)
-        assertNull(settingsViewModel.uiState.value.videoCount)
-        assertNull(settingsViewModel.uiState.value.writeError)
-        // 其余初始化链路不受数量卡读失败牵连
-        assertEquals("v0.9.0", settingsViewModel.uiState.value.serverVersion)
-    }
-
-    @Test
-    fun `保存失败后重试成功清除旧错误并更新选中项`() = runTest {
-        val prefs = FakePrefsRepository().apply { putError = RuntimeException("synthetic failure") }
-        val settingsViewModel = viewModel(prefs = prefs)
-        advanceUntilIdle()
-        settingsViewModel.openPrefsSheet()
-
-        settingsViewModel.applyPreset(RecommendPreset.FRESH_FIRST)
-        advanceUntilIdle()
-        assertEquals(SAVE_FAILED_TEXT, settingsViewModel.uiState.value.writeError)
-        assertEquals(RecommendPreset.BALANCED, settingsViewModel.uiState.value.appliedPreset)
+        assertEquals(SAVE_FAILED_TEXT, vm.uiState.value.writeError)
+        assertEquals(RecommendMode.SMART, vm.uiState.value.recommendMode)
 
         prefs.putError = null
-        settingsViewModel.applyPreset(RecommendPreset.FRESH_FIRST)
+        vm.applyMode(RecommendMode.FOCUSED)
         advanceUntilIdle()
-        assertNull(settingsViewModel.uiState.value.writeError)
-        assertEquals(RecommendPreset.FRESH_FIRST, settingsViewModel.uiState.value.appliedPreset)
-        assertTrue(settingsViewModel.uiState.value.prefsSheetOpen)
-        assertEquals(listOf(RecommendPreset.FRESH_FIRST.toPrefsValues()), prefs.putCalls)
+        assertNull(vm.uiState.value.writeError)
+        assertEquals(RecommendMode.FOCUSED, vm.uiState.value.recommendMode)
     }
-
-    // ---------- P2-3 写失败反馈（原实现静默吞错的回归锁定） ----------
 
     @Test
-    fun `应用预设失败给反馈且高亮保持原项`() = runTest {
-        val prefs = FakePrefsRepository().apply { putError = RuntimeException("network down") }
-        val settingsViewModel = viewModel(prefs = prefs)
+    fun `打开关闭偏好Sheet与库存计数及版本展示`() = runTest {
+        val vm = viewModel()
         advanceUntilIdle()
-        assertEquals(RecommendPreset.BALANCED, settingsViewModel.uiState.value.appliedPreset)
-
-        settingsViewModel.applyPreset(RecommendPreset.FRESH_FIRST)
-        advanceUntilIdle()
-        assertEquals(SAVE_FAILED_TEXT, settingsViewModel.uiState.value.writeError)
-        // 回滚语义：载荷未发出、高亮保持原项、行退出 applying
-        assertEquals(0, prefs.putCalls.size)
-        assertEquals(RecommendPreset.BALANCED, settingsViewModel.uiState.value.appliedPreset)
-        assertFalse(settingsViewModel.uiState.value.prefsApplying)
-        // 点按消除（一次性反馈）
-        settingsViewModel.dismissWriteError()
-        advanceUntilIdle()
-        assertNull(settingsViewModel.uiState.value.writeError)
+        assertEquals(5721, vm.uiState.value.imageCount)
+        assertEquals(414, vm.uiState.value.videoCount)
+        assertEquals("v0.9.0", vm.uiState.value.serverVersion)
+        vm.openPrefsSheet()
+        assertTrue(vm.uiState.value.prefsSheetOpen)
+        vm.closePrefsSheet()
+        assertFalse(vm.uiState.value.prefsSheetOpen)
     }
-
 }

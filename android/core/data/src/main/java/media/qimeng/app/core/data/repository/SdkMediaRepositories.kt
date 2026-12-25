@@ -20,6 +20,8 @@ import media.qimeng.app.core.model.RankingPeriod
 import media.qimeng.app.core.model.PanelCountRange
 import media.qimeng.app.core.model.PanelSizeRange
 import media.qimeng.app.core.model.PanelTagMode
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.TxtImportSummary
 import media.qimeng.app.core.model.orderTagsByName
@@ -30,10 +32,11 @@ import media.qimeng.sdk.infrastructure.ClientException
 import media.qimeng.sdk.models.ApiV1AuthorsAuthorIdFollowPutRequest
 import media.qimeng.sdk.models.ApiV1AuthorsImportTxtPostRequest
 import media.qimeng.sdk.models.ApiV1AuthorsPostRequest
-import media.qimeng.sdk.models.ApiV1TagsPostRequest
 import media.qimeng.sdk.models.AssetAuthorsReplaceRequest
 import media.qimeng.sdk.models.AuthorSourcesWriteRequest
+import media.qimeng.sdk.models.CreateTagRequest
 import media.qimeng.sdk.models.TxtImportResult
+import media.qimeng.sdk.models.UpdateTagRequest
 import okhttp3.OkHttpClient
 import media.qimeng.app.core.network.boundToServer
 import javax.inject.Inject
@@ -230,33 +233,87 @@ class SdkMediaRepository @Inject constructor(
         return detail.origUrl?.let { apiFactory.currentBaseUrl().trimEnd('/') + it }
     }
 
-    override suspend fun tags(): List<TagSummary> {
+    override suspend fun tags(): List<TagSummary> = listTags(scope = null, includeHidden = false)
+
+    override suspend fun listTags(scope: TagScope?, includeHidden: Boolean): List<TagSummary> {
         val api = apiFactory.create()
-        logRequest("GET /tags", "")
-        val tags = withContext(Dispatchers.IO) { api.apiV1TagsGet() }
+        logRequest("GET /tags", "scope=${scope?.apiValue ?: "all"} includeHidden=$includeHidden")
+        val tags = withContext(Dispatchers.IO) {
+            api.apiV1TagsGet(scope = scope?.toSdk(), includeHidden = includeHidden)
+        }
         return orderTagsByName(tags.map(SdkMappers::toTagSummary), TagSummary::name, TagSummary::id)
     }
 
-    override suspend fun createTag(name: String): TagSummary {
+    override suspend fun createTag(name: String): TagSummary =
+        createScopedTag(name = name, scope = TagScope.VIDEO, parentId = null, hidden = false)
+
+    override suspend fun createScopedTag(
+        name: String,
+        scope: TagScope,
+        parentId: String?,
+        hidden: Boolean,
+    ): TagSummary {
         val api = apiFactory.create()
-        logRequest("POST /tags", "name=$name")
+        logRequest("POST /tags", "name=$name scope=${scope.apiValue} parentId=$parentId hidden=$hidden")
         val tag = try {
             withContext(Dispatchers.IO) {
-                api.apiV1TagsPost(ApiV1TagsPostRequest(name = name))
+                api.apiV1TagsPost(
+                    CreateTagRequest(
+                        name = name,
+                        scope = scope.toSdk(),
+                        parentId = parentId,
+                        hidden = hidden,
+                    ),
+                )
             }
         } catch (e: ClientException) {
-            // 服务端对重名标签返回 409——领域化上抛，调用方给「已存在」专门文案而非笼统失败
-            // （修复轮 P2-1：候选预查重之外的兜底通道）
-            if (e.statusCode == HTTP_CONFLICT) throw TagNameConflictException(name)
+            if (TagErrorParser.isTagExistsConflict(e)) throw TagNameConflictException(name)
             throw e
         }
         return SdkMappers.toTagSummary(tag)
     }
 
-    override suspend fun deleteTag(tagId: String) {
+    override suspend fun updateTag(
+        tagId: String,
+        name: String?,
+        parentId: String?,
+        clearParent: Boolean,
+        hidden: Boolean?,
+    ): TagSummary {
         val api = apiFactory.create()
-        logRequest("DELETE /tags/$tagId", "")
-        withContext(Dispatchers.IO) { api.apiV1TagsTagIdDelete(tagId = tagId) }
+        logRequest("PATCH /tags/$tagId", "clearParent=$clearParent hidden=$hidden")
+        val tag = try {
+            withContext(Dispatchers.IO) {
+                api.apiV1TagsTagIdPatch(
+                    tagId = tagId,
+                    updateTagRequest = UpdateTagRequest(
+                        name = name,
+                        parentId = if (clearParent) null else parentId,
+                        clearParent = if (clearParent) true else null,
+                        hidden = hidden,
+                    ),
+                )
+            }
+        } catch (e: ClientException) {
+            if (name != null && TagErrorParser.isTagExistsConflict(e)) throw TagNameConflictException(name)
+            throw e
+        }
+        return SdkMappers.toTagSummary(tag)
+    }
+
+    override suspend fun deleteTag(tagId: String) = deleteTagWithPolicy(tagId = tagId, childPolicy = null)
+
+    override suspend fun deleteTagWithPolicy(tagId: String, childPolicy: TagDeleteChildPolicy?) {
+        val api = apiFactory.create()
+        logRequest("DELETE /tags/$tagId", "childPolicy=${childPolicy?.apiValue ?: "none"}")
+        try {
+            withContext(Dispatchers.IO) {
+                api.apiV1TagsTagIdDelete(tagId = tagId, childPolicy = childPolicy?.toSdk())
+            }
+        } catch (e: ClientException) {
+            TagErrorParser.parseHasChildren(tagId, e)?.let { throw it }
+            throw e
+        }
     }
 
     private fun logRequest(endpoint: String, params: String) {
@@ -266,9 +323,6 @@ class SdkMediaRepository @Inject constructor(
     companion object {
         /** logcat 证据标签（grep 'QimengApi' 即得全部出网请求清单） */
         const val LOG_TAG = "QimengApi"
-
-        /** HTTP 409：POST /tags 重名（服务端唯一语义化 4xx，领域化为 [TagNameConflictException]） */
-        private const val HTTP_CONFLICT = 409
 
         /** 全库缩略图分页每页条数：openapi GET /assets limit 上限即 200（单页最大减少翻页往返）。 */
         private const val ALL_THUMBS_PAGE_LIMIT = 200

@@ -6,7 +6,7 @@ import media.qimeng.app.core.model.DiskCacheQuota
 import media.qimeng.app.core.model.OriginalDiskCacheQuota
 import media.qimeng.app.core.model.MostViewedEntry
 import media.qimeng.app.core.model.RankingEntry
-import media.qimeng.app.core.model.RecommendPrefsValues
+import media.qimeng.app.core.model.RecommendMode
 import media.qimeng.app.core.model.StatsOverviewValues
 import media.qimeng.app.core.model.TopAuthorEntry
 import media.qimeng.app.core.model.TopTagEntry
@@ -75,12 +75,12 @@ interface StatsRepository {
     suspend fun topTags(range: String, limit: Int): List<TopTagEntry> = emptyList()
 }
 
-/** 推荐偏好端口（C4：GET/PUT /recommendations/prefs 9 维载荷） */
+/** 推荐偏好端口（v2：GET/PUT /recommendations/prefs 仅读写 3 语义模式） */
 interface RecommendPrefsRepository {
 
-    suspend fun prefs(): RecommendPrefsValues
+    suspend fun prefs(): RecommendMode
 
-    suspend fun putPrefs(values: RecommendPrefsValues)
+    suspend fun putPrefs(mode: RecommendMode)
 }
 
 /** 系统信息端口（C6：版本信息显示服务端版本） */

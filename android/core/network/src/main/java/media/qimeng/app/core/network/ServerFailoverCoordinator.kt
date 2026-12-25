@@ -12,10 +12,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import media.qimeng.app.core.network.di.ApplicationScope
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 触发主/备地址切换评估的事件源。 */
+/** 触发多端点/主备地址切换评估的事件源。 */
 enum class FailoverTrigger {
     /** 系统网络传输类型变化（Wi-Fi ↔ 移动蜂窝等）。 */
     NETWORK_CHANGED,
@@ -27,7 +28,7 @@ enum class FailoverTrigger {
     APP_START,
 }
 
-/** 单次主/备地址切换评估的确定性结果（供协调器消费与 JVM 状态机单测断言）。 */
+/** 单次切换评估的确定性结果（供协调器消费与 JVM 状态机单测断言）。 */
 sealed interface FailoverOutcome {
     /** 已通过两步安全校验并原子更新当前活跃地址。 */
     data class Switched(val fromUrl: String, val toUrl: String) : FailoverOutcome
@@ -35,7 +36,7 @@ sealed interface FailoverOutcome {
     /** 当前活跃地址已是最优选择，无需切换。 */
     data object AlreadyOptimal : FailoverOutcome
 
-    /** 未配置独立备用地址（无第二白名单目标）。 */
+    /** 未配置独立备用地址或无可探候选。 */
     data object NoAlternative : FailoverOutcome
 
     /** 当前未登录，不做已登录态切服。 */
@@ -44,33 +45,162 @@ sealed interface FailoverOutcome {
     /** 当前会话未绑定 instanceId 且活跃端无法匿名确认身份，拒绝盲切。 */
     data object UnboundInstance : FailoverOutcome
 
-    /** 目标地址不可达、超时或非 200 响应。 */
+    /** 所有候选地址不可达、超时或非 200 响应。 */
     data object TargetUnreachable : FailoverOutcome
 
-    /** 目标地址返回的 instanceId 与当前会话 boundInstanceId 不一致（已中止且零发送 Token）。 */
+    /** 候选地址返回的 instanceId 与当前会话 boundInstanceId 不一致（已中止且零发送 Token）。 */
     data object InstanceMismatch : FailoverOutcome
 
     /** 目标身份一致但当前会话 Token 已被服务端拒绝（401/403），中止切换。 */
     data object TokenRejected : FailoverOutcome
 
-    /** 同一对主/备地址处于失败冷却窗口内，跳过重复探测。 */
+    /** 同一活跃地址处于失败冷却窗口内，跳过重复探测。 */
     data object Throttled : FailoverOutcome
 
-    /** 探测期间登录态或主/备配置发生变化，放弃过时切换结果防迟到覆盖。 */
+    /** 探测期间登录态或配置发生变化，放弃过时切换结果防迟到覆盖。 */
     data object SessionChanged : FailoverOutcome
 }
 
+/** 按网络形态与触发原因拆解出的分阶段探测计划（纯函数产物）。 */
+data class EndpointProbePlan(
+    val savedLanCandidates: List<String> = emptyList(),
+    val sameHostPortCandidates: List<String> = emptyList(),
+    val allowUdpDiscovery: Boolean = false,
+    val remoteCandidates: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = savedLanCandidates.isEmpty() &&
+            sameHostPortCandidates.isEmpty() &&
+            !allowUdpDiscovery &&
+            remoteCandidates.isEmpty()
+}
+
 /**
- * 纯函数路由决策器（Phase 3 D-07）：严格限定在用户显式保存的 `{primaryUrl, fallbackUrl}` 白名单内选择目标。
- *
- * - 永不引入未保存地址或局域网 UDP 发现候选；
- * - 移动蜂窝网络（[NetworkTransportKind.CELLULAR_ONLY]）直接跳过私网局域网地址，直切非私网备用地址，
- *   且在蜂窝下永不尝试切回私网主地址；
- * - Wi-Fi/以太网（[NetworkTransportKind.WIFI_OR_LAN]）在切网或启动校准时优先尝试切回主地址，
- *   可达性故障时切换到另一白名单地址。
+ * 纯函数路由决策器（T-08 第 2 层，修订 Phase 3 D-07）：
+ * - **蜂窝网络（CELLULAR_ONLY）**：直接跳过所有私网局域网端点，绝不扫描端口或发 UDP 发现，
+ *   按 `TAILSCALE > TUNNEL > CUSTOM` 顺序探活非私网端点；
+ * - **Wi-Fi / 以太网（WIFI_OR_LAN）**：
+ *   - 故障自愈：先 ① 池内其他已存局域网端点 → ② 同主机短备选端口（`8420/18420/28420/38420`）
+ *     → ③ UDP `18421` 发现 → ④ 回退池内 `TAILSCALE/TUNNEL/CUSTOM`；
+ *   - 切回 Wi-Fi / 启动校准：若当前在远程端点，尝试低延迟局域网端点（①→②→③），不无故重探远程端点；
+ * - **严格零 Token 泄露前提**：本函数仅产出候选计划，真实切服必经 [ServerFailoverCoordinator] 两步校验。
  */
 object ServerEndpointSelector {
 
+    fun buildEffectivePool(
+        primaryUrl: String?,
+        fallbackUrl: String?,
+        savedEndpoints: List<SavedEndpoint>,
+    ): List<SavedEndpoint> {
+        val merged = LinkedHashMap<String, SavedEndpoint>()
+        savedEndpoints.forEach { ep ->
+            val norm = ServerAddress.normalize(ep.url) ?: return@forEach
+            merged.putIfAbsent(norm, ep.copy(url = norm))
+        }
+        listOfNotNull(primaryUrl, fallbackUrl).forEach { raw ->
+            val norm = ServerAddress.normalize(raw) ?: return@forEach
+            if (norm !in merged) {
+                val kind = EndpointKind.inferFromUrl(norm)
+                merged[norm] = SavedEndpoint(
+                    url = norm,
+                    kind = kind,
+                    label = SavedEndpoint.defaultLabelFor(kind),
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
+    fun buildPlan(
+        activeUrl: String?,
+        primaryUrl: String?,
+        fallbackUrl: String?,
+        savedEndpoints: List<SavedEndpoint>,
+        transport: NetworkTransportKind,
+        trigger: FailoverTrigger,
+    ): EndpointProbePlan {
+        val active = activeUrl?.let(ServerAddress::normalize) ?: return EndpointProbePlan()
+        if (transport == NetworkTransportKind.OFFLINE) return EndpointProbePlan()
+        val pool = buildEffectivePool(primaryUrl, fallbackUrl, savedEndpoints)
+        val lanEndpoints = pool
+            .filter { isLanEndpoint(it) }
+            .sortedByDescending { it.lastVerifiedAtMs }
+        val remoteEndpoints = pool
+            .filterNot { isLanEndpoint(it) }
+            .sortedWith(
+                compareBy<SavedEndpoint> { remotePriority(it.kind) }
+                    .thenByDescending { it.lastVerifiedAtMs },
+            )
+        val otherLanUrls = lanEndpoints.map { it.url }.filter { it != active }.distinct()
+        val otherRemoteUrls = remoteEndpoints.map { it.url }.filter { it != active }.distinct()
+
+        return when (transport) {
+            NetworkTransportKind.CELLULAR_ONLY -> {
+                val activeIsPrivate = ServerAddress.isPrivateLanAddress(active)
+                val remote = if (activeIsPrivate || trigger == FailoverTrigger.REACHABILITY_FAILURE) {
+                    otherRemoteUrls
+                } else {
+                    emptyList()
+                }
+                EndpointProbePlan(remoteCandidates = remote)
+            }
+
+            NetworkTransportKind.WIFI_OR_LAN -> {
+                val activeIsPrivate = ServerAddress.isPrivateLanAddress(active)
+                when (trigger) {
+                    FailoverTrigger.NETWORK_CHANGED,
+                    FailoverTrigger.APP_START,
+                    -> {
+                        if (activeIsPrivate) {
+                            EndpointProbePlan()
+                        } else {
+                            val portHosts = lanEndpoints.map { it.url }.distinct()
+                            val portCandidates = portHosts
+                                .flatMap(ServerAddress::candidatePortUrls)
+                                .filter { it != active && it !in otherLanUrls }
+                                .distinct()
+                            EndpointProbePlan(
+                                savedLanCandidates = otherLanUrls,
+                                sameHostPortCandidates = portCandidates,
+                                allowUdpDiscovery = true,
+                            )
+                        }
+                    }
+
+                    FailoverTrigger.REACHABILITY_FAILURE -> {
+                        val portSeeds = buildList {
+                            if (activeIsPrivate) add(active)
+                            addAll(otherLanUrls)
+                        }.distinct()
+                        val portCandidates = portSeeds
+                            .flatMap(ServerAddress::candidatePortUrls)
+                            .filter { it != active && it !in otherLanUrls }
+                            .distinct()
+                        EndpointProbePlan(
+                            savedLanCandidates = otherLanUrls,
+                            sameHostPortCandidates = portCandidates,
+                            allowUdpDiscovery = true,
+                            remoteCandidates = otherRemoteUrls,
+                        )
+                    }
+                }
+            }
+
+            NetworkTransportKind.OTHER -> {
+                if (trigger == FailoverTrigger.REACHABILITY_FAILURE) {
+                    EndpointProbePlan(
+                        remoteCandidates = otherRemoteUrls + otherLanUrls,
+                    )
+                } else {
+                    EndpointProbePlan()
+                }
+            }
+
+            NetworkTransportKind.OFFLINE -> EndpointProbePlan()
+        }
+    }
+
+    /** 兼容旧单候选查询入口：返回当前策略下优先尝试的第一个候选 URL。 */
     fun selectCandidate(
         activeUrl: String?,
         primaryUrl: String?,
@@ -78,64 +208,43 @@ object ServerEndpointSelector {
         transport: NetworkTransportKind,
         trigger: FailoverTrigger,
     ): String? {
-        val active = activeUrl?.trim()?.ifEmpty { null } ?: return null
-        val primary = primaryUrl?.trim()?.ifEmpty { null } ?: return null
-        val fallback = fallbackUrl?.trim()?.ifEmpty { null } ?: return null
+        val active = activeUrl?.let(ServerAddress::normalize) ?: return null
+        val primary = primaryUrl?.let(ServerAddress::normalize) ?: return null
+        val fallback = fallbackUrl?.let(ServerAddress::normalize) ?: return null
         if (primary == fallback) return null
-        if (transport == NetworkTransportKind.OFFLINE) return null
-
-        val whitelist = listOf(primary, fallback)
-        if (active !in whitelist) return null
-        val other = if (active == primary) fallback else primary
-
-        return when (transport) {
-            NetworkTransportKind.CELLULAR_ONLY -> selectOnCellular(active, other, trigger)
-            NetworkTransportKind.WIFI_OR_LAN -> selectOnWifiOrLan(active, primary, other, trigger)
-            NetworkTransportKind.OTHER -> if (trigger == FailoverTrigger.REACHABILITY_FAILURE) other else null
-            NetworkTransportKind.OFFLINE -> null
-        }
+        if (active != primary && active != fallback) return null
+        val plan = buildPlan(
+            activeUrl = active,
+            primaryUrl = primary,
+            fallbackUrl = fallback,
+            savedEndpoints = emptyList(),
+            transport = transport,
+            trigger = trigger,
+        )
+        return (plan.savedLanCandidates + plan.remoteCandidates).firstOrNull()
     }
 
-    private fun selectOnCellular(
-        active: String,
-        other: String,
-        trigger: FailoverTrigger,
-    ): String? {
-        val activeIsPrivate = ServerAddress.isPrivateLanAddress(active)
-        val otherIsPrivate = ServerAddress.isPrivateLanAddress(other)
-        // 当前是私网主地址、备用是非私网（如 Tailscale）→ 无论切网/启动/故障，直接跳过私网切向备用
-        if (activeIsPrivate && !otherIsPrivate) return other
-        // 蜂窝网络下绝不切向私网地址
-        if (otherIsPrivate) return null
-        // 主/备均为非私网时仅在可达性故障时切向另一地址
-        return if (trigger == FailoverTrigger.REACHABILITY_FAILURE) other else null
-    }
+    private fun isLanEndpoint(endpoint: SavedEndpoint): Boolean =
+        endpoint.kind.isLanLike() || ServerAddress.isPrivateLanAddress(endpoint.url)
 
-    private fun selectOnWifiOrLan(
-        active: String,
-        primary: String,
-        other: String,
-        trigger: FailoverTrigger,
-    ): String? = when (trigger) {
-        FailoverTrigger.NETWORK_CHANGED,
-        FailoverTrigger.APP_START,
-        -> if (active != primary) primary else null
-
-        FailoverTrigger.REACHABILITY_FAILURE -> other
+    private fun remotePriority(kind: EndpointKind): Int = when (kind) {
+        EndpointKind.TAILSCALE -> 0
+        EndpointKind.TUNNEL -> 1
+        EndpointKind.CUSTOM -> 2
+        EndpointKind.LAN -> 3
     }
 }
 
 /**
- * Android LAN ↔ Tailscale 主/备地址无感切网协调器（Phase 3 D-07）。
+ * Android 全场景同实例多端点池与 Wi-Fi 局域网无感自愈协调器（T-08 第 2 层，修订 Phase 3 D-07）。
  *
  * 核心安全不变量：
- * 1. 严格白名单：只允许在 `ServerConfigDataSource` 中用户显式保存的主/备地址对之间切换；
- * 2. 未绑定不盲切：老会话升级尚无 `boundInstanceId` 时，仅允许先在当前已登录活跃地址上匿名锁定，
- *    失败则直接中止，绝不凭空信任备用地址；
- * 3. 两步零泄露校验：切向目标前必须先匿名 `GET /api/v1/instance` 严格比对 `instanceId`，
- *    不匹配/不可达立即中止（零发送 Bearer Token）；匹配后再用现有 Token 探活 `POST /api/v1/auth/verify`；
- * 4. 单飞与节流：并发故障共享单次探测，失败对在冷却窗内节流，网络传输切换立即解除冷却；
- * 5. 提交前复核快照：防止慢探测完成时会话已登出或用户已手动换服造成迟到覆盖。
+ * 1. 未绑定不盲切：老会话尚无 `boundInstanceId` 时，仅向当前已登录活跃地址匿名锁定身份；
+ * 2. 两步零泄露校验：切向任何候选（含已存端点、备选端口、UDP 发现地址）前，必须先经独立
+ *    `@AnonymousProbeClient`（零 Auth、禁重定向）匿名 `GET /api/v1/instance` 严格比对
+ *    `instanceId == boundInstanceId`，不匹配立即跳过且**零发送 Bearer Token**；
+ * 3. 匹配后再 `POST /api/v1/auth/verify` 验证会话有效，401/403 立即中止绝不切服；
+ * 4. 单飞、失败冷却防风暴、会话快照防迟到覆盖。
  */
 @Singleton
 class ServerFailoverCoordinator internal constructor(
@@ -146,6 +255,7 @@ class ServerFailoverCoordinator internal constructor(
     private val clockMs: () -> Long,
     private val networkDebounceMs: Long,
     private val failureCooldownMs: Long,
+    private val lanDiscoverer: LanEndpointDiscoverer = LanEndpointDiscoverer.NONE,
 ) : ReachabilityFailureListener {
 
     @Inject
@@ -153,6 +263,7 @@ class ServerFailoverCoordinator internal constructor(
         serverConfig: ServerConfigDataSource,
         identityProbe: ServerIdentityProbe,
         transportProbe: NetworkTransportProbe,
+        lanDiscoverer: LanEndpointDiscoverer,
         @ApplicationScope appScope: CoroutineScope,
     ) : this(
         serverConfig = serverConfig,
@@ -162,11 +273,12 @@ class ServerFailoverCoordinator internal constructor(
         clockMs = { System.nanoTime() / 1_000_000L },
         networkDebounceMs = DEFAULT_NETWORK_DEBOUNCE_MS,
         failureCooldownMs = DEFAULT_FAILURE_COOLDOWN_MS,
+        lanDiscoverer = lanDiscoverer,
     )
 
     private val mutex = Mutex()
     private var inFlight: Deferred<FailoverOutcome>? = null
-    private var lastFailedPair: Pair<String, String>? = null
+    private var lastFailedActiveUrl: String? = null
     private var lastFailedAtMs: Long = NOT_RECORDED_SENTINEL
 
     /** 应用启动接线（QimengApplication.onCreate 调用一次）：监听登录态与系统网络传输变化。 */
@@ -192,17 +304,14 @@ class ServerFailoverCoordinator internal constructor(
         }
     }
 
-    /** 拦截器检测到当前活跃服务端可达性故障（IOException）时异步触发无感切网。 */
+    /** 拦截器检测到当前活跃服务端可达性故障（IOException）时异步触发无感自愈/切网。 */
     override fun onReachabilityFailure(failedBaseUrl: String) {
         appScope.launch {
             evaluate(FailoverTrigger.REACHABILITY_FAILURE, failedBaseUrl = failedBaseUrl)
         }
     }
 
-    /**
-     * 老会话升级兜底：若当前已登录但尚未记录 `boundInstanceId`，仅在当前活跃地址上
-     * 匿名查询 `GET /api/v1/instance` 并锁定身份，绝不查询陌生或备用地址。
-     */
+    /** 老会话升级兜底：仅向当前活跃地址匿名查询 `GET /api/v1/instance` 并锁定身份。 */
     suspend fun ensureInstanceBound(): String? {
         val tokenSnapshot = serverConfig.currentToken()?.takeIf { it.isNotBlank() } ?: return null
         serverConfig.currentBoundInstanceId()?.takeIf { it.isNotBlank() }?.let { return it }
@@ -222,19 +331,14 @@ class ServerFailoverCoordinator internal constructor(
         }
     }
 
-    /**
-     * 执行一次主/备地址切换评估（并发单飞 + 失败冷却 + 两步安全校验）。
-     *
-     * @param failedBaseUrl 故障来源 origin（仅 [FailoverTrigger.REACHABILITY_FAILURE] 携带）；
-     *   若与当前活跃地址不一致，说明活跃地址已被其他协程切走，直接跳过避免误切回。
-     */
+    /** 执行一次多端点切换/自愈评估（并发单飞 + 失败冷却 + 两步安全校验）。 */
     suspend fun evaluate(
         trigger: FailoverTrigger,
         failedBaseUrl: String? = null,
     ): FailoverOutcome {
         if (trigger == FailoverTrigger.NETWORK_CHANGED) {
             mutex.withLock {
-                lastFailedPair = null
+                lastFailedActiveUrl = null
                 lastFailedAtMs = NOT_RECORDED_SENTINEL
             }
         }
@@ -244,7 +348,6 @@ class ServerFailoverCoordinator internal constructor(
             if (activeJob != null && trigger == FailoverTrigger.REACHABILITY_FAILURE) {
                 activeJob
             } else {
-                // NETWORK_CHANGED / APP_START 等前序在途任务完成后用最新网络状态复评
                 val predecessor = activeJob
                 appScope.async {
                     if (predecessor != null) {
@@ -274,16 +377,12 @@ class ServerFailoverCoordinator internal constructor(
     ): FailoverOutcome {
         val tokenSnapshot = serverConfig.currentToken()?.takeIf { it.isNotBlank() }
             ?: return FailoverOutcome.NotLoggedIn
-        val activeUrl = serverConfig.currentServerUrl()?.takeIf { it.isNotBlank() }
+        val activeUrl = serverConfig.currentServerUrl()?.let(ServerAddress::normalize)
             ?: return FailoverOutcome.NoAlternative
-        val primaryUrl = serverConfig.currentPrimaryServerUrl()?.takeIf { it.isNotBlank() }
-            ?: return FailoverOutcome.NoAlternative
-        val fallbackUrl = serverConfig.currentFallbackServerUrl()?.takeIf { it.isNotBlank() }
-            ?: return FailoverOutcome.NoAlternative
+        val primaryUrl = serverConfig.currentPrimaryServerUrl()?.let(ServerAddress::normalize)
+        val fallbackUrl = serverConfig.currentFallbackServerUrl()?.let(ServerAddress::normalize)
+        val savedEndpoints = serverConfig.currentSavedEndpoints()
 
-        if (primaryUrl == fallbackUrl) return FailoverOutcome.NoAlternative
-
-        // 迟到的旧地址 IO 故障不再触发切走刚切好的新活跃地址
         if (trigger == FailoverTrigger.REACHABILITY_FAILURE &&
             failedBaseUrl != null &&
             !ServerRequestBinding(activeUrl).matches(failedBaseUrl)
@@ -292,84 +391,152 @@ class ServerFailoverCoordinator internal constructor(
         }
 
         val transport = transportProbe.currentTransport()
-        val targetUrl = ServerEndpointSelector.selectCandidate(
+        val plan = ServerEndpointSelector.buildPlan(
             activeUrl = activeUrl,
             primaryUrl = primaryUrl,
             fallbackUrl = fallbackUrl,
+            savedEndpoints = savedEndpoints,
             transport = transport,
             trigger = trigger,
-        ) ?: return FailoverOutcome.AlreadyOptimal
+        )
+        if (plan.isEmpty) {
+            return if (savedEndpoints.size <= 1 && (primaryUrl == null || fallbackUrl == null || primaryUrl == fallbackUrl)) {
+                if (transport == NetworkTransportKind.CELLULAR_ONLY) FailoverOutcome.NoAlternative
+                else FailoverOutcome.AlreadyOptimal
+            } else {
+                FailoverOutcome.AlreadyOptimal
+            }
+        }
 
-        if (trigger == FailoverTrigger.REACHABILITY_FAILURE && isInFailureCooldown(activeUrl, targetUrl)) {
+        if (trigger == FailoverTrigger.REACHABILITY_FAILURE && isInFailureCooldown(activeUrl)) {
             return FailoverOutcome.Throttled
         }
 
-        // 未绑定实例身份时先且仅先向当前活跃地址匿名锁定；锁定失败立即中止，绝不盲切
+        // 未绑定实例身份时先且仅先向当前活跃地址匿名锁定；失败立即中止，绝不盲切或发 UDP
         val expectedInstanceId = serverConfig.currentBoundInstanceId()?.takeIf { it.isNotBlank() }
             ?: ensureInstanceBound()
             ?: return FailoverOutcome.UnboundInstance
 
-        // 第一步（零凭据）：匿名 GET /api/v1/instance 严格核对实例身份，不匹配/失败立即中止
-        val instanceResult = identityProbe.fetchInstance(targetUrl)
-        if (instanceResult !is InstanceProbeResult.Ok) {
-            recordFailure(activeUrl, targetUrl)
-            return FailoverOutcome.TargetUnreachable
-        }
-        if (instanceResult.identity.instanceId != expectedInstanceId) {
-            recordFailure(activeUrl, targetUrl)
-            return FailoverOutcome.InstanceMismatch
+        val probed = mutableSetOf(activeUrl)
+        var sawInstanceMismatch = false
+        val effectivePool = ServerEndpointSelector.buildEffectivePool(primaryUrl, fallbackUrl, savedEndpoints)
+
+        suspend fun tryCandidate(targetUrl: String, learnedLan: Boolean): FailoverOutcome? {
+            if (!probed.add(targetUrl)) return null
+            val instanceResult = identityProbe.fetchInstance(targetUrl)
+            if (instanceResult !is InstanceProbeResult.Ok) {
+                return null
+            }
+            if (instanceResult.identity.instanceId != expectedInstanceId) {
+                sawInstanceMismatch = true
+                return null // 零发送 Bearer Token
+            }
+            when (identityProbe.verifyToken(targetUrl, tokenSnapshot)) {
+                TokenVerifyResult.Valid -> Unit
+                TokenVerifyResult.Unauthorized -> {
+                    recordFailure(activeUrl)
+                    return FailoverOutcome.TokenRejected
+                }
+                TokenVerifyResult.Unavailable -> return null
+            }
+            return commitSwitch(
+                activeUrl = activeUrl,
+                targetUrl = targetUrl,
+                tokenSnapshot = tokenSnapshot,
+                expectedInstanceId = expectedInstanceId,
+                effectivePool = effectivePool,
+                learnedLan = learnedLan,
+            )
         }
 
-        // 第二步：instanceId 严格匹配后，再用现有 Bearer Token 探活 POST /api/v1/auth/verify
-        when (identityProbe.verifyToken(targetUrl, tokenSnapshot)) {
-            TokenVerifyResult.Valid -> Unit
-            TokenVerifyResult.Unauthorized -> {
-                recordFailure(activeUrl, targetUrl)
-                return FailoverOutcome.TokenRejected
+        // ① 已存局域网端点
+        for (url in plan.savedLanCandidates) {
+            tryCandidate(url, learnedLan = false)?.let { return it }
+        }
+        // ② 同局域网主机确定性短备选端口（8420/18420/28420/38420）
+        for (url in plan.sameHostPortCandidates) {
+            tryCandidate(url, learnedLan = true)?.let { return it }
+        }
+        // ③ Wi-Fi / 以太网下 UDP 18421 局域网广播发现（仍强制先匿名验 instanceId）
+        if (plan.allowUdpDiscovery) {
+            val hints = effectivePool
+                .filter { it.kind.isLanLike() || ServerAddress.isPrivateLanAddress(it.url) }
+                .map { it.url }
+            val discovered = try {
+                lanDiscoverer.discover(hints)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                emptyList()
+            } catch (_: SecurityException) {
+                emptyList()
             }
-
-            TokenVerifyResult.Unavailable -> {
-                recordFailure(activeUrl, targetUrl)
-                return FailoverOutcome.TargetUnreachable
+            for (raw in discovered) {
+                val normalized = ServerAddress.normalize(raw) ?: continue
+                if (!ServerAddress.isPrivateLanAddress(normalized)) continue
+                tryCandidate(normalized, learnedLan = true)?.let { return it }
             }
         }
-
-        // 原子提交前复核会话快照与白名单，阻断并发登出/换服导致的迟到覆盖
-        return mutex.withLock {
-            val currentPrimary = serverConfig.currentPrimaryServerUrl()
-            val currentFallback = serverConfig.currentFallbackServerUrl()
-            val stillWhitelisted = targetUrl == currentPrimary || targetUrl == currentFallback
-            val sessionIntact = serverConfig.currentToken() == tokenSnapshot &&
-                serverConfig.currentBoundInstanceId() == expectedInstanceId &&
-                serverConfig.currentServerUrl() == activeUrl &&
-                stillWhitelisted
-            if (!sessionIntact) {
-                return@withLock FailoverOutcome.SessionChanged
-            }
-            serverConfig.switchActiveServerUrl(targetUrl)
-            lastFailedPair = null
-            lastFailedAtMs = NOT_RECORDED_SENTINEL
-            FailoverOutcome.Switched(fromUrl = activeUrl, toUrl = targetUrl)
+        // ④ 远程端点（Tailscale > 公网 HTTPS 穿透域名 > 自定义）
+        for (url in plan.remoteCandidates) {
+            tryCandidate(url, learnedLan = false)?.let { return it }
         }
+
+        recordFailure(activeUrl)
+        return if (sawInstanceMismatch) FailoverOutcome.InstanceMismatch else FailoverOutcome.TargetUnreachable
     }
 
-    private suspend fun isInFailureCooldown(activeUrl: String, targetUrl: String): Boolean = mutex.withLock {
+    private suspend fun commitSwitch(
+        activeUrl: String,
+        targetUrl: String,
+        tokenSnapshot: String,
+        expectedInstanceId: String,
+        effectivePool: List<SavedEndpoint>,
+        learnedLan: Boolean,
+    ): FailoverOutcome = mutex.withLock {
+        val sessionIntact = serverConfig.currentToken() == tokenSnapshot &&
+            serverConfig.currentBoundInstanceId() == expectedInstanceId &&
+            serverConfig.currentServerUrl()?.let(ServerAddress::normalize) == activeUrl
+        if (!sessionIntact) {
+            return@withLock FailoverOutcome.SessionChanged
+        }
+        serverConfig.switchActiveServerUrl(targetUrl)
+        val verifiedAt = clockMs().coerceAtLeast(0L)
+        val existing = effectivePool.firstOrNull { it.url == targetUrl }
+        if (existing != null) {
+            serverConfig.upsertSavedEndpoint(existing.copy(lastVerifiedAtMs = verifiedAt))
+        } else if (learnedLan) {
+            val sameHostOld = effectivePool
+                .firstOrNull { (it.kind.isLanLike() || ServerAddress.isPrivateLanAddress(it.url)) && ServerAddress.isSameHost(it.url, targetUrl) }
+            val label = sameHostOld?.label ?: SavedEndpoint.defaultLabelFor(EndpointKind.LAN)
+            serverConfig.upsertSavedEndpoint(
+                endpoint = SavedEndpoint(
+                    url = targetUrl,
+                    kind = EndpointKind.LAN,
+                    label = label,
+                    lastVerifiedAtMs = verifiedAt,
+                ),
+                replaceUrl = sameHostOld?.url,
+            )
+        }
+        lastFailedActiveUrl = null
+        lastFailedAtMs = NOT_RECORDED_SENTINEL
+        FailoverOutcome.Switched(fromUrl = activeUrl, toUrl = targetUrl)
+    }
+
+    private suspend fun isInFailureCooldown(activeUrl: String): Boolean = mutex.withLock {
         if (lastFailedAtMs == NOT_RECORDED_SENTINEL) return@withLock false
-        lastFailedPair == (activeUrl to targetUrl) && (clockMs() - lastFailedAtMs) < failureCooldownMs
+        lastFailedActiveUrl == activeUrl && (clockMs() - lastFailedAtMs) < failureCooldownMs
     }
 
-    private suspend fun recordFailure(activeUrl: String, targetUrl: String) = mutex.withLock {
-        lastFailedPair = activeUrl to targetUrl
+    private suspend fun recordFailure(activeUrl: String) = mutex.withLock {
+        lastFailedActiveUrl = activeUrl
         lastFailedAtMs = clockMs()
     }
 
     companion object {
-        /** 网络切换回调防抖（毫秒）：吸收 Wi-Fi ↔ 5G 切换瞬间系统的连续状态抖动。 */
         const val DEFAULT_NETWORK_DEBOUNCE_MS = 300L
-
-        /** 同一对地址可达性故障切换失败后的冷却时长（毫秒），防双端均不可达时探测风暴。 */
         const val DEFAULT_FAILURE_COOLDOWN_MS = 10_000L
-
         private const val NOT_RECORDED_SENTINEL = Long.MIN_VALUE
     }
 }

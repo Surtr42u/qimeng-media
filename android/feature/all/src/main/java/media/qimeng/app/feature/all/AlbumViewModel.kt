@@ -33,6 +33,7 @@ import media.qimeng.app.core.data.repository.MediaBatchIndex
 import media.qimeng.app.core.data.repository.MediaRepository
 import media.qimeng.app.core.data.repository.UploadRepository
 import media.qimeng.app.core.data.repository.AssetOrigUrlResolver
+import media.qimeng.app.core.data.repository.TagHasChildrenException
 import media.qimeng.app.core.data.repository.TagNameConflictException
 import media.qimeng.app.core.data.prefetch.ThumbnailPrefetchThrottle
 import media.qimeng.app.core.model.AUTHOR_SUGGEST_DEBOUNCE_MS
@@ -55,7 +56,10 @@ import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.PARTITION_KEY_ALL
 import media.qimeng.app.core.model.PanelFeedback
+import media.qimeng.app.core.model.PendingTagDelete
 import media.qimeng.app.core.model.RankingPeriod
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.Zone
 import media.qimeng.app.core.model.groupByAlbumDim
@@ -356,9 +360,13 @@ class AlbumViewModel @Inject constructor(
      * 并拉取标签候选流。关闭不回写——丢弃草稿。
      */
     fun openFilterSheet() {
+        val lockedScope = TagScope.forMediaTypeOrNull(_uiState.value.filter.mediaType)
         _panelState.value = _panelState.value.copy(
             visible = true,
             draft = _uiState.value.filter.panelDraft(),
+            tagScope = lockedScope ?: _panelState.value.tagScope,
+            tagScopeLocked = lockedScope != null,
+            pendingTagDelete = null,
             message = null, // 重开面板清上一轮操作反馈
         )
         loadTags()
@@ -366,7 +374,20 @@ class AlbumViewModel @Inject constructor(
 
     /** 下滑/点外部关闭：丢弃草稿（BottomSheet 常规语义），反馈一并清空 */
     fun dismissFilterSheet() {
-        _panelState.value = _panelState.value.copy(visible = false, message = null)
+        _panelState.value = _panelState.value.copy(visible = false, pendingTagDelete = null, message = null)
+    }
+
+    fun selectFilterTagScope(scope: TagScope) {
+        val current = _panelState.value
+        if (current.tagScopeLocked || current.tagScope == scope) return
+        _panelState.value = current.copy(tagScope = scope, message = null)
+        loadTags()
+    }
+
+    fun toggleShowHiddenTags() {
+        val current = _panelState.value
+        _panelState.value = current.copy(showHiddenTags = !current.showHiddenTags)
+        loadTags()
     }
 
     /** 面板内每次点选：只改草稿，不触发刷新 */
@@ -401,12 +422,13 @@ class AlbumViewModel @Inject constructor(
     fun addTag(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        if (_panelState.value.tags.any { it.name == trimmed }) {
+        val scope = _panelState.value.tagScope
+        if (_panelState.value.tags.any { it.scope == scope && it.name == trimmed }) {
             setPanelFeedback(PanelFeedback.TagExists(trimmed))
             return
         }
         viewModelScope.launch {
-            runCatching { mediaRepository.createTag(trimmed) }
+            runCatching { mediaRepository.createScopedTag(trimmed, scope = scope) }
                 .onSuccess {
                     setPanelFeedback(null)
                     loadTags()
@@ -420,29 +442,86 @@ class AlbumViewModel @Inject constructor(
     }
 
     /**
-     * 删除标签（面板长按，确认框后）：服务端删除 + 候选流刷新；若删除的是草稿已选标签则一并从 tagIds 移除
-     * （否则应用时会引用已不存在的 id）。失败给中性操作失败反馈（P2-1 分流）。
+     * 删除标签（面板长按，确认框后）：服务端删除 + 候选流刷新；
+     * 若含子标签（409 TAG_HAS_CHILDREN），记录 [PendingTagDelete] 弹 3 选 1 引导框。
      */
     fun deleteTag(tagId: String) {
+        val targetName = _panelState.value.tags.firstOrNull { it.id == tagId }?.name.orEmpty()
         viewModelScope.launch {
-            runCatching { mediaRepository.deleteTag(tagId) }
+            runCatching { mediaRepository.deleteTagWithPolicy(tagId, childPolicy = null) }
                 .onSuccess {
-                    val draft = _panelState.value.draft
-                    if (tagId in draft.tagIds) {
-                        _panelState.value = _panelState.value.copy(draft = draft.copy(tagIds = draft.tagIds - tagId))
-                    }
+                    removeDeletedTagFromDraft(tagId)
                     setPanelFeedback(null)
                     loadTags()
                 }
-                .onFailure { setPanelFeedback(PanelFeedback.OpFailed) }
+                .onFailure { err ->
+                    if (err is TagHasChildrenException) {
+                        _panelState.value = _panelState.value.copy(
+                            pendingTagDelete = PendingTagDelete(
+                                tagId = tagId,
+                                tagName = targetName,
+                                childCount = err.childCount,
+                                affectedAssetCount = err.affectedAssetCount,
+                            ),
+                        )
+                    } else {
+                        setPanelFeedback(PanelFeedback.OpFailed)
+                    }
+                }
+        }
+    }
+
+    fun hidePendingTag() {
+        val pending = _panelState.value.pendingTagDelete ?: return
+        viewModelScope.launch {
+            runCatching { mediaRepository.updateTag(pending.tagId, hidden = true) }
+                .onSuccess {
+                    _panelState.value = _panelState.value.copy(pendingTagDelete = null, message = null)
+                    loadTags()
+                }
+                .onFailure {
+                    _panelState.value = _panelState.value.copy(pendingTagDelete = null)
+                    setPanelFeedback(PanelFeedback.OpFailed)
+                }
+        }
+    }
+
+    fun deletePendingTagWithPolicy(policy: TagDeleteChildPolicy) {
+        val pending = _panelState.value.pendingTagDelete ?: return
+        viewModelScope.launch {
+            runCatching { mediaRepository.deleteTagWithPolicy(pending.tagId, childPolicy = policy) }
+                .onSuccess {
+                    removeDeletedTagFromDraft(pending.tagId)
+                    _panelState.value = _panelState.value.copy(pendingTagDelete = null, message = null)
+                    loadTags()
+                }
+                .onFailure {
+                    _panelState.value = _panelState.value.copy(pendingTagDelete = null)
+                    setPanelFeedback(PanelFeedback.OpFailed)
+                }
+        }
+    }
+
+    fun dismissPendingTagDelete() {
+        _panelState.value = _panelState.value.copy(pendingTagDelete = null)
+    }
+
+    private fun removeDeletedTagFromDraft(tagId: String) {
+        val draft = _panelState.value.draft
+        if (tagId in draft.tagIds) {
+            _panelState.value = _panelState.value.copy(draft = draft.copy(tagIds = draft.tagIds - tagId))
         }
     }
 
     private fun loadTags() {
+        val scope = _panelState.value.tagScope
+        val includeHidden = _panelState.value.showHiddenTags
         viewModelScope.launch {
-            runCatching { mediaRepository.tags() }
+            runCatching { mediaRepository.listTags(scope = scope, includeHidden = includeHidden) }
                 .onSuccess { tags ->
-                    _panelState.value = _panelState.value.copy(
+                    val current = _panelState.value
+                    if (current.tagScope != scope || current.showHiddenTags != includeHidden) return@onSuccess
+                    _panelState.value = current.copy(
                         tags = orderTagsByName(tags, TagSummary::name, TagSummary::id),
                     )
                 }

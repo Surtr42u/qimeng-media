@@ -70,13 +70,21 @@ pub fn validate_instance_probe_body(body: &[u8]) -> Result<String, String> {
 
 /// 向 `<normalized_base>/api/v1/instance` 发起匿名 `GET` 探活，返回校验通过的 `instanceId`。
 pub async fn probe_instance(normalized_base: &str) -> Result<String, String> {
+    probe_instance_with_timeout(normalized_base, Duration::from_secs(PROBE_TIMEOUT_SECS)).await
+}
+
+/// 同 `probe_instance`，允许启动自动追端口场景使用更短超时以免阻塞开窗。
+pub async fn probe_instance_with_timeout(
+    normalized_base: &str,
+    timeout: Duration,
+) -> Result<String, String> {
     let url = build_instance_probe_url(normalized_base)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         // 显式禁用系统/环境变量代理（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）：局域网/Tailscale 探活与
         // 回环单测均应直连目标服务端，避免被宿主代理劫持导致误超时或误连
         .no_proxy()
-        .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS))
+        .timeout(timeout)
         .build()
         .map_err(|e| format!("初始化探活客户端失败：{e}"))?;
 

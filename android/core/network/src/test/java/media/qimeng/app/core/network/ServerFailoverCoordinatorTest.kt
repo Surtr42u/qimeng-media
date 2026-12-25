@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -142,7 +141,7 @@ class ServerFailoverCoordinatorTest {
 
         assertEquals(FailoverOutcome.InstanceMismatch, outcome)
         assertEquals(tailscaleFallback, config.currentServerUrl())
-        assertEquals(listOf(lanPrimary), probe.fetchedUrls)
+        assertTrue(probe.fetchedUrls.contains(lanPrimary))
         assertTrue("绝不能向 instanceId 不匹配的目标发 Token", probe.verifiedCalls.isEmpty())
     }
 
@@ -240,7 +239,7 @@ class ServerFailoverCoordinatorTest {
     }
 
     @Test
-    fun `严格白名单_无备用地址或白名单外地址绝不切换`() = runTest {
+    fun `多端点无备用地址且无可发现目标时返回TargetUnreachable或NoAlternative`() = runTest {
         val noFallbackConfig = FakeServerConfigDataSource(
             initialServerUrl = lanPrimary,
             initialToken = sessionToken,
@@ -248,27 +247,134 @@ class ServerFailoverCoordinatorTest {
             initialFallbackServerUrl = "",
             initialBoundInstanceId = instanceUuid,
         )
-        val probe = RecordingIdentityProbe(onFetch = { error("无备用地址不应探测") })
-        val coordinator = ServerFailoverCoordinator(
+        val probe = RecordingIdentityProbe(onFetch = { InstanceProbeResult.Unreachable })
+        val cellularCoordinator = ServerFailoverCoordinator(
             serverConfig = noFallbackConfig,
             identityProbe = probe,
-            transportProbe = FakeTransportProbe(NetworkTransportKind.WIFI_OR_LAN),
+            transportProbe = FakeTransportProbe(NetworkTransportKind.CELLULAR_ONLY),
             appScope = backgroundScope,
             clockMs = { 1_000L },
             networkDebounceMs = 0L,
             failureCooldownMs = 10_000L,
         )
+        assertEquals(FailoverOutcome.NoAlternative, cellularCoordinator.evaluate(FailoverTrigger.REACHABILITY_FAILURE))
+        assertTrue(probe.fetchedUrls.isEmpty())
+    }
 
-        assertEquals(FailoverOutcome.NoAlternative, coordinator.evaluate(FailoverTrigger.REACHABILITY_FAILURE))
-        assertNull(
-            ServerEndpointSelector.selectCandidate(
-                activeUrl = "http://203.0.113.99:8420",
-                primaryUrl = lanPrimary,
-                fallbackUrl = tailscaleFallback,
-                transport = NetworkTransportKind.WIFI_OR_LAN,
-                trigger = FailoverTrigger.REACHABILITY_FAILURE,
-            ),
+    @Test
+    fun `WiFi故障优先按序自愈_短备选端口_UDP发现与远程兜底_且均先匿名验instanceId`() = runTest {
+        // 1) 短备选端口 18420 自愈并原地更新 saved_endpoints
+        val portConfig = FakeServerConfigDataSource(
+            initialServerUrl = lanPrimary,
+            initialToken = sessionToken,
+            initialPrimaryServerUrl = lanPrimary,
+            initialFallbackServerUrl = tailscaleFallback,
+            initialBoundInstanceId = instanceUuid,
+        ).apply {
+            updateSavedEndpoints(
+                listOf(
+                    SavedEndpoint(lanPrimary, EndpointKind.LAN, "家主 Wi-Fi", 10L),
+                    SavedEndpoint(tailscaleFallback, EndpointKind.TAILSCALE, "Tailscale", 5L),
+                ),
+            )
+        }
+        val portProbe = RecordingIdentityProbe(
+            onFetch = { url ->
+                if (url == "http://192.168.0.10:18420") InstanceProbeResult.Ok(InstanceIdentity(instanceUuid, "1.0.0"))
+                else InstanceProbeResult.Unreachable
+            },
         )
+        val portCoordinator = ServerFailoverCoordinator(
+            serverConfig = portConfig,
+            identityProbe = portProbe,
+            transportProbe = FakeTransportProbe(NetworkTransportKind.WIFI_OR_LAN),
+            appScope = backgroundScope,
+            clockMs = { 999L },
+            networkDebounceMs = 0L,
+            failureCooldownMs = 10_000L,
+        )
+        assertEquals(
+            FailoverOutcome.Switched(lanPrimary, "http://192.168.0.10:18420"),
+            portCoordinator.evaluate(FailoverTrigger.REACHABILITY_FAILURE, failedBaseUrl = lanPrimary),
+        )
+        assertEquals("http://192.168.0.10:18420", portConfig.currentSavedEndpoints().first().url)
+        assertEquals(listOf("http://192.168.0.10:18420" to sessionToken), portProbe.verifiedCalls)
+
+        // 2) UDP 发现返回陌生实例 + 正确实例：陌生实例零发 Token，正确实例切服并记住
+        val strangerLan = "http://192.168.0.88:8420"
+        val healedLan = "http://192.168.0.66:18420"
+        val udpConfig = FakeServerConfigDataSource(
+            initialServerUrl = lanPrimary,
+            initialToken = sessionToken,
+            initialPrimaryServerUrl = lanPrimary,
+            initialFallbackServerUrl = tailscaleFallback,
+            initialBoundInstanceId = instanceUuid,
+        )
+        val udpProbe = RecordingIdentityProbe(
+            onFetch = { url ->
+                when (url) {
+                    strangerLan -> InstanceProbeResult.Ok(InstanceIdentity(otherInstanceUuid, "9.9.9"))
+                    healedLan -> InstanceProbeResult.Ok(InstanceIdentity(instanceUuid, "1.0.0"))
+                    else -> InstanceProbeResult.Unreachable
+                }
+            },
+        )
+        val udpCoordinator = ServerFailoverCoordinator(
+            serverConfig = udpConfig,
+            identityProbe = udpProbe,
+            transportProbe = FakeTransportProbe(NetworkTransportKind.WIFI_OR_LAN),
+            appScope = backgroundScope,
+            clockMs = { 1_234L },
+            networkDebounceMs = 0L,
+            failureCooldownMs = 10_000L,
+            lanDiscoverer = LanEndpointDiscoverer { listOf(strangerLan, healedLan) },
+        )
+        assertEquals(
+            FailoverOutcome.Switched(lanPrimary, healedLan),
+            udpCoordinator.evaluate(FailoverTrigger.REACHABILITY_FAILURE, failedBaseUrl = lanPrimary),
+        )
+        assertEquals("绝不向 UDP 发现的陌生实例发送 Token", listOf(healedLan to sessionToken), udpProbe.verifiedCalls)
+        assertTrue(udpConfig.currentSavedEndpoints().any { it.url == healedLan })
+
+        // 3) 蜂窝网络下绝不触发 UDP 发现且优先 Tailscale 而非公网穿透
+        val tunnelUrl = "https://nas.example.com"
+        var udpCalled = false
+        val cellConfig = FakeServerConfigDataSource(
+            initialServerUrl = lanPrimary,
+            initialToken = sessionToken,
+            initialPrimaryServerUrl = lanPrimary,
+            initialFallbackServerUrl = tunnelUrl,
+            initialBoundInstanceId = instanceUuid,
+        ).apply {
+            updateSavedEndpoints(
+                listOf(
+                    SavedEndpoint(lanPrimary, EndpointKind.LAN, "家主 Wi-Fi"),
+                    SavedEndpoint(tunnelUrl, EndpointKind.TUNNEL, "穿透"),
+                    SavedEndpoint(tailscaleFallback, EndpointKind.TAILSCALE, "Tailscale"),
+                ),
+            )
+        }
+        val cellProbe = RecordingIdentityProbe(
+            onFetch = { InstanceProbeResult.Ok(InstanceIdentity(instanceUuid, "1.0.0")) },
+        )
+        val cellCoordinator = ServerFailoverCoordinator(
+            serverConfig = cellConfig,
+            identityProbe = cellProbe,
+            transportProbe = FakeTransportProbe(NetworkTransportKind.CELLULAR_ONLY),
+            appScope = backgroundScope,
+            clockMs = { 2_000L },
+            networkDebounceMs = 0L,
+            failureCooldownMs = 10_000L,
+            lanDiscoverer = LanEndpointDiscoverer {
+                udpCalled = true
+                emptyList()
+            },
+        )
+        assertEquals(
+            FailoverOutcome.Switched(lanPrimary, tailscaleFallback),
+            cellCoordinator.evaluate(FailoverTrigger.NETWORK_CHANGED),
+        )
+        assertTrue("蜂窝下严禁触发 UDP 局域网发现", !udpCalled)
     }
 
     @Test
@@ -311,7 +417,9 @@ class ServerFailoverCoordinatorTest {
         val outcomes = jobs.awaitAll()
 
         assertTrue(outcomes.all { it == FailoverOutcome.TargetUnreachable })
-        assertEquals("5 路并发故障应单飞共享为 1 次探测", 1, probe.fetchedUrls.size)
+        // 单飞共享同一轮评估：候选数 = 3 个短备选端口 + 1 个 Tailscale（绝不是 5× 倍）
+        val probesAfterFirstWave = probe.fetchedUrls.size
+        assertEquals("5 路并发故障应单飞共享为一轮探测（3 备选端口 + 1 Tailscale）", 4, probesAfterFirstWave)
 
         // 冷却窗内再次故障应直接节流，不再发出探测
         nowMs += 3_000L
@@ -319,7 +427,7 @@ class ServerFailoverCoordinatorTest {
             FailoverOutcome.Throttled,
             coordinator.evaluate(FailoverTrigger.REACHABILITY_FAILURE, failedBaseUrl = lanPrimary),
         )
-        assertEquals(1, probe.fetchedUrls.size)
+        assertEquals(probesAfterFirstWave, probe.fetchedUrls.size)
 
         // 真实网络变化（如切到 5G）立即解除冷却并成功切向 Tailscale
         targetReachable = true
@@ -328,7 +436,7 @@ class ServerFailoverCoordinatorTest {
             FailoverOutcome.Switched(fromUrl = lanPrimary, toUrl = tailscaleFallback),
             coordinator.evaluate(FailoverTrigger.NETWORK_CHANGED),
         )
-        assertEquals(2, probe.fetchedUrls.size)
+        assertEquals(probesAfterFirstWave + 1, probe.fetchedUrls.size)
         assertEquals(tailscaleFallback, config.currentServerUrl())
     }
 

@@ -26,6 +26,9 @@ object ServerAddress {
     /** 服务端默认端口（与部署文档和 PC 启动脚本一致）。 */
     const val DEFAULT_PORT = 8420
 
+    /** 服务端确定性短备选端口池（与 Go `server/cmd/qimeng/listen_fallback.go` 逐项一致）。 */
+    val FALLBACK_PORTS: List<Int> = listOf(DEFAULT_PORT, 18420, 28420, 38420)
+
     /** Tailscale IPv6 ULA 固定前缀（fd7a:115c:a1e0::/48），在蜂窝网络下经 VPN 可达，不算普通局域网私网。 */
     private const val TAILSCALE_IPV6_PREFIX = "fd7a:115c:a1e0:"
 
@@ -93,6 +96,41 @@ object ServerAddress {
             return isLinkLocal || isUniqueLocal
         }
         return false
+    }
+
+    /** 判定地址是否属于 Tailscale（CGNAT `100.64.0.0/10`、IPv6 `fd7a:115c:a1e0::/48` 或 `*.ts.net`）。 */
+    fun isTailscaleAddress(rawUrl: String): Boolean {
+        val normalized = normalize(rawUrl) ?: return false
+        val host = normalized.toHttpUrlOrNull()?.host?.lowercase()?.trimEnd('.') ?: return false
+        if (host.endsWith(".ts.net")) return true
+        parseIpv4Octets(host)?.let { (a, b, _, _) ->
+            return a == 100 && b in 64..127
+        }
+        return host.contains(':') && host.startsWith(TAILSCALE_IPV6_PREFIX)
+    }
+
+    /** 仅对私网局域网地址生成同主机确定性短备选端口候选（跳过当前已失败端口）。 */
+    fun candidatePortUrls(rawUrl: String): List<String> {
+        val normalized = normalize(rawUrl) ?: return emptyList()
+        if (!isPrivateLanAddress(normalized)) return emptyList()
+        val httpUrl = normalized.toHttpUrlOrNull() ?: return emptyList()
+        val currentPort = httpUrl.port
+        return FALLBACK_PORTS
+            .filter { it != currentPort }
+            .map { port ->
+                httpUrl.newBuilder()
+                    .port(port)
+                    .build()
+                    .toString()
+                    .removeSuffix("/")
+            }
+    }
+
+    /** 判断两个 URL 是否指向同一主机名/IP（忽略协议与端口，用于原地替换同主机备选端口）。 */
+    fun isSameHost(urlA: String, urlB: String): Boolean {
+        val hostA = normalize(urlA)?.toHttpUrlOrNull()?.host?.lowercase()?.trimEnd('.') ?: return false
+        val hostB = normalize(urlB)?.toHttpUrlOrNull()?.host?.lowercase()?.trimEnd('.') ?: return false
+        return hostA == hostB
     }
 
     private fun parseIpv4Octets(host: String): IntArray? {

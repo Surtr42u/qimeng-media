@@ -84,6 +84,10 @@ internal object SdkDetailMappers {
     fun toDetailTag(tag: AssetDetailTag): DetailTag = DetailTag(
         id = tag.id.orEmpty(),
         name = tag.name.orEmpty(),
+        scope = tag.scope.toDomain(),
+        parentId = tag.parentId?.trim()?.takeIf { it.isNotEmpty() },
+        hidden = tag.hidden ?: false,
+        fileCount = tag.fileCount ?: 0,
     )
 
     fun toDetailAuthor(author: AssetDetailAuthor): DetailAuthor = DetailAuthor(
@@ -96,6 +100,10 @@ internal object SdkDetailMappers {
     fun toTagChip(tag: Tag): TagChip = TagChip(
         id = tag.id.orEmpty(),
         name = tag.name.orEmpty(),
+        scope = tag.scope.toDomain(),
+        parentId = tag.parentId?.trim()?.takeIf { it.isNotEmpty() },
+        hidden = tag.hidden ?: false,
+        fileCount = tag.fileCount ?: 0,
     )
 
     fun toLikeToggleResult(state: LikeState): LikeToggleResult = LikeToggleResult(

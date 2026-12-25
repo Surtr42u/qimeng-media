@@ -15,8 +15,11 @@ import media.qimeng.app.core.model.PanelCountRange
 import media.qimeng.app.core.model.PanelSizeRange
 import media.qimeng.app.core.model.PanelTagMode
 import media.qimeng.app.core.model.RankingPeriod
+import media.qimeng.app.core.model.RecommendMode
 import media.qimeng.app.core.model.SortOrder
 import media.qimeng.app.core.model.SuggestionKind
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.Zone
 import media.qimeng.sdk.apis.DefaultApi
@@ -27,10 +30,13 @@ import media.qimeng.sdk.models.FacetBucket
 import media.qimeng.sdk.models.HistoryItem
 import media.qimeng.sdk.models.MediaType
 import media.qimeng.sdk.models.Partition
+import media.qimeng.sdk.models.RecommendMode as SdkRecommendMode
 import media.qimeng.sdk.models.SearchSuggestion
 import media.qimeng.sdk.models.SearchSuggestionType
 import media.qimeng.sdk.models.SizeRange
 import media.qimeng.sdk.models.Tag
+import media.qimeng.sdk.models.TagDeleteChildPolicy as SdkTagDeleteChildPolicy
+import media.qimeng.sdk.models.TagScope as SdkTagScope
 
 /** SDK DTO → 领域模型映射（:core:data 独占；UI/ViewModel 不得接触 SDK 类型，ADR-0014 分层）。 */
 internal object SdkMappers {
@@ -110,18 +116,24 @@ internal object SdkMappers {
     fun toNameSuggestion(suggestion: SearchSuggestion): NameSuggestion = NameSuggestion(
         name = suggestion.name,
         kind = when (suggestion.type) {
-            SearchSuggestionType.character -> SuggestionKind.CHARACTER
-            SearchSuggestionType.cosAuthor -> SuggestionKind.COS_AUTHOR
-            SearchSuggestionType.cosWork -> SuggestionKind.COS_WORK
-            SearchSuggestionType.author -> SuggestionKind.AUTHOR
-            SearchSuggestionType.source -> SuggestionKind.SOURCE
+            SearchSuggestionType.SearchSuggestionTypeCharacter -> SuggestionKind.CHARACTER
+            SearchSuggestionType.SearchSuggestionTypeCosAuthor -> SuggestionKind.COS_AUTHOR
+            SearchSuggestionType.SearchSuggestionTypeCosWork -> SuggestionKind.COS_WORK
+            SearchSuggestionType.SearchSuggestionTypeAuthor -> SuggestionKind.AUTHOR
+            SearchSuggestionType.SearchSuggestionTypeSource -> SuggestionKind.SOURCE
+            SearchSuggestionType.SearchSuggestionTypeTag -> SuggestionKind.TAG
         },
+        parentName = suggestion.parentName?.trim()?.takeIf { it.isNotEmpty() },
     )
 
-    /** 标签映射（id 为协议必填字符串；DTO 可空字段防御性兜底空串，删除/选中链路以非空 id 为前提） */
+    /** 标签映射（含双域 scope、层级 parentId、隐标签标记与 fileCount） */
     fun toTagSummary(tag: Tag): TagSummary = TagSummary(
         id = tag.id.orEmpty(),
         name = tag.name.orEmpty(),
+        scope = tag.scope.toDomain(),
+        parentId = tag.parentId?.trim()?.takeIf { it.isNotEmpty() },
+        hidden = tag.hidden ?: false,
+        fileCount = tag.fileCount ?: 0,
     )
 
     private fun MediaType?.toDomainMediaKind(): MediaKind = when (this) {
@@ -201,4 +213,31 @@ internal fun PanelSizeRange.toSdk(): SizeRange = when (this) {
 internal fun PanelTagMode.toSdk(): DefaultApi.TagModeApiV1AssetsGet = when (this) {
     PanelTagMode.FUZZY -> DefaultApi.TagModeApiV1AssetsGet.fuzzy
     PanelTagMode.EXACT -> DefaultApi.TagModeApiV1AssetsGet.exact
+}
+
+internal fun SdkTagScope?.toDomain(): TagScope = when (this) {
+    SdkTagScope.TagScopeImage -> TagScope.IMAGE
+    SdkTagScope.TagScopeVideo, null -> TagScope.VIDEO
+}
+
+internal fun TagScope.toSdk(): SdkTagScope = when (this) {
+    TagScope.VIDEO -> SdkTagScope.TagScopeVideo
+    TagScope.IMAGE -> SdkTagScope.TagScopeImage
+}
+
+internal fun TagDeleteChildPolicy.toSdk(): SdkTagDeleteChildPolicy = when (this) {
+    TagDeleteChildPolicy.PROMOTE -> SdkTagDeleteChildPolicy.TagDeleteChildPolicyPromote
+    TagDeleteChildPolicy.CASCADE -> SdkTagDeleteChildPolicy.TagDeleteChildPolicyCascade
+}
+
+internal fun SdkRecommendMode?.toDomain(): RecommendMode = when (this) {
+    SdkRecommendMode.RecommendModeFocused -> RecommendMode.FOCUSED
+    SdkRecommendMode.RecommendModeExplore -> RecommendMode.EXPLORE
+    SdkRecommendMode.RecommendModeSmart, null -> RecommendMode.SMART
+}
+
+internal fun RecommendMode.toSdk(): SdkRecommendMode = when (this) {
+    RecommendMode.SMART -> SdkRecommendMode.RecommendModeSmart
+    RecommendMode.FOCUSED -> SdkRecommendMode.RecommendModeFocused
+    RecommendMode.EXPLORE -> SdkRecommendMode.RecommendModeExplore
 }

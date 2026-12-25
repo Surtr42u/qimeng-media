@@ -5,11 +5,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import media.qimeng.app.core.network.AuthApiFactory
+import media.qimeng.app.core.network.EndpointKind
 import media.qimeng.app.core.network.InstanceProbeResult
+import media.qimeng.app.core.network.SavedEndpoint
 import media.qimeng.app.core.network.ServerAddress
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.app.core.network.ServerIdentityProbe
 import media.qimeng.app.core.network.SessionEventBus
+import media.qimeng.app.core.network.TokenVerifyResult
 import media.qimeng.sdk.infrastructure.ClientException
 import media.qimeng.sdk.infrastructure.ServerException
 import java.io.IOException
@@ -32,8 +35,23 @@ class AuthRepositoryImpl @Inject constructor(
     private val serverConfig: ServerConfigDataSource,
     private val authApiFactory: AuthApiFactory,
     private val serverIdentityProbe: ServerIdentityProbe,
+    private val lanServerDiscovery: LanServerDiscovery,
     sessionEventBus: SessionEventBus,
 ) : AuthRepository {
+
+    /** 兼容既有 4 参单测构造。 */
+    constructor(
+        serverConfig: ServerConfigDataSource,
+        authApiFactory: AuthApiFactory,
+        serverIdentityProbe: ServerIdentityProbe,
+        sessionEventBus: SessionEventBus,
+    ) : this(
+        serverConfig = serverConfig,
+        authApiFactory = authApiFactory,
+        serverIdentityProbe = serverIdentityProbe,
+        lanServerDiscovery = LanServerDiscovery { emptyList() },
+        sessionEventBus = sessionEventBus,
+    )
 
     override val serverUrl: Flow<String> = serverConfig.serverUrl
 
@@ -42,6 +60,8 @@ class AuthRepositoryImpl @Inject constructor(
     override val fallbackServerUrl: Flow<String> = serverConfig.fallbackServerUrl
 
     override val boundInstanceId: Flow<String?> = serverConfig.boundInstanceId
+
+    override val savedEndpoints: Flow<List<SavedEndpoint>> = serverConfig.savedEndpoints
 
     override val rememberedNasUrl: Flow<String> = serverConfig.rememberedNasUrl
 
@@ -79,16 +99,42 @@ class AuthRepositoryImpl @Inject constructor(
                 ?.identity?.instanceId
             val existingPrimary = serverConfig.currentPrimaryServerUrl()
             val existingFallback = serverConfig.currentFallbackServerUrl()
+            val existingEndpoints = serverConfig.currentSavedEndpoints()
             val existingBound = serverConfig.currentBoundInstanceId()
+            val isKnownPoolMember =
+                baseUrl == existingPrimary ||
+                    baseUrl == existingFallback ||
+                    existingEndpoints.any { it.url == baseUrl }
             val isSameInstancePairMember =
-                (baseUrl == existingPrimary || baseUrl == existingFallback) &&
-                    !existingPrimary.isNullOrBlank() &&
-                    (existingBound == null || fetchedInstanceId == null || existingBound == fetchedInstanceId)
+                (isKnownPoolMember && !existingPrimary.isNullOrBlank() &&
+                    (existingBound == null || fetchedInstanceId == null || existingBound == fetchedInstanceId)) ||
+                    (existingBound != null && fetchedInstanceId != null && existingBound == fetchedInstanceId)
+            val nowMs = System.currentTimeMillis()
+            val inferredKind = EndpointKind.inferFromUrl(baseUrl)
             if (isSameInstancePairMember) {
                 serverConfig.switchActiveServerUrl(baseUrl)
+                serverConfig.upsertSavedEndpoint(
+                    SavedEndpoint(
+                        url = baseUrl,
+                        kind = existingEndpoints.firstOrNull { it.url == baseUrl }?.kind ?: inferredKind,
+                        label = existingEndpoints.firstOrNull { it.url == baseUrl }?.label
+                            ?: SavedEndpoint.defaultLabelFor(inferredKind),
+                        lastVerifiedAtMs = nowMs,
+                    ),
+                )
             } else {
                 serverConfig.updateServerUrl(baseUrl)
                 serverConfig.updateFallbackServerUrl(null)
+                serverConfig.updateSavedEndpoints(
+                    listOf(
+                        SavedEndpoint(
+                            url = baseUrl,
+                            kind = inferredKind,
+                            label = SavedEndpoint.defaultLabelFor(inferredKind),
+                            lastVerifiedAtMs = nowMs,
+                        ),
+                    ),
+                )
             }
             serverConfig.updateBoundInstanceId(fetchedInstanceId)
             serverConfig.rememberLoginAddress(baseUrl)
@@ -162,6 +208,124 @@ class AuthRepositoryImpl @Inject constructor(
         return FallbackAddressSaveResult.Saved
     }
 
+    override suspend fun addSavedEndpoint(
+        rawAddress: String,
+        kind: EndpointKind?,
+        label: String?,
+    ): FallbackAddressSaveResult {
+        val normalized = ServerAddress.normalize(rawAddress)
+            ?: return FallbackAddressSaveResult.InvalidAddress
+        val expectedInstanceId = ensureExpectedInstanceId()
+            ?: return FallbackAddressSaveResult.CurrentInstanceUnbound
+        val tokenSnapshot = serverConfig.currentToken()
+
+        val probe = serverIdentityProbe.fetchInstance(normalized)
+        if (probe !is InstanceProbeResult.Ok) return FallbackAddressSaveResult.Unreachable
+        if (probe.identity.instanceId != expectedInstanceId) return FallbackAddressSaveResult.InstanceMismatch
+        if (serverConfig.currentToken() != tokenSnapshot ||
+            serverConfig.currentBoundInstanceId() != expectedInstanceId
+        ) {
+            return FallbackAddressSaveResult.CurrentInstanceUnbound
+        }
+        val finalKind = kind ?: EndpointKind.inferFromUrl(normalized)
+        val finalLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: SavedEndpoint.defaultLabelFor(finalKind)
+        serverConfig.upsertSavedEndpoint(
+            SavedEndpoint(
+                url = normalized,
+                kind = finalKind,
+                label = finalLabel,
+                lastVerifiedAtMs = System.currentTimeMillis(),
+            ),
+        )
+        return FallbackAddressSaveResult.Saved
+    }
+
+    override suspend fun activateSavedEndpoint(url: String): FallbackAddressSaveResult {
+        val normalized = ServerAddress.normalize(url)
+            ?: return FallbackAddressSaveResult.InvalidAddress
+        val expectedInstanceId = ensureExpectedInstanceId()
+            ?: return FallbackAddressSaveResult.CurrentInstanceUnbound
+        val tokenSnapshot = serverConfig.currentToken()?.takeIf { it.isNotBlank() }
+            ?: return FallbackAddressSaveResult.CurrentInstanceUnbound
+
+        val probe = serverIdentityProbe.fetchInstance(normalized)
+        if (probe !is InstanceProbeResult.Ok) return FallbackAddressSaveResult.Unreachable
+        if (probe.identity.instanceId != expectedInstanceId) return FallbackAddressSaveResult.InstanceMismatch
+        if (serverIdentityProbe.verifyToken(normalized, tokenSnapshot) != TokenVerifyResult.Valid) {
+            return FallbackAddressSaveResult.Unreachable
+        }
+        if (serverConfig.currentToken() != tokenSnapshot ||
+            serverConfig.currentBoundInstanceId() != expectedInstanceId
+        ) {
+            return FallbackAddressSaveResult.CurrentInstanceUnbound
+        }
+        serverConfig.switchActiveServerUrl(normalized)
+        val existing = serverConfig.currentSavedEndpoints().firstOrNull { it.url == normalized }
+        val kind = existing?.kind ?: EndpointKind.inferFromUrl(normalized)
+        serverConfig.upsertSavedEndpoint(
+            SavedEndpoint(
+                url = normalized,
+                kind = kind,
+                label = existing?.label ?: SavedEndpoint.defaultLabelFor(kind),
+                lastVerifiedAtMs = System.currentTimeMillis(),
+            ),
+        )
+        return FallbackAddressSaveResult.Saved
+    }
+
+    override suspend fun removeSavedEndpoint(url: String) {
+        val active = serverConfig.currentServerUrl()?.let(ServerAddress::normalize)
+        val target = ServerAddress.normalize(url) ?: url.trim()
+        if (active == target) return
+        serverConfig.removeSavedEndpoint(target)
+    }
+
+    override suspend fun discoverAndAddLanEndpoints(): Int {
+        val expectedInstanceId = ensureExpectedInstanceId() ?: return 0
+        val tokenSnapshot = serverConfig.currentToken()
+        val hints = serverConfig.currentSavedEndpoints()
+            .filter { it.kind.isLanLike() || ServerAddress.isPrivateLanAddress(it.url) }
+            .map { it.url }
+        val discovered = runCatching { lanServerDiscovery.discover(hints) }.getOrDefault(emptyList())
+        val existingUrls = serverConfig.currentSavedEndpoints().map { it.url }.toMutableSet()
+        var added = 0
+        for (raw in discovered) {
+            val normalized = ServerAddress.normalize(raw) ?: continue
+            if (!ServerAddress.isPrivateLanAddress(normalized) || normalized in existingUrls) continue
+            val probe = serverIdentityProbe.fetchInstance(normalized)
+            if (probe !is InstanceProbeResult.Ok || probe.identity.instanceId != expectedInstanceId) continue
+            if (serverConfig.currentToken() != tokenSnapshot ||
+                serverConfig.currentBoundInstanceId() != expectedInstanceId
+            ) {
+                return added
+            }
+            serverConfig.upsertSavedEndpoint(
+                SavedEndpoint(
+                    url = normalized,
+                    kind = EndpointKind.LAN,
+                    label = SavedEndpoint.defaultLabelFor(EndpointKind.LAN),
+                    lastVerifiedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            existingUrls += normalized
+            added += 1
+        }
+        return added
+    }
+
+    private suspend fun ensureExpectedInstanceId(): String? {
+        serverConfig.currentBoundInstanceId()?.takeIf { it.isNotBlank() }?.let { return it }
+        val tokenSnapshot = serverConfig.currentToken()
+        val activeUrl = serverConfig.currentServerUrl()?.takeIf { it.isNotBlank() } ?: return null
+        val probe = serverIdentityProbe.fetchInstance(activeUrl)
+        val resolved = (probe as? InstanceProbeResult.Ok)?.identity?.instanceId ?: return null
+        if (serverConfig.currentToken() != tokenSnapshot || serverConfig.currentServerUrl() != activeUrl) {
+            return null
+        }
+        serverConfig.updateBoundInstanceId(resolved)
+        return resolved
+    }
+
     // 清 token 前尽力吊销当前会话（ADR-0021 多设备并发会话：登录不再挤掉其他设备，本设备的
     // 会话也就必须显式吊销，否则服务端 auth_sessions 行会一直活到过期）。尽力语义：吊销失败/
     // 超时一律忽略、本地照清——登出是本地状态切换，不许被网络问题（旧地址已停机等）阻塞。
@@ -187,9 +351,16 @@ class AuthRepositoryImpl @Inject constructor(
         revokeCurrentSessionBestEffort()
         val existingPrimary = serverConfig.currentPrimaryServerUrl()
         val existingFallback = serverConfig.currentFallbackServerUrl()
+        val existingEndpoints = serverConfig.currentSavedEndpoints()
         val normalized = ServerAddress.normalize(url)
-        if (normalized == null || (normalized != existingPrimary && normalized != existingFallback)) {
+        val knownMember = normalized != null && (
+            normalized == existingPrimary ||
+                normalized == existingFallback ||
+                existingEndpoints.any { it.url == normalized }
+            )
+        if (!knownMember) {
             serverConfig.updateFallbackServerUrl(null)
+            serverConfig.updateSavedEndpoints(emptyList())
         }
         serverConfig.updateServerUrl(url)
         serverConfig.clearToken()

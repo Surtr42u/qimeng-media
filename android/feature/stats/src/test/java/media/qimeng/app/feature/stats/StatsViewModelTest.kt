@@ -100,10 +100,18 @@ class StatsViewModelTest {
     @Test fun `作者标签保持服务端条目身份`() = runTest {
         val repository = StatsTestRepository().apply {
             authorsProvider = { _, _ -> listOf(TopAuthorEntry("author-id", "作者", 8)) }
-            tagsProvider = { _, _ -> listOf(TopTagEntry("标签", 7)) }
+            tagsProvider = { _, _ ->
+                listOf(
+                    TopTagEntry(tagId = "tag-video-1", tag = "标签", scope = TagScope.VIDEO, views = 7),
+                    TopTagEntry(tagId = "tag-image-1", tag = "标签", scope = TagScope.IMAGE, views = 6),
+                )
+            }
         }
         val vm = StatsViewModel(repository)
         advanceUntilIdle()
-        assertEquals(listOf("author-id", "标签"), vm.uiState.value.topAuthorsTagsMixed.map { it.id })
+        val mixed = vm.uiState.value.topAuthorsTagsMixed
+        assertEquals(listOf("author-id", "tag-video-1", "tag-image-1"), mixed.map { it.id })
+        assertEquals(listOf(null, TagScope.VIDEO, TagScope.IMAGE), mixed.map { it.scope })
+        assertEquals("标签", mixed[1].query)
     }
 }

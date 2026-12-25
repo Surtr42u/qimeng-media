@@ -600,6 +600,7 @@ class DetailViewModel @Inject constructor(
     // 保留原 VM 接口，标签动作与本 VM 共用单一 StateFlow。
     fun openTagSheet() = tagEditor.openTagSheet()
     fun dismissTagSheet() = tagEditor.dismissTagSheet()
+    fun toggleShowHiddenTags() = tagEditor.toggleShowHiddenTags()
     fun toggleTagSelection(tagId: String) = tagEditor.toggleTagSelection(tagId)
     fun unbindTag(tagId: String) {
         val current = _uiState.value
@@ -608,7 +609,35 @@ class DetailViewModel @Inject constructor(
         }
         tagEditor.unbindTag(tagId)
     }
-    fun createAndSelectTag(rawName: String, onCreated: () -> Unit = {}) = tagEditor.createAndSelectTag(rawName, onCreated)
+    fun createAndSelectTag(
+        rawName: String,
+        parentId: String? = null,
+        onCreated: () -> Unit = {},
+    ) = tagEditor.createAndSelectTag(rawName, parentId, onCreated)
+    fun setTagHidden(tagId: String, hidden: Boolean) {
+        invalidateSwrRefresh()
+        tagEditor.setTagHidden(tagId, hidden)
+    }
+    fun updateTagMeta(
+        tagId: String,
+        name: String,
+        parentId: String?,
+        clearParent: Boolean,
+        onUpdated: () -> Unit = {},
+    ) {
+        invalidateSwrRefresh()
+        tagEditor.updateTagMeta(tagId, name, parentId, clearParent, onUpdated)
+    }
+    fun requestDeleteTag(tagId: String) = tagEditor.requestDeleteTag(tagId)
+    fun hidePendingTag() {
+        invalidateSwrRefresh()
+        tagEditor.hidePendingTag()
+    }
+    fun confirmDeleteTagWithPolicy(policy: media.qimeng.app.core.model.TagDeleteChildPolicy) {
+        invalidateSwrRefresh()
+        tagEditor.confirmDeleteTagWithPolicy(policy)
+    }
+    fun dismissPendingTagDelete() = tagEditor.dismissPendingTagDelete()
     fun saveTags() {
         if (assetId != null && !_uiState.value.savingTags) {
             invalidateSwrRefresh()

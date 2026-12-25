@@ -33,6 +33,10 @@ interface ServerConfigDataSource {
     val boundInstanceId: Flow<String?>
         get() = flowOf(null)
 
+    /** 同实例已保存多端点列表（T-08 第 2 层；旧配置自动从 primary/fallback 迁移）。 */
+    val savedEndpoints: Flow<List<SavedEndpoint>>
+        get() = flowOf(emptyList())
+
     /** 最近一次成功登录的服务器地址记忆；空串 = 从未有过。 */
     val rememberedNasUrl: Flow<String>
 
@@ -65,6 +69,9 @@ interface ServerConfigDataSource {
     /** 同步读当前会话绑定的服务端实例 UUID；null = 未绑定。 */
     fun currentBoundInstanceId(): String? = null
 
+    /** 同步读同实例已保存多端点列表。 */
+    fun currentSavedEndpoints(): List<SavedEndpoint> = emptyList()
+
     /**
      * 更新主服务器地址并同步置为当前活跃地址（首次登录新服或手动换服预置时调用；
      * 退出登录不清除——下次登录自动带出）。
@@ -72,13 +79,22 @@ interface ServerConfigDataSource {
     suspend fun updateServerUrl(url: String)
 
     /**
-     * 仅切换当前活跃地址（保留既有主/备地址配置），严格用于经 D-07 实例校验通过后的
-     * 主/备地址无感切网，或重登已有主/备地址对中的任一成员。
+     * 仅切换当前活跃地址（保留既有主/备地址配置与端点池），严格用于经实例校验通过后的
+     * 多端点/主备无感切网，或重登已有同实例端点池中的任一成员。
      */
     suspend fun switchActiveServerUrl(url: String) = updateServerUrl(url)
 
     /** 保存或清除用户显式配置的备用服务器地址（null 或空串 = 清除）。 */
     suspend fun updateFallbackServerUrl(url: String?) = Unit
+
+    /** 全量覆写同实例已保存多端点列表（并保持兼容同步 primary/fallback 键）。 */
+    suspend fun updateSavedEndpoints(endpoints: List<SavedEndpoint>) = Unit
+
+    /** 新增或原地更新同实例端点；若指定 [replaceUrl]，替换匹配旧槽位以保持多 Wi-Fi 顺序稳定。 */
+    suspend fun upsertSavedEndpoint(endpoint: SavedEndpoint, replaceUrl: String? = null) = Unit
+
+    /** 从同实例端点池移除指定 URL。 */
+    suspend fun removeSavedEndpoint(url: String) = Unit
 
     /** 保存或清除当前会话绑定的服务端实例 UUID（null 或空串 = 清除）。 */
     suspend fun updateBoundInstanceId(instanceId: String?) = Unit

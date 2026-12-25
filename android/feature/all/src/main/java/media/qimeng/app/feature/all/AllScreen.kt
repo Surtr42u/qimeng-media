@@ -597,6 +597,10 @@ fun AllScreen(
         QimengFilterSheet(
             draft = panelState.draft,
             tags = panelState.tags,
+            tagScope = panelState.tagScope,
+            tagScopeLocked = panelState.tagScopeLocked,
+            showHiddenTags = panelState.showHiddenTags,
+            pendingTagDelete = panelState.pendingTagDelete,
             message = panelState.message?.let { feedback ->
                 when (feedback) {
                     is PanelFeedback.TagExists -> stringResource(CoreUiR.string.ui_filter_tag_exists, feedback.name)
@@ -606,8 +610,13 @@ fun AllScreen(
             onDraftChange = viewModel::updatePanelDraft,
             onReset = viewModel::resetPanelDraft,
             onApply = viewModel::applyPanelDraft,
+            onSelectTagScope = viewModel::selectFilterTagScope,
+            onToggleShowHiddenTags = viewModel::toggleShowHiddenTags,
             onAddTag = viewModel::addTag,
             onDeleteTag = viewModel::deleteTag,
+            onHidePendingTag = viewModel::hidePendingTag,
+            onDeletePendingTagWithPolicy = viewModel::deletePendingTagWithPolicy,
+            onDismissPendingTagDelete = viewModel::dismissPendingTagDelete,
             onDismiss = viewModel::dismissFilterSheet,
         )
     }

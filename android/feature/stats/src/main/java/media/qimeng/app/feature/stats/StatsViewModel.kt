@@ -19,6 +19,7 @@ import media.qimeng.app.core.data.repository.StatsRepository
 import media.qimeng.app.core.model.DEFAULT_STATS_RANGE
 import media.qimeng.app.core.model.StatsOverviewValues
 import media.qimeng.app.core.model.StatsRangeOption
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.TopAuthorEntry
 import media.qimeng.app.core.model.TopTagEntry
 import media.qimeng.app.core.model.TrendPoint
@@ -37,6 +38,8 @@ data class TopAuthorTagEntry(
     val id: String,
     val name: String,
     val views: Int,
+    val query: String = name,
+    val scope: TagScope? = null,
 ) {
     enum class Kind { AUTHOR, TAG }
 }
@@ -83,7 +86,14 @@ data class StatsUiState(
             topAuthors.map {
                 TopAuthorTagEntry(TopAuthorTagEntry.Kind.AUTHOR, it.authorId, it.displayName, it.views)
             } + topTags.map {
-                TopAuthorTagEntry(TopAuthorTagEntry.Kind.TAG, it.tag, it.tag, it.views)
+                TopAuthorTagEntry(
+                    kind = TopAuthorTagEntry.Kind.TAG,
+                    id = it.tagId,
+                    name = it.tag,
+                    views = it.views,
+                    query = it.tag,
+                    scope = it.scope,
+                )
             }
             ).sortedByDescending { it.views }
             .take(TOP_CARD_LIMIT)

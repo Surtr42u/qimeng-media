@@ -20,6 +20,7 @@ class FakeServerConfigDataSource(
     private val primaryServerUrlState = MutableStateFlow(initialPrimaryServerUrl)
     private val fallbackServerUrlState = MutableStateFlow(initialFallbackServerUrl)
     private val boundInstanceIdState = MutableStateFlow(initialBoundInstanceId)
+    private val savedEndpointsState = MutableStateFlow<List<SavedEndpoint>>(emptyList())
     private val tokenState = MutableStateFlow(initialToken)
     private val rememberedNasState = MutableStateFlow("")
 
@@ -34,6 +35,8 @@ class FakeServerConfigDataSource(
     override val fallbackServerUrl: Flow<String> = fallbackServerUrlState
 
     override val boundInstanceId: Flow<String?> = boundInstanceIdState
+
+    override val savedEndpoints: Flow<List<SavedEndpoint>> = savedEndpointsState
 
     override val rememberedNasUrl: Flow<String> = rememberedNasState
 
@@ -50,6 +53,8 @@ class FakeServerConfigDataSource(
 
     override fun currentBoundInstanceId(): String? = boundInstanceIdState.value?.ifEmpty { null }
 
+    override fun currentSavedEndpoints(): List<SavedEndpoint> = savedEndpointsState.value
+
     override suspend fun updateServerUrl(url: String) {
         serverUrlState.value = url
         primaryServerUrlState.value = url
@@ -64,6 +69,29 @@ class FakeServerConfigDataSource(
 
     override suspend fun updateFallbackServerUrl(url: String?) {
         fallbackServerUrlState.value = url?.trim().orEmpty()
+    }
+
+    override suspend fun updateSavedEndpoints(endpoints: List<SavedEndpoint>) {
+        savedEndpointsState.value = endpoints
+    }
+
+    override suspend fun upsertSavedEndpoint(endpoint: SavedEndpoint, replaceUrl: String?) {
+        val current = savedEndpointsState.value.toMutableList()
+        val sameIdx = current.indexOfFirst { it.url == endpoint.url }
+        val replaceIdx = replaceUrl?.let { target -> current.indexOfFirst { it.url == target } } ?: -1
+        when {
+            sameIdx >= 0 -> {
+                current[sameIdx] = endpoint
+                if (replaceIdx >= 0 && replaceIdx != sameIdx) current.removeAt(replaceIdx)
+            }
+            replaceIdx >= 0 -> current[replaceIdx] = endpoint
+            else -> current += endpoint
+        }
+        savedEndpointsState.value = current
+    }
+
+    override suspend fun removeSavedEndpoint(url: String) {
+        savedEndpointsState.value = savedEndpointsState.value.filterNot { it.url == url }
     }
 
     override suspend fun updateBoundInstanceId(instanceId: String?) {

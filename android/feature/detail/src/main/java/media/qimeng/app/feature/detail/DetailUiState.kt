@@ -2,8 +2,10 @@ package media.qimeng.app.feature.detail
 
 import media.qimeng.app.core.data.prefetch.PreloadConcurrencyAdvisor
 import media.qimeng.app.core.model.AssetDetail
+import media.qimeng.app.core.model.PendingTagDelete
 import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.feature.detail.playback.WatchState
 import media.qimeng.app.core.model.TimelineTag
 
@@ -23,11 +25,15 @@ data class DetailUiState(
     val batchIndex: Int = -1,
     /** 批次清单大小（「i / N」的 N） */
     val batchSize: Int = 0,
-    /** 标签管理弹窗：全量标签池（中文拼音/数字自然展示顺序）与勾选集合；点选不重排 */
+    /** 标签管理弹窗：按当前资产作用域锁定的层级标签池、勾选集合与隐标签/删父状态 */
     val tagPool: List<TagChip> = emptyList(),
+    val tagScope: TagScope = TagScope.VIDEO,
+    val showHiddenTags: Boolean = false,
     val selectedTagIds: List<String> = emptyList(),
     val tagSheetOpen: Boolean = false,
     val savingTags: Boolean = false,
+    val pendingTagDelete: PendingTagDelete? = null,
+    val tagOpMessage: String? = null,
     /** 解绑在途的标签 id 集（N4 I7b：chip 关闭图标=立即 DELETE；同 id 在途防重） */
     val unbindingTagIds: List<String> = emptyList(),
     /** 互动行请求进行中（按钮 disabled 态） */
