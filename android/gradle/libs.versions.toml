@@ -57,7 +57,7 @@
 agp = "9.3.1"
 kotlin = "2.4.20"
 ksp = "2.3.12"
-composeBom = "2026.09.00"
+composeBom = "2026.12.00"
 activityCompose = "1.13.0"
 navigationCompose = "2.10.1"
 lifecycle = "2.11.0"
@@ -120,16 +120,13 @@ room = "2.8.5"
 #   3.3.1 修 LineCartesianLayer 在 Android 10 的 ART JIT 崩溃 b/553511933——再评估触发条件 =
 #   Android 10 真机图表崩溃报障，或下次涉 ADR-0018 的图表批次。
 vico = "2.5.2"
-# material3 1.5.0（2026-11-18 稳定版发布，已核查全仓 androidx.compose.material3 用法：
-#   零使用 MaterialExpressiveTheme/MotionScheme/Slider/RangeSlider/isAtTop/ExposedDropdownMenu/
-#   SearchBar；仅使用 LoadingIndicator + ExperimentalMaterial3ExpressiveApi，保留 @OptIn 兼容。
-#   BottomSheetDefaults.standardWindowInsets 仍在 1.5.0 保留。1.5.0 与 Compose 1.13.x 配套
-#   AAR 元数据要求 compileSdk 37.1，已在 build-logic KotlinAndroid.kt 同步升至 release(37){minorApiLevel=1}）。
+# material3 1.5.0（2026-11-18 稳定版，现已由 composeBom 2026.12.00 统一管控为 1.5.0，同族
+#   ui/foundation/animation/runtime-saveable 统一 1.13.1，消除 1.12/1.13 混版风险；AAR 实查
+#   ui-android 1.13.1 要求 compileSdk 37.1，已在 KotlinAndroid.kt 同步升至 release(37){minorApiLevel=1}）。
 material3 = "1.5.0"
-# Backdrop（2026-12-03 升至 2.0.2：Maven Central 正式版，修复不等圆角矩形 SDF 与 extended sRGB
-#   RuntimeShader 色彩 uniform，且不追上游 HEAD）。仅 :core:ui 消费（玻璃坞渲染单源），
-#   传递依赖 io.github.kyant0:shapes 自动带入。许可证 Apache-2.0。
-backdrop = "2.0.2"
+# Backdrop（ADR-0033）：维持 2.0.1 稳定版；实测 2.0.2 AAR 元数据硬要求 compileSdk 37.2（CI 环境尚未提供），
+#   待 AGP/SDK 37.2 就绪后再评估升级。仅 :core:ui 消费（玻璃坞渲染单源），许可证 Apache-2.0。
+backdrop = "2.0.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

@@ -26,7 +26,7 @@ import {
   type CommandGroup,
   type CommandItem,
 } from '@/lib/command-palette'
-import { blockWindowMaximize } from '@/lib/desktop-window'
+import { blockWindowMaximize, isEditableTarget } from '@/lib/desktop-window'
 import { dismissTopOverlay } from '@/lib/overlay-dismiss'
 import { AUTHORS_QUERY_KEY, TAGS_QUERY_KEY } from '@/lib/query-keys'
 import { toggleTheme } from '@/lib/theme'
@@ -205,12 +205,16 @@ function CommandPaletteBody({
 }
 
 export function CommandPalette({ open, onOpenChange, onRefresh }: CommandPaletteProps) {
-  // 全局 Ctrl+K / Cmd+K 唤起与切换（忽略输入法组合态）
+  // 全局 Ctrl+K / Cmd+K 唤起与切换（忽略输入法组合态；关闭态不抢输入控件焦点，不在视频全屏背后隐形弹起）
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.isComposing || event.altKey || event.shiftKey) return
       if (!(event.ctrlKey || event.metaKey)) return
       if (event.key.toLowerCase() !== 'k') return
+      if (!open) {
+        if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
+        if (document.fullscreenElement || document.querySelector('.art-fullscreen-web')) return
+      }
       event.preventDefault()
       event.stopPropagation()
       onOpenChange(!open)

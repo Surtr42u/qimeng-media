@@ -215,12 +215,6 @@ fun QimengNavHost(
         navController.addOnDestinationChangedListener(listener)
         onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
-    // X1 壳层特化判定（2026-09-12 任务X）：当前目的地是否 detail 路由。destination.route
-    // 是路由模式串（"detail/{assetId}"），与 [DetailRoutes.DETAIL_ROUTE] 精确等值即可覆盖
-    // 全部详情实例——兄弟滑切 push 叠栈走同一路由模式，详情页没有更深层后代路由；中文 id
-    // 的 authorCollection 等路由只是详情的「来路」，详情入栈后栈顶目的地必为 detail，
-    // 无需 pattern 匹配
-    val isDetailDestination = currentRoute == DetailRoutes.DETAIL_ROUTE
     // 双击回顶的上一击时间戳（400ms 窗口；壳层计时，列表页只听广播）
     var lastTabTapTimeMs by remember { mutableLongStateOf(0L) }
     // 上一次实际执行顶层导航的时间戳（任务L L2 防抖基准；双击回顶不重置此值，
@@ -414,25 +408,12 @@ fun QimengNavHost(
                     else -> QimengMotion.overlayPopExit()
                 }
             },
-            // X1 根修（2026-09-12 任务X，问题1/2/3/4 总根因）：detail 路由内容区不再被
-            // 内容让位钉位。旧版详情页「始终 edge-to-edge 全屏布局，系统栏显隐不触发
-            // 布局」（GUIDE_UI L162/L272-275）；钉位架构下沉浸切换会经内容 padding
-            // 随 inset 收缩整页位移、舞台盒正下方内容露出（拖出文件名/退出跳动观感）。
-            // 特化仅此一路由：NavHost 全屏铺开，insets 由详情页 chrome 自管
-            // （statusBars/navigationBarsPadding）；其余路由维持 padding+consume 官方范式
-            // （2026-10-03 起吃 top+horizontal 让位，bottom=0——内容从悬浮坞身后滚过），
-            // 逐像素对齐主线非 detail 分支语义。consumeWindowInsets（任务G3 双重留白清偿）：
-            // 主壳 Scaffold 无 topBar，让位的 top=状态栏高；不消费则覆盖页内嵌的
-            // QimengTopBar（M3 TopAppBar 默认 windowInsets=statusBars）会再自留一段状态栏
-            // 高度——标题上方两倍空白。padding 后消费=Scaffold 官方范式，嵌套组件读到已
-            // 消耗的 insets 归零
-            modifier = if (isDetailDestination) {
-                Modifier
-            } else {
-                Modifier
-                    .padding(topSidePadding)
-                    .consumeWindowInsets(topSidePadding)
-            },
+            // X1 根修 + 平滑转场零跳变（2026-12-25）：NavHost 本身恒定全屏铺开，不再按
+            // currentRoute 在转场首帧动态切换共享 padding（否则 Detail ↔ 覆盖页/Tab
+            // 180-220ms 动画期新旧两页同步瞬移状态栏高度并露缝）；状态栏/侧边让位下沉至
+            // 每个非详情 OpaqueOverlayRoute 不透明底幕内部（Detail 传 topSidePadding = null
+            // 由详情 chrome 自管 edge-to-edge），使进退场全程 insets 恒定且顶缘零露缝。
+            modifier = Modifier,
         ) {
             // ── 四 Tab 路由 = 空壳跳板（机制见本函数 KDoc §Tab 常驻层）──
             // 真实屏不再由 NavHost 渲染：NavHost 换 destination 的「旧屏出树+新屏全量组合」
@@ -465,7 +446,7 @@ fun QimengNavHost(
                     },
                 ),
             ) { entry ->
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     SearchScreen(
                         initialQuery = entry.arguments?.getString(Routes.KEY_SEARCH_QUERY)
                             ?.takeUnless { it.isBlank() },
@@ -479,7 +460,7 @@ fun QimengNavHost(
             composable(
                 route = Routes.FAVORITE,
             ) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     FavoriteScreen(
                         onBack = { navController.popBackStack() },
                         onOpenAsset = { assetId ->
@@ -491,7 +472,7 @@ fun QimengNavHost(
             composable(
                 route = Routes.HISTORY,
             ) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     HistoryScreen(
                         onBack = { navController.popBackStack() },
                         onOpenAsset = { assetId ->
@@ -503,7 +484,7 @@ fun QimengNavHost(
             composable(
                 route = Routes.AUTHORS,
             ) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     AuthorScreen(
                         onBack = { navController.popBackStack() },
                         // 行点击进作者集合页（任务G G1b 接线：Web /app/collection/author/{name}
@@ -522,7 +503,7 @@ fun QimengNavHost(
             composable(
                 route = AuthorCollectionRoutes.AUTHOR_COLLECTION_ROUTE,
             ) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     AuthorCollectionScreen(
                         onBack = { navController.popBackStack() },
                         onOpenAsset = { assetId ->
@@ -532,7 +513,7 @@ fun QimengNavHost(
                 }
             }
             composable(Routes.UPLOAD) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     UploadScreen(
                         sharedUris = sharedUris,
                         onSharedConsumed = onSharedConsumed,
@@ -545,7 +526,7 @@ fun QimengNavHost(
             // 服务器设置子页（U10-4）：设置页「服务器」入口行进本页；pushed 覆盖页——
             // 底栏隐藏与幕帘由既有 currentRoute 机制自动生效，无需额外处理
             composable(Routes.SERVER) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     ServerSettingsScreen(
                         onBack = { navController.popBackStack() },
                     )
@@ -553,7 +534,7 @@ fun QimengNavHost(
             }
             // 上传归档文件夹设置子页（StagingRepository.archivePath；pushed 覆盖页）
             composable(Routes.INBOX) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     InboxSettingsScreen(
                         onBack = { navController.popBackStack() },
                     )
@@ -561,7 +542,7 @@ fun QimengNavHost(
             }
             // 数据管理 hub（U10-6）：上传/库管理/归档目录/作者 TXT 导入/词表维护/缩略图缓存 + 离线事件同步
             composable(Routes.DATA_MANAGE) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     DataManageScreen(
                         onBack = { navController.popBackStack() },
                         onOpenUpload = { navController.navigate(Routes.UPLOAD) },
@@ -575,7 +556,7 @@ fun QimengNavHost(
             }
             // 库管理子页（U10-6）：库表 + 注册媒体目录表单（Web 文件管理页对齐物）
             composable(Routes.LIBRARY_MANAGE) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     LibraryManageScreen(
                         onBack = { navController.popBackStack() },
                     )
@@ -584,7 +565,7 @@ fun QimengNavHost(
             // 作者 TXT 导入子页（U10-6b）：片段列表 + 选 TXT 导入 + 移除/重放
             // （Web TxtAuthorImportCard 对齐物）
             composable(Routes.AUTHOR_TXT_IMPORT) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     AuthorTxtImportScreen(
                         onBack = { navController.popBackStack() },
                     )
@@ -594,7 +575,7 @@ fun QimengNavHost(
             // （自我的页「缓存区」QuotaCard 迁入 feature:manage；pushed 覆盖页，底栏隐藏
             // 与幕帘由既有 currentRoute 机制自动生效）
             composable(Routes.THUMBNAIL_CACHE) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     ThumbnailCacheScreen(
                         onBack = { navController.popBackStack() },
                     )
@@ -602,7 +583,7 @@ fun QimengNavHost(
             }
             // 词表维护子页（ADR-0035）：直连当前已连接服务端检索词表编辑（内存编辑 + 整体保存）
             composable(Routes.VOCABULARY_EDIT) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     VocabularyEditScreen(
                         onBack = { navController.popBackStack() },
                     )
@@ -611,7 +592,7 @@ fun QimengNavHost(
             // 统计详情页（任务I I3）：路由契约单源在 feature:stats（DetailRoutes/AuthorCollectionRoutes
             // 同范式），mode/range 参数由页面 ViewModel 经 SavedStateHandle 读取，此处无需展开 arguments
             composable(StatsDetailRoutes.STATS_DETAIL_ROUTE) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     // 统计族跳转回调组单源（RES R1 去重，构造见 [statsNavLinks]）
                     val links = statsNavLinks(navController)
                     StatsDetailScreen(
@@ -683,7 +664,7 @@ fun QimengNavHost(
             // assetId 参数由 AssetEditViewModel 经 SavedStateHandle 读取，此处无需展开 arguments。
             // pushed 覆盖页——底栏隐藏与幕帘由既有 currentRoute 机制自动生效
             composable(AssetEditRoutes.ASSET_EDIT_ROUTE) {
-                OpaqueOverlayRoute {
+                OpaqueOverlayRoute(topSidePadding = topSidePadding) {
                     AssetEditScreen(
                         onBack = { navController.popBackStack() },
                         // 保存成功返回与手动返回同一条 pop 路径（语义分开供页面注入）。
@@ -894,13 +875,32 @@ private val topLevelRoutes = TopLevelDestination.entries.map { it.route }.toSet(
 
 private fun isTopLevelRoute(route: String?): Boolean = route != null && route in topLevelRoutes
 
-/** 所有 pushed 覆盖路由的统一不透明主题底幕，确保进退场动画零透明叠影。 */
+/**
+ * 所有 pushed 覆盖路由的统一不透明主题底幕：
+ * - 先铺满全屏不透明背景并挂 `.blockTouches()`（退场动画窗口期及多层覆盖页零触摸穿透）；
+ * - 非详情页传入 [topSidePadding] 在底幕之内做 padding+consume（状态栏区域被不透明底幕完整遮盖，
+ *   进退场动画全程 insets 恒定，不因共享 NavHost 条件切换而跳变或顶缘露缝）；
+ * - 详情页传 `topSidePadding = null` 保持 edge-to-edge 全屏由自身 chrome 接管。
+ */
 @Composable
-private fun OpaqueOverlayRoute(content: @Composable () -> Unit) {
+private fun OpaqueOverlayRoute(
+    topSidePadding: PaddingValues? = null,
+    content: @Composable () -> Unit,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .blockTouches()
+            .then(
+                if (topSidePadding != null) {
+                    Modifier
+                        .padding(topSidePadding)
+                        .consumeWindowInsets(topSidePadding)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         content()
     }

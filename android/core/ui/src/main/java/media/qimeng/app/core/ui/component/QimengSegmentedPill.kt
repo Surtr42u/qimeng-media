@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import media.qimeng.app.core.ui.theme.QimengDimens
 
 private val SEG_PILL_TRACK_HEIGHT = 28.dp
 private val SEG_PILL_TRACK_PADDING = 2.dp

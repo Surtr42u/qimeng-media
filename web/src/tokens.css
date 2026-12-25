@@ -213,7 +213,8 @@
  * 暗色主题（设计主角：净澈深炭画布 + 克制微光 + 实底面板 + 轻玻璃浮层）
  * ================================================================ */
 .dark {
-  --qm-bg: oklch(0.145 0.008 265);
+  /* sRGB 精确对齐 #111216 / #181A20 / #20232B（与 index.html / vite.config.ts / Desktop / Android 零阶差） */
+  --qm-bg: oklch(0.181 0.009 265);
   --qm-aurora:
     radial-gradient(52rem 34rem at 12% -8%, oklch(0.46 0.12 268 / 0.10), transparent 62%),
     radial-gradient(46rem 30rem at 88% 6%, oklch(0.50 0.09 228 / 0.07), transparent 60%),
@@ -229,11 +230,11 @@
   --qm-primary-soft: color-mix(in oklab, var(--qm-primary) 16%, transparent);
   --qm-on-accent: oklch(0.14 0.02 268);
 
-  --qm-panel: oklch(0.185 0.009 265);
-  --qm-surface: oklch(0.18 0.011 265 / 0.76);
-  --qm-surface-strong: oklch(0.175 0.011 265 / 0.92);
-  --qm-surface-soft: oklch(0.22 0.011 265);
-  --qm-chip-bg: oklch(0.24 0.011 265 / 0.92);
+  --qm-panel: oklch(0.218 0.011 265);
+  --qm-surface: oklch(0.218 0.011 265 / 0.76);
+  --qm-surface-strong: oklch(0.212 0.011 265 / 0.92);
+  --qm-surface-soft: oklch(0.256 0.014 265);
+  --qm-chip-bg: oklch(0.275 0.014 265 / 0.92);
   --qm-hover: oklch(1 0 0 / 0.06);
   --qm-hover-strong: oklch(1 0 0 / 0.11);
 
