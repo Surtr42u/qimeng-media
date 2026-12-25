@@ -83,8 +83,15 @@ data class DetailSubtitle(
 /** 外挂字幕格式（协议 AssetSubtitle.format 枚举的客户端镜像）。 */
 enum class SubtitleFormat { ASS, SSA, SRT, VTT }
 
-/** 详情标签（详情/弹窗共用；id 是关联操作主键） */
-data class DetailTag(val id: String, val name: String)
+/** 详情标签（详情/弹窗共用；id 是关联操作主键，含双域作用域与层级元信息） */
+data class DetailTag(
+    val id: String,
+    val name: String,
+    val scope: TagScope = TagScope.VIDEO,
+    val parentId: String? = null,
+    val hidden: Boolean = false,
+    val fileCount: Int = 0,
+)
 
 /** 详情作者（isCos 对应 SDK Author.Type.cos，展示追加「 ·COS」——Web authorDisplayName 同口径） */
 data class DetailAuthor(
@@ -94,8 +101,15 @@ data class DetailAuthor(
     val followed: Boolean,
 )
 
-/** 全量标签池条目（GET /tags；详情弹窗「其他标签」勾选候选） */
-data class TagChip(val id: String, val name: String)
+/** 全量标签池条目（GET /tags；详情弹窗层级勾选候选） */
+data class TagChip(
+    val id: String,
+    val name: String,
+    val scope: TagScope = TagScope.VIDEO,
+    val parentId: String? = null,
+    val hidden: Boolean = false,
+    val fileCount: Int = 0,
+)
 
 /** 点赞 toggle 结果（PUT /assets/{id}/like → LikeState；服务端权威值回填防本地猜测） */
 data class LikeToggleResult(val likedToday: Boolean, val likeCount: Int)

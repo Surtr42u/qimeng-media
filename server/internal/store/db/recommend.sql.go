@@ -85,10 +85,168 @@ func (q *Queries) CountWindowedLikes(ctx context.Context, fromDay string) ([]Cou
 	return items, nil
 }
 
+const listAllAssetAuthorsForRecommend = `-- name: ListAllAssetAuthorsForRecommend :many
+SELECT aa.asset_id, au.id AS author_id, au.type AS author_type, au.followed
+FROM asset_authors aa
+JOIN authors au ON au.id = aa.author_id
+ORDER BY aa.asset_id, au.id
+`
+
+type ListAllAssetAuthorsForRecommendRow struct {
+	AssetID    string
+	AuthorID   string
+	AuthorType string
+	Followed   int64
+}
+
+func (q *Queries) ListAllAssetAuthorsForRecommend(ctx context.Context) ([]ListAllAssetAuthorsForRecommendRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAllAssetAuthorsForRecommend)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllAssetAuthorsForRecommendRow
+	for rows.Next() {
+		var i ListAllAssetAuthorsForRecommendRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.AuthorID,
+			&i.AuthorType,
+			&i.Followed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAllAssetCharactersForRecommend = `-- name: ListAllAssetCharactersForRecommend :many
+
+SELECT DISTINCT ac.asset_id, ac.character_name
+FROM asset_characters ac
+ORDER BY ac.asset_id, ac.character_name
+`
+
+type ListAllAssetCharactersForRecommendRow struct {
+	AssetID       string
+	CharacterName string
+}
+
+// ============ Recommendation v2 paired feature & dated-event loaders (T-06, ADR-0060) ============
+// Broad/sparse pairs keep strictly identical column lists so store loaders can
+// convert both via generic row adapters.
+func (q *Queries) ListAllAssetCharactersForRecommend(ctx context.Context) ([]ListAllAssetCharactersForRecommendRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAllAssetCharactersForRecommend)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllAssetCharactersForRecommendRow
+	for rows.Next() {
+		var i ListAllAssetCharactersForRecommendRow
+		if err := rows.Scan(&i.AssetID, &i.CharacterName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssetAuthorsForRecommend = `-- name: ListAssetAuthorsForRecommend :many
+SELECT aa.asset_id, au.id AS author_id, au.type AS author_type, au.followed
+FROM asset_authors aa
+JOIN authors au ON au.id = aa.author_id
+WHERE aa.asset_id IN (SELECT value FROM json_each(?1))
+ORDER BY aa.asset_id, au.id
+`
+
+type ListAssetAuthorsForRecommendRow struct {
+	AssetID    string
+	AuthorID   string
+	AuthorType string
+	Followed   int64
+}
+
+func (q *Queries) ListAssetAuthorsForRecommend(ctx context.Context, assetIdsJson interface{}) ([]ListAssetAuthorsForRecommendRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetAuthorsForRecommend, assetIdsJson)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetAuthorsForRecommendRow
+	for rows.Next() {
+		var i ListAssetAuthorsForRecommendRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.AuthorID,
+			&i.AuthorType,
+			&i.Followed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssetCharactersForRecommend = `-- name: ListAssetCharactersForRecommend :many
+SELECT DISTINCT ac.asset_id, ac.character_name
+FROM asset_characters ac
+WHERE ac.asset_id IN (SELECT value FROM json_each(?1))
+ORDER BY ac.asset_id, ac.character_name
+`
+
+type ListAssetCharactersForRecommendRow struct {
+	AssetID       string
+	CharacterName string
+}
+
+func (q *Queries) ListAssetCharactersForRecommend(ctx context.Context, assetIdsJson interface{}) ([]ListAssetCharactersForRecommendRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetCharactersForRecommend, assetIdsJson)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetCharactersForRecommendRow
+	for rows.Next() {
+		var i ListAssetCharactersForRecommendRow
+		if err := rows.Scan(&i.AssetID, &i.CharacterName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAssetsRecommendCandidateInput = `-- name: ListAssetsRecommendCandidateInput :many
 WITH candidates AS (
     SELECT a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
-           a.size_bytes, a.mtime, a.duration_ms, a.source, a.created_at
+           a.size_bytes, a.mtime, a.duration_ms, a.source, a.cos_work, a.created_at
     FROM assets a
 WHERE
     -- library kill-switch: disabled libraries vanish from browse/search/
@@ -115,7 +273,7 @@ WHERE
 )
 SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
-    a.size_bytes, a.mtime, a.duration_ms, a.source, a.created_at,
+    a.size_bytes, a.mtime, a.duration_ms, a.source, a.cos_work, a.created_at,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     COALESCE(ve.view_count, 0) AS view_count,
@@ -159,6 +317,7 @@ type ListAssetsRecommendCandidateInputRow struct {
 	Mtime         string
 	DurationMs    sql.NullInt64
 	Source        sql.NullString
+	CosWork       sql.NullString
 	CreatedAt     string
 	IsFavorite    bool
 	LikeCount     int64
@@ -188,6 +347,7 @@ func (q *Queries) ListAssetsRecommendCandidateInput(ctx context.Context, arg Lis
 			&i.Mtime,
 			&i.DurationMs,
 			&i.Source,
+			&i.CosWork,
 			&i.CreatedAt,
 			&i.IsFavorite,
 			&i.LikeCount,
@@ -214,7 +374,7 @@ const listAssetsRecommendInput = `-- name: ListAssetsRecommendInput :many
 
 SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
-    a.size_bytes, a.mtime, a.duration_ms, a.source, a.created_at,
+    a.size_bytes, a.mtime, a.duration_ms, a.source, a.cos_work, a.created_at,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     COALESCE(ve.view_count, 0) AS view_count,
@@ -279,6 +439,7 @@ type ListAssetsRecommendInputRow struct {
 	Mtime         string
 	DurationMs    sql.NullInt64
 	Source        sql.NullString
+	CosWork       sql.NullString
 	CreatedAt     string
 	IsFavorite    bool
 	LikeCount     int64
@@ -316,6 +477,7 @@ func (q *Queries) ListAssetsRecommendInput(ctx context.Context, arg ListAssetsRe
 			&i.Mtime,
 			&i.DurationMs,
 			&i.Source,
+			&i.CosWork,
 			&i.CreatedAt,
 			&i.IsFavorite,
 			&i.LikeCount,
@@ -324,6 +486,107 @@ func (q *Queries) ListAssetsRecommendInput(ctx context.Context, arg ListAssetsRe
 			&i.BrowseSeconds,
 			&i.LastViewedAt,
 			&i.ShownToday,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDatedViewEventsForAssets = `-- name: ListDatedViewEventsForAssets :many
+SELECT v.asset_id,
+       CAST(COALESCE(v.day, '') AS TEXT) AS day,
+       CAST(SUM(CASE WHEN v.kind = 'open' THEN 1 ELSE 0 END) AS INTEGER) AS view_count,
+       CAST(SUM(CASE WHEN v.kind = 'play' THEN 1 ELSE 0 END) AS INTEGER) AS play_count,
+       CAST(COALESCE(SUM(CASE WHEN v.kind = 'dwell' THEN v.seconds ELSE 0 END), 0) AS INTEGER) AS browse_seconds
+FROM view_events v
+WHERE v.day IS NOT NULL
+  AND v.asset_id IN (SELECT value FROM json_each(?1))
+GROUP BY v.asset_id, v.day
+ORDER BY v.asset_id, v.day
+`
+
+type ListDatedViewEventsForAssetsRow struct {
+	AssetID       string
+	Day           string
+	ViewCount     int64
+	PlayCount     int64
+	BrowseSeconds int64
+}
+
+func (q *Queries) ListDatedViewEventsForAssets(ctx context.Context, assetIdsJson interface{}) ([]ListDatedViewEventsForAssetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDatedViewEventsForAssets, assetIdsJson)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDatedViewEventsForAssetsRow
+	for rows.Next() {
+		var i ListDatedViewEventsForAssetsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.Day,
+			&i.ViewCount,
+			&i.PlayCount,
+			&i.BrowseSeconds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDatedViewEventsForRecommend = `-- name: ListDatedViewEventsForRecommend :many
+SELECT v.asset_id,
+       CAST(COALESCE(v.day, '') AS TEXT) AS day,
+       CAST(SUM(CASE WHEN v.kind = 'open' THEN 1 ELSE 0 END) AS INTEGER) AS view_count,
+       CAST(SUM(CASE WHEN v.kind = 'play' THEN 1 ELSE 0 END) AS INTEGER) AS play_count,
+       CAST(COALESCE(SUM(CASE WHEN v.kind = 'dwell' THEN v.seconds ELSE 0 END), 0) AS INTEGER) AS browse_seconds
+FROM view_events v
+WHERE v.day IS NOT NULL
+GROUP BY v.asset_id, v.day
+ORDER BY v.asset_id, v.day
+`
+
+type ListDatedViewEventsForRecommendRow struct {
+	AssetID       string
+	Day           string
+	ViewCount     int64
+	PlayCount     int64
+	BrowseSeconds int64
+}
+
+// Dated view events (day IS NOT NULL) grouped by (asset_id, day) so recommend
+// v2 can apply 30-day half-life decay separately from day IS NULL legacy totals.
+func (q *Queries) ListDatedViewEventsForRecommend(ctx context.Context) ([]ListDatedViewEventsForRecommendRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDatedViewEventsForRecommend)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDatedViewEventsForRecommendRow
+	for rows.Next() {
+		var i ListDatedViewEventsForRecommendRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.Day,
+			&i.ViewCount,
+			&i.PlayCount,
+			&i.BrowseSeconds,
 		); err != nil {
 			return nil, err
 		}

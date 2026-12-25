@@ -78,4 +78,38 @@ class SdkStatsRepositoryTest {
         val result = runCatching { repository("""{"totalFiles":10,"imageCount":7}""").overview("7d") }
         assertEquals(STATS_PROTOCOL_UPDATE_MESSAGE, result.exceptionOrNull()?.message)
     }
+
+    @Test fun `常看标签透传 tagId 与 scope 且跨池同名不合并`() = runTest {
+        val body = """[
+            {"tagId":"t-vid","tag":"丝袜","scope":"video","views":9},
+            {"tagId":"t-img","tag":"丝袜","scope":"image","views":5}
+        ]"""
+        val items = repository(body) { assertTrue(it.contains("/stats/top-tags")) }.topTags("7d", 10)
+        assertEquals(listOf("t-vid", "t-img"), items.map { it.tagId })
+        assertEquals(
+            listOf(media.qimeng.app.core.model.TagScope.VIDEO, media.qimeng.app.core.model.TagScope.IMAGE),
+            items.map { it.scope },
+        )
+        assertEquals(listOf(9, 5), items.map { it.views })
+    }
+
+    @Test fun `推荐偏好v2仅提交mode且缺省回落SMART`() = runTest {
+        var capturedPutBody = ""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().method == "PUT") {
+                val buffer = okio.Buffer()
+                chain.request().body?.writeTo(buffer)
+                capturedPutBody = buffer.readUtf8()
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("""{"mode":"focused"}""".toResponseBody()).build()
+            } else {
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("""{}""".toResponseBody()).build()
+            }
+        }.build()
+        val prefsRepo = SdkRecommendPrefsRepository(BusinessApiFactory(ReadOnlyTestServerConfig(), client))
+        assertEquals(media.qimeng.app.core.model.RecommendMode.SMART, prefsRepo.prefs())
+        prefsRepo.putPrefs(media.qimeng.app.core.model.RecommendMode.FOCUSED)
+        assertEquals("""{"mode":"focused"}""", capturedPutBody)
+    }
 }

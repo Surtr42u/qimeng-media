@@ -10,7 +10,7 @@
 -- name: ListAssetsRecommendInput :many
 SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
-    a.size_bytes, a.mtime, a.duration_ms, a.source, a.created_at,
+    a.size_bytes, a.mtime, a.duration_ms, a.source, a.cos_work, a.created_at,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     COALESCE(ve.view_count, 0) AS view_count,
@@ -61,7 +61,7 @@ ORDER BY a.asset_id;
 -- name: ListAssetsRecommendCandidateInput :many
 WITH candidates AS (
     SELECT a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
-           a.size_bytes, a.mtime, a.duration_ms, a.source, a.created_at
+           a.size_bytes, a.mtime, a.duration_ms, a.source, a.cos_work, a.created_at
     FROM assets a
 WHERE
     -- library kill-switch: disabled libraries vanish from browse/search/
@@ -88,7 +88,7 @@ WHERE
 )
 SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
-    a.size_bytes, a.mtime, a.duration_ms, a.source, a.created_at,
+    a.size_bytes, a.mtime, a.duration_ms, a.source, a.cos_work, a.created_at,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     COALESCE(ve.view_count, 0) AS view_count,
@@ -164,3 +164,56 @@ SELECT likes.asset_id AS asset_id,
 FROM likes
 WHERE likes.day >= sqlc.arg(from_day)
 GROUP BY likes.asset_id;
+
+-- ============ Recommendation v2 paired feature & dated-event loaders (T-06, ADR-0060) ============
+-- Broad/sparse pairs keep strictly identical column lists so store loaders can
+-- convert both via generic row adapters.
+
+-- name: ListAllAssetCharactersForRecommend :many
+SELECT DISTINCT ac.asset_id, ac.character_name
+FROM asset_characters ac
+ORDER BY ac.asset_id, ac.character_name;
+
+-- name: ListAssetCharactersForRecommend :many
+SELECT DISTINCT ac.asset_id, ac.character_name
+FROM asset_characters ac
+WHERE ac.asset_id IN (SELECT value FROM json_each(sqlc.arg(asset_ids_json)))
+ORDER BY ac.asset_id, ac.character_name;
+
+-- name: ListAllAssetAuthorsForRecommend :many
+SELECT aa.asset_id, au.id AS author_id, au.type AS author_type, au.followed
+FROM asset_authors aa
+JOIN authors au ON au.id = aa.author_id
+ORDER BY aa.asset_id, au.id;
+
+-- name: ListAssetAuthorsForRecommend :many
+SELECT aa.asset_id, au.id AS author_id, au.type AS author_type, au.followed
+FROM asset_authors aa
+JOIN authors au ON au.id = aa.author_id
+WHERE aa.asset_id IN (SELECT value FROM json_each(sqlc.arg(asset_ids_json)))
+ORDER BY aa.asset_id, au.id;
+
+-- name: ListDatedViewEventsForRecommend :many
+-- Dated view events (day IS NOT NULL) grouped by (asset_id, day) so recommend
+-- v2 can apply 30-day half-life decay separately from day IS NULL legacy totals.
+SELECT v.asset_id,
+       CAST(COALESCE(v.day, '') AS TEXT) AS day,
+       CAST(SUM(CASE WHEN v.kind = 'open' THEN 1 ELSE 0 END) AS INTEGER) AS view_count,
+       CAST(SUM(CASE WHEN v.kind = 'play' THEN 1 ELSE 0 END) AS INTEGER) AS play_count,
+       CAST(COALESCE(SUM(CASE WHEN v.kind = 'dwell' THEN v.seconds ELSE 0 END), 0) AS INTEGER) AS browse_seconds
+FROM view_events v
+WHERE v.day IS NOT NULL
+GROUP BY v.asset_id, v.day
+ORDER BY v.asset_id, v.day;
+
+-- name: ListDatedViewEventsForAssets :many
+SELECT v.asset_id,
+       CAST(COALESCE(v.day, '') AS TEXT) AS day,
+       CAST(SUM(CASE WHEN v.kind = 'open' THEN 1 ELSE 0 END) AS INTEGER) AS view_count,
+       CAST(SUM(CASE WHEN v.kind = 'play' THEN 1 ELSE 0 END) AS INTEGER) AS play_count,
+       CAST(COALESCE(SUM(CASE WHEN v.kind = 'dwell' THEN v.seconds ELSE 0 END), 0) AS INTEGER) AS browse_seconds
+FROM view_events v
+WHERE v.day IS NOT NULL
+  AND v.asset_id IN (SELECT value FROM json_each(sqlc.arg(asset_ids_json)))
+GROUP BY v.asset_id, v.day
+ORDER BY v.asset_id, v.day;

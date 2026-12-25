@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import media.qimeng.app.core.data.repository.FallbackAddressSaveResult
+import media.qimeng.app.core.network.EndpointKind
 import media.qimeng.app.core.network.ServerAddress
 import media.qimeng.app.core.testing.FakeAuthRepository
 import media.qimeng.app.core.testing.MainDispatcherRule
@@ -16,10 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-/**
- * 服务器设置页 ViewModel 单测：地址展示与回填、保存换址=logoutWithStagedUrl、
- * 非法地址拦截与重新寻找局域网影库快捷入口。
- */
+/** 服务器设置页 ViewModel 单测：多端点池增删切与一键 UDP 发现 + 换服重登。 */
 class ServerSettingsViewModelTest {
 
     @get:Rule
@@ -85,19 +83,7 @@ class ServerSettingsViewModelTest {
     }
 
     @Test
-    fun `种子位一次性——仓库流再变只刷展示位不覆盖用户输入`() = runTest(mainDispatcherRule.testDispatcher) {
-        val auth = FakeAuthRepository(initialServerUrl = initialUrl, initialLoggedIn = true)
-        val vm = viewModel(auth)
-        advanceUntilIdle()
-        vm.onUrlChange("http://10.1.2.3:9999")
-        auth.logoutWithStagedUrl("http://192.0.2.99")
-        advanceUntilIdle()
-        assertEquals("http://10.1.2.3:9999", vm.uiState.value.urlInput)
-        assertEquals("http://192.0.2.99", vm.uiState.value.currentUrl)
-    }
-
-    @Test
-    fun `备用地址校验保存_格式错拦截_跨实例报错_清除生效`() = runTest(mainDispatcherRule.testDispatcher) {
+    fun `多端点管理_格式错拦截_跨实例拒绝_添加切换删除与一键发现`() = runTest(mainDispatcherRule.testDispatcher) {
         val auth = FakeAuthRepository(
             initialServerUrl = initialUrl,
             initialLoggedIn = true,
@@ -106,41 +92,47 @@ class ServerSettingsViewModelTest {
         val vm = viewModel(auth)
         advanceUntilIdle()
 
-        // 1. 非法地址本地拦截，不触发仓库请求
-        vm.onFallbackUrlChange("ftp://bad")
-        vm.saveFallbackUrl()
+        // 1. 非法地址本地拦截
+        vm.onNewEndpointUrlChange("ftp://bad")
+        vm.addEndpoint()
         advanceUntilIdle()
-        assertEquals(FallbackSaveFeedback.InvalidAddress, vm.uiState.value.fallbackFeedback)
-        assertTrue(auth.saveFallbackCalls.isEmpty())
+        assertEquals(FallbackSaveFeedback.InvalidAddress, vm.uiState.value.endpointFeedback)
+        assertTrue(auth.addEndpointCalls.isEmpty())
 
-        // 2. 服务端实例不匹配时回显拒绝提示且不保存
+        // 2. 实例不匹配拒绝保存
         auth.nextFallbackSaveResult = FallbackAddressSaveResult.InstanceMismatch
-        vm.onFallbackUrlChange("100.64.0.99:8420")
-        vm.saveFallbackUrl()
+        vm.onNewEndpointUrlChange("https://stranger.example.com")
+        vm.addEndpoint()
         advanceUntilIdle()
-        assertEquals(listOf("http://100.64.0.99:8420"), auth.saveFallbackCalls)
-        assertEquals(FallbackSaveFeedback.InstanceMismatch, vm.uiState.value.fallbackFeedback)
-        assertEquals("", vm.uiState.value.savedFallbackUrl)
+        assertEquals(FallbackSaveFeedback.InstanceMismatch, vm.uiState.value.endpointFeedback)
 
-        // 3. 校验通过保存并规范化输入
+        // 3. 核验通过新增穿透域名端点
         auth.nextFallbackSaveResult = FallbackAddressSaveResult.Saved
-        vm.onFallbackUrlChange("100.64.0.10:8420")
-        vm.saveFallbackUrl()
+        vm.onNewEndpointUrlChange("https://nas.example.com")
+        vm.onNewEndpointLabelChange("公网穿透")
+        vm.onNewEndpointKindSelect(EndpointKind.TUNNEL)
+        vm.addEndpoint()
         advanceUntilIdle()
-        assertEquals(FallbackSaveFeedback.Saved, vm.uiState.value.fallbackFeedback)
-        assertEquals("http://100.64.0.10:8420", vm.uiState.value.savedFallbackUrl)
-        assertEquals("http://100.64.0.10:8420", vm.uiState.value.fallbackUrlInput)
+        assertEquals(FallbackSaveFeedback.Saved, vm.uiState.value.endpointFeedback)
+        assertEquals("", vm.uiState.value.newEndpointUrlInput)
+        assertTrue(vm.uiState.value.savedEndpoints.any { it.url == "https://nas.example.com" && it.label == "公网穿透" })
 
-        // 4. 活跃地址切到备用地址时 isUsingFallback 置真
-        auth.setActiveServerUrl("http://100.64.0.10:8420")
+        // 4. 切换活跃端点
+        vm.activateEndpoint("https://nas.example.com")
         advanceUntilIdle()
-        assertTrue(vm.uiState.value.isUsingFallback)
+        assertEquals(FallbackSaveFeedback.Activated, vm.uiState.value.endpointFeedback)
+        assertEquals("https://nas.example.com", vm.uiState.value.currentUrl)
 
-        // 5. 清除备用地址
-        vm.clearFallbackUrl()
+        // 5. 移除非活跃旧端点
+        vm.removeEndpoint(initialUrl)
         advanceUntilIdle()
-        assertEquals(FallbackSaveFeedback.Cleared, vm.uiState.value.fallbackFeedback)
-        assertEquals("", vm.uiState.value.savedFallbackUrl)
-        assertEquals("", vm.uiState.value.fallbackUrlInput)
+        assertEquals(FallbackSaveFeedback.Cleared, vm.uiState.value.endpointFeedback)
+        assertFalse(vm.uiState.value.savedEndpoints.any { it.url == initialUrl })
+
+        // 6. 一键局域网发现回显数量
+        auth.discoverAddedCount = 2
+        vm.discoverLanEndpoints()
+        advanceUntilIdle()
+        assertEquals(FallbackSaveFeedback.DiscoveredAdded(2), vm.uiState.value.endpointFeedback)
     }
 }

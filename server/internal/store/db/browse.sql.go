@@ -48,16 +48,20 @@ WHERE
     AND (?11 IS NULL OR (
         CASE WHEN ?12 = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(?11) jt
+                SELECT 1 FROM json_each(?11) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(?11) jt
+                SELECT 1 FROM json_each(?11) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (?13 IS NULL OR (
         CASE WHEN ?13 = 1 THEN
@@ -277,16 +281,20 @@ WHERE
     AND (?10 IS NULL OR (
         CASE WHEN ?11 = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(?10) jt
+                SELECT 1 FROM json_each(?10) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(?10) jt
+                SELECT 1 FROM json_each(?10) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (?12 IS NULL OR (
         CASE WHEN ?12 = 1 THEN
@@ -625,7 +633,7 @@ func (q *Queries) ListAssetCharacters(ctx context.Context, assetID string) ([]Li
 }
 
 const listAssetTagRefs = `-- name: ListAssetTagRefs :many
-SELECT t.id, t.name, at.origin, at.created_at
+SELECT t.id, t.name, t.scope, t.parent_id, t.hidden, at.origin, at.created_at
 FROM asset_tags at JOIN tags t ON t.id = at.tag_id
 WHERE at.asset_id = ?
 ORDER BY at.created_at DESC, t.created_at DESC, t.id
@@ -634,6 +642,9 @@ ORDER BY at.created_at DESC, t.created_at DESC, t.id
 type ListAssetTagRefsRow struct {
 	ID        string
 	Name      string
+	Scope     string
+	ParentID  sql.NullString
+	Hidden    int64
 	Origin    string
 	CreatedAt string
 }
@@ -661,6 +672,9 @@ func (q *Queries) ListAssetTagRefs(ctx context.Context, assetID string) ([]ListA
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
+			&i.Scope,
+			&i.ParentID,
+			&i.Hidden,
 			&i.Origin,
 			&i.CreatedAt,
 		); err != nil {
@@ -739,16 +753,20 @@ WHERE
     AND (?11 IS NULL OR (
         CASE WHEN ?12 = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(?11) jt
+                SELECT 1 FROM json_each(?11) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(?11) jt
+                SELECT 1 FROM json_each(?11) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (?13 IS NULL OR (
         CASE WHEN ?13 = 1 THEN
@@ -1039,21 +1057,27 @@ WHERE
     AND (?10 IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = ?10))
-    -- tag filter: fuzzy = ANY selected tag matches; exact = ALL
-    -- selected tags must be attached (DOMAIN_RULES 3).
+    -- tag filter (nested JSON array of subtree tag-ID groups, ADR-0060):
+    -- each selected tag expands server-side to [tagId, ...descendantIds];
+    -- exact = EVERY group matches at least one tag ID in that group;
+    -- fuzzy = ANY group matches at least one tag ID in that group.
     AND (?11 IS NULL OR (
         CASE WHEN ?12 = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(?11) jt
+                SELECT 1 FROM json_each(?11) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(?11) jt
+                SELECT 1 FROM json_each(?11) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (?13 IS NULL OR (
         CASE WHEN ?13 = 1 THEN

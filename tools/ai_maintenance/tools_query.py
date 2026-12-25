@@ -25,6 +25,7 @@ _ASSET_SORT_VALUES = ("default", "fileDate", "addedDate", "viewCount", "playCoun
                       "sizeBytes", "name", "favoriteAt")
 _ASSET_MEDIA_TYPES = ("image", "animated_image", "video")
 _SOURCE_ORIGINS = ("inferred", "explicit")
+_TAG_MODES = ("fuzzy", "exact")
 
 
 def _bool_query(value, name: str) -> str | None:
@@ -61,6 +62,9 @@ def _asset_query_args(payload: dict) -> dict:
     source_origin = payload.get("sourceOrigin")
     if source_origin is not None and source_origin not in _SOURCE_ORIGINS:
         raise errors.invalid_input("sourceOrigin 必须是 inferred 或 explicit")
+    tag_mode = payload.get("tagMode")
+    if tag_mode is not None and tag_mode not in _TAG_MODES:
+        raise errors.invalid_input("tagMode 必须是 fuzzy 或 exact")
     recent_days = payload.get("recentDays")
     if recent_days is not None and (type(recent_days) is not int or not 1 <= recent_days <= 365):
         raise errors.invalid_input("recentDays 必须在 1..365")
@@ -73,6 +77,8 @@ def _asset_query_args(payload: dict) -> dict:
         "source": _str_or_list(payload.get("source"), "source"),
         "character": _str_or_list(payload.get("character"), "character"),
         "work": _str_or_list(payload.get("work"), "work"),
+        "tagIds": _str_or_list(payload.get("tagIds"), "tagIds"),
+        "tagMode": tag_mode,
         "sort": sort,
         "order": order,
         "includeCos": _bool_query(payload.get("includeCos"), "includeCos"),

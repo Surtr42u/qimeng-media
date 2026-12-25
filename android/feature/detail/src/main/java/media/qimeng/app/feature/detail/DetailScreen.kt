@@ -711,11 +711,23 @@ fun DetailScreen(
         if (state.tagSheetOpen) {
             DetailTagManageSheet(
                 pool = state.tagPool,
+                currentAssetTags = asset.tags,
+                tagScope = state.tagScope,
+                showHiddenTags = state.showHiddenTags,
                 selectedTagIds = state.selectedTagIds,
                 savingTags = state.savingTags,
+                pendingTagDelete = state.pendingTagDelete,
+                opMessage = state.tagOpMessage,
+                onToggleShowHidden = viewModel::toggleShowHiddenTags,
                 onToggleTag = viewModel::toggleTagSelection,
                 onUnbindTag = viewModel::unbindTag,
                 onCreateTag = viewModel::createAndSelectTag,
+                onSetTagHidden = viewModel::setTagHidden,
+                onUpdateTagMeta = viewModel::updateTagMeta,
+                onRequestDeleteTag = viewModel::requestDeleteTag,
+                onHidePendingTag = viewModel::hidePendingTag,
+                onConfirmDeleteWithPolicy = viewModel::confirmDeleteTagWithPolicy,
+                onDismissPendingTagDelete = viewModel::dismissPendingTagDelete,
                 onSave = viewModel::saveTags,
                 onDismiss = viewModel::dismissTagSheet,
             )

@@ -10,10 +10,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // release 版不弹控制台
 
 mod diag;
+mod endpoint_resolve;
 mod probe;
 mod server_config;
 
-use server_config::{load_config, navigation_allowed, normalize_server_url, save_config, ServerConfig};
+use server_config::{
+    load_config, navigation_allowed, normalize_fallback_urls, normalize_server_url, save_config,
+    ServerConfig,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
@@ -26,9 +30,9 @@ const APP_TITLE: &str = "绮梦影库";
 const SETUP_PAGE: &str = "setup.html";
 const SETUP_WINDOW_LABEL: &str = "setup";
 const MAIN_WINDOW_LABEL: &str = "main";
-/// 设置窗尺寸（产品需求 420×340）
+/// 设置窗尺寸（含可选备用地址输入框）
 const SETUP_WINDOW_WIDTH: f64 = 420.0;
-const SETUP_WINDOW_HEIGHT: f64 = 340.0;
+const SETUP_WINDOW_HEIGHT: f64 = 450.0;
 /// 主窗口尺寸（产品需求 1200×800，最小 900×600）
 const MAIN_WINDOW_WIDTH: f64 = 1200.0;
 const MAIN_WINDOW_HEIGHT: f64 = 800.0;
@@ -258,21 +262,42 @@ fn get_server_url(app: AppHandle) -> Option<String> {
     load_config(&dir).map(|cfg| cfg.server_url)
 }
 
+/// 设置窗回显完整服务器配置（含可选备用地址列表与已绑定实例 ID）
+#[tauri::command]
+fn get_server_config(app: AppHandle) -> Option<ServerConfig> {
+    let dir = app.path().app_config_dir().ok()?;
+    load_config(&dir)
+}
+
 /// 设置窗「保存并连接」：规范化 → Rust 侧匿名探活 `/api/v1/instance` → 落盘 → 更新受管状态 → 关闭旧子窗 → 开/跳主窗口 → 关设置窗。
 /// 探活失败直接返回错误，绝不覆盖已有 `server.json` 与 `ServerState`；先开主窗再关设置窗，避免出现"全部窗口已销毁"的中间态。
 #[tauri::command]
-async fn save_server_url(app: AppHandle, url: String) -> Result<(), String> {
+async fn save_server_url(
+    app: AppHandle,
+    url: String,
+    fallback_urls: Option<Vec<String>>,
+) -> Result<(), String> {
     let normalized = normalize_server_url(&url)?;
-    probe::probe_instance(&normalized).await?;
+    let instance_id = probe::probe_instance(&normalized).await?;
 
     let dir = app
         .path()
         .app_config_dir()
         .map_err(|e| format!("无法定位配置目录：{e}"))?;
+    let existing = load_config(&dir);
+    let resolved_fallbacks = match fallback_urls {
+        Some(raw) => normalize_fallback_urls(&raw, &normalized),
+        None => existing
+            .filter(|old| old.instance_id.as_deref() == Some(instance_id.as_str()))
+            .map(|old| normalize_fallback_urls(&old.fallback_urls, &normalized))
+            .unwrap_or_default(),
+    };
     save_config(
         &dir,
         &ServerConfig {
             server_url: normalized.clone(),
+            instance_id: Some(instance_id),
+            fallback_urls: resolved_fallbacks,
         },
     )?;
 
@@ -329,6 +354,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_server_url,
+            get_server_config,
             save_server_url,
         ])
         .on_window_event(|window, event| {
@@ -350,7 +376,33 @@ fn main() {
             // 命令行 --server-url 仅作用于本次运行（不覆写 server.json）；非法值自动回退配置/设置窗
             let dir = app.path().app_config_dir()?;
             let launch_args = parse_launch_args(std::env::args().skip(1));
-            let config_url = load_config(&dir).map(|cfg| cfg.server_url);
+            let mut config = load_config(&dir);
+            let mut config_url = config.as_ref().map(|cfg| cfg.server_url.clone());
+
+            // 直接启动（无 --setup 且无 --server-url）时执行匿名追端口、局域网发现与多端点回退
+            if !launch_args.force_setup && launch_args.server_url_override.is_none() {
+                if let Some(ref mut cfg) = config {
+                    if let Some(resolved) =
+                        tauri::async_runtime::block_on(endpoint_resolve::resolve_startup_config(cfg))
+                    {
+                        diag::trace(&format!(
+                            "startup_endpoint_resolved url={} bound={} persisted={}",
+                            resolved.url, resolved.should_bind_instance, resolved.should_persist_primary
+                        ));
+                        config_url = Some(resolved.url.clone());
+                        if resolved.should_bind_instance {
+                            cfg.instance_id = Some(resolved.instance_id);
+                            let _ = save_config(&dir, cfg);
+                        } else if resolved.should_persist_primary && cfg.server_url != resolved.url {
+                            cfg.fallback_urls =
+                                normalize_fallback_urls(&cfg.fallback_urls, &resolved.url);
+                            cfg.server_url = resolved.url;
+                            let _ = save_config(&dir, cfg);
+                        }
+                    }
+                }
+            }
+
             let initial = resolve_initial_server_url(
                 launch_args.server_url_override.as_deref(),
                 config_url.as_deref(),

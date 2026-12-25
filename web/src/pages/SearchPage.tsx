@@ -59,7 +59,7 @@ export default function SearchPage() {
   const q = (params.get('q') ?? '').trim()
   // 页面特有维（分区/类型 tab）双向同步至 URL query；面板共用维走 usePanelFilters（两页同构）
   const page = useMemo(() => parseSearchPageParams(params), [params])
-  const panel = usePanelFilters()
+  const panel = usePanelFilters(TYPE_TO_MEDIA[page.type])
   const [panelOpen, setPanelOpen] = useState(false)
 
   // 数据源：标签池（全量）由 hook 持有；类型徽标计数（limit=1 取 totalMatched，跟随分区口径）
@@ -185,8 +185,13 @@ export default function SearchPage() {
         hidden={!panelOpen}
         state={panel.state}
         tagPool={panel.tagPool}
+        tagScope={panel.tagScope}
+        scopeLocked={panel.scopeLocked}
+        showHidden={panel.showHidden}
         tagInputOpen={panel.tagInputOpen}
         setFilter={panel.setFilter}
+        onChangeTagScope={panel.setTagScope}
+        onToggleShowHidden={panel.toggleShowHidden}
         onToggleTag={panel.toggleTag}
         onRemoveTag={panel.removeTag}
         onOpenTagInput={panel.openTagInput}

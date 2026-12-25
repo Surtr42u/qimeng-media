@@ -308,6 +308,63 @@ class RuntimeEndpointDiscoveryTests(unittest.TestCase):
             digest = budget._renew_authorization_digest(str(grant_path))
             self.assertEqual(64, len(digest))
 
+    def test_runtime_endpoint_instance_id_and_anonymous_fallback_pool_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ep = self._write_endpoint(
+                root,
+                json.dumps({"localUrl": "http://127.0.0.1:18420", "port": 18420, "instanceId": "inst-abc"}),
+            )
+            info = client.read_runtime_endpoint(str(ep))
+            self.assertEqual("http://127.0.0.1:18420", info["localUrl"])
+            self.assertEqual("inst-abc", info["instanceId"])
+            self.assertEqual("http://127.0.0.1:18420", client.read_runtime_endpoint_url(str(ep)))
+
+            bad_inst = self._write_endpoint(root, json.dumps({"port": 8420, "instanceId": 123}), "bad-inst.json")
+            self._assert_fails_without_leak(bad_inst)
+
+            self.assertEqual((18420, 28420, 38420), client.fallback_loopback_ports({}))
+            self.assertEqual(
+                (19000, 29000),
+                client.fallback_loopback_ports({client.FALLBACK_PORTS_ENV: "19000,18421,bad,29000,19000"}),
+            )
+            self.assertEqual(
+                ["http://127.0.0.1:8420", "http://127.0.0.1:18420", "http://127.0.0.1:28420", "http://127.0.0.1:38420"],
+                client.loopback_candidate_urls({}),
+            )
+
+            seen_auth_headers: list[str | None] = []
+
+            class _Resp:
+                def __init__(self, body: dict):
+                    self._raw = json.dumps(body).encode("utf-8")
+
+                def read(self, _n=-1):
+                    return self._raw
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+            class _Opener:
+                def open(self, req, timeout=None):
+                    seen_auth_headers.append(req.headers.get("Authorization"))
+                    if ":8420/" in req.full_url:
+                        return _Resp({"instanceId": "wrong-inst", "version": "1.0.0"})
+                    if ":18420/" in req.full_url:
+                        return _Resp({"instanceId": "inst-abc", "version": "1.0.0"})
+                    raise client.NetworkError("network_error")
+
+            found = client.discover_loopback_api_base(
+                {client.API_TOKEN_ENV: TOKEN},
+                expected_instance_id="inst-abc",
+                opener=_Opener(),
+            )
+            self.assertEqual("http://127.0.0.1:18420", found)
+            self.assertTrue(all(h is None for h in seen_auth_headers), f"probe must never send Bearer: {seen_auth_headers}")
+
 
 if __name__ == "__main__":
     unittest.main()

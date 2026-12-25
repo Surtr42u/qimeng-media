@@ -6,9 +6,9 @@
  *   刷新/直达不丢态；排行榜 tab 激活时在顶栏下方渲染日/月/周/年榜周期行；
  * - 搜索框回车/点面板项进入搜索结果页（/app/search?q=）；
  * - 搜索历史 = localStorage（最多 20 条去重最新在前，打开面板显示前 8 条）；
- * - 下拉面板双形态（对齐旧版语义）：输入非空 = 补全列表（服务端五维候选，
- *   一行 = 搜索图标 + 名称 + 类型徽标，点行即搜）；输入为空 = 搜索历史 +
- *   推荐搜索（recommend=1 随机五维词，服务端随机、每次打开换一批）。
+ * - 下拉面板双形态（对齐旧版语义）：输入非空 = 补全列表（服务端六维候选，
+ *   一行 = 搜索图标 + 名称 + 类型徽标，tag 子标签渲染「父名 · 子集」，点行即以 q 跨类搜）；
+ *   输入为空 = 搜索历史 + 推荐搜索（recommend=1 加权+探索六维词，每次打开换一批）。
  */
 
 import { useRef, useState } from 'react'
@@ -28,13 +28,22 @@ const HISTORY_MAX_ENTRIES = 20
 /** 面板默认展示条数（超出收进「展开更多」；MOCK 常量 SEARCH_HISTORY_VISIBLE_COUNT 已废弃） */
 const HISTORY_VISIBLE_COUNT = 8
 
-/** 补全候选维度 → 徽标文案（协议 SearchSuggestionType 五个法值，缺一不可） */
+/** 补全候选维度 → 徽标文案（协议 SearchSuggestionType 六个法值，缺一不可） */
 const SUGGEST_TYPE_LABELS: Record<SearchSuggestionType, string> = {
   source: '出处',
   character: '角色',
   cosAuthor: 'COS作者',
   cosWork: 'COS作品',
   author: '作者',
+  tag: '标签',
+}
+
+/** 补全徽标：子/孙标签展示「{parentName} · 子集」，顶级标签展示「标签」 */
+function formatSuggestionBadge(item: SearchSuggestion): string {
+  if (item.type === 'tag' && item.parentName) {
+    return `${item.parentName} · 子集`
+  }
+  return SUGGEST_TYPE_LABELS[item.type]
 }
 
 /** 读取搜索历史（localStorage 损坏/类型不对时回退空数组，不抛中断渲染） */
@@ -211,14 +220,14 @@ export function TopBar() {
                       <div className="pop-suggest-list">
                         {suggestions.items.map((item) => (
                           <button
-                            key={`${item.type}|${item.name}`}
+                            key={`${item.type}|${item.parentName ?? ''}|${item.name}`}
                             className="pop-suggest-item"
                             type="button"
                             onClick={() => enterSearch(item.name)}
                           >
                             <SearchIcon className="pop-suggest-icon" />
                             <span className="pop-suggest-name">{item.name}</span>
-                            <span className="pop-suggest-badge">{SUGGEST_TYPE_LABELS[item.type]}</span>
+                            <span className="pop-suggest-badge">{formatSuggestionBadge(item)}</span>
                           </button>
                         ))}
                       </div>

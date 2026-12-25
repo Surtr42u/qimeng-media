@@ -4,6 +4,8 @@ import media.qimeng.app.core.model.AssetDetail
 import media.qimeng.app.core.model.LikeToggleResult
 import media.qimeng.app.core.model.PreviewMediaHint
 import media.qimeng.app.core.model.TagChip
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.ViewEventKind
 
 /**
@@ -36,8 +38,32 @@ interface DetailRepository {
     /** 全量标签池（GET /tags；服务端名字序——详情弹窗「其他标签」名字序降级，LEGACY §A 差异已拍板） */
     suspend fun allTags(): List<TagChip>
 
+    /** 按资产作用域与隐标签开关读取标签池（GET /tags?scope=&includeHidden=）。 */
+    suspend fun tagsByScope(scope: TagScope, includeHidden: Boolean = false): List<TagChip> = allTags()
+
     /** 新建标签（POST /tags；重名由服务端报错，调用方透传错误文案） */
     suspend fun createTag(name: String): TagChip
+
+    /** 在指定作用域新建顶级或子级标签（POST /tags）。 */
+    suspend fun createScopedTag(
+        name: String,
+        scope: TagScope,
+        parentId: String? = null,
+        hidden: Boolean = false,
+    ): TagChip = createTag(name)
+
+    /** 局部更新标签（PATCH /tags/{id}：改名 / 调父级 / 升级顶级 / 隐标签开关）。 */
+    suspend fun updateTag(
+        tagId: String,
+        name: String? = null,
+        parentId: String? = null,
+        clearParent: Boolean = false,
+        hidden: Boolean? = null,
+    ): TagChip = throw UnsupportedOperationException("updateTag 未实现")
+
+    /** 删除标签（含子标签且未指定策略时抛 [TagHasChildrenException]）。 */
+    suspend fun deleteTag(tagId: String, childPolicy: TagDeleteChildPolicy? = null): Unit =
+        throw UnsupportedOperationException("deleteTag 未实现")
 
     /** 标签整体替换（PUT /assets/{id}/tags；替换式绑定是唯一标签端点——DOMAIN_RULES §7） */
     suspend fun replaceAssetTags(assetId: String, tagIds: List<String>)

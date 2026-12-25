@@ -197,13 +197,16 @@ WITH asset_opens AS (
       AND v.asset_id IN (SELECT asset_id FROM asset_tags)
     GROUP BY v.asset_id
 )
-SELECT au.name AS tag, CAST(SUM(ao.opens) AS INTEGER) AS views
+SELECT au.id AS tag_id,
+       au.name AS tag,
+       au.scope AS scope,
+       CAST(SUM(ao.opens) AS INTEGER) AS views
 FROM asset_opens ao
 JOIN assets a ON a.asset_id = ao.asset_id
 JOIN asset_tags aa ON aa.asset_id = a.asset_id
 JOIN tags au ON au.id = aa.tag_id
-GROUP BY au.id, au.name
-ORDER BY views DESC, au.name
+GROUP BY au.id, au.name, au.scope
+ORDER BY views DESC, au.name, au.id
 LIMIT sqlc.arg(lim);
 
 -- SummarizeOpenWindow: numerator/denominator pair for the overview

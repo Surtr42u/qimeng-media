@@ -7,7 +7,10 @@ import {
   performAppBack,
   performAppForward,
   resetNavigationHistory,
+  resolveBackDeltaExcluding,
   resolveLogicalParentPath,
+  resolveUpNextAction,
+  resolveUpNextNavigation,
   syncNavigationHistory,
   type NavigateLike,
 } from './navigation-back'
@@ -176,6 +179,84 @@ describe('navigation-back 统一历史与返回调度（BL-NAV-1）', () => {
     navigate.mockClear()
     resetNavigationHistory('direct-detail')
     expect(handleAppEscape({ navigate, pathname: assetDetail('a1'), state: { backdrop: MAINTENANCE_DUPLICATES_PATH } })).toBe(true)
+    expect(navigate).toHaveBeenCalledWith(MAINTENANCE_DUPLICATES_PATH, { replace: true })
+  })
+
+  it('T-07：UpNextList 乒乓循环折叠与 goNeighbor replace 一步直回上级列表', () => {
+    resetNavigationHistory('k-dup', MAINTENANCE_DUPLICATES_PATH)
+    syncNavigationHistory('k-a1', 'PUSH', assetDetail('a1'))
+    // 模拟 goNeighbor 使用 replace 反复 1↔2 对比
+    syncNavigationHistory('k-a2', 'REPLACE', assetDetail('a2'))
+    syncNavigationHistory('k-a1b', 'REPLACE', assetDetail('a1'))
+
+    const navigate = createNavigateMock()
+    expect(performAppBack({ navigate, pathname: assetDetail('a1'), state: { backdrop: MAINTENANCE_DUPLICATES_PATH } })).toBe(true)
+    expect(navigate).toHaveBeenCalledWith(-1)
+
+    // 模拟 UpNextList：home → A → B，再点 A 应 pop(-1) 而非重复 push A
+    resetNavigationHistory('k-home', HOME_PATH)
+    syncNavigationHistory('k-a', 'PUSH', `${assetDetail('a')}?tab=cos`)
+    syncNavigationHistory('k-b', 'PUSH', `${assetDetail('b')}?tab=cos`)
+    expect(resolveUpNextNavigation(`${assetDetail('a')}?tab=cos`)).toEqual({ kind: 'pop', delta: -1 })
+    expect(resolveUpNextNavigation(`${assetDetail('c')}?tab=cos`)).toEqual({ kind: 'push' })
+    expect(resolveUpNextNavigation(`${assetDetail('b')}?tab=cos`)).toEqual({ kind: 'replace' })
+
+    // 多跳详情循环 A → B → C → A 直接折叠回 A；跨列表边界不折叠
+    const cycleStack = {
+      keys: ['k0', 'k1', 'k2', 'k3'],
+      index: 3,
+      paths: [HOME_PATH, assetDetail('a'), assetDetail('b'), assetDetail('c')],
+    }
+    expect(resolveUpNextAction(cycleStack, assetDetail('a'))).toEqual({ kind: 'pop', delta: -2 })
+    const crossListStack = {
+      keys: ['k0', 'k1', 'k2'],
+      index: 2,
+      paths: [assetDetail('a'), MAINTENANCE_DUPLICATES_PATH, assetDetail('b')],
+    }
+    expect(resolveUpNextAction(crossListStack, assetDetail('a'))).toEqual({ kind: 'push' })
+  })
+
+  it('T-07：删除资产后跳过关闭中的确认弹窗与同路径残余条目', () => {
+    resetNavigationHistory('k-dup', MAINTENANCE_DUPLICATES_PATH)
+    syncNavigationHistory('k-a1', 'PUSH', assetDetail('a1'))
+    syncNavigationHistory('k-a2', 'PUSH', assetDetail('a1'))
+    const navigate = createNavigateMock()
+    const busyConfirm = vi.fn(() => true)
+    const unregister = registerDismissHandler(busyConfirm)
+    try {
+      expect(resolveBackDeltaExcluding({
+        keys: ['k-dup', 'k-a1', 'k-a2'],
+        index: 2,
+        paths: [MAINTENANCE_DUPLICATES_PATH, assetDetail('a1'), assetDetail('a1')],
+      }, assetDetail('a1'))).toBe(-2)
+
+      expect(
+        performAppBack({
+          navigate,
+          pathname: assetDetail('a1'),
+          state: { backdrop: MAINTENANCE_DUPLICATES_PATH },
+          skipOverlays: true,
+          excludePathname: assetDetail('a1'),
+        }),
+      ).toBe(true)
+      expect(busyConfirm).not.toHaveBeenCalled()
+      expect(navigate).toHaveBeenCalledWith(-2)
+    } finally {
+      unregister()
+    }
+
+    // 直达冷启动删资产：无前序历史则 replace 回底衬
+    navigate.mockClear()
+    resetNavigationHistory('direct', assetDetail('a1'))
+    expect(
+      performAppBack({
+        navigate,
+        pathname: assetDetail('a1'),
+        state: { backdrop: MAINTENANCE_DUPLICATES_PATH },
+        skipOverlays: true,
+        excludePathname: assetDetail('a1'),
+      }),
+    ).toBe(true)
     expect(navigate).toHaveBeenCalledWith(MAINTENANCE_DUPLICATES_PATH, { replace: true })
   })
 })

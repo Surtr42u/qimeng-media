@@ -4,14 +4,14 @@
 
 -- name: ListTags :many
 -- Tag pool + per-tag file count (LEFT JOIN keeps zero-ref tags).
--- Order: name ASC -- filter panels and other non-detail scenes use
+-- Order: scope, name, id -- filter panels and other non-detail scenes use
 -- name order (LEGACY_REQUIREMENTS A: only the detail-page tag popup
 -- uses association-time order, which is ListAssetTagRefs in browse.sql).
-SELECT t.id, t.name, COUNT(at.asset_id) AS file_count
+SELECT t.id, t.scope, t.name, t.parent_id, t.hidden, t.created_at, COUNT(at.asset_id) AS file_count
 FROM tags t
 LEFT JOIN asset_tags at ON at.tag_id = t.id
 GROUP BY t.id
-ORDER BY t.name;
+ORDER BY t.scope, t.name, t.id;
 
 -- name: CreateTag :one
 INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?) RETURNING *;
@@ -108,3 +108,83 @@ UPDATE assets SET tag_set_updated_at = ? WHERE asset_id = ?;
 -- the affected set is unrecoverable. Those assets' tag sets changed ->
 -- each needs a TouchAssetTagSet bump (DOMAIN_RULES 10).
 SELECT asset_id FROM asset_tags WHERE tag_id = ?;
+
+-- ============ Scoped hierarchical tags v2 (migration 0031, ADR-0060) ============
+
+-- name: ListTagsScoped :many
+-- Scoped tag pool with optional scope filter and hidden toggle.
+SELECT t.id, t.scope, t.name, t.parent_id, t.hidden, t.created_at, COUNT(at.asset_id) AS file_count
+FROM tags t
+LEFT JOIN asset_tags at ON at.tag_id = t.id
+WHERE (sqlc.narg(scope) IS NULL OR t.scope = sqlc.narg(scope))
+  AND (sqlc.arg(include_hidden) = 1 OR t.hidden = 0)
+GROUP BY t.id
+ORDER BY t.scope, t.name, t.id;
+
+-- name: ListAllTags :many
+-- Lightweight full tag table read for in-memory tree/ancestor/descendant math.
+SELECT id, scope, name, parent_id, hidden, created_at
+FROM tags
+ORDER BY scope, name, id;
+
+-- name: CreateScopedTag :one
+INSERT INTO tags (id, scope, name, parent_id, hidden, created_at)
+VALUES (?, ?, ?, ?, ?, ?)
+RETURNING *;
+
+-- name: GetTagByScopeAndName :one
+SELECT * FROM tags
+WHERE scope = ? AND name = ?;
+
+-- name: UpdateTag :one
+UPDATE tags
+SET name = ?, parent_id = ?, hidden = ?
+WHERE id = ?
+RETURNING *;
+
+-- name: ListChildTags :many
+SELECT id, scope, name, parent_id, hidden, created_at
+FROM tags
+WHERE parent_id = ?
+ORDER BY name, id;
+
+-- name: ReparentChildTags :exec
+UPDATE tags
+SET parent_id = sqlc.narg(new_parent_id)
+WHERE parent_id = sqlc.arg(old_parent_id);
+
+-- name: DeleteTagsByIDs :exec
+DELETE FROM tags
+WHERE id IN (SELECT value FROM json_each(sqlc.arg(tag_ids_json)));
+
+-- name: ListAssetIDsByTags :many
+SELECT DISTINCT asset_id
+FROM asset_tags
+WHERE tag_id IN (SELECT value FROM json_each(sqlc.arg(tag_ids_json)))
+ORDER BY asset_id;
+
+-- name: RemoveAssetTagsByIDs :execrows
+DELETE FROM asset_tags
+WHERE asset_id = sqlc.arg(asset_id)
+  AND tag_id IN (SELECT value FROM json_each(sqlc.arg(tag_ids_json)));
+
+-- name: AddAssetTagIgnore :exec
+INSERT OR IGNORE INTO asset_tags (asset_id, tag_id, created_at, origin)
+VALUES (?, ?, ?, ?);
+
+-- name: ListAllAssetTagDetails :many
+-- Broad recommendation v2 tag details (column list identical to
+-- ListAssetTagDetailsForAssets for zero-copy generic conversion).
+SELECT at.asset_id, t.id AS tag_id, t.scope, t.name, t.parent_id
+FROM asset_tags at
+JOIN tags t ON t.id = at.tag_id
+ORDER BY at.asset_id, t.scope, t.name, t.id;
+
+-- name: ListAssetTagDetailsForAssets :many
+-- Sparse recommendation v2 tag details (column list identical to
+-- ListAllAssetTagDetails).
+SELECT at.asset_id, t.id AS tag_id, t.scope, t.name, t.parent_id
+FROM asset_tags at
+JOIN tags t ON t.id = at.tag_id
+WHERE at.asset_id IN (SELECT value FROM json_each(sqlc.arg(asset_ids_json)))
+ORDER BY at.asset_id, t.scope, t.name, t.id;

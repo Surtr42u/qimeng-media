@@ -9,10 +9,21 @@ package media.qimeng.app.core.model
  * （GET /tags 全量）；message=面板内操作反馈（标签重名/操作失败专用语义，文案由 UI 层用
  * strings.xml 落地——VM 只发语义不触 Android 资源）。
  */
+data class PendingTagDelete(
+    val tagId: String,
+    val tagName: String,
+    val childCount: Int,
+    val affectedAssetCount: Int,
+)
+
 data class FilterPanelUiState(
     val visible: Boolean = false,
     val draft: AlbumPanelDraft = AlbumPanelDraft(),
     val tags: List<TagSummary> = emptyList(),
+    val tagScope: TagScope = TagScope.VIDEO,
+    val tagScopeLocked: Boolean = false,
+    val showHiddenTags: Boolean = false,
+    val pendingTagDelete: PendingTagDelete? = null,
     val message: PanelFeedback? = null,
 )
 

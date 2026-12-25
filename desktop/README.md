@@ -54,7 +54,7 @@ npm run build     # 出包（产物在 src-tauri/target/release/bundle/）
 
 ## 行为说明
 
-- **保存前实例探活**：设置窗提交地址后，在 Rust 侧向 `<normalized>/api/v1/instance` 发起匿名 `GET` 探活（5 秒超时、禁用重定向、限制 64 KiB 响应体，严格校验 HTTP 200 与非空 `instanceId`），失败不覆盖既有 `server.json` 与 `ServerState` 并返回中文提示；不放宽设置窗 CSP 或服务端 CORS。
+- **保存前实例探活与直接启动自动追端口（`T-08`）**：设置窗提交地址（含可选备用穿透/远程地址 `fallback_urls`）后，在 Rust 侧向 `<normalized>/api/v1/instance` 发起匿名 `GET` 探活（5 秒超时、禁用重定向、限制 64 KiB 响应体，严格校验 HTTP 200 与非空 `instanceId` 并落盘 `server.json` 的 `instance_id`），失败不覆盖既有配置；无 `--server-url` 直接启动且主地址不可达时，本机回环按安全规则（禁符号链接、≤16 KiB、仅信任回环地址）读 `runtime-endpoint.json` 并探短备选端口（`8420/18420/28420/38420`），局域网 IP 探同主机备选端口及 UDP `18421` 发现，仍不可达再试 `fallback_urls`——所有候选均须先匿名校验 `instanceId` 与已保存 `instance_id` 严格一致后方更新 `ServerState` 导航守卫。
 - **完整 origin 导航与子窗守卫**：主窗与受管子窗的 `on_navigation` 与 `on_new_window` 均按完整 origin `(scheme, host, port_or_known_default)` 校验（处理 `http:80` / `https:443` 等价，保留 `about:blank` 兜底，拒绝跨 scheme、不同端口、不同主机与非法 scheme）。
 - **切换服务器自动关闭旧子窗**：探活成功并更新 `ServerState` 后、跳转主窗前，遍历关闭全部非 `main`、非 `setup` 子窗口，避免切服残留旧服原件子窗（`WindowEvent::Destroyed` 仅在主窗与设置窗均不存在时退出）。
 - **CSP（2026-09-20 审计 R14）**：`tauri.conf.json` 的 CSP 只注入本地页
@@ -77,10 +77,11 @@ desktop/
     ├── capabilities/       # ACL：core:default 最小权限
     ├── icons/              # `npm run icon` 生成，勿手工编辑
     └── src/
-        ├── main.rs         # 窗口/托盘/命令编排 + 主/子窗守卫 + 切服关子窗
-        ├── probe.rs        # 保存前 Rust 侧 /api/v1/instance 探活与响应校验（带单测）
-        ├── server_config.rs# 地址规范化 + 完整 origin 导航守卫纯函数 + 配置读写（带单测）
-        └── titlebar.js     # 无边框窗口的顶栏注入脚本（见下方跨仓契约）
+        ├── main.rs             # 窗口/托盘/命令编排 + 启动追端口 + 主/子窗守卫 + 切服关子窗
+        ├── endpoint_resolve.rs # 回环 runtime-endpoint.json / 短备选端口 / UDP 18421 / fallback_urls 同 instanceId 追端口（带单测）
+        ├── probe.rs            # 保存前与启动追端口匿名 /api/v1/instance 探活与响应校验（带单测）
+        ├── server_config.rs    # 地址规范化 + 完整 origin 导航守卫纯函数 + server.json（兼容旧单字段与 instance_id/fallback_urls）
+        └── titlebar.js         # 无边框窗口的顶栏注入脚本（见下方跨仓契约）
 ```
 
 ## 跨仓契约：Web TopBar ↔ titlebar.js

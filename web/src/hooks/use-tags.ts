@@ -1,29 +1,83 @@
 /**
- * 标签 hooks（搜索页标签池/顶栏推荐词消费；铁律 7：组件不直接调 API）。
- * 数据源 GET /tags（全量标签池，含 id/name/fileCount——规模可控，全量加载）；
- * POST /tags 新建后失效列表（服务端按 name 去重，重复创建由调用方先查同名避免）。
+ * 双域层级标签 hooks（ADR-0060 / T-03；铁律 7：组件不直接调 API）。
+ * 数据源 GET/POST/PATCH/DELETE /api/v1/tags：支持 scope（video/image）与
+ * includeHidden 查询过滤；所有变更统一失效 tags 与 assets 根键缓存。
  */
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getApiV1Tags, postApiV1Tags } from '@/api/generated'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import {
+  deleteApiV1TagsByTagId,
+  getApiV1Tags,
+  patchApiV1TagsByTagId,
+  postApiV1Tags,
+  type CreateTagRequest,
+  type TagDeleteChildPolicy,
+  type TagScope,
+  type UpdateTagRequest,
+} from '@/api/generated'
 import { unwrapSdkResult } from '@/lib/api-client'
-import { TAGS_QUERY_KEY } from '@/lib/query-keys'
+import { ASSETS_QUERY_KEY, TAGS_QUERY_KEY } from '@/lib/query-keys'
 import { sortTagsByName } from '@/lib/tag-order'
 
-/** 标签池全量列表（名称/文件数，按中文拼音 + 数字自然序排列） */
-export function useTags() {
+export interface UseTagsOptions {
+  scope?: TagScope
+  includeHidden?: boolean
+}
+
+function invalidateTagRelated(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: TAGS_QUERY_KEY })
+  void qc.invalidateQueries({ queryKey: ASSETS_QUERY_KEY })
+}
+
+/** 双域层级标签列表（支持按作用域与隐标签过滤，按中文拼音 + 数字自然序排序） */
+export function useTags(options?: UseTagsOptions) {
+  const scope = options?.scope
+  const includeHidden = Boolean(options?.includeHidden)
   return useQuery({
-    queryKey: TAGS_QUERY_KEY,
-    queryFn: () => unwrapSdkResult(getApiV1Tags()),
+    queryKey: [...TAGS_QUERY_KEY, scope ?? 'all', includeHidden],
+    queryFn: () =>
+      unwrapSdkResult(
+        getApiV1Tags({
+          query: {
+            ...(scope ? { scope } : {}),
+            ...(includeHidden ? { includeHidden: true } : {}),
+          },
+        }),
+      ),
     select: sortTagsByName,
   })
 }
 
-/** 新建标签（返回新 Tag 含 id，调用方据此自动选中）；成功后失效标签池 */
+/** 新建标签（支持指定 scope/parentId/hidden）；成功后失效标签池与相关资产缓存 */
 export function useCreateTag() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (name: string) => unwrapSdkResult(postApiV1Tags({ body: { name } })),
-    onSuccess: () => qc.invalidateQueries({ queryKey: TAGS_QUERY_KEY }),
+    mutationFn: (body: CreateTagRequest) => unwrapSdkResult(postApiV1Tags({ body })),
+    onSuccess: () => invalidateTagRelated(qc),
+  })
+}
+
+/** 更新标签（改名、调整父级/clearParent 升级顶级、切换隐标签）；成功后失效标签与资产缓存 */
+export function useUpdateTag() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (args: { tagId: string; body: UpdateTagRequest }) =>
+      unwrapSdkResult(patchApiV1TagsByTagId({ path: { tagId: args.tagId }, body: args.body })),
+    onSuccess: () => invalidateTagRelated(qc),
+  })
+}
+
+/** 删除标签（存在子标签且未指定 childPolicy 时抛出 409 TAG_HAS_CHILDREN 供弹窗解析） */
+export function useDeleteTag() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (args: { tagId: string; childPolicy?: TagDeleteChildPolicy }) =>
+      unwrapSdkResult(
+        deleteApiV1TagsByTagId({
+          path: { tagId: args.tagId },
+          ...(args.childPolicy ? { query: { childPolicy: args.childPolicy } } : {}),
+        }),
+      ),
+    onSuccess: () => invalidateTagRelated(qc),
   })
 }

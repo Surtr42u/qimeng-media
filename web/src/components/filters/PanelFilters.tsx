@@ -6,8 +6,7 @@
  * 类名与原型逐字一致（styles/prototype.css 消费），布局数值不动。
  */
 
-import type { Tag } from '@/api/generated'
-import { sortTagsByName } from '@/lib/tag-order'
+import type { Tag, TagScope } from '@/api/generated'
 import {
   ORDER_OPTIONS,
   PLAYS_OPTIONS,
@@ -20,11 +19,7 @@ import {
 } from '@/lib/panel-filters'
 import { Pill } from '@/components/ui/pill'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
-
-/** 新建标签输入的字数上限（客户端自定值，原型沿袭——协议无标签名长度上限，
- *  服务端只拦空名；截断只发生在输入框层，超长粘贴不炸布局即可，2026-09-20
- *  全库审查自裸魔法值提常量）。 */
-const TAG_NAME_MAX_LENGTH = 12
+import { PanelTagTree } from './PanelTagTree'
 
 function FilterRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -72,75 +67,19 @@ function YearRange({
   )
 }
 
-interface TagRowProps {
-  pool: Tag[]
-  selected: string[]
-  inputOpen: boolean
-  onToggle: (tagId: string) => void
-  onRemove: (tagId: string) => void
-  onOpenInput: () => void
-  onCloseInput: () => void
-  onAdd: (raw: string) => void
-}
-
-/** 标签行：全量标签池 pill（点击切换选中、× 取消选中）+ 「+ 添加」与内联输入互斥切换 */
-function TagRow({ pool, selected, inputOpen, onToggle, onRemove, onOpenInput, onCloseInput, onAdd }: TagRowProps) {
-  return (
-    <FilterRow label="标签">
-      {pool.map((t) => (
-        <Pill
-          key={t.id ?? t.name}
-          className="pill-tag"
-          active={selected.includes(t.id ?? '')}
-          onClick={() => onToggle(t.id ?? '')}
-        >
-          {t.name}
-          <span
-            className="tag-x"
-            title="移除该标签筛选"
-            onClick={(e) => {
-              e.stopPropagation()
-              onRemove(t.id ?? '')
-            }}
-          >
-            ×
-          </span>
-        </Pill>
-      ))}
-      {inputOpen ? (
-        <input
-          className="tag-input"
-          type="text"
-          placeholder="新标签，回车添加"
-          maxLength={TAG_NAME_MAX_LENGTH}
-          autoFocus
-          onKeyDown={(e) => {
-            // 回车入池并收起（原型 innerHTML 重渲染后输入框复位）；Esc 直接还原
-            if (e.key === 'Enter') onAdd(e.currentTarget.value)
-            if (e.key === 'Enter' || e.key === 'Escape') onCloseInput()
-          }}
-          onBlur={(e) => {
-            if (e.currentTarget.value.trim()) onAdd(e.currentTarget.value)
-            onCloseInput()
-          }}
-        />
-      ) : (
-        <Pill className="pill-add" onClick={onOpenInput}>
-          + 添加
-        </Pill>
-      )}
-    </FilterRow>
-  )
-}
-
 export interface PanelFiltersProps {
   /** 面板折叠开关（父组件「更多筛选」按钮驱动，照原型 hidden 语义） */
   hidden: boolean
   state: PanelFilterState
-  /** 标签池（服务端全量，经 sortTagsByName 按中文拼音与数字自然序排列） */
+  /** 当前作用域标签池（经 buildTagTree 按中文拼音与数字自然序建树） */
   tagPool: Tag[]
+  tagScope: TagScope
+  scopeLocked: boolean
+  showHidden: boolean
   tagInputOpen: boolean
   setFilter: <K extends keyof PanelFilterState>(key: K, value: PanelFilterState[K]) => void
+  onChangeTagScope: (scope: TagScope) => void
+  onToggleShowHidden: () => void
   onToggleTag: (tagId: string) => void
   onRemoveTag: (tagId: string) => void
   onOpenTagInput: () => void
@@ -148,21 +87,24 @@ export interface PanelFiltersProps {
   onAddTag: (raw: string) => void
 }
 
-/** 「更多筛选」面板：排序/顺位/播放次数/大小/时间/标签模式/标签池（面板折叠由父组件控制 hidden） */
+/** 「更多筛选」面板：排序/顺位/播放次数/大小/时间/标签模式/双域层级标签树（面板折叠由父组件控制 hidden） */
 export function PanelFilters({
   hidden,
   state,
   tagPool,
+  tagScope,
+  scopeLocked,
+  showHidden,
   tagInputOpen,
   setFilter,
+  onChangeTagScope,
+  onToggleShowHidden,
   onToggleTag,
   onRemoveTag,
   onOpenTagInput,
   onCloseTagInput,
   onAddTag,
 }: PanelFiltersProps) {
-  const sortedPool = sortTagsByName(tagPool)
-
   return (
     <div className="search-filters" hidden={hidden}>
       <div>
@@ -215,10 +157,15 @@ export function PanelFilters({
             </Pill>
           ))}
         </FilterRow>
-        <TagRow
-          pool={sortedPool}
+        <PanelTagTree
+          tagPool={tagPool}
+          tagScope={tagScope}
+          scopeLocked={scopeLocked}
+          showHidden={showHidden}
           selected={state.tags}
           inputOpen={tagInputOpen}
+          onChangeScope={onChangeTagScope}
+          onToggleShowHidden={onToggleShowHidden}
           onToggle={onToggleTag}
           onRemove={onRemoveTag}
           onOpenInput={onOpenTagInput}

@@ -15,6 +15,8 @@ internal data class RankRowUi(
     val valueText: String?,
     val progressValue: Long,
     val progressMax: Long,
+    val rowKey: String = "",
+    val badge: String? = null,
     val onClick: (() -> Unit)? = null,
 )
 
@@ -129,7 +131,7 @@ internal fun authorRankRows(
     }
 }
 
-/** 常看标签排行行（旧版同构：副标题「标签」） */
+/** 常看标签排行行（以 tagId 为稳定 key，附轻徽标区分视频/图集作用域） */
 internal fun tagRankRows(
     state: StatsDetailUiState,
     onEntryClick: (TopTagEntry) -> Unit,
@@ -143,6 +145,8 @@ internal fun tagRankRows(
             valueText = "${entry.views} 次",
             progressValue = entry.views.toLong(),
             progressMax = maxValue.toLong(),
+            rowKey = entry.tagId,
+            badge = entry.scope.shortLabel,
             onClick = { onEntryClick(entry) },
         )
     }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,5 +271,58 @@ func TestSearchWithSortAndPaginationParams(t *testing.T) {
 	}
 	if page.NextCursor != nil {
 		t.Fatalf("仅 1 条命中不应有游标: %v", *page.NextCursor)
+	}
+}
+
+// TestSearchCrossMediaTypeScopedAndHiddenTags 锁定 ADR-0060 / T-01 跨类搜索红线：
+//   - 同名标签「丝袜」在 video 与 image 两池分别存在时，搜 q=丝袜必须同时返回视频与图集；
+//   - 叠加 mediaType=video / image 胶囊可分别收窄；
+//   - 隐标签（hidden=true）在全文搜索中照常命中。
+func TestSearchCrossMediaTypeScopedAndHiddenTags(t *testing.T) {
+	env := newTestEnv(t)
+	vidTag := createScopedTag(t, env, "丝袜", "video")
+	imgTag := createScopedTag(t, env, "丝袜", "image")
+
+	// 额外创建图集隐标签。
+	resp := env.do(t, http.MethodPost, "/api/v1/tags", `{"name":"隐秘质感","scope":"image","hidden":true}`)
+	var hiddenTag gen.Tag
+	if err := decodeBody(resp, &hiddenTag); err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("创建隐标签失败: status=%d err=%v", resp.StatusCode, err)
+	}
+	closeBody(resp)
+
+	imgAsset, _ := env.assetIDByName(t, "a.jpg")
+	vidAsset, _ := env.assetIDByName(t, "c.mp4")
+
+	bind := func(assetID string, ids ...string) {
+		t.Helper()
+		body := `{"tagIds":["` + strings.Join(ids, `","`) + `"]}`
+		r := env.do(t, http.MethodPut, "/api/v1/assets/"+assetID+"/tags", body)
+		closeBody(r)
+		if r.StatusCode != http.StatusNoContent {
+			t.Fatalf("绑定标签期望 204，得到 %d", r.StatusCode)
+		}
+	}
+	bind(vidAsset, vidTag)
+	bind(imgAsset, imgTag, *hiddenTag.Id)
+
+	// 1. 搜「丝袜」必须同时命中 a.jpg 与 c.mp4。
+	both := names(searchItems(t, env, "q="+url.QueryEscape("丝袜")))
+	if len(both) != 2 {
+		t.Fatalf("q=丝袜 必须同时返回视频与图集 2 条，得到 %v", both)
+	}
+	// 2. 叠加类型收窄。
+	onlyVid := names(searchItems(t, env, "q="+url.QueryEscape("丝袜")+"&mediaType=video"))
+	if len(onlyVid) != 1 || onlyVid[0] != "c.mp4" {
+		t.Fatalf("q=丝袜&mediaType=video 应只命中 c.mp4，得到 %v", onlyVid)
+	}
+	onlyImg := names(searchItems(t, env, "q="+url.QueryEscape("丝袜")+"&mediaType=image"))
+	if len(onlyImg) != 1 || onlyImg[0] != "a.jpg" {
+		t.Fatalf("q=丝袜&mediaType=image 应只命中 a.jpg，得到 %v", onlyImg)
+	}
+	// 3. 隐标签照常命中全文搜索。
+	hidHit := names(searchItems(t, env, "q="+url.QueryEscape("隐秘质感")))
+	if len(hidHit) != 1 || hidHit[0] != "a.jpg" {
+		t.Fatalf("q=隐秘质感（隐标签）应命中 a.jpg，得到 %v", hidHit)
 	}
 }

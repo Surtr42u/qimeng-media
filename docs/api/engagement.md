@@ -33,13 +33,12 @@ assetId 命中 → `outcome=ok`（带 fileName 也不重映射）；
 
 ## 标签
 
-端点：GET/POST /tags、DELETE /tags/{id}、PUT /assets/{id}/tags、**DELETE /assets/{id}/tags/{tag}**
+端点：`GET/POST /tags`、**`PATCH /tags/{tagId}`**、`DELETE /tags/{tagId}`、`PUT /assets/{id}/tags`、`DELETE /assets/{id}/tags/{tag}`（[ADR-0060](../adr/0060-双域内置层级标签与动态自适应推荐.md) / Migration `0031`）
 
-全局池；
-删除级联清理关联；
-替换式绑定；
-**2026-09-09 协议批 P2 新增逐条解除**（#32）：按 URL 编码标签名删单条关联，其余关联 created_at 不动（区别整体替换的刷新语义）；
-幂等=标签存在但未挂载→204，资产不存在或标签池无此名→404（含 `/` 的标签名不适用，走 PUT 全量替换）
+- **双域与层级**：`GET /tags` 支持可选 `scope=video|image` 与 `includeHidden=true`（默认过滤隐标签），返回 `{id, scope, name, parentId, hidden, fileCount}`；`POST /tags` 缺省 `scope=video`，同 `scope` 重名 `409 TAG_EXISTS`，跨池设父 / 自引用 / 成环 / 树深 > 3 返 `400 INVALID_PARAM`。
+- **修改与隐标签**：`PATCH /tags/{tagId}` 支持 `name`、`parentId`（`clearParent: true` 显式升级顶级，优先于 `parentId`）与 `hidden`（隐标签默认不占选择器版面，搜索与推荐照常生效）；**`PATCH`/`DELETE /tags/{tagId}` 维持管理员会话独占，AI 凭据返回 `403 FORBIDDEN_SCOPE`**。
+- **删父 3 策略**：`DELETE /tags/{tagId}` 若存在子标签且未传 `childPolicy`，返回 **`409 TAG_HAS_CHILDREN`**（`details` 含 `childCount`/`directChildCount`/`affectedAssetCount`）；传 `?childPolicy=promote` 升级子标签至原祖父/顶级，传 `?childPolicy=cascade` 连同全部子孙删除并刷新受影响资产 `tag_set_updated_at`。
+- **资产绑定与单解绑**：`PUT /assets/{id}/tags`（整体替换，事务内校验同 `scope` 并自动补齐全部祖先、移除父时联动移除子孙）；`DELETE /assets/{id}/tags/{tag}` 按资产所属 `scope` 幂等解除单标签及其子孙，其余关联 `created_at` 不动（未挂载→204，资产不存在或该池无此名→404；含 `/` 名走 `PUT`）。详规见 [行为专题](../domain/engagement.md)。
 
 ## 时间轴
 
@@ -55,15 +54,7 @@ assetId 命中 → `outcome=ok`（带 fileName 也不重映射）；
 
 端点：GET /recommendations、GET /rankings、GET/PUT /recommendations/prefs
 
-10 维算法（seed 控制打散；
-**2026-09-05 增 `cosOnly` 参数**（true=COS 推荐模式）；
-**同日增 `offset` 参数**（/recommendations 与 /rankings 各一，default 0/min 0，与 limit 组合翻页切片——首页三 tab 触底加载的数据面；
-推荐流在短期 ID 顺序快照内切片；过期/淘汰/结构变更后可能重排，客户端仍按 assetId 去重兜底）：true=COS 推荐模式——候选集限定 COS 关联资产，同套打分/权重回收/每日惩罚照跑，首页 cos tab 数据源；
-false=常规流缺省排除 COS）；
-纯热度排行（日/周/月/年/季（近 90 天）/总，period=quarter 为 2026-09-03 新增；
-limit 缺省 50、协议已声明 minimum 1/maximum 200 越界 400（2026-09-20 审计清偿批 R5 补声明，协议债关闭——与 server pagination.go maxRankingLimit 双写同步）；
-2026-09-03 起响应填充 viewCount/playCount 供卡片角标）；
-8 个加权维度 + 随机扰动上限，共 9 项偏好
+动态自适应推荐算法 v2（`seed` 控制确定性打散，`cosOnly` 实现常规与 COS 候选/分位/亲和/快照键 100% 物理隔离；`offset`+`limit` 切片共享 60s 顺序快照，详规见 [推荐专题](../domain/recommendation.md)）；纯热度排行（日/周/月/年/季/总，`limit` 1–200，响应填充 `viewCount`/`playCount`）。`RecommendPrefs` 升级为以 `mode: smart|focused|explore`（默认 `smart`）为核心，`GET /recommendations/prefs` 回显 `mode` 与代表性已弃用 9 权重字段兼容旧端，`PUT` 接受 `mode`（非法 `400`）或旧 9 字段平滑映射并持久化精简 `{"mode":"..."}`。
 
 推荐和排行成功响应恒带 `X-Qimeng-Next-Offset`：非负值为下一段原始顺序偏移，-1 到底。资格复核可使中间页缩短甚至为空，客户端仍须按头继续，不能按条数提前结束。响应数组结构保留；新客户端对无该头的旧服务端才回退页长判断，新服务端须配套更新 Web，旧 Web 不具备短页续载能力。
 
@@ -71,7 +62,7 @@ limit 缺省 50、协议已声明 minimum 1/maximum 200 越界 400（2026-09-20 
 
 推荐输入装载由 store 按候选规模选择计划，完整候选与评分不变；60s 顺序快照跨分页复用，展示计数仍只对实际返回项回写；策略、额外 COUNT 代价和测量范围见 [推荐专题](../domain/recommendation.md#16-输入装载策略与性能边界)。
 
-seed>0 的同分打散按桶首最高分限制 0.05 跨度，避免相邻小分差链式吞并；刷新顺序因此可能改变。固定评分公式与参数不变，评估和剩余边界见 [算法评估](../domain/recommendation.md#17-算法评估与本轮调整)。
+`seed > 0` 的同分打散按桶首最高分限制 `0.05` 跨度，避免相邻小分差链式吞并，随后执行滑动窗口防连刷重排；完整公式与不变量见 [推荐专题](../domain/recommendation.md#14-排序后处理与隔离不变量)。
 
 ## 统计
 
@@ -83,7 +74,7 @@ seed>0 的同分打散按桶首最高分限制 0.05 跨度，避免相邻小分�
 **2026-09-14 响应再增分类型/分来源大小**：`per_type_size_bytes`（image/video/animated_image 各自 size_bytes 求和，image 不含动图——物理占用口径与 imageCount 计数不同）与 `per_source_size_bytes`（normal/cos，谓词同来源库存），两组各键之和 = totalSizeBytes，无资产的键=0（DOMAIN_RULES §5））；
 趋势按 asset_daily_stats 物化表（仅现存资产，随资产删除级联清理、可由事件流全量重建），**P2 增可选 `source=normal|cos` 来源桶过滤**（口径同 §6 分区判定）；
 分桶：range=day/week/month/quarter/year 固定粒度 + 2026-09-03 新增 7d（近 7 天逐日）/90d（近 90 天逐日），all 按数据跨度动态选粒度（≤12 周周 / 12 周~24 月月 / 更长季）全量不丢弃、总和守恒（DOMAIN_RULES §5）；
-**P2 新增三榜单端点**（事件流聚合、range 窗口与 trends 同款、limit 缺省 20 上限 50、仅现存资产入榜）：most-viewed（metric=views 按窗口 open 次数 / metric=seconds 按窗口 dwell 秒累计，无 dwell 不进 seconds 榜）、top-authors（作者资产 open 次数，COS 作者按 COS 资产计）、top-tags（带标签资产 open 次数）；
+**P2 新增三榜单端点**（事件流聚合、range 窗口与 trends 同款、limit 缺省 20 上限 50、仅现存资产入榜）：most-viewed（metric=views 按窗口 open 次数 / metric=seconds 按窗口 dwell 秒累计，无 dwell 不进 seconds 榜）、top-authors（作者资产 open 次数，COS 作者按 COS 资产计）、top-tags（按 **`tagId` + `scope`** 聚合带标签资产 `open` 次数，`TopTagItem` 必填 `tagId`/`tag`/`scope`/`views`，跨池同名标签分开计数）；
 秒数全链路整数口径（2026-09-20 R7 闭环）：客户端可上报小数秒、服务端逐事件向零截断入库，物化/榜单/趋势聚合全整数（DOMAIN_RULES §5）
 
 作者/标签热榜先按资产汇总 open 后展开关联，避免共享作品放大事件中间行；窗口、共享归属与同分顺序仍按 [统计专题](../domain/statistics.md#热榜查询策略与性能边界)。

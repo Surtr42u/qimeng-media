@@ -1,11 +1,11 @@
-// tags.go：标签池、资产标签绑定（替换式）、时间轴标签端点。
-// 领域语义见 docs/DOMAIN_RULES §7：标签池全局唯一命名、删除级联清理
-// 关联、PUT 绑定 = 整体替换。
+// tags.go：双域内置层级标签池、资产标签绑定（替换式/单解绑）与时间轴标签端点。
+// 领域语义见 docs/DOMAIN_RULES §7 与 ADR-0060：video/image 双池独立、3 级层级树、
+// 隐标签、删父 3 策略、写时补祖先、删父联删子孙；核心事务逻辑下沉 mediawrite。
 package httpapi
 
 import (
-	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -19,86 +19,217 @@ import (
 	"qimeng-media/server/internal/store/db"
 )
 
-// GetApiV1Tags 标签池（含每标签关联文件数）。
-func (s *Server) GetApiV1Tags(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.q.ListTags(r.Context())
+func genTag(id, scope, name string, parentID sql.NullString, hidden int64, fileCount int) gen.Tag {
+	sc := gen.TagScope(scope)
+	hid := hidden != 0
+	fc := fileCount
+	out := gen.Tag{
+		Id:        &id,
+		Scope:     &sc,
+		Name:      &name,
+		Hidden:    &hid,
+		FileCount: &fc,
+	}
+	if parentID.Valid && parentID.String != "" {
+		pid := parentID.String
+		out.ParentId = &pid
+	}
+	return out
+}
+
+// GetApiV1Tags 标签池（支持可选 scope 过滤与 includeHidden 开关，返回完整层级字段与关联数）。
+func (s *Server) GetApiV1Tags(w http.ResponseWriter, r *http.Request, params gen.GetApiV1TagsParams) {
+	var scopeParam any = sql.NullString{}
+	if params.Scope != nil {
+		if !params.Scope.Valid() {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "scope 只允许 video 或 image")
+			return
+		}
+		scopeParam = sql.NullString{String: string(*params.Scope), Valid: true}
+	}
+	var includeHidden int64
+	if params.IncludeHidden != nil && *params.IncludeHidden {
+		includeHidden = 1
+	}
+	rows, err := s.q.ListTagsScoped(r.Context(), db.ListTagsScopedParams{
+		Scope:         scopeParam,
+		IncludeHidden: includeHidden,
+	})
 	if err != nil {
 		s.internalErr(w, "查询标签池", err)
 		return
 	}
 	items := make([]gen.Tag, 0, len(rows))
 	for _, t := range rows {
-		id, name := t.ID, t.Name
-		fc := int(t.FileCount)
-		items = append(items, gen.Tag{Id: &id, Name: &name, FileCount: &fc})
+		items = append(items, genTag(t.ID, t.Scope, t.Name, t.ParentID, t.Hidden, int(t.FileCount)))
 	}
 	writeJSON(w, http.StatusOK, items)
 }
 
-// PostApiV1Tags 新建标签。重名 409（tags.name 唯一约束的显式前置检查，
-// 让客户端拿到 Conflict 语义而不是 500 约束错误）。
+// PostApiV1Tags 新建标签（缺省 scope=video；同 scope 重名 409，跨池/深度超限 400）。
 func (s *Server) PostApiV1Tags(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name string `json:"name"`
-	}
+	var req gen.CreateTagRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		writeErr(w, http.StatusBadRequest, codeInvalidParam, "标签名不能为空")
-		return
-	}
-	if _, err := s.q.GetTagByName(r.Context(), name); err == nil {
-		writeErr(w, http.StatusConflict, codeTagExists, "同名标签已存在")
-		return
-	}
-	t, err := s.q.CreateTag(r.Context(), db.CreateTagParams{
-		ID:        uuid.NewString(),
-		Name:      name,
-		CreatedAt: store.FormatTimestamp(s.now()),
-	})
-	if err != nil {
-		s.internalErr(w, "创建标签", err)
-		return
-	}
-	id := t.ID
-	fc := 0
-	writeJSON(w, http.StatusCreated, gen.Tag{Id: &id, Name: &name, FileCount: &fc})
-}
-
-// DeleteApiV1TagsTagId 删除标签（外键级联清理全部资产绑定；媒体文件不动）。
-func (s *Server) DeleteApiV1TagsTagId(w http.ResponseWriter, r *http.Request, tagID string) {
-	if _, err := s.q.GetTag(r.Context(), tagID); errors.Is(err, sql.ErrNoRows) {
-		writeErr(w, http.StatusNotFound, codeNotFound, "标签不存在")
-		return
-	} else if err != nil {
-		s.internalErr(w, "查询标签", err)
-		return
-	}
-	// 受影响资产名单先取（§10 级联清关联随动；删除后关联行消失无法回溯）。
-	affectedAssetIDs, err := s.q.ListAssetIDsByTag(r.Context(), tagID)
-	if err != nil {
-		s.internalErr(w, "查询标签关联资产", err)
-		return
-	}
-	if err := s.q.DeleteTag(r.Context(), tagID); err != nil {
-		s.internalErr(w, "删除标签", err)
-		return
-	}
-	// 级联清关联也是标签组变更（§10）：受影响资产逐一随动。名单必须在删除前取
-	// （删除后 asset_tags 行已级联消失，无法回溯受影响集）。
-	for _, id := range affectedAssetIDs {
-		if err := s.touchAssetTagSetNow(r.Context(), id); err != nil {
-			s.internalErr(w, "更新标签组改动时间", err)
+	scope := mediawrite.TagScopeVideo
+	if req.Scope != nil {
+		if !req.Scope.Valid() {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "scope 只允许 video 或 image")
 			return
 		}
+		scope = string(*req.Scope)
+	}
+	hidden := req.Hidden != nil && *req.Hidden
+
+	created, err := s.writes.CreateTag(r.Context(), mediawrite.CreateTagInput{
+		Name:     req.Name,
+		Scope:    scope,
+		ParentID: req.ParentId,
+		Hidden:   hidden,
+	})
+	if err != nil {
+		var valErr *mediawrite.TagValidationError
+		switch {
+		case errors.Is(err, mediawrite.ErrTagExists):
+			writeErr(w, http.StatusConflict, codeTagExists, "同作用域下同名标签已存在")
+		case errors.As(err, &valErr):
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, valErr.Message)
+		default:
+			s.internalErr(w, "创建标签", err)
+		}
+		return
+	}
+	s.publishLibraryChanged()
+	writeJSON(w, http.StatusCreated, genTag(created.ID, created.Scope, created.Name, created.ParentID, created.Hidden, 0))
+}
+
+// PatchApiV1TagsTagId 更新标签（改名、调父/升级顶级、切换隐标签；先做原始 JSON key 探测消除省略与 null 歧义）。
+func (s *Server) PatchApiV1TagsTagId(w http.ResponseWriter, r *http.Request, tagID string) {
+	in, ok := decodeUpdateTagInput(w, r, tagID)
+	if !ok {
+		return
+	}
+	res, err := s.writes.UpdateTag(r.Context(), in)
+	if err != nil {
+		var valErr *mediawrite.TagValidationError
+		switch {
+		case errors.Is(err, mediawrite.ErrTagNotFound):
+			writeErr(w, http.StatusNotFound, codeNotFound, "标签不存在")
+		case errors.Is(err, mediawrite.ErrTagExists):
+			writeErr(w, http.StatusConflict, codeTagExists, "同作用域下同名标签已存在")
+		case errors.As(err, &valErr):
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, valErr.Message)
+		default:
+			s.internalErr(w, "更新标签", err)
+		}
+		return
+	}
+	s.publishLibraryChanged()
+	t := res.Tag
+	writeJSON(w, http.StatusOK, genTag(t.ID, t.Scope, t.Name, t.ParentID, t.Hidden, res.FileCount))
+}
+
+// decodeUpdateTagInput 解析 PATCH /api/v1/tags/{tagId} 的原始 JSON 字段，
+// 精确区分未传 parentId、显式 JSON "parentId": null 与 clearParent: true（clearParent 优先）。
+func decodeUpdateTagInput(w http.ResponseWriter, r *http.Request, tagID string) (mediawrite.UpdateTagInput, bool) {
+	var raw map[string]json.RawMessage
+	if !decodeJSON(w, r, &raw) {
+		return mediawrite.UpdateTagInput{}, false
+	}
+	if raw == nil {
+		writeErr(w, http.StatusBadRequest, codeInvalidBody, "请求体必须为 JSON 对象")
+		return mediawrite.UpdateTagInput{}, false
+	}
+
+	in := mediawrite.UpdateTagInput{TagID: tagID}
+	if v, ok := raw["name"]; ok {
+		var name *string
+		if err := json.Unmarshal(v, &name); err != nil || name == nil {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "name 必须为非空字符串")
+			return mediawrite.UpdateTagInput{}, false
+		}
+		in.Name = name
+	}
+
+	var clearParent bool
+	if v, ok := raw["clearParent"]; ok {
+		var cp *bool
+		if err := json.Unmarshal(v, &cp); err != nil {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "clearParent 必须为布尔值")
+			return mediawrite.UpdateTagInput{}, false
+		}
+		if cp != nil {
+			clearParent = *cp
+		}
+	}
+
+	if v, ok := raw["parentId"]; ok {
+		in.HasParentChange = true
+		if strings.TrimSpace(string(v)) != "null" {
+			var pid string
+			if err := json.Unmarshal(v, &pid); err != nil {
+				writeErr(w, http.StatusBadRequest, codeInvalidParam, "parentId 必须为字符串或 null")
+				return mediawrite.UpdateTagInput{}, false
+			}
+			in.NewParentID = &pid
+		}
+	}
+	if clearParent {
+		in.HasParentChange = true
+		in.NewParentID = nil
+	}
+
+	if v, ok := raw["hidden"]; ok {
+		var hid *bool
+		if err := json.Unmarshal(v, &hid); err != nil || hid == nil {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "hidden 必须为布尔值")
+			return mediawrite.UpdateTagInput{}, false
+		}
+		in.Hidden = hid
+	}
+	return in, true
+}
+
+// DeleteApiV1TagsTagId 删除标签（含子标签且未指定 childPolicy 返回 409 TAG_HAS_CHILDREN；
+// promote 升级子标签；cascade 连同全部子孙删除并刷新受影响资产 tag_set_updated_at）。
+func (s *Server) DeleteApiV1TagsTagId(w http.ResponseWriter, r *http.Request, tagID string, params gen.DeleteApiV1TagsTagIdParams) {
+	policy := ""
+	if params.ChildPolicy != nil {
+		if !params.ChildPolicy.Valid() {
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, "childPolicy 只允许 promote 或 cascade")
+			return
+		}
+		policy = string(*params.ChildPolicy)
+	}
+	if err := s.writes.DeleteTag(r.Context(), tagID, policy); err != nil {
+		var (
+			valErr      *mediawrite.TagValidationError
+			hasChildren *mediawrite.TagHasChildrenError
+		)
+		switch {
+		case errors.Is(err, mediawrite.ErrTagNotFound):
+			writeErr(w, http.StatusNotFound, codeNotFound, "标签不存在")
+		case errors.As(err, &valErr):
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, valErr.Message)
+		case errors.As(err, &hasChildren):
+			writeErrWithDetails(w, http.StatusConflict, codeTagHasChildren,
+				"目标标签包含子标签，请指定 childPolicy（promote/cascade）或改为隐标签",
+				map[string]any{
+					"childCount":         hasChildren.ChildCount,
+					"directChildCount":   hasChildren.DirectChildCount,
+					"affectedAssetCount": hasChildren.AffectedAssetCount,
+				})
+		default:
+			s.internalErr(w, "删除标签", err)
+		}
+		return
 	}
 	s.publishLibraryChanged()
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// PutApiV1AssetsAssetIdTags 替换资产标签集合（薄适配：校验与事务替换在 mediawrite.ReplaceAssetTags）。
+// PutApiV1AssetsAssetIdTags 替换资产标签集合（薄适配：作用域校验、写时补祖先与事务替换在 mediawrite.ReplaceAssetTags）。
 func (s *Server) PutApiV1AssetsAssetIdTags(w http.ResponseWriter, r *http.Request, assetID gen.AssetId) {
 	var req struct {
 		TagIds []string `json:"tagIds"`
@@ -107,12 +238,17 @@ func (s *Server) PutApiV1AssetsAssetIdTags(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := s.writes.ReplaceAssetTags(r.Context(), assetID.String(), req.TagIds); err != nil {
-		var tagNotFound *mediawrite.TagNotFoundError
+		var (
+			tagNotFound *mediawrite.TagNotFoundError
+			valErr      *mediawrite.TagValidationError
+		)
 		switch {
 		case errors.Is(err, mediawrite.ErrAssetNotFound):
 			writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")
 		case errors.As(err, &tagNotFound):
 			writeErr(w, http.StatusBadRequest, codeInvalidParam, "标签不存在: "+tagNotFound.TagID)
+		case errors.As(err, &valErr):
+			writeErr(w, http.StatusBadRequest, codeInvalidParam, valErr.Message)
 		default:
 			s.internalErr(w, "替换资产标签", err)
 		}
@@ -120,16 +256,6 @@ func (s *Server) PutApiV1AssetsAssetIdTags(w http.ResponseWriter, r *http.Reques
 	}
 	s.publishLibraryChanged()
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// touchAssetTagSetNow 标签组改动时间随动（migration 0012，DOMAIN_RULES §10
-// 标签组同步语义）：任何 asset_tags 变更路径都必须调用——导入端靠它判定
-// 「备份与库内谁新」。时间恒取服务器当前时刻（导入替换路径除外，写备份时刻）。
-func (s *Server) touchAssetTagSetNow(ctx context.Context, assetID string) error {
-	return s.q.TouchAssetTagSet(ctx, db.TouchAssetTagSetParams{
-		AssetID:         assetID,
-		TagSetUpdatedAt: store.FormatTimestamp(s.now()),
-	})
 }
 
 // timelineTagColorRe 颜色协议形态（openapi pattern 同款）：hex 6 位。
@@ -255,34 +381,23 @@ func (s *Server) PutApiV1AssetsAssetIdTimelineTagsTagId(w http.ResponseWriter, r
 	writeJSON(w, http.StatusOK, genTimelineTag(t))
 }
 
-// DeleteApiV1AssetsAssetIdTagsTag 逐条解除单标签关联（协议批 P2，
-// DOMAIN_RULES §7）：只删该条，其余关联 created_at 不动（区别于整体替换
-// PUT 会刷新全部关联时间）。幂等：标签存在但未挂载 → 204；资产不存在
-// 或标签池无此名 → 404（拼错标签名不静默吞掉）。
+// DeleteApiV1AssetsAssetIdTagsTag 按资产作用域逐条解除单标签关联并联动解除其全部子孙标签
+// （ADR-0060 删父联删子孙）；未涉及标签的 created_at 保持不动；幂等返回 204；
+// 资产不存在或资产所属池无此标签名返回 404。
 func (s *Server) DeleteApiV1AssetsAssetIdTagsTag(w http.ResponseWriter, r *http.Request, assetID gen.AssetId, tag string) {
-	if err := s.ensureAsset(w, r, assetID.String()); err != nil {
-		return
-	}
-	if _, err := s.q.GetTagByName(r.Context(), tag); errors.Is(err, sql.ErrNoRows) {
-		writeErr(w, http.StatusNotFound, codeNotFound, "标签不存在")
-		return
-	} else if err != nil {
-		s.internalErr(w, "查询标签", err)
-		return
-	}
-	n, err := s.q.RemoveAssetTagByName(r.Context(), db.RemoveAssetTagByNameParams{
-		AssetID: assetID.String(), Name: tag,
-	})
+	removed, err := s.writes.UnbindAssetTag(r.Context(), assetID.String(), tag)
 	if err != nil {
-		s.internalErr(w, "解除标签关联", err)
+		switch {
+		case errors.Is(err, mediawrite.ErrAssetNotFound):
+			writeErr(w, http.StatusNotFound, codeNotFound, "资产不存在")
+		case errors.Is(err, mediawrite.ErrTagNotFound):
+			writeErr(w, http.StatusNotFound, codeNotFound, "标签不存在")
+		default:
+			s.internalErr(w, "解除标签关联", err)
+		}
 		return
 	}
-	if n > 0 {
-		// 单关联解绑也是标签组变更（§10 随动）；n=0 = 本就未挂载，集合未变不触发。
-		if err := s.touchAssetTagSetNow(r.Context(), assetID.String()); err != nil {
-			s.internalErr(w, "更新标签组改动时间", err)
-			return
-		}
+	if removed {
 		s.publishLibraryChanged()
 	}
 	w.WriteHeader(http.StatusNoContent)

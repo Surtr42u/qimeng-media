@@ -344,12 +344,19 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
             **item_meta,
         }
         batch_items.append(req_item)
-        preview_items.append({
+        preview_item: dict = {
             "fileName": file_name,
             "directory": item_meta.get("directory", defaults.get("directory", "")),
             "sizeBytes": checked["sizeBytes"],
             "storageId": checked["storageId"],
-        })
+        }
+        inferred_scope = media_types.numbering_category(file_name)
+        if inferred_scope in tools_asset.TAG_SCOPES:
+            preview_item["assetScope"] = inferred_scope
+        effective_tags = item_meta.get("tags", defaults.get("tags"))
+        if effective_tags:
+            preview_item["tags"] = effective_tags
+        preview_items.append(preview_item)
 
     _assert_cos_guard(library, defaults, batch_items)
 
@@ -440,32 +447,23 @@ def _extract_upload_metadata(effective_meta: dict) -> dict:
     return chained
 
 
-def _resolve_tag_ids(ctx: ToolContext, tag_names: list[str], tag_cache: dict[str, str] | None) -> tuple[list[str], dict[str, str]]:
-    """按标签名查找或新建标签并解析为 tagIds（兼容 ingest tags 与 asset.update tagIds）。"""
-    if tag_cache is None:
-        raw_tags = ctx.client.get("/api/v1/tags")
-        if not isinstance(raw_tags, list):
-            raise errors.internal_error("标签列表响应不是数组")
-        tag_cache = {
-            item["name"]: item["id"]
-            for item in raw_tags
-            if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("id"), str)
-        }
-    resolved: list[str] = []
-    for raw_name in tag_names:
-        name = raw_name.strip()
-        if not name:
-            continue
-        tag_id = tag_cache.get(name)
-        if not tag_id:
-            created = ctx.client.post("/api/v1/tags", json_body={"name": name})
-            if not isinstance(created, dict) or not isinstance(created.get("id"), str) or not created["id"]:
-                raise errors.internal_error(f"创建标签 {name!r} 响应缺少 id")
-            tag_id = created["id"]
-            tag_cache[name] = tag_id
-        if tag_id not in resolved:
-            resolved.append(tag_id)
-    return resolved, tag_cache
+def _resolve_tag_ids(
+    ctx: ToolContext,
+    tag_tokens: list[str],
+    tag_cache: list[dict] | None,
+    *,
+    asset_scope: str,
+) -> tuple[list[str], list[dict]]:
+    """按资产所属 scope 查找/新建标签并解析为 tagIds（禁止跨池创建或混挂）。"""
+    plan, updated_cache = tools_asset.resolve_asset_tags(
+        ctx,
+        asset_scope=asset_scope,
+        tag_ids_in=None,
+        tag_tokens_in=tag_tokens,
+        catalog_cache=tag_cache,
+        dry_run=False,
+    )
+    return plan["requestedIds"], updated_cache
 
 
 def _format_metadata_error(exc: Exception) -> dict:
@@ -489,8 +487,11 @@ def _apply_upload_metadata(
     ctx: ToolContext,
     asset_id: str | None,
     meta_to_apply: dict,
-    tag_cache: dict[str, str] | None,
-) -> tuple[bool, dict | None, dict | None, str, dict[str, str] | None]:
+    tag_cache: list[dict] | None,
+    *,
+    saved_asset: dict | None = None,
+    fallback_file_name: str = "",
+) -> tuple[bool, dict | None, dict | None, str, list[dict] | None]:
     """串联写入上传后元数据并回读校验；失败时返回清晰半成功指引，绝不误导重新上传。"""
     fields_list = ", ".join(sorted(meta_to_apply.keys()))
     if not isinstance(asset_id, str) or not asset_id.strip():
@@ -508,7 +509,14 @@ def _apply_upload_metadata(
             update_payload[key] = meta_to_apply[key]
     try:
         if "tags" in meta_to_apply:
-            tag_ids, tag_cache = _resolve_tag_ids(ctx, meta_to_apply["tags"], tag_cache)
+            asset_scope = tools_asset.infer_asset_tag_scope(
+                saved_asset or {}, fallback_file_name=fallback_file_name
+            )
+            if not asset_scope:
+                raise errors.invalid_input("无法推导已上传资产的标签作用域，请改用 asset.update 显式核对后补写标签")
+            tag_ids, tag_cache = _resolve_tag_ids(
+                ctx, meta_to_apply["tags"], tag_cache, asset_scope=asset_scope
+            )
             update_payload["tagIds"] = tag_ids
         update_res = tools_asset.asset_update(ctx, update_payload)
         return True, update_res, None, "", tag_cache
@@ -715,7 +723,12 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
 
         asset_id = saved.get("id") or saved.get("assetId")
         ok, meta_res, meta_err, next_action, _tag_cache = _apply_upload_metadata(
-            ctx, asset_id, single["chainedMeta"], None
+            ctx,
+            asset_id,
+            single["chainedMeta"],
+            None,
+            saved_asset=saved,
+            fallback_file_name=single["fileName"],
         )
         base_res["uploadSucceeded"] = True
         if isinstance(asset_id, str) and asset_id.strip():
@@ -773,7 +786,7 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
     skipped_count = 0
     failed_count = 0
     metadata_failed_count = 0
-    tag_cache: dict[str, str] | None = None
+    tag_cache: list[dict] | None = None
 
     for idx, item in enumerate(prepared):
         upload_id = _normalize_upload_uuid(op_prefix, None if len(prepared) == 1 else idx)
@@ -832,7 +845,12 @@ def _upload_ingest(ctx: ToolContext, payload: dict, library: dict) -> dict:
             entry_res["assetId"] = asset_id.strip()
         if item["chainedMeta"]:
             ok, meta_res, meta_err, next_action, tag_cache = _apply_upload_metadata(
-                ctx, asset_id, item["chainedMeta"], tag_cache
+                ctx,
+                asset_id,
+                item["chainedMeta"],
+                tag_cache,
+                saved_asset=saved,
+                fallback_file_name=item["fileName"],
             )
             entry_res["metadataApplied"] = ok
             if ok:

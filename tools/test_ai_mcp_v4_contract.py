@@ -1,4 +1,4 @@
-"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-21.2）MCP 契约与 §19/§20/§21/OBS/BL-MCP 核心单测。
+"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-25.1）MCP 契约与 §19/§20/§21/OBS/BL-MCP/T-04 核心单测。
 
 覆盖：
 - 精确 19 工具清单、tools/list 体积与估算 token ≤ 4,500、零 unavailable 噪音、严格版本锁；
@@ -130,8 +130,8 @@ class V4ContractAndBudgetTests(unittest.TestCase):
     def test_exact_19_tools_versions_and_zero_unavailable_noise(self):
         self.assertEqual("3.0.0", versions.PLATFORM_VERSION)
         self.assertEqual("4.0.0", versions.TOOL_CONTRACT_VERSION)
-        self.assertEqual("2026-12-21.2", versions.RULES_VERSION)
-        self.assertEqual("2026-12-21.2", versions.RULEPACK_VERSION)
+        self.assertEqual("2026-12-25.1", versions.RULES_VERSION)
+        self.assertEqual("2026-12-25.1", versions.RULEPACK_VERSION)
         self.assertEqual(list(EXPECTED_19_TOOLS), registry.tool_ids())
         self.assertEqual(19, len(registry.TOOLS))
         for retired in (
@@ -163,7 +163,7 @@ class V4ContractAndBudgetTests(unittest.TestCase):
         rules = rulepack.load_rules(RULES)
         self.assertEqual("3.0.0", rules["platform"]["platformVersion"])
         self.assertEqual("4.0.0", rules["platform"]["toolContractVersion"])
-        self.assertEqual("2026-12-21.2", rules["rulepackVersion"])
+        self.assertEqual("2026-12-25.1", rules["rulepackVersion"])
         self.assertEqual([], rulepack.consistency_problems(rules))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,7 +275,7 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B: {len(raw)}")
             self.assertFalse(card.get("truncated", False), f"{scene} unexpectedly truncated")
             self.assertEqual(scene, card["scene"])
-            self.assertEqual("2026-12-21.2", card["rulesVersion"])
+            self.assertEqual("2026-12-25.1", card["rulesVersion"])
 
     def test_scene_aliases_and_unknown_scene(self):
         cases = (
@@ -3063,6 +3063,307 @@ class Wave1BMcpBacklogAndCleanupTests(unittest.TestCase):
         self.assertEqual("3.0.0", recipe["version"])
         for prop in ("paths", "folder", "tags", "newAuthorNames"):
             self.assertIn(prop, recipe["inputs"]["properties"])
+
+
+class ScopedHierarchicalTagsMcpTests(unittest.TestCase):
+    """T-04：双域内置层级标签查询、受控作用域打标、祖先预览/回读与跨池拒绝。"""
+
+    def test_library_manage_tags_tree_and_asset_query_filters(self):
+        captured: list[tuple[str, dict]] = []
+        raw_tags = [
+            {"id": "v-root", "scope": "video", "name": "高跟鞋", "parentId": None, "hidden": False, "fileCount": 5},
+            {"id": "v-child", "scope": "video", "name": "长靴", "parentId": "v-root", "hidden": False, "fileCount": 3},
+            {"id": "v-grand", "scope": "video", "name": "过膝靴", "parentId": "v-child", "hidden": True, "fileCount": 1},
+            {"id": "i-root", "scope": "image", "name": "丝袜", "parentId": None, "hidden": False, "fileCount": 8},
+        ]
+
+        def get_tags(_path, query):
+            captured.append(("tags", dict(query or {})))
+            out = list(raw_tags)
+            if query and query.get("scope"):
+                out = [t for t in out if t["scope"] == query["scope"]]
+            if not (query and query.get("includeHidden") == "true"):
+                out = [t for t in out if not t["hidden"]]
+            return out
+
+        def get_assets(_path, query):
+            captured.append(("assets", dict(query or {})))
+            return {"items": [], "nextCursor": None}
+
+        stub = _StubClient(get_map={"/api/v1/tags": get_tags, "/api/v1/assets": get_assets})
+        ctx = ToolContext(client=stub, rules={}, env={})
+
+        from ai_maintenance import tools_library
+
+        tree = tools_library.library_manage(ctx, {"action": "tags", "scope": "video", "includeHidden": True})
+        self.assertEqual("tags", tree["action"])
+        self.assertEqual("video", tree["scope"])
+        self.assertEqual(3, tree["count"])
+        self.assertEqual({"video": 3, "image": 0}, tree["byScope"])
+        by_id = {t["id"]: t for t in tree["tags"]}
+        self.assertEqual("高跟鞋/长靴/过膝靴", by_id["v-grand"]["path"])
+        self.assertEqual(3, by_id["v-grand"]["depth"])
+        self.assertTrue(by_id["v-grand"]["hidden"])
+        self.assertEqual(["v-child"], by_id["v-root"]["childIds"])
+
+        # asset.query 透传 tagIds 与 tagMode
+        tools_query.asset_query(ctx, {"tagIds": ["v-root", "v-child"], "tagMode": "exact"})
+        self.assertEqual(["v-root", "v-child"], captured[-1][1]["tagIds"])
+        self.assertEqual("exact", captured[-1][1]["tagMode"])
+
+        with self.assertRaises(errors.ToolError) as bad_scope:
+            tools_library.library_manage(ctx, {"action": "tags", "scope": "audio"})
+        self.assertEqual("INVALID_INPUT", bad_scope.exception.code)
+
+        with self.assertRaises(errors.ToolError) as bad_mode:
+            tools_query.asset_query(ctx, {"tagMode": "invalid"})
+        self.assertEqual("INVALID_INPUT", bad_mode.exception.code)
+
+    def test_asset_update_blocks_cross_scope_previews_ancestors_and_verifies_readback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            norm_lib = {"id": "lib-n", "name": "常规", "kind": "normal", "capabilities": {"authorAttach": True}}
+            tags = [
+                {"id": "v-heel", "scope": "video", "name": "高跟鞋", "parentId": None, "hidden": False},
+                {"id": "v-boot", "scope": "video", "name": "长靴", "parentId": "v-heel", "hidden": False},
+                {"id": "v-over", "scope": "video", "name": "过膝靴", "parentId": "v-boot", "hidden": False},
+                {"id": "v-silk", "scope": "video", "name": "丝袜", "parentId": None, "hidden": False},
+                {"id": "i-silk", "scope": "image", "name": "丝袜", "parentId": None, "hidden": False},
+            ]
+            assets = {
+                "a-vid": {"id": "a-vid", "libraryId": "lib-n", "mediaType": "video", "fileName": "clip.mp4", "tags": [], "authors": []},
+                "a-img": {"id": "a-img", "libraryId": "lib-n", "mediaType": "animated_image", "fileName": "loop.gif", "tags": [], "authors": []},
+            }
+            created_bodies: list[dict] = []
+            put_tag_bodies: list[dict] = []
+            deny_create = {"on": False}
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *_args):
+                    return
+
+                def _send(self, status: int, body):
+                    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_GET(self):
+                    path = urlparse.urlsplit(self.path).path
+                    if path == "/api/v1/libraries":
+                        self._send(200, [norm_lib])
+                        return
+                    if path == "/api/v1/tags":
+                        self._send(200, tags)
+                        return
+                    if path == "/api/v1/authors":
+                        self._send(200, {"items": [], "total": 0})
+                        return
+                    if path.startswith("/api/v1/assets/"):
+                        aid = path.rsplit("/", 1)[-1]
+                        self._send(200, assets[aid])
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_POST(self):
+                    path = urlparse.urlsplit(self.path).path
+                    length = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if path == "/api/v1/tags":
+                        if deny_create["on"]:
+                            self._send(403, {"code": "FORBIDDEN_SCOPE", "message": "missing tag.write"})
+                            return
+                        created_bodies.append(body)
+                        entry = {"id": f"new-{body['scope']}-{len(created_bodies)}", "scope": body["scope"], "name": body["name"], "parentId": None, "hidden": False}
+                        tags.append(entry)
+                        self._send(201, entry)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_PUT(self):
+                    path = urlparse.urlsplit(self.path).path
+                    length = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    parts = path.split("/")
+                    aid = parts[4]
+                    if parts[5] == "tags":
+                        put_tag_bodies.append({"assetId": aid, **body})
+                        by_id = {t["id"]: t for t in tags}
+                        final: list[dict] = []
+                        seen: set[str] = set()
+                        for tid in body.get("tagIds", []):
+                            cur = tid
+                            while cur and cur not in seen and cur in by_id:
+                                seen.add(cur)
+                                final.append(by_id[cur])
+                                cur = by_id[cur].get("parentId")
+                        assets[aid]["tags"] = final
+                        self._send(204, {})
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+            srv, base_url = _start_loopback_stub(Handler)
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            env = {
+                "QIMENG_API_BASE": base_url,
+                "QIMENG_API_TOKEN": "unit-scoped-tag-token",
+                "QIMENG_AI_STORAGES": f"src={src}",
+                "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+                "QIMENG_AI_MCP_DISCOVERY": "full",
+            }
+            server = _make_mcp_server(env)
+
+            # 1) 跨 scope 标签 ID 直接拒绝 INVALID_INPUT，不发 PUT
+            cross = _call_mcp_tool(server, "asset.update", {"assetId": "a-img", "tagIds": ["v-silk"]})
+            self.assertTrue(cross["isError"])
+            self.assertEqual("INVALID_INPUT", cross["structuredContent"]["error"])
+            self.assertEqual([], put_tag_bodies)
+
+            # 2) dryRun 预览 assetScope、复用/新建标签与预期自动补齐的祖先标签，不发 POST/PUT
+            dry = _call_mcp_tool(server, "asset.update", {"assetId": "a-vid", "tags": ["过膝靴", "丝袜", "新视频标签"], "dryRun": True})
+            self.assertFalse(dry["isError"], dry)
+            dry_res = dry["structuredContent"]["result"]
+            self.assertEqual("video", dry_res["assetScope"])
+            self.assertEqual(["新视频标签"], dry_res["planned"]["tags"]["toCreate"])
+            anc_ids = sorted(a["id"] for a in dry_res["planned"]["tags"]["expectedAncestors"])
+            self.assertEqual(["v-boot", "v-heel"], anc_ids)
+            self.assertEqual([], created_bodies)
+            self.assertEqual([], put_tag_bodies)
+
+            # 3) apply 写入并回读核验祖先补齐与新标签按 scope 创建
+            applied = _call_mcp_tool(server, "asset.update", {"assetId": "a-vid", "tags": ["过膝靴", "丝袜", "新视频标签"]})
+            self.assertFalse(applied["isError"], applied)
+            app_res = applied["structuredContent"]["result"]
+            self.assertEqual([{"name": "新视频标签", "scope": "video"}], created_bodies)
+            self.assertEqual("video", app_res["tagVerification"]["assetScope"])
+            self.assertEqual(["v-boot", "v-heel"], sorted(a["id"] for a in app_res["tagVerification"]["autoFilledAncestors"]))
+            self.assertIn("v-heel", app_res["tagVerification"]["finalTagIds"])
+            self.assertIn("v-boot", app_res["tagVerification"]["finalTagIds"])
+            self.assertIn("v-over", app_res["tagVerification"]["finalTagIds"])
+
+            # 4) animated_image 归 image 池；按名新建返回 403 FORBIDDEN_SCOPE 时诚实透传
+            deny_create["on"] = True
+            denied = _call_mcp_tool(server, "asset.update", {"assetId": "a-img", "tags": ["丝袜", "图集新标"]})
+            self.assertTrue(denied["isError"])
+            self.assertEqual("FORBIDDEN_SCOPE", denied["structuredContent"]["code"])
+            deny_create["on"] = False
+
+            # 5) 批量 dryRun 复用一次 /api/v1/tags 且同名“丝袜”在动图资产精确匹配 image 池
+            img_ok = _call_mcp_tool(server, "asset.update", {"assetId": "a-img", "tags": ["丝袜"]})
+            self.assertFalse(img_ok["isError"], img_ok)
+            self.assertEqual("image", img_ok["structuredContent"]["result"]["assetScope"])
+            self.assertEqual(["i-silk"], img_ok["structuredContent"]["result"]["tagVerification"]["finalTagIds"])
+
+            # 6) 后续字段校验失败时不得提前 POST /api/v1/tags 留下孤立新建标签
+            before_created = len(created_bodies)
+            bad_author = _call_mcp_tool(
+                server,
+                "asset.update",
+                {"assetId": "a-vid", "tags": ["不应落盘的孤立新标"], "authorIds": ["missing-author-id"]},
+            )
+            self.assertTrue(bad_author["isError"])
+            self.assertEqual(before_created, len(created_bodies))
+
+    def test_asset_ingest_upload_creates_tag_in_asset_scope_not_video_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            img_file = src / "photo.png"
+            img_file.write_bytes(PNG_BYTES)
+            norm_lib = {"id": "lib-n", "name": "图库", "kind": "normal", "allowedMediaTypes": ["image"], "capabilities": {"authorAttach": True}}
+            tags = [{"id": "v-silk", "scope": "video", "name": "丝袜", "parentId": None, "hidden": False}]
+            created_bodies: list[dict] = []
+            assets: dict[str, dict] = {}
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *_args):
+                    return
+
+                def _send(self, status: int, body):
+                    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_GET(self):
+                    path = urlparse.urlsplit(self.path).path
+                    if path == "/api/v1/libraries":
+                        self._send(200, [norm_lib])
+                        return
+                    if path == "/api/v1/tags":
+                        self._send(200, tags)
+                        return
+                    if path.startswith("/api/v1/assets/"):
+                        self._send(200, assets[path.rsplit("/", 1)[-1]])
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_POST(self):
+                    parsed = urlparse.urlsplit(self.path)
+                    length = int(self.headers.get("Content-Length") or "0")
+                    raw = self.rfile.read(length) if length > 0 else b""
+                    if parsed.path == "/api/v1/assets/upload":
+                        aid = "img-1"
+                        asset = {
+                            "id": aid,
+                            "libraryId": "lib-n",
+                            "mediaType": "image",
+                            "fileName": "photo.png",
+                            "tags": [],
+                            "authors": [],
+                        }
+                        assets[aid] = asset
+                        self._send(201, asset)
+                        return
+                    if parsed.path == "/api/v1/tags":
+                        body = json.loads(raw.decode("utf-8"))
+                        created_bodies.append(body)
+                        entry = {"id": "i-silk-new", "scope": body["scope"], "name": body["name"], "parentId": None, "hidden": False}
+                        tags.append(entry)
+                        self._send(201, entry)
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+                def do_PUT(self):
+                    path = urlparse.urlsplit(self.path).path
+                    length = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if path.endswith("/tags"):
+                        by_id = {t["id"]: t for t in tags}
+                        for tid in body["tagIds"]:
+                            if by_id[tid]["scope"] != "image":
+                                self._send(400, {"code": "INVALID_PARAM", "message": "cross scope"})
+                                return
+                        assets["img-1"]["tags"] = [by_id[tid] for tid in body["tagIds"]]
+                        self._send(204, {})
+                        return
+                    self._send(404, {"code": "NOT_FOUND"})
+
+            srv, base_url = _start_loopback_stub(Handler)
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            env = {
+                "QIMENG_API_BASE": base_url,
+                "QIMENG_API_TOKEN": "unit-ingest-tag-token",
+                "QIMENG_AI_STORAGES": f"src={src}",
+                "QIMENG_AI_READ_ROOTS": str(src),
+                "QIMENG_AI_GRANTED_PERMISSIONS": "all",
+                "QIMENG_AI_MCP_DISCOVERY": "full",
+            }
+            server = _make_mcp_server(env)
+            res = _call_mcp_tool(server, "asset.ingest", {
+                "libraryId": "lib-n",
+                "mode": "upload",
+                "path": str(img_file),
+                "tags": ["丝袜"],
+            })
+            self.assertFalse(res["isError"], res)
+            self.assertEqual([{"name": "丝袜", "scope": "image"}], created_bodies)
+            self.assertEqual(["i-silk-new"], res["structuredContent"]["result"]["metadata"]["tagVerification"]["finalTagIds"])
 
 
 if __name__ == "__main__":

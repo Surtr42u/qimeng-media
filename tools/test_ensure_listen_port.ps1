@@ -87,7 +87,47 @@ try {
     Assert-Equal $null (Get-PortFromListenValue -ListenValue 'not-a-listen-value') 'Unparseable value is invalid'
     Assert-Equal $null (Get-PortFromListenValue -ListenValue '') 'Empty value is invalid'
 
-    # Select-FallbackPort 纯函数回归：避开 18421、避开保留段、避开已占用与探针失败端口。
+    # Get-FallbackPortPool：默认返回 18420, 28420, 38420；自定义覆写忽略非法项、18421 与重复项。
+    $defaultPool = @(Get-FallbackPortPool -RawValue '')
+    Assert-Equal '18420,28420,38420' ($defaultPool -join ',') 'Default fallback port pool'
+    $customPool = @(Get-FallbackPortPool -RawValue ' 19001, bad, 0, 70000, 18421, 29002, 19001 ')
+    Assert-Equal '19001,29002' ($customPool -join ',') 'Custom fallback port pool should sanitize and dedupe'
+
+    # Select-FallbackPort 确定性短备选端口池回归：按序命中 18420 -> 28420 -> 38420，跳过保留段/占用/ExcludePort。
+    $poolExcluded = @(Get-ExcludedTcpPortRanges -Lines @('     18400       18450     *'))
+    $pickedPool = Select-FallbackPort `
+        -ExcludedRanges $poolExcluded `
+        -PreferredFallbackPorts @(18420, 28420, 38420) `
+        -GetListeners { param($p) if ($p -eq 28420) { @([pscustomobject]@{ OwningProcess = 1 }) } else { @() } } `
+        -ProbePort { param($p) [pscustomobject]@{ Status = 'Listening' } } `
+        -NextRandom { param($min, $max) throw 'Should not invoke random fallback when pool succeeds' }
+    Assert-Equal 38420 $pickedPool 'Select-FallbackPort should pick 38420 when 18420 is excluded and 28420 is occupied'
+
+    # 跳过 ExcludePort（如首选端口本身是 18420 时直奔 28420）。
+    $pickedNext = Select-FallbackPort `
+        -ExcludedRanges @() `
+        -PreferredFallbackPorts @(18420, 28420, 38420) `
+        -ExcludePort 18420 `
+        -GetListeners { param($p) @() } `
+        -ProbePort { param($p) [pscustomobject]@{ Status = 'Listening' } } `
+        -NextRandom { param($min, $max) throw 'Should not invoke random fallback when pool succeeds' }
+    Assert-Equal 28420 $pickedNext 'Select-FallbackPort should skip ExcludePort in deterministic pool'
+
+    # QIMENG_FALLBACK_PORTS 环境变量覆写生效。
+    $prevFallbackEnv = $env:QIMENG_FALLBACK_PORTS
+    try {
+        $env:QIMENG_FALLBACK_PORTS = '18421,29123,29456'
+        $pickedEnv = Select-FallbackPort `
+            -ExcludedRanges @() `
+            -GetListeners { param($p) @() } `
+            -ProbePort { param($p) [pscustomobject]@{ Status = 'Listening' } } `
+            -NextRandom { param($min, $max) throw 'Should not invoke random fallback when env pool succeeds' }
+        Assert-Equal 29123 $pickedEnv 'Select-FallbackPort should honor QIMENG_FALLBACK_PORTS and skip 18421'
+    } finally {
+        $env:QIMENG_FALLBACK_PORTS = $prevFallbackEnv
+    }
+
+    # Select-FallbackPort 随机兜底回归（短备选池全占/为空时）：避开 18421、避开保留段、避开已占用与探针失败端口。
     $fallbackExcluded = @(Get-ExcludedTcpPortRanges -Lines @(
         '     18420       18450     *',
         '     20000       20100'
@@ -95,6 +135,7 @@ try {
     $sequence = [System.Collections.Generic.Queue[int]]::new([int[]]@(18421, 18430, 20050, 22000, 23000, 24000))
     $picked = Select-FallbackPort `
         -ExcludedRanges $fallbackExcluded `
+        -PreferredFallbackPorts @() `
         -MinPort 18421 `
         -MaxPort 48420 `
         -MaxAttempts 10 `
@@ -107,6 +148,7 @@ try {
     $exhaustedSeq = [System.Collections.Generic.Queue[int]]::new([int[]]@(18421, 18425, 20010))
     $none = Select-FallbackPort `
         -ExcludedRanges $fallbackExcluded `
+        -PreferredFallbackPorts @() `
         -MinPort 18421 `
         -MaxPort 48420 `
         -MaxAttempts 3 `

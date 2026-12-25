@@ -20,7 +20,7 @@ test('保存和退出跟随推荐偏好下方，桌面和窄屏均不另占侧�
   await expect(page.locator('.settings-workspace')).toHaveCount(0)
   const actions = page.getByRole('group', { name: '设置操作', exact: true })
   const recommendation = page.locator('.settings-preference-column > .settings-card')
-  await expect(recommendation.getByRole('heading', { name: '推荐偏好', exact: true })).toBeVisible()
+  await expect(recommendation.getByRole('heading', { name: '推荐模式', exact: true })).toBeVisible()
   await actions.scrollIntoViewIfNeeded()
   const desktopActions = await actions.boundingBox()
   const desktopRecommendation = await recommendation.boundingBox()

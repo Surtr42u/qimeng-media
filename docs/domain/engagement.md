@@ -1,14 +1,16 @@
 # 标签/收藏/点赞/时间轴
 
-> 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
-> **代码落点**：`server/internal/httpapi/{tags,engagement,playback,history}.go`、`server/internal/eventstats/`、`server/internal/store/queries/`。
+> 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。双域层级标签规则由 [ADR-0060](../adr/0060-双域内置层级标签与动态自适应推荐.md) 确立（Migration `0031`）。
+> **代码落点**：`server/internal/httpapi/{tags,engagement,playback,history}.go`、`server/internal/mediawrite/{tags,tags_tree,sidecar_import,sidecar_import_plan}.go`、`server/internal/eventstats/`、`server/internal/store/queries/{tags,view_events}.sql`。
 
-## 7. 标签/收藏/点赞/时间轴
+## 7. 双域内置层级标签/收藏/点赞/时间轴
 
-- 标签：全局池 + 文件多对多；模糊/精确两种筛选模式；浏览中新标签自动入池；删除标签清理全部关联（级联）。
-- 标签**不写入媒体文件**（元数据只在库内）。
-- **标签排序**：标签列表（GET /tags，筛选面板等非详情场景）服务端按 UTF-8 **`t.name` 升序**返回（`ORDER BY t.name`），Web 与 Android 标签多选候选池在展示层统一按中文拼音与数字自然序重排（见 [GUIDE_UI](../GUIDE_UI.md#共同约束)）；资产详情页 tags 按**关联时间倒序**（最新添加置顶）——PUT /assets/{id}/tags 为整体替换，每次替换即刷新全部关联时间（替换即置顶，重添加天然置顶）；同批毫秒内按标签创建时间倒序 tie-break。**逐条解除**（DELETE /assets/{id}/tags/{tag}，2026-09-09 协议批 P2 新增）：只删该条关联，**其余关联的 created_at 一律不动**（旧版「chip 关闭即时移除单条」语义，不触发整体替换的时间刷新）；幂等 = 标签存在但未挂载 → 204，资产不存在或标签池无此名 → 404。
-- 收藏：布尔标记集合。
-- 关注：作者维度的布尔标记（对象是作者而非文件），语义见 §6「关注作者」；与收藏同为无次数布尔量（§5）。
-- 点赞：见 §5；排行榜热度含点赞数。
-- 时间轴标签：视频内时间点标记（assetId + 毫秒 + 名称），与文件标签完全独立的体系；点击跳转回看。**颜色协议化**（2026-09-09 协议批 P2）：标签对象增可选 `color`（hex 6 位，如 `#d6336c`），创建/更新/响应三处透传；缺省 = 服务端不存颜色、客户端自兜底；**预设类型不入协议**（客户端按 color 自持）。
+- **双域独立作用域（`scope`）**：内置平行两池——`video`（仅 `video` 资产）与 `image`（统一覆盖 `image` 与 `animated_image` 动图资产）。唯一约束为 `UNIQUE(scope, name)`，两池同名主题（如 `丝袜`/`黑丝`）互不冲突；既有历史标签无损归入 `video` 池。标签**不写入媒体文件**，保持明文/FTS 可检索且不做加密（沿用 ADR-0052）。
+- **3 级层级树与服务端硬校验**：`parent_id` 指向同 `scope` 上级节点（`ON DELETE SET NULL`），硬上限 **3 级**（根=1、子=2、孙=3）；服务端强制拒绝自引用、成环、跨 `scope` 设父及跨 `scope` 绑标（统一返回 `400 INVALID_PARAM`）。
+- **写时补祖先 / 删父联删子孙**：给资产挂子或孙标签时，事务内自动补齐其所有祖先标签；解除某父标签时（无论 `PUT /assets/{id}/tags` 整体替换还是 `DELETE /assets/{id}/tags/{tag}` 单解绑），事务内联动解除该资产上该父标签的全部子孙标签，并刷新 `tag_set_updated_at`。
+- **隐标签（`hidden`）**：`PATCH /api/v1/tags/{tagId}` 可改名、调父（含显式 `clearParent: true` 升级顶级）与切换 `hidden`。隐标签默认不在筛选面板与详情常用选择器展示（UI 提供「显示隐藏」开关管理），但**层级关系、`assets_fts` 全文搜索与推荐算法照常生效**。
+- **删除父标签 3 策略**：`DELETE /api/v1/tags/{tagId}` 删除含子标签的父标签且未传 `childPolicy` 时，返回 `409 TAG_HAS_CHILDREN`（附 `childCount`/`directChildCount`/`affectedAssetCount`）；前端引导 3 选 1：① 设为隐标签继续使用（`PATCH hidden=true`）；② `childPolicy=promote` 仅删父并把子标签升级至原祖父/顶级；③ `childPolicy=cascade` 连同全部子孙标签删除并刷新受影响资产 `tag_set_updated_at`。
+- **标签排序与逐条解除**：`GET /api/v1/tags`（支持 `scope`/`includeHidden`）按 UTF-8 `name` 升序返回，双端多选池在展示层统一按中文拼音 + 数字自然序重排（见 [GUIDE_UI](../GUIDE_UI.md#共同约束)）；详情页已挂标签维持关联时间倒序（`PUT` 替换即刷新全部关联时间，`DELETE /assets/{id}/tags/{tag}` 按资产所属 `scope` 幂等解绑且不动未涉及标签的 `created_at`）。
+- **受控 sidecar 导入 CLI**：私有标注产物严禁入仓或硬编码进迁移；独立管理员子命令 `qimeng-server import-tag-sidecar` 默认 `--dry-run`，正式 `--apply` 前强验 `integrity_check` 并自动生成 `0600` 在线热备快照，单事务幂等写入（含 `后入→后入式`、`束缚→拘束` 命名归一与祖先补齐）。
+- **收藏 / 关注 / 点赞**：收藏与关注为无次数布尔标记（关注对象为作者，见 §6）；点赞每资产每日可赞一次、次日重置（§5）。
+- **时间轴标签**：视频内时间点标记（`assetId` + 毫秒 + 名称 + 可选 hex 6 位 `color`），与文件标签完全独立；缺省颜色服务端不存储、客户端自兜底。

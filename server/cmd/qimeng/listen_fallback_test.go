@@ -2,16 +2,40 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"qimeng-media/server/internal/landiscovery"
 )
+
+func reserveFreeLoopbackPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("探测临时空闲端口失败: %v", err)
+	}
+	port := listenerPort(ln)
+	_ = ln.Close()
+	return port
+}
+
+func TestParseFallbackPorts(t *testing.T) {
+	// 缺省返回 [18420, 28420, 38420]。
+	if got := parseFallbackPorts(""); !slices.Equal(got, []int{18420, 28420, 38420}) {
+		t.Fatalf("默认备选端口池异常: got=%v", got)
+	}
+	// 非法项、越界项、18421 与重复项自动忽略并保序。
+	if got := parseFallbackPorts(" 19001, bad, 0, 70000, 18421, 19002, 19001 "); !slices.Equal(got, []int{19001, 19002}) {
+		t.Fatalf("自定义备选端口池解析异常: got=%v", got)
+	}
+}
 
 func TestListenWithFallbackDisabledFailsWhenPortOccupied(t *testing.T) {
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
@@ -30,28 +54,74 @@ func TestListenWithFallbackDisabledFailsWhenPortOccupied(t *testing.T) {
 	}
 }
 
-func TestListenWithFallbackEnabledSwitchesToFreePortAndServes(t *testing.T) {
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+func TestListenWithFallbackDeterministicPoolOrderAndEnvOverride(t *testing.T) {
+	// 预占首选端口与池内第 1 个备选端口，验证确定性命中第 2 个备选端口。
+	preferred, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("预占测试端口失败: %v", err)
+		t.Fatalf("预占首选端口失败: %v", err)
 	}
-	defer func() { _ = occupied.Close() }()
+	defer func() { _ = preferred.Close() }()
 
-	ln, actualAddr, fellBack, err := listenWithFallback(occupied.Addr().String(), true)
+	poolBusy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("autoFallback=true 应自动切到空闲端口: %v", err)
+		t.Fatalf("预占池内首个备选端口失败: %v", err)
+	}
+	defer func() { _ = poolBusy.Close() }()
+
+	poolFree := reserveFreeLoopbackPort(t)
+	t.Setenv(fallbackPortsEnv, fmt.Sprintf("%d,bad,18421,%d,%d",
+		listenerPort(preferred), listenerPort(poolBusy), poolFree))
+
+	ln, actualAddr, fellBack, err := listenWithFallback(preferred.Addr().String(), true)
+	if err != nil {
+		t.Fatalf("autoFallback=true 应命中池内可用备选端口: %v", err)
 	}
 	defer func() { _ = ln.Close() }()
 
 	if !fellBack {
-		t.Fatalf("端口被占用后应标记 fellBack=true")
+		t.Fatal("回退成功后应标记 fellBack=true")
+	}
+	if gotPort := extractPort(actualAddr); gotPort != poolFree {
+		t.Fatalf("应确定性命中备选端口 %d，实际得到 %d (%s)", poolFree, gotPort, actualAddr)
+	}
+}
+
+func TestListenWithFallbackFallsBackToEphemeralWhenPoolExhausted(t *testing.T) {
+	preferred, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("预占首选端口失败: %v", err)
+	}
+	defer func() { _ = preferred.Close() }()
+
+	busy1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("预占备选端口 1 失败: %v", err)
+	}
+	defer func() { _ = busy1.Close() }()
+
+	busy2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("预占备选端口 2 失败: %v", err)
+	}
+	defer func() { _ = busy2.Close() }()
+
+	ln, actualAddr, fellBack, err := listenWithFallbackPorts(
+		preferred.Addr().String(), true, []int{listenerPort(busy1), listenerPort(busy2)},
+	)
+	if err != nil {
+		t.Fatalf("备选池全占后应兜底 :0: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	if !fellBack {
+		t.Fatal("兜底 :0 后应标记 fellBack=true")
 	}
 	actualPort := extractPort(actualAddr)
-	if actualPort == 0 || actualAddr == occupied.Addr().String() || actualPort == landiscovery.Port {
-		t.Fatalf("回退监听地址异常: occupied=%s actual=%s", occupied.Addr().String(), actualAddr)
+	if actualPort == 0 || actualPort == listenerPort(preferred) || actualPort == listenerPort(busy1) || actualPort == listenerPort(busy2) || actualPort == landiscovery.Port {
+		t.Fatalf("兜底端口异常: got=%d (%s)", actualPort, actualAddr)
 	}
 
-	// 验证回退监听器可正常提供 HTTP 服务。
+	// 验证兜底监听器可正常提供 HTTP 服务。
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ready"))
@@ -86,12 +156,12 @@ func TestListenWithFallbackResolvesZeroPort(t *testing.T) {
 	}
 }
 
-func TestRuntimeEndpointWriteAndOwnerOnlyCleanup(t *testing.T) {
+func TestRuntimeEndpointWriteWithInstanceIDAndOwnerOnlyCleanup(t *testing.T) {
 	dataDir := t.TempDir()
-	now := time.Date(2026, 12, 20, 8, 30, 0, 0, time.UTC)
-	ep := buildRuntimeEndpoint(4242, 23456, ":23456", now)
-	if ep.LocalURL != "http://127.0.0.1:23456" {
-		t.Fatalf("通配监听 LocalURL 异常: %+v", ep)
+	now := time.Date(2026, 12, 25, 8, 30, 0, 0, time.UTC)
+	ep := buildRuntimeEndpoint(4242, 18420, ":18420", "inst-uuid-test-001", now)
+	if ep.LocalURL != "http://127.0.0.1:18420" || ep.InstanceID != "inst-uuid-test-001" {
+		t.Fatalf("通配监听 LocalURL 或 InstanceID 异常: %+v", ep)
 	}
 	if err := writeRuntimeEndpoint(dataDir, ep); err != nil {
 		t.Fatalf("写入 runtime-endpoint.json 失败: %v", err)

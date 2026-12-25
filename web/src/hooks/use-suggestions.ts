@@ -1,10 +1,10 @@
 /**
  * 搜索补全 hooks（GET /api/v1/search/suggestions；铁律 7：组件不直接调 API）。
  * 两种形态，语义权威 = api/openapi.yaml 该端点 description：
- * - useSearchSuggestions：输入态补全，q 子串命中五维候选（防抖由调用方做，
- *   本 hook 只负责按 trim 后的词取数与缓存隔离）；
- * - useRecommendSearchWords：空态「推荐搜索」，recommend=true 由服务端随机
- *   抽取五维候选（LEGACY 随机语义，每次重新取数换一批）。
+ * - useSearchSuggestions：输入态补全，q 命中六维候选（含 tag 与 parentName 子集提示，
+ *   防抖由调用方做，本 hook 只负责按 trim 后的词取数与缓存隔离）；
+ * - useRecommendSearchWords：空态「推荐搜索」，recommend=true 由服务端按个人偏好
+ *   与探索比例混合抽取六维候选（含标签/子集，每次重新打开重取换一批）。
  */
 
 import { useQuery } from '@tanstack/react-query'
@@ -15,7 +15,7 @@ import { SEARCH_SUGGESTIONS_QUERY_KEY } from '@/lib/query-keys'
 /** 输入态补全条数（对齐协议默认 10；上限 50 为协议侧语义，此处不触达） */
 const SUGGEST_INPUT_LIMIT = 10
 
-/** 空态推荐词条数（旧版语义 = 随机 10 条五维混合） */
+/** 空态推荐词条数（服务端六维加权+探索混合 10 条） */
 const RECOMMEND_WORDS_LIMIT = 10
 
 /** 输入态补全缓存时效：回到最近输过的词直接命中缓存秒出，不重发请求 */

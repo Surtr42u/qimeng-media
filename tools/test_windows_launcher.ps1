@@ -1,4 +1,4 @@
-# 只在云端 Windows runner 使用合成 HTTP 程序，绝不启动本机真实服务或数据库。
+﻿# 只在云端 Windows runner 使用合成 HTTP 程序，绝不启动本机真实服务或数据库。
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) { throw 'Only run in GitHub Actions' }
 if (Get-NetTCPConnection -LocalPort 8420 -State Listen -ErrorAction SilentlyContinue) { throw 'Runner test port is occupied' }
@@ -8,6 +8,24 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $launcherText = Get-Content -LiteralPath (Join-Path $repoRoot '_server-common.cmd') -Raw
 if ($launcherText -match "Start-Process 'http") {
     throw 'Launcher must not auto-open a browser'
+}
+# 确定性短备选端口池（T-08）：启动器须探查 18420/28420/38420 且支持 instanceId 一致性核验。
+if ($launcherText -notmatch '18420,28420,38420' -or $launcherText -notmatch 'QIMENG_FALLBACK_PORTS' -or $launcherText -notmatch 'epInst') {
+    throw 'Launcher must probe deterministic fallback port pool (18420,28420,38420) and verify runtime-endpoint instanceId'
+}
+. (Join-Path $repoRoot 'tools\ensure-listen-port.ps1')
+$poolCheck = @(Get-FallbackPortPool -RawValue '')
+if (($poolCheck -join ',') -ne '18420,28420,38420') {
+    throw ('Default fallback port pool mismatch: ' + ($poolCheck -join ','))
+}
+$selectedFromPool = Select-FallbackPort `
+    -ExcludedRanges @() `
+    -PreferredFallbackPorts @(18420, 28420, 38420) `
+    -GetListeners { param($p) if ($p -eq 18420) { @([pscustomobject]@{ OwningProcess = 1 }) } else { @() } } `
+    -ProbePort { param($p) [pscustomobject]@{ Status = 'Listening' } } `
+    -NextRandom { param($min, $max) throw 'Unexpected random fallback' }
+if ($selectedFromPool -ne 28420) {
+    throw ('Select-FallbackPort expected 28420 when 18420 is busy, got ' + $selectedFromPool)
 }
 $fixtureRoot = Join-Path $env:RUNNER_TEMP ('qimeng-launcher-' + [guid]::NewGuid().ToString('N'))
 $fixtureServer = Join-Path $fixtureRoot 'server'

@@ -99,18 +99,20 @@ fun List<AuthorSummary>.toRegularAuthorSeeds(): List<AuthorSuggestion> =
 data class NameSuggestion(
     val name: String,
     val kind: SuggestionKind,
+    val parentName: String? = null,
 )
 
-/** 建议五维（协议 SearchSuggestionType；右侧类型徽标文案见 [badgeLabel]） */
+/** 建议六维（协议 SearchSuggestionType；右侧类型徽标文案见 [badgeLabel]） */
 enum class SuggestionKind {
     SOURCE,
     CHARACTER,
     COS_AUTHOR,
     COS_WORK,
     AUTHOR,
+    TAG,
 }
 
-/** 建议右侧类型徽标（旧版 §搜索页：出处/角色/COS作者/COS作品/作者） */
+/** 建议右侧类型徽标（出处/角色/COS作者/COS作品/作者/标签） */
 val SuggestionKind.badgeLabel: String
     get() = when (this) {
         SuggestionKind.SOURCE -> "出处"
@@ -118,6 +120,15 @@ val SuggestionKind.badgeLabel: String
         SuggestionKind.COS_AUTHOR -> "COS作者"
         SuggestionKind.COS_WORK -> "COS作品"
         SuggestionKind.AUTHOR -> "作者"
+        SuggestionKind.TAG -> "标签"
+    }
+
+/** 建议条徽标：`tag` 带 `parentName` 时显示「父名 · 子集」，否则回落维度徽标。 */
+val NameSuggestion.badgeLabel: String
+    get() = if (kind == SuggestionKind.TAG && !parentName.isNullOrBlank()) {
+        "$parentName · 子集"
+    } else {
+        kind.badgeLabel
     }
 
 /**

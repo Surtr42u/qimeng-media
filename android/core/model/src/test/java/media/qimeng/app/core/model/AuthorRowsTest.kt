@@ -94,6 +94,14 @@ class AuthorRowsTest {
         assertEquals(listOf("尼尔", "尼酱", "尼尔机械纪元"), suggestions.map { it.name })
         assertTrue(suggestions.first().name.length <= suggestions.last().name.length)
     }
+
+    @Test
+    fun `标签建议徽标支持父级子集提示`() {
+        assertEquals("标签", NameSuggestion("丝袜", SuggestionKind.TAG).badgeLabel)
+        assertEquals("丝袜 · 子集", NameSuggestion("黑丝", SuggestionKind.TAG, parentName = "丝袜").badgeLabel)
+        assertEquals("标签", NameSuggestion("黑丝", SuggestionKind.TAG, parentName = "  ").badgeLabel)
+        assertEquals("出处", NameSuggestion("原神", SuggestionKind.SOURCE, parentName = "忽略").badgeLabel)
+    }
     @Test
     fun `加入顺序双向保留无清单及未知时间在后`() {
         val rows = listOf(

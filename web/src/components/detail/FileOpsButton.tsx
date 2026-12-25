@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { FolderInput, RefreshCw, Trash2 } from 'lucide-react'
 import type { AssetDetail } from '@/api/generated'
 import { ReplaceAssetDialog } from '@/components/detail/ReplaceAssetDialog'
 import { FileOpsDialogs } from '@/components/manage/FileOpsDialogs'
+import { performAppBack } from '@/lib/navigation-back'
 
 /**
  * 详情页文件整理入口（B-1 文件管理操作化）——互动行「整理/删除」按钮。
@@ -19,6 +20,7 @@ export function FileOpsButton({ asset }: { asset: AssetDetail }) {
   const [mode, setMode] = useState<'none' | 'move' | 'delete'>('none')
   const [replaceOpen, setReplaceOpen] = useState(false)
   const navigate = useNavigate()
+  const { pathname, search, state } = useLocation()
 
   return (
     <>
@@ -59,7 +61,16 @@ export function FileOpsButton({ asset }: { asset: AssetDetail }) {
           fileName: asset.fileName ?? '',
         }}
         onClose={() => setMode('none')}
-        onDeleted={() => navigate(-1)}
+        onDeleted={() =>
+          performAppBack({
+            navigate,
+            pathname,
+            search,
+            state,
+            skipOverlays: true,
+            excludePathname: pathname,
+          })
+        }
       />
       {replaceOpen && asset.id ? (
         <ReplaceAssetDialog open asset={asset} onClose={() => setReplaceOpen(false)} />

@@ -61,7 +61,7 @@ readyz 检查数据库、数据目录与启用媒体根可读性/余量，失败
 status 含 `devMode`（auth_dev_mode 透出，2026-09-30 批A——Web 维护页「开发模式未关」提醒条数据源）与可选 `runtime`（共享 schema `SystemRuntimeDiagnostics`，OBS-4）；
 **GET /system/diagnostics**（管理员会话及 AI `read` scope 只读，OBS-4 / BL-MCP-1）：返回 `runtime`（`goroutines`/`heapAllocBytes`/`heapSysBytes`/`numGc`/`dbBytes`/`walBytes`/`sseClients`/`thumbQueueDepth`/`bgBudget`/`recentSlowRequests`/`recentErrors`）及可选 `version`/`uptimeSeconds`/`localIngestReady`/`localIngestRootCount`（仅状态与数量，不回显真实读根路径）/`hashBackfill`/`phashBackfill`，零宿主机挂载路径或敏感路径；
 **GET /system/logs**（管理员会话及 AI `read` scope 只读，OBS-4）：按可选 `level`/`since`/`until`/`q`/`limit`（默认 100，上限 500）倒序查询全量脱敏的服务端结构化 JSON 日志，返回 `{items, totalMatched, fileLoggingEnabled}`（严禁暴露宿主机路径）；
-**POST /ai-clients/clean-retired-scopes**（仅限管理员会话，AI 凭据 403，OBS-5）：可选 JSON body `{dryRun?: true, revokeRetiredOnly?: false}`，幂等剥离存量客户端的已退役 scope 并刷新缓存，纯退役客户端仅在显式 `revokeRetiredOnly=true` 且非 `dryRun` 时撤销、绝不删行。
+**POST /ai-clients/clean-retired-scopes**（仅限管理员会话，AI 凭据 403，OBS-5）：可选 JSON body `{dryRun?: true, revokeRetiredOnly?: false}`，幂等剥离存量客户端的已退役 scope 并刷新缓存，纯退役客户端仅在显式 `revokeRetiredOnly=true` 且非 `dryRun` 时撤销、绝不删行。AI 凭据对标签管理面同样收口：`POST /api/v1/tags` 需 `tag.write`、`PUT/DELETE /api/v1/assets/{id}/tags*` 需 `asset.write`，**`PATCH`/`DELETE /api/v1/tags/{tagId}` 仅限管理员会话（AI 凭据一律 `403 FORBIDDEN_SCOPE`，ADR-0060）**。
 **GET /library/revision（2026-09-30 ADR-0026）**：全局库内容修订号及预取指纹 `{revision: int64, thumbnailVersion?: string}`（kv_settings 键 `library_revision`，Bearer 鉴权）——资产集合任何变更（扫描/上传/回收站/整理移动/标签/库删除/库开关/TXT 导入 `POST /authors/import-txt`，原便携备份导入已退役）单调 +1，事件订阅一处收口 + 物删/清空/清扫/TXT 导入四条不发事件路径显式 bump；
 只保证资产集合面（收藏/进度/作者展示字段不保证）；
 Android 预取同时比较 revision、thumbnailVersion 与服务器身份；策略变化或旧记录缺指纹必须重拉，其他跳过防线见 ADR-0026（清空缓存池会失效记录强制补齐）；

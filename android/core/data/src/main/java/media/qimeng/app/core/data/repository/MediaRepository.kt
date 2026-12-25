@@ -13,6 +13,8 @@ import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.NameSuggestion
 import media.qimeng.app.core.model.RankingPeriod
+import media.qimeng.app.core.model.TagDeleteChildPolicy
+import media.qimeng.app.core.model.TagScope
 import media.qimeng.app.core.model.TagSummary
 import media.qimeng.app.core.model.TabBarMaterial
 import media.qimeng.app.core.model.TxtImportSummary
@@ -61,19 +63,52 @@ interface MediaRepository {
     /** 标签全量数组（筛选面板候选流；协议无分页） */
     suspend fun tags(): List<TagSummary> = emptyList()
 
+    /** 按作用域与隐标签开关读取层级标签池（GET /tags?scope=&includeHidden=）。 */
+    suspend fun listTags(scope: TagScope? = null, includeHidden: Boolean = false): List<TagSummary> = tags()
+
     /** 新建标签（POST /tags；返回新建结果含服务端生成 id） */
     suspend fun createTag(name: String): TagSummary = throw UnsupportedOperationException("createTag 未实现")
 
+    /** 在指定作用域新建顶级或子级标签（POST /tags）。 */
+    suspend fun createScopedTag(
+        name: String,
+        scope: TagScope,
+        parentId: String? = null,
+        hidden: Boolean = false,
+    ): TagSummary = createTag(name)
+
+    /** 局部更新标签（PATCH /tags/{id}：改名 / 调父级 / 升级顶级 / 隐标签开关）。 */
+    suspend fun updateTag(
+        tagId: String,
+        name: String? = null,
+        parentId: String? = null,
+        clearParent: Boolean = false,
+        hidden: Boolean? = null,
+    ): TagSummary = throw UnsupportedOperationException("updateTag 未实现")
+
     /** 删除标签（DELETE /tags/{id}；服务端级联解除文件关联——DOMAIN_RULES 口径） */
     suspend fun deleteTag(tagId: String) = Unit
+
+    /** 删除标签（含子标签时可传 childPolicy；省略且存在子标签则抛 [TagHasChildrenException]）。 */
+    suspend fun deleteTagWithPolicy(tagId: String, childPolicy: TagDeleteChildPolicy? = null) = deleteTag(tagId)
 }
 
 /**
- * 标签重名（服务端 POST /tags 返回 409）的领域化异常（修复轮 P2-1）：
+ * 标签重名（服务端 POST/PATCH /tags 返回 409 TAG_EXISTS）的领域化异常：
  * SdkMediaRepository 捕获生成 SDK 的 ClientException(statusCode=409) 后转抛本类型，
  * 调用方据此给「标签已存在」专门文案，避免把可预期的重名输入当笼统失败上报。
  */
 class TagNameConflictException(name: String) : Exception("tag name conflict: $name")
+
+/**
+ * 删除含子标签的父标签且未传 childPolicy 时（服务端 409 TAG_HAS_CHILDREN），
+ * 携带受影响子标签数与资产数供 UI 弹出 3 选 1 对话框。
+ */
+class TagHasChildrenException(
+    val tagId: String,
+    val childCount: Int,
+    val affectedAssetCount: Int,
+) : Exception("tag has $childCount children affecting $affectedAssetCount assets")
 
 /** 历史端口：每资产一条、lastViewedAt 倒序；无清空端点（拍板 2B 砍交互） */
 interface HistoryRepository {

@@ -122,20 +122,20 @@ SCENE_CARDS: dict[str, dict] = {
         "tools": ["guide", "health.check", "library.manage", "files.browse", "read_ref"],
         "rules": [
             "两层漏斗：按任务先调 guide(scene) 加载单场景清单，勿一次读全量规则。",
-            "动态查库：library.manage(action='list') 获取实时库 ID/kind/allowedMediaTypes，禁硬编码 UUID。",
-            "一步直执行：普通写支持 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true。",
-            "诊断与续读：health.check(includeDiagnostics=true / includeServerLogs=true / includeClientLogs=true) 做只读排障；大结果/图片用 read_ref 续读。",
-            "安全红线：严禁测试写入 8420 真库，严禁回显密钥或本机绝对路径。",
+            "动态查库/标签：library.manage(list) 取实时库属性；library.manage(tags, scope='video'|'image') 查双域 3 级标签树。",
+            "一步直执行：普通写 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true；改/删标签池仅管理员会话。",
+            "诊断与续读：health.check(includeDiagnostics/includeServerLogs/includeClientLogs) 排障；大结果/图片用 read_ref。",
+            "安全红线：禁测试写 8420 真库，禁回显密钥或本机绝对路径。",
         ],
     },
     "regular_ingest": {
         "title": "常规媒体库批量入库",
         "tools": ["library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest", "author.query"],
         "rules": [
-            "先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号补最小空号。",
-            "files.browse 标 likelyIncomplete=true（0字节/临时后缀/<3s写入）时禁急入库；默认 asset.ingest(mode='local'，≤100项，Go 需 library.write) 一并传元数据。",
-            "硬门禁与自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / VIDEO_PROBE_TIMEOUT / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按 nextAction 处置（超时可重试勿误删重下）。",
-            "localIngestReady=false 或跨机小文件时改用 mode='upload'（支持单/批量 ≤100 串联 asset.update 写元数据，Go 需 asset.upload）；未识别作者关联「其他搁置」。",
+            "先 library.manage(list) 核 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号；打标先 library.manage(tags, scope='video'|'image')（image/动图归 image 池，禁跨池）。",
+            "files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local'，≤100，Go 需 library.write) 传元数据。",
+            "硬门禁与自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置。",
+            "localIngestReady=false 或跨机兜底 mode='upload'（≤100 串联 asset.update，Go 需 asset.upload）；未识别作者关联「其他搁置」。",
         ],
     },
     "cos_pack_ingest": {

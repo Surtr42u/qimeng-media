@@ -3,6 +3,8 @@ package media.qimeng.app.core.data.repository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import media.qimeng.app.core.network.EndpointKind
+import media.qimeng.app.core.network.SavedEndpoint
 
 /** 登录失败分类：驱动登录页分文案（「地址不通」与「密码错」必须分开给中文提示，M4-1 冻结口径）。 */
 sealed interface LoginError {
@@ -71,6 +73,10 @@ interface AuthRepository {
     val boundInstanceId: Flow<String?>
         get() = flowOf(null)
 
+    /** 同实例已保存多端点列表（T-08 第 2 层）。 */
+    val savedEndpoints: Flow<List<SavedEndpoint>>
+        get() = flowOf(emptyList())
+
     /** 最近一次成功登录的服务器地址记忆（透传自 ServerConfigDataSource）。 */
     val rememberedNasUrl: Flow<String>
 
@@ -98,6 +104,23 @@ interface AuthRepository {
      */
     suspend fun saveFallbackServerUrl(rawAddress: String): FallbackAddressSaveResult =
         FallbackAddressSaveResult.Saved
+
+    /** 校验并新增/更新一个同实例端点（强制匿名 instanceId 校验，零发 Token）。 */
+    suspend fun addSavedEndpoint(
+        rawAddress: String,
+        kind: EndpointKind? = null,
+        label: String? = null,
+    ): FallbackAddressSaveResult = saveFallbackServerUrl(rawAddress)
+
+    /** 校验并手动切换至端点池内指定地址（先匿名验 instanceId，再验证 Token）。 */
+    suspend fun activateSavedEndpoint(url: String): FallbackAddressSaveResult =
+        FallbackAddressSaveResult.Saved
+
+    /** 移除一个已保存端点（非当前活跃端点）。 */
+    suspend fun removeSavedEndpoint(url: String) = Unit
+
+    /** 执行一次局域网 UDP 发现，仅补入匿名 instanceId 与当前实例一致的候选端点，返回新增条数。 */
+    suspend fun discoverAndAddLanEndpoints(): Int = 0
 
     /**
      * 退出登录：先尽力吊销当前服务端会话（ADR-0021 多设备并发会话——不吊销则这条

@@ -1,20 +1,14 @@
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { batchFailureReason } from '@/lib/batch'
-import type { RecommendPrefs } from '@/api/generated'
-import { Pill } from '@/components/ui/pill'
+import type { RecommendMode } from '@/api/generated'
 import { Switch } from '@/components/ui/switch'
 import { ManageUnsavedGuard } from '@/components/manage/ManageUnsavedGuard'
 import { CONFIG_BOUNDS } from '@/hooks/use-config'
 import { useConfigForm } from '@/hooks/use-config-form'
-import {
-  DEFAULT_PREFS,
-  PREFS_KEYS,
-  RECOMMEND_PRESETS,
-  usePrefs,
-  useSavePrefs,
-} from '@/hooks/use-prefs'
+import { usePrefs, useSavePrefs } from '@/hooks/use-prefs'
 import { useAuthLogout } from '@/hooks/use-session'
+import { RECOMMEND_MODES, resolveRecommendMode } from '@/lib/recommend-modes'
 
 /** 设置页只渲染配置与触发动作；草稿修订和提交快照由 useConfigForm 持有。 */
 
@@ -29,21 +23,16 @@ export default function SettingsPage() {
   // 作者总表镜像卡与通用来源词表卡已迁往「数据管理 → 上传文件」（组件 =
   // components/manage/AuthorMirrorCard.tsx / SourceVocabularyCard.tsx，零逻辑改动）
 
-  // 当前生效值 = 服务端保存值（缺字段兜底默认），无本地草稿——预设点击即 PUT（方案拍板语义）。
-  // 激活态对它逐维比较：保存 pending 期间滞后一拍（invalidate 后到位）可接受。
-  const prefs: RecommendPrefs = data ? { ...DEFAULT_PREFS, ...data } : DEFAULT_PREFS
+  // 当前生效模式 = 服务端 mode（缺省或旧格式统一回落 'smart'），点击卡片立即 PUT { mode }
+  const activeMode = resolveRecommendMode(data)
 
-  // 预设点击即保存（含「均衡推荐」默认；方案拍板语义）
-  const applyPreset = (p: RecommendPrefs): void => {
-    savePrefs.mutate(p, {
-      onSuccess: () => toast.success('推荐偏好已保存'),
+  const applyMode = (mode: RecommendMode): void => {
+    savePrefs.mutate(mode, {
+      onSuccess: () => toast.success('推荐模式已保存'),
       onError: (err) =>
-        toast.error(`推荐偏好保存失败：${batchFailureReason(err)}`),
+        toast.error(`推荐模式保存失败：${batchFailureReason(err)}`),
     })
   }
-
-  const isActivePreset = (p: RecommendPrefs): boolean =>
-    PREFS_KEYS.every((k) => (prefs[k] ?? 0) === (p[k] ?? 0))
 
   return (
     <div className="page" id="page-settings">
@@ -117,19 +106,28 @@ export default function SettingsPage() {
           </div>
           <div className="settings-preference-column">
             <div className="settings-card">
-              <h3>推荐偏好</h3>
-              <p>作用于首页推荐流的 9 维权重；点击预设立即保存生效</p>
-              <div className="settings-options">
-                {RECOMMEND_PRESETS.map((p) => (
-                  <Pill
-                    key={p.label}
-                    active={isActivePreset(p.prefs)}
-                    disabled={savePrefs.isPending}
-                    onClick={() => applyPreset(p.prefs)}
-                  >
-                    {p.label}
-                  </Pill>
-                ))}
+              <h3>推荐模式</h3>
+              <p>选择首页推荐流的动态自适应策略，点击卡片立即保存生效</p>
+              <div className="recommend-mode-grid" role="group" aria-label="推荐模式">
+                {RECOMMEND_MODES.map((item) => {
+                  const active = activeMode === item.mode
+                  return (
+                    <button
+                      key={item.mode}
+                      type="button"
+                      className={`recommend-mode-card${active ? ' active' : ''}`}
+                      aria-pressed={active}
+                      disabled={savePrefs.isPending}
+                      onClick={() => applyMode(item.mode)}
+                    >
+                      <span className="recommend-mode-head">
+                        <strong>{item.title}</strong>
+                        {item.badge ? <em className="recommend-mode-badge">{item.badge}</em> : null}
+                      </span>
+                      <span className="recommend-mode-desc">{item.description}</span>
+                    </button>
+                  )
+                })}
               </div>
             </div>
             <div className="settings-actions" role="group" aria-label="设置操作">

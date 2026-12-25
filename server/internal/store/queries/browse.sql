@@ -147,21 +147,27 @@ WHERE
     AND (sqlc.narg(author_id) IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = sqlc.narg(author_id)))
-    -- tag filter: fuzzy = ANY selected tag matches; exact = ALL
-    -- selected tags must be attached (DOMAIN_RULES 3).
+    -- tag filter (nested JSON array of subtree tag-ID groups, ADR-0060):
+    -- each selected tag expands server-side to [tagId, ...descendantIds];
+    -- exact = EVERY group matches at least one tag ID in that group;
+    -- fuzzy = ANY group matches at least one tag ID in that group.
     AND (sqlc.narg(tag_ids_json) IS NULL OR (
         CASE WHEN sqlc.arg(tag_mode) = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (sqlc.narg(favorite) IS NULL OR (
         CASE WHEN sqlc.narg(favorite) = 1 THEN
@@ -356,16 +362,20 @@ WHERE
     AND (sqlc.narg(tag_ids_json) IS NULL OR (
         CASE WHEN sqlc.arg(tag_mode) = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (sqlc.narg(favorite) IS NULL OR (
         CASE WHEN sqlc.narg(favorite) = 1 THEN
@@ -519,16 +529,20 @@ WHERE
     AND (sqlc.narg(tag_ids_json) IS NULL OR (
         CASE WHEN sqlc.arg(tag_mode) = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (sqlc.narg(favorite) IS NULL OR (
         CASE WHEN sqlc.narg(favorite) = 1 THEN
@@ -650,16 +664,20 @@ WHERE
     AND (sqlc.narg(tag_ids_json) IS NULL OR (
         CASE WHEN sqlc.arg(tag_mode) = 'exact' THEN
             NOT EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         ELSE
             EXISTS (
-                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) jt
+                SELECT 1 FROM json_each(sqlc.narg(tag_ids_json)) grp
                 WHERE EXISTS (
-                    SELECT 1 FROM asset_tags at2
-                    WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value))
+                    SELECT 1 FROM json_each(grp.value) jt
+                    WHERE EXISTS (
+                        SELECT 1 FROM asset_tags at2
+                        WHERE at2.asset_id = a.asset_id AND at2.tag_id = jt.value)))
         END))
     AND (sqlc.narg(favorite) IS NULL OR (
         CASE WHEN sqlc.narg(favorite) = 1 THEN
@@ -773,7 +791,7 @@ ORDER BY character_name, source_name;
 -- last deterministic tie-break. (rowid ordering is NOT usable: sqlc
 -- v1.31.1 validates ORDER BY columns against the schema and rowid is not
 -- a schema column, see _probe notes.)
-SELECT t.id, t.name, at.origin, at.created_at
+SELECT t.id, t.name, t.scope, t.parent_id, t.hidden, at.origin, at.created_at
 FROM asset_tags at JOIN tags t ON t.id = at.tag_id
 WHERE at.asset_id = ?
 ORDER BY at.created_at DESC, t.created_at DESC, t.id;

@@ -260,6 +260,52 @@ class DataStoreServerConfigDataSourceTest {
         assertEquals("http://100.64.0.10:8420", rebooted.currentFallbackServerUrl())
         assertEquals("inst-uuid-cold", rebooted.currentBoundInstanceId())
     }
+
+    @Test
+    fun `旧primary和fallback自动迁移至savedEndpoints并推导类型`() = runTest {
+        val dataStore = newDataStore(tmpFolder.newFolder())
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("server_url")] = "http://192.168.1.20:8420"
+            prefs[stringPreferencesKey("primary_server_url")] = "http://192.168.1.20:8420"
+            prefs[stringPreferencesKey("fallback_server_url")] = "https://nas.example.com"
+        }
+
+        val dataSource = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
+        val migrated = dataSource.savedEndpoints.first()
+        assertEquals(2, migrated.size)
+        assertEquals("http://192.168.1.20:8420", migrated[0].url)
+        assertEquals(EndpointKind.LAN, migrated[0].kind)
+        assertEquals("https://nas.example.com", migrated[1].url)
+        assertEquals(EndpointKind.TUNNEL, migrated[1].kind)
+    }
+
+    @Test
+    fun `多端点列表增改删跨重启持久化且upsert支持原地替换`() = runTest {
+        val dataStore = newDataStore(tmpFolder.newFolder())
+        val first = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
+        first.updateSavedEndpoints(
+            listOf(
+                SavedEndpoint("http://192.168.1.20:8420", EndpointKind.LAN, "家主 Wi-Fi", 100L),
+                SavedEndpoint("http://100.64.0.10:8420", EndpointKind.TAILSCALE, "Tailscale", 200L),
+                SavedEndpoint("https://media.example.com", EndpointKind.TUNNEL, "穿透", 300L),
+            ),
+        )
+        // 端口自愈原地替换家主 Wi-Fi
+        first.upsertSavedEndpoint(
+            endpoint = SavedEndpoint("http://192.168.1.20:18420", EndpointKind.LAN, "家主 Wi-Fi", 500L),
+            replaceUrl = "http://192.168.1.20:8420",
+        )
+        first.removeSavedEndpoint("http://100.64.0.10:8420")
+
+        val rebooted = DataStoreServerConfigDataSource(dataStore, CoroutineScope(UnconfinedTestDispatcher()))
+        val loaded = rebooted.savedEndpoints.first()
+        assertEquals(
+            listOf("http://192.168.1.20:18420", "https://media.example.com"),
+            loaded.map { it.url },
+        )
+        assertEquals("家主 Wi-Fi", loaded[0].label)
+        assertEquals(500L, loaded[0].lastVerifiedAtMs)
+    }
 }
 
 /**

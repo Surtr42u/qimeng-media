@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const addAssetTag = `-- name: AddAssetTag :exec
@@ -37,8 +38,66 @@ func (q *Queries) AddAssetTag(ctx context.Context, arg AddAssetTagParams) error 
 	return err
 }
 
+const addAssetTagIgnore = `-- name: AddAssetTagIgnore :exec
+INSERT OR IGNORE INTO asset_tags (asset_id, tag_id, created_at, origin)
+VALUES (?, ?, ?, ?)
+`
+
+type AddAssetTagIgnoreParams struct {
+	AssetID   string
+	TagID     string
+	CreatedAt string
+	Origin    string
+}
+
+func (q *Queries) AddAssetTagIgnore(ctx context.Context, arg AddAssetTagIgnoreParams) error {
+	_, err := q.db.ExecContext(ctx, addAssetTagIgnore,
+		arg.AssetID,
+		arg.TagID,
+		arg.CreatedAt,
+		arg.Origin,
+	)
+	return err
+}
+
+const createScopedTag = `-- name: CreateScopedTag :one
+INSERT INTO tags (id, scope, name, parent_id, hidden, created_at)
+VALUES (?, ?, ?, ?, ?, ?)
+RETURNING id, scope, name, parent_id, hidden, created_at
+`
+
+type CreateScopedTagParams struct {
+	ID        string
+	Scope     string
+	Name      string
+	ParentID  sql.NullString
+	Hidden    int64
+	CreatedAt string
+}
+
+func (q *Queries) CreateScopedTag(ctx context.Context, arg CreateScopedTagParams) (Tag, error) {
+	row := q.db.QueryRowContext(ctx, createScopedTag,
+		arg.ID,
+		arg.Scope,
+		arg.Name,
+		arg.ParentID,
+		arg.Hidden,
+		arg.CreatedAt,
+	)
+	var i Tag
+	err := row.Scan(
+		&i.ID,
+		&i.Scope,
+		&i.Name,
+		&i.ParentID,
+		&i.Hidden,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const createTag = `-- name: CreateTag :one
-INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?) RETURNING id, name, created_at
+INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?) RETURNING id, scope, name, parent_id, hidden, created_at
 `
 
 type CreateTagParams struct {
@@ -50,7 +109,14 @@ type CreateTagParams struct {
 func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (Tag, error) {
 	row := q.db.QueryRowContext(ctx, createTag, arg.ID, arg.Name, arg.CreatedAt)
 	var i Tag
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Scope,
+		&i.Name,
+		&i.ParentID,
+		&i.Hidden,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 
@@ -70,6 +136,16 @@ DELETE FROM tags WHERE id = ?
 
 func (q *Queries) DeleteTag(ctx context.Context, id string) error {
 	_, err := q.db.ExecContext(ctx, deleteTag, id)
+	return err
+}
+
+const deleteTagsByIDs = `-- name: DeleteTagsByIDs :exec
+DELETE FROM tags
+WHERE id IN (SELECT value FROM json_each(?1))
+`
+
+func (q *Queries) DeleteTagsByIDs(ctx context.Context, tagIdsJson interface{}) error {
+	_, err := q.db.ExecContext(ctx, deleteTagsByIDs, tagIdsJson)
 	return err
 }
 
@@ -93,24 +169,62 @@ func (q *Queries) DeleteTimelineTag(ctx context.Context, arg DeleteTimelineTagPa
 }
 
 const getTag = `-- name: GetTag :one
-SELECT id, name, created_at FROM tags WHERE id = ?
+SELECT id, scope, name, parent_id, hidden, created_at FROM tags WHERE id = ?
 `
 
 func (q *Queries) GetTag(ctx context.Context, id string) (Tag, error) {
 	row := q.db.QueryRowContext(ctx, getTag, id)
 	var i Tag
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Scope,
+		&i.Name,
+		&i.ParentID,
+		&i.Hidden,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 
 const getTagByName = `-- name: GetTagByName :one
-SELECT id, name, created_at FROM tags WHERE name = ?
+SELECT id, scope, name, parent_id, hidden, created_at FROM tags WHERE name = ?
 `
 
 func (q *Queries) GetTagByName(ctx context.Context, name string) (Tag, error) {
 	row := q.db.QueryRowContext(ctx, getTagByName, name)
 	var i Tag
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Scope,
+		&i.Name,
+		&i.ParentID,
+		&i.Hidden,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getTagByScopeAndName = `-- name: GetTagByScopeAndName :one
+SELECT id, scope, name, parent_id, hidden, created_at FROM tags
+WHERE scope = ? AND name = ?
+`
+
+type GetTagByScopeAndNameParams struct {
+	Scope string
+	Name  string
+}
+
+func (q *Queries) GetTagByScopeAndName(ctx context.Context, arg GetTagByScopeAndNameParams) (Tag, error) {
+	row := q.db.QueryRowContext(ctx, getTagByScopeAndName, arg.Scope, arg.Name)
+	var i Tag
+	err := row.Scan(
+		&i.ID,
+		&i.Scope,
+		&i.Name,
+		&i.ParentID,
+		&i.Hidden,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 
@@ -151,6 +265,52 @@ func (q *Queries) InsertTimelineTag(ctx context.Context, arg InsertTimelineTagPa
 	return i, err
 }
 
+const listAllAssetTagDetails = `-- name: ListAllAssetTagDetails :many
+SELECT at.asset_id, t.id AS tag_id, t.scope, t.name, t.parent_id
+FROM asset_tags at
+JOIN tags t ON t.id = at.tag_id
+ORDER BY at.asset_id, t.scope, t.name, t.id
+`
+
+type ListAllAssetTagDetailsRow struct {
+	AssetID  string
+	TagID    string
+	Scope    string
+	Name     string
+	ParentID sql.NullString
+}
+
+// Broad recommendation v2 tag details (column list identical to
+// ListAssetTagDetailsForAssets for zero-copy generic conversion).
+func (q *Queries) ListAllAssetTagDetails(ctx context.Context) ([]ListAllAssetTagDetailsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAllAssetTagDetails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllAssetTagDetailsRow
+	for rows.Next() {
+		var i ListAllAssetTagDetailsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.TagID,
+			&i.Scope,
+			&i.Name,
+			&i.ParentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAllAssetTags = `-- name: ListAllAssetTags :many
 SELECT at.asset_id, t.name
 FROM asset_tags at
@@ -174,6 +334,43 @@ func (q *Queries) ListAllAssetTags(ctx context.Context) ([]ListAllAssetTagsRow, 
 	for rows.Next() {
 		var i ListAllAssetTagsRow
 		if err := rows.Scan(&i.AssetID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAllTags = `-- name: ListAllTags :many
+SELECT id, scope, name, parent_id, hidden, created_at
+FROM tags
+ORDER BY scope, name, id
+`
+
+// Lightweight full tag table read for in-memory tree/ancestor/descendant math.
+func (q *Queries) ListAllTags(ctx context.Context) ([]Tag, error) {
+	rows, err := q.db.QueryContext(ctx, listAllTags)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Tag
+	for rows.Next() {
+		var i Tag
+		if err := rows.Scan(
+			&i.ID,
+			&i.Scope,
+			&i.Name,
+			&i.ParentID,
+			&i.Hidden,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -218,18 +415,136 @@ func (q *Queries) ListAssetIDsByTag(ctx context.Context, tagID string) ([]string
 	return items, nil
 }
 
+const listAssetIDsByTags = `-- name: ListAssetIDsByTags :many
+SELECT DISTINCT asset_id
+FROM asset_tags
+WHERE tag_id IN (SELECT value FROM json_each(?1))
+ORDER BY asset_id
+`
+
+func (q *Queries) ListAssetIDsByTags(ctx context.Context, tagIdsJson interface{}) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetIDsByTags, tagIdsJson)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var asset_id string
+		if err := rows.Scan(&asset_id); err != nil {
+			return nil, err
+		}
+		items = append(items, asset_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssetTagDetailsForAssets = `-- name: ListAssetTagDetailsForAssets :many
+SELECT at.asset_id, t.id AS tag_id, t.scope, t.name, t.parent_id
+FROM asset_tags at
+JOIN tags t ON t.id = at.tag_id
+WHERE at.asset_id IN (SELECT value FROM json_each(?1))
+ORDER BY at.asset_id, t.scope, t.name, t.id
+`
+
+type ListAssetTagDetailsForAssetsRow struct {
+	AssetID  string
+	TagID    string
+	Scope    string
+	Name     string
+	ParentID sql.NullString
+}
+
+// Sparse recommendation v2 tag details (column list identical to
+// ListAllAssetTagDetails).
+func (q *Queries) ListAssetTagDetailsForAssets(ctx context.Context, assetIdsJson interface{}) ([]ListAssetTagDetailsForAssetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAssetTagDetailsForAssets, assetIdsJson)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetTagDetailsForAssetsRow
+	for rows.Next() {
+		var i ListAssetTagDetailsForAssetsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.TagID,
+			&i.Scope,
+			&i.Name,
+			&i.ParentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChildTags = `-- name: ListChildTags :many
+SELECT id, scope, name, parent_id, hidden, created_at
+FROM tags
+WHERE parent_id = ?
+ORDER BY name, id
+`
+
+func (q *Queries) ListChildTags(ctx context.Context, parentID sql.NullString) ([]Tag, error) {
+	rows, err := q.db.QueryContext(ctx, listChildTags, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Tag
+	for rows.Next() {
+		var i Tag
+		if err := rows.Scan(
+			&i.ID,
+			&i.Scope,
+			&i.Name,
+			&i.ParentID,
+			&i.Hidden,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTags = `-- name: ListTags :many
 
-SELECT t.id, t.name, COUNT(at.asset_id) AS file_count
+SELECT t.id, t.scope, t.name, t.parent_id, t.hidden, t.created_at, COUNT(at.asset_id) AS file_count
 FROM tags t
 LEFT JOIN asset_tags at ON at.tag_id = t.id
 GROUP BY t.id
-ORDER BY t.name
+ORDER BY t.scope, t.name, t.id
 `
 
 type ListTagsRow struct {
 	ID        string
+	Scope     string
 	Name      string
+	ParentID  sql.NullString
+	Hidden    int64
+	CreatedAt string
 	FileCount int64
 }
 
@@ -237,7 +552,7 @@ type ListTagsRow struct {
 // Cascade semantics via FKs: deleting a tags row clears asset_tags refs;
 // deleting an assets row clears bindings and timeline tags (0001_init.up.sql).
 // Tag pool + per-tag file count (LEFT JOIN keeps zero-ref tags).
-// Order: name ASC -- filter panels and other non-detail scenes use
+// Order: scope, name, id -- filter panels and other non-detail scenes use
 // name order (LEGACY_REQUIREMENTS A: only the detail-page tag popup
 // uses association-time order, which is ListAssetTagRefs in browse.sql).
 func (q *Queries) ListTags(ctx context.Context) ([]ListTagsRow, error) {
@@ -249,7 +564,15 @@ func (q *Queries) ListTags(ctx context.Context) ([]ListTagsRow, error) {
 	var items []ListTagsRow
 	for rows.Next() {
 		var i ListTagsRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.FileCount); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Scope,
+			&i.Name,
+			&i.ParentID,
+			&i.Hidden,
+			&i.CreatedAt,
+			&i.FileCount,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -289,6 +612,65 @@ func (q *Queries) ListTagsForAssets(ctx context.Context, assetIdsJson interface{
 	for rows.Next() {
 		var i ListTagsForAssetsRow
 		if err := rows.Scan(&i.AssetID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTagsScoped = `-- name: ListTagsScoped :many
+
+SELECT t.id, t.scope, t.name, t.parent_id, t.hidden, t.created_at, COUNT(at.asset_id) AS file_count
+FROM tags t
+LEFT JOIN asset_tags at ON at.tag_id = t.id
+WHERE (?1 IS NULL OR t.scope = ?1)
+  AND (?2 = 1 OR t.hidden = 0)
+GROUP BY t.id
+ORDER BY t.scope, t.name, t.id
+`
+
+type ListTagsScopedParams struct {
+	Scope         interface{}
+	IncludeHidden interface{}
+}
+
+type ListTagsScopedRow struct {
+	ID        string
+	Scope     string
+	Name      string
+	ParentID  sql.NullString
+	Hidden    int64
+	CreatedAt string
+	FileCount int64
+}
+
+// ============ Scoped hierarchical tags v2 (migration 0031, ADR-0060) ============
+// Scoped tag pool with optional scope filter and hidden toggle.
+func (q *Queries) ListTagsScoped(ctx context.Context, arg ListTagsScopedParams) ([]ListTagsScopedRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTagsScoped, arg.Scope, arg.IncludeHidden)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTagsScopedRow
+	for rows.Next() {
+		var i ListTagsScopedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Scope,
+			&i.Name,
+			&i.ParentID,
+			&i.Hidden,
+			&i.CreatedAt,
+			&i.FileCount,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -362,6 +744,41 @@ func (q *Queries) RemoveAssetTagByName(ctx context.Context, arg RemoveAssetTagBy
 	return result.RowsAffected()
 }
 
+const removeAssetTagsByIDs = `-- name: RemoveAssetTagsByIDs :execrows
+DELETE FROM asset_tags
+WHERE asset_id = ?1
+  AND tag_id IN (SELECT value FROM json_each(?2))
+`
+
+type RemoveAssetTagsByIDsParams struct {
+	AssetID    string
+	TagIdsJson interface{}
+}
+
+func (q *Queries) RemoveAssetTagsByIDs(ctx context.Context, arg RemoveAssetTagsByIDsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, removeAssetTagsByIDs, arg.AssetID, arg.TagIdsJson)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const reparentChildTags = `-- name: ReparentChildTags :exec
+UPDATE tags
+SET parent_id = ?1
+WHERE parent_id = ?2
+`
+
+type ReparentChildTagsParams struct {
+	NewParentID sql.NullString
+	OldParentID sql.NullString
+}
+
+func (q *Queries) ReparentChildTags(ctx context.Context, arg ReparentChildTagsParams) error {
+	_, err := q.db.ExecContext(ctx, reparentChildTags, arg.NewParentID, arg.OldParentID)
+	return err
+}
+
 const touchAssetTagSet = `-- name: TouchAssetTagSet :exec
 UPDATE assets SET tag_set_updated_at = ? WHERE asset_id = ?
 `
@@ -382,6 +799,39 @@ type TouchAssetTagSetParams struct {
 func (q *Queries) TouchAssetTagSet(ctx context.Context, arg TouchAssetTagSetParams) error {
 	_, err := q.db.ExecContext(ctx, touchAssetTagSet, arg.TagSetUpdatedAt, arg.AssetID)
 	return err
+}
+
+const updateTag = `-- name: UpdateTag :one
+UPDATE tags
+SET name = ?, parent_id = ?, hidden = ?
+WHERE id = ?
+RETURNING id, scope, name, parent_id, hidden, created_at
+`
+
+type UpdateTagParams struct {
+	Name     string
+	ParentID sql.NullString
+	Hidden   int64
+	ID       string
+}
+
+func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (Tag, error) {
+	row := q.db.QueryRowContext(ctx, updateTag,
+		arg.Name,
+		arg.ParentID,
+		arg.Hidden,
+		arg.ID,
+	)
+	var i Tag
+	err := row.Scan(
+		&i.ID,
+		&i.Scope,
+		&i.Name,
+		&i.ParentID,
+		&i.Hidden,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const updateTimelineTag = `-- name: UpdateTimelineTag :one

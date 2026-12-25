@@ -28,10 +28,11 @@ from ai_maintenance.runtime import ToolContext  # noqa: E402
 
 
 class _FakeApiClient:
-    def __init__(self, *, libraries, authors=None, assets=None, diagnostics=None):
+    def __init__(self, *, libraries, authors=None, assets=None, tags=None, diagnostics=None):
         self.libraries = libraries
         self.authors = authors or []
         self.assets = dict(assets or {})
+        self.tags = list(tags or [])
         self.diagnostics = diagnostics
         self.get_calls: list[str] = []
         self.put_calls: list[tuple[str, dict]] = []
@@ -42,6 +43,8 @@ class _FakeApiClient:
             return self.libraries
         if path == "/api/v1/authors":
             return self.authors
+        if path == "/api/v1/tags":
+            return self.tags
         if path == "/api/v1/system/diagnostics":
             return self.diagnostics
         if path.startswith("/api/v1/assets/"):
@@ -157,10 +160,14 @@ class McpOptimizationTests(unittest.TestCase):
             ],
             authors=[{"id": "auth-1", "type": "regular", "displayName": "A1"}],
             assets={
-                "a1": {"id": "a1", "libraryId": "lib-norm", "fileName": "1.png", "tags": [], "authors": []},
-                "a2": {"id": "a2", "libraryId": "lib-norm", "fileName": "2.png", "tags": [], "authors": []},
-                "a3": {"id": "a3", "libraryId": "lib-cos", "fileName": "3.png", "tags": [], "authors": []},
+                "a1": {"id": "a1", "libraryId": "lib-norm", "mediaType": "image", "fileName": "1.png", "tags": [], "authors": []},
+                "a2": {"id": "a2", "libraryId": "lib-norm", "mediaType": "image", "fileName": "2.png", "tags": [], "authors": []},
+                "a3": {"id": "a3", "libraryId": "lib-cos", "mediaType": "image", "fileName": "3.png", "tags": [], "authors": []},
             },
+            tags=[
+                {"id": "t1", "scope": "image", "name": "黑丝", "parentId": None, "hidden": False},
+                {"id": "t2", "scope": "image", "name": "白丝", "parentId": None, "hidden": False},
+            ],
         )
         ctx = ToolContext(client=client)
 

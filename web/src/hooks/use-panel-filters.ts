@@ -7,8 +7,10 @@
 
 import { useCallback, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import type { AssetListParams, AssetSort } from '@/hooks/use-assets'
+import type { TagScope } from '@/api/generated'
+import type { AssetListParams, AssetSort, MediaType } from '@/hooks/use-assets'
 import { useCreateTag, useTags } from '@/hooks/use-tags'
+import { batchFailureReason } from '@/lib/batch'
 import {
   newPanelState,
   SORT_TO_ASSET_KEY,
@@ -16,6 +18,7 @@ import {
   type SortOption,
 } from '@/lib/panel-filters'
 import { dateRangeFor, PLAYS_TO_RANGE, SIZE_TO_RANGE } from '@/lib/search-mapping'
+import { tagScopeForMediaType } from '@/lib/tag-tree'
 
 /** 排序四档文案 → 协议 AssetSort。「默认」=fileDate（媒体文件时间）——拍板原话
  * 「默认=default 即时间排序那个」的时间语义指媒体时间；「文件名」=name 走服务端
@@ -27,11 +30,22 @@ function cleanTagName(raw: string): string {
   return raw.trim().replace(/[<>&"']/g, '')
 }
 
-/** 面板状态机 + 标签池增选（回调全部 useCallback 稳定引用，供调用方安全列入依赖） */
-export function usePanelFilters() {
+/**
+ * 面板状态机 + 双域层级标签池增选（回调全部 useCallback 稳定引用，供调用方安全列入依赖）。
+ * mediaType 已确定时（video / image / animated_image）自动锁定对应标签池；
+ * 未限定类型（「全部/综合」）时允许用户在「视频标签 / 图集标签」之间手动切换。
+ */
+export function usePanelFilters(mediaType?: MediaType | null) {
   const [state, setState] = useState<PanelFilterState>(newPanelState)
   const [tagInputOpen, setTagInputOpen] = useState(false)
-  const { data: tagPool = [] } = useTags()
+  const [manualScope, setManualScope] = useState<TagScope>('video')
+  const [showHidden, setShowHidden] = useState(false)
+
+  const lockedScope = tagScopeForMediaType(mediaType)
+  const tagScope: TagScope = lockedScope ?? manualScope
+  // 恒拉完整同域标签池（含隐标签），由 PanelTagTree 按 showHidden 过滤展示，
+  // 确保「可见根 → 隐子 → 可见孙」3 级树关系不断链且切换开关零闪烁。
+  const { data: tagPool = [] } = useTags({ scope: tagScope, includeHidden: true })
   const createTag = useCreateTag()
 
   const setFilter = useCallback(
@@ -39,6 +53,15 @@ export function usePanelFilters() {
       setState((s) => ({ ...s, [key]: value })),
     [],
   )
+
+  const setTagScope = useCallback(
+    (next: TagScope) => {
+      if (!lockedScope) setManualScope(next)
+    },
+    [lockedScope],
+  )
+
+  const toggleShowHidden = useCallback(() => setShowHidden((v) => !v), [])
 
   const toggleTag = useCallback(
     (tagId: string) =>
@@ -49,39 +72,34 @@ export function usePanelFilters() {
     [],
   )
 
-  // 池来自服务端全量（useTags），× 语义=「取消选中」——删除全局标签是管理操作，不在筛选面板
+  // 池来自服务端（useTags），× 语义=「取消选中」——删除全局标签走详情页管理弹窗
   const removeTag = useCallback(
     (tagId: string) => setState((s) => ({ ...s, tags: s.tags.filter((t) => t !== tagId) })),
     [],
   )
 
-  // 新标签：清洗 → 同名已存在直接选中（服务端按 name 去重，避免重复创建）；
-  // 否则 POST 后按返回 id 选中；创建失败静默忽略（不打断筛选流程，输入框已收起）
+  // 新标签：清洗 → 同作用域同名已存在直接选中；否则按当前 tagScope 创建并选中
   const addTag = useCallback(
     (raw: string) => {
       const v = cleanTagName(raw)
       if (!v) return
       const existing = tagPool.find((t) => t.name === v)
-      // 守卫内先取常量：TS 收窄不进 setState 闭包，避免闭包内非空断言
       const existingId = existing?.id
       if (existingId) {
         setState((s) => (s.tags.includes(existingId) ? s : { ...s, tags: [...s.tags, existingId] }))
         return
       }
       void createTag
-        .mutateAsync(v)
+        .mutateAsync({ name: v, scope: tagScope, hidden: false })
         .then((tag) => {
-          // 同上：守卫内先取常量，闭包内用常量而非断言
           const id = tag.id
           if (id) setState((s) => (s.tags.includes(id) ? s : { ...s, tags: [...s.tags, id] }))
         })
-        .catch(() => {
-          // 创建失败（网络/409/500）不再静默：用户视角是「标签神秘没选上」，
-          // toast 报错但不打断筛选流程（输入框照常收起，可重试）
-          toast.error(`标签「${v}」创建失败，请重试`)
+        .catch((err) => {
+          toast.error(`标签「${v}」创建失败：${batchFailureReason(err)}`)
         })
     },
-    [tagPool, createTag],
+    [tagPool, tagScope, createTag],
   )
 
   const openTagInput = useCallback(() => setTagInputOpen(true), [])
@@ -97,8 +115,13 @@ export function usePanelFilters() {
     () => ({
       state,
       tagPool,
+      tagScope,
+      scopeLocked: lockedScope !== undefined,
+      showHidden,
       tagInputOpen,
       setFilter,
+      setTagScope,
+      toggleShowHidden,
       toggleTag,
       removeTag,
       addTag,
@@ -106,7 +129,23 @@ export function usePanelFilters() {
       closeTagInput,
       reset,
     }),
-    [state, tagPool, tagInputOpen, setFilter, toggleTag, removeTag, addTag, openTagInput, closeTagInput, reset],
+    [
+      state,
+      tagPool,
+      tagScope,
+      lockedScope,
+      showHidden,
+      tagInputOpen,
+      setFilter,
+      setTagScope,
+      toggleShowHidden,
+      toggleTag,
+      removeTag,
+      addTag,
+      openTagInput,
+      closeTagInput,
+      reset,
+    ],
   )
 }
 

@@ -78,9 +78,11 @@ data class TopAuthorEntry(
     val views: Int,
 )
 
-/** GET /stats/top-tags 单条（窗口内带该标签资产 open 次数倒序） */
+/** GET /stats/top-tags 单条（按 tagId 聚合，跨 scope 同名标签独立计数） */
 data class TopTagEntry(
+    val tagId: String,
     val tag: String,
+    val scope: TagScope = TagScope.VIDEO,
     val views: Int,
 )
 

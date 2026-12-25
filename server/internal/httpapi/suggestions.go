@@ -1,38 +1,84 @@
-// suggestions.go：搜索框输入补全端点（GET /api/v1/search/suggestions）。
+// suggestions.go：搜索框补全与空态推荐端点（GET /api/v1/search/suggestions，T-05 / ADR-0060）。
 //
-// 语义唯一权威：api/openapi.yaml 该端点 description（五维候选、子串匹配
-// ASCII 大小写不敏感、同维去重跨维保留、长度升序再名称字典序、作者维只
-// 显有文件——LEGACY §C + 用户 2026-09-05 拍板 3B）。两种形态：
-//   - 补全（q 非空，recommend 被忽略）：单 UNION 子串命中，SQL 全权排序
-//     去重截断，实现见 store/queries/suggestions.sql；
-//   - 随机推荐（recommend=true 且 q 为空，空态「推荐搜索」数据源，
-//     LEGACY 随机语义）：五个名字池 SQL 端各随机取样，handler 轮转交错
-//     合并，实现见 suggestions.sql 随机池节。
+// 两种形态：
+//   - 输入补全（q 非空，recommend 忽略）：6 维候选（source/character/cosAuthor/cosWork/author/tag，
+//     标签跨 video/image 同名合并去重且含隐标签）经三阶相关度排序（精确 > 前缀 > 子串 →
+//     log1p(assetCount) 热度 → 名称短优先 + 字典序）；若精确/前缀命中带子集的父标签则
+//     按资产数补入 2–4 个高频子集（附 parentName）；仍未满 limit 再走内置别名表补齐。
+//   - 空态推荐（q 为空且 recommend=true）：从 6 维加权候选池按「70% 偏好与热度加权 +
+//     30% 冷门探索」抽样，并在默认 10 条中稳定混入 2–3 条高区分度可见标签/子集。
 package httpapi
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"fmt"
+	"math"
+	"math/rand"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/sourcematcher"
 	"qimeng-media/server/internal/store/db"
 )
 
-// 补全端点的 limit 语义（openapi limit default=10 / maximum=50）：与分页
-// limit（pagination.go 的 60/200）不同套，独立常量——协议侧改默认值或上限
-// 必须同步这里，反之亦然（AI_README_FIRST「代码卫生约束」3）。
+// 补全端点的 limit 语义（openapi limit default=10 / maximum=50）。
 const (
 	defaultSuggestionLimit = 10
 	maxSuggestionLimit     = 50
+
+	// 父→子联动展开条数约束：默认补入最多 4 个高频子集；若已满 limit 且精确命中父标签，
+	// 至多置换尾部 2 个低优先级子串槽位供快速收窄。
+	maxChildTagExpansion      = 4
+	maxTailChildTagReserve    = 2
+	minLimitForTailReserve    = 3
+	emptyHotSampleRatio       = 0.70
+	emptyTagQuotaRatio        = 0.25
+	emptyTagQuotaMinDefault   = 2
+	emptyTagQuotaMaxDefault   = 3
+	genericRootAssetRatio     = 0.50
+	genericRootHotPenalty     = 0.25
+	genericRootColdPenalty    = 0.30
+	childTagHotBoost          = 1.45
+	parentWithChildTagBoost   = 1.20
+	nonTagOpenWeightFactor    = 2.0
+	nonTagColdAssetFactor     = 0.35
+	tagColdAssetFactor        = 0.50
+	minMaxAssetsForGenericPen = 4
 )
 
-// GetApiV1SearchSuggestions 搜索框补全：q 非空走子串匹配补全；q 为空且
-// recommend=true 走随机推荐模式，否则空列表（协议口径）。两种形态都无
-// nextCursor——条数直接取钳后值，不做「多取 1 行探测下一页」。
+type suggestionMatchRank int
+
+const (
+	matchRankSubstring suggestionMatchRank = 1
+	matchRankPrefix    suggestionMatchRank = 2
+	matchRankExact     suggestionMatchRank = 3
+)
+
+type rankedSuggestion struct {
+	suggestionType gen.SearchSuggestionType
+	name           string
+	parentName     string
+	matchRank      suggestionMatchRank
+	popularity     float64
+	runeLen        int
+}
+
+type weightedCandidate struct {
+	suggestionType gen.SearchSuggestionType
+	name           string
+	parentName     string
+	hidden         bool
+	hotWeight      float64
+	coldWeight     float64
+}
+
+// GetApiV1SearchSuggestions 搜索框补全：q 非空走 6 维三阶补全 + 父→子展开；
+// q 为空且 recommend=true 走 70%/30% 加权推荐，否则返回空列表。
 func (s *Server) GetApiV1SearchSuggestions(w http.ResponseWriter, r *http.Request, params gen.GetApiV1SearchSuggestionsParams) {
 	limit := defaultSuggestionLimit
 	if params.Limit != nil {
@@ -43,164 +89,581 @@ func (s *Server) GetApiV1SearchSuggestions(w http.ResponseWriter, r *http.Reques
 		}
 		limit = *params.Limit
 	}
-	// q 必填但允许空串（协议口径）：trim 后为空 = 无输入。默认形态直接空
-	// 列表不查库（空串会让 instr 对一切候选命中，语义上等价于「全量建议」，
-	// 不是补全想要的形态）；recommend=true 时切换为随机推荐模式。
+
 	q := strings.TrimSpace(params.Q)
 	if q == "" {
 		if params.Recommend != nil && *params.Recommend {
-			s.writeRandomSuggestions(w, r, limit)
+			s.writeWeightedEmptySuggestions(w, r, limit)
 			return
 		}
-		items := []gen.SearchSuggestion{}
-		writeJSON(w, http.StatusOK, gen.SearchSuggestions{Items: items})
+		writeJSON(w, http.StatusOK, gen.SearchSuggestions{Items: []gen.SearchSuggestion{}})
 		return
 	}
-	rows, err := s.q.ListSearchSuggestions(r.Context(), db.ListSearchSuggestionsParams{
-		Q:        q,
-		RowLimit: int64(limit),
-	})
+
+	rows, err := s.q.ListSearchSuggestionCandidates(r.Context(), q)
 	if err != nil {
 		s.internalErr(w, "聚合搜索建议", err)
 		return
 	}
-	items := make([]gen.SearchSuggestion, 0, len(rows))
-	seenItems := make(map[string]bool)
-	for _, row := range rows {
-		item := gen.SearchSuggestion{
-			Type: gen.SearchSuggestionType(row.SuggestionType),
-			Name: row.Name.String,
+
+	ranked := rankSuggestionCandidates(rows, q)
+	take := min(limit, len(ranked))
+
+	items := make([]gen.SearchSuggestion, 0, limit)
+	itemRanks := make([]suggestionMatchRank, 0, limit)
+	seenItems := make(map[string]bool, limit+maxChildTagExpansion)
+
+	var matchedParentNames []string
+	seenParents := make(map[string]bool)
+	hasExactParentTag := false
+
+	for i := 0; i < take; i++ {
+		c := ranked[i]
+		key := suggestionKey(c.suggestionType, c.name)
+		if seenItems[key] {
+			continue
 		}
-		key := string(item.Type) + ":" + item.Name
 		seenItems[key] = true
-		items = append(items, item)
+		items = append(items, gen.SearchSuggestion{
+			Type:       c.suggestionType,
+			Name:       c.name,
+			ParentName: optionalParentName(c.parentName),
+		})
+		itemRanks = append(itemRanks, c.matchRank)
+
+		if c.suggestionType == gen.SearchSuggestionTypeTag && c.matchRank >= matchRankPrefix {
+			if !seenParents[c.name] {
+				seenParents[c.name] = true
+				matchedParentNames = append(matchedParentNames, c.name)
+			}
+			if c.matchRank == matchRankExact {
+				hasExactParentTag = true
+			}
+		}
+	}
+
+	// 父→子联动展开：当输入精确或前缀命中父标签名时补入 2–4 个高频子集。
+	if len(matchedParentNames) > 0 {
+		items, err = s.appendChildTagSuggestions(r.Context(), matchedParentNames, hasExactParentTag, limit, items, itemRanks, seenItems)
+		if err != nil {
+			s.internalErr(w, "展开子标签建议", err)
+			return
+		}
+	}
+
+	// 仍未满 limit 时延续既有内置出处/角色别名表补齐（仅限已启用库的现存数据）。
+	if len(items) < limit {
+		items = s.appendBuiltinRelatedSuggestions(r.Context(), q, limit, items, seenItems)
+	}
+
+	writeJSON(w, http.StatusOK, gen.SearchSuggestions{Items: items})
+}
+
+func (s *Server) appendChildTagSuggestions(
+	ctx context.Context,
+	parentNames []string,
+	hasExactParentTag bool,
+	limit int,
+	items []gen.SearchSuggestion,
+	itemRanks []suggestionMatchRank,
+	seenItems map[string]bool,
+) ([]gen.SearchSuggestion, error) {
+	payload, err := json.Marshal(parentNames)
+	if err != nil {
+		return items, err
+	}
+	children, err := s.q.ListChildTagSuggestions(ctx, string(payload))
+	if err != nil {
+		return items, err
+	}
+	if len(children) == 0 {
+		return items, nil
+	}
+
+	fresh := make([]gen.SearchSuggestion, 0, min(maxChildTagExpansion, len(children)))
+	for _, ch := range children {
+		if ch.Name == "" {
+			continue
+		}
+		key := suggestionKey(gen.SearchSuggestionTypeTag, ch.Name)
+		if seenItems[key] {
+			continue
+		}
+		seenItems[key] = true
+		fresh = append(fresh, gen.SearchSuggestion{
+			Type:       gen.SearchSuggestionTypeTag,
+			Name:       ch.Name,
+			ParentName: optionalParentName(ch.ParentName),
+		})
+		if len(fresh) >= maxChildTagExpansion {
+			break
+		}
+	}
+	if len(fresh) == 0 {
+		return items, nil
 	}
 
 	if len(items) < limit {
-		related := sourcematcher.FindBuiltinRelatedTerms(q)
-		for _, char := range related.CanonicalCharacters {
-			if len(items) >= limit {
-				break
-			}
-			key := string(gen.SearchSuggestionTypeCharacter) + ":" + char
-			if seenItems[key] {
-				continue
-			}
-			var exists int
-			err := s.conn.QueryRowContext(r.Context(), "SELECT 1 FROM asset_characters WHERE character_name = ? LIMIT 1", char).Scan(&exists)
-			if err == nil && exists == 1 {
-				seenItems[key] = true
-				items = append(items, gen.SearchSuggestion{
-					Type: gen.SearchSuggestionTypeCharacter,
-					Name: char,
-				})
-			}
-		}
+		allow := min(len(fresh), limit-len(items))
+		items = append(items, fresh[:allow]...)
+		return items, nil
+	}
 
-		for _, src := range related.CanonicalSources {
-			if len(items) >= limit {
-				break
-			}
-			key := string(gen.SearchSuggestionTypeSource) + ":" + src
-			if seenItems[key] {
-				continue
-			}
-			var exists int
-			err := s.conn.QueryRowContext(r.Context(), "SELECT 1 FROM assets WHERE source = ? LIMIT 1", src).Scan(&exists)
-			if err == nil && exists == 1 {
-				seenItems[key] = true
-				items = append(items, gen.SearchSuggestion{
-					Type: gen.SearchSuggestionTypeSource,
-					Name: src,
-				})
-			}
+	// 已满 limit 但精确命中父标签：仅置换尾部低优先级子串匹配槽位（至多 2 条），不挤掉精确/前缀命中。
+	if hasExactParentTag && limit >= minLimitForTailReserve {
+		tailSubstrings := 0
+		for i := len(itemRanks) - 1; i >= 0 && itemRanks[i] == matchRankSubstring; i-- {
+			tailSubstrings++
+		}
+		reserve := min(maxTailChildTagReserve, tailSubstrings, len(fresh))
+		if reserve > 0 {
+			keep := len(items) - reserve
+			items = append(items[:keep], fresh[:reserve]...)
+		}
+	}
+	return items, nil
+}
+
+func (s *Server) appendBuiltinRelatedSuggestions(
+	ctx context.Context,
+	q string,
+	limit int,
+	items []gen.SearchSuggestion,
+	seenItems map[string]bool,
+) []gen.SearchSuggestion {
+	related := sourcematcher.FindBuiltinRelatedTerms(q)
+	for _, char := range related.CanonicalCharacters {
+		if len(items) >= limit {
+			break
+		}
+		key := suggestionKey(gen.SearchSuggestionTypeCharacter, char)
+		if seenItems[key] {
+			continue
+		}
+		var exists int
+		err := s.conn.QueryRowContext(ctx,
+			`SELECT 1 FROM asset_characters ac
+			 JOIN assets a ON a.asset_id = ac.asset_id
+			 JOIN libraries le ON le.id = a.library_id AND le.enabled = 1
+			 WHERE ac.character_name = ? LIMIT 1`, char).Scan(&exists)
+		if err == nil && exists == 1 {
+			seenItems[key] = true
+			items = append(items, gen.SearchSuggestion{
+				Type: gen.SearchSuggestionTypeCharacter,
+				Name: char,
+			})
 		}
 	}
 
-	writeJSON(w, http.StatusOK, gen.SearchSuggestions{Items: items})
+	for _, src := range related.CanonicalSources {
+		if len(items) >= limit {
+			break
+		}
+		key := suggestionKey(gen.SearchSuggestionTypeSource, src)
+		if seenItems[key] {
+			continue
+		}
+		var exists int
+		err := s.conn.QueryRowContext(ctx,
+			`SELECT 1 FROM assets a
+			 JOIN libraries le ON le.id = a.library_id AND le.enabled = 1
+			 WHERE a.source = ? LIMIT 1`, src).Scan(&exists)
+		if err == nil && exists == 1 {
+			seenItems[key] = true
+			items = append(items, gen.SearchSuggestion{
+				Type: gen.SearchSuggestionTypeSource,
+				Name: src,
+			})
+		}
+	}
+	return items
 }
 
-// suggestionPool 单个随机名字池：suggestionType 即协议 type 字段（前端
-// 类型徽标语义），names 已是同维去重后的候选（SQL DISTINCT，见随机池节）。
-type suggestionPool struct {
-	suggestionType gen.SearchSuggestionType
-	names          []string
+// rankSuggestionCandidates 对 6 维补全候选执行三阶相关度排序（纯函数）：
+//  1. 匹配等级：精确匹配 > 前缀匹配 > 子串匹配（大小写不敏感）；
+//  2. 有效热度：math.Log1p(assetCount) 降序；
+//  3. 名称字符数升序 + 名称字典序 + 维度字典序。
+func rankSuggestionCandidates(rows []db.ListSearchSuggestionCandidatesRow, q string) []rankedSuggestion {
+	qLower := strings.ToLower(strings.TrimSpace(q))
+	out := make([]rankedSuggestion, 0, len(rows))
+	for _, row := range rows {
+		if row.Name == "" {
+			continue
+		}
+		rank := classifySuggestionMatch(row.Name, qLower)
+		cnt := max(int64(0), row.AssetCount)
+		out = append(out, rankedSuggestion{
+			suggestionType: gen.SearchSuggestionType(row.SuggestionType),
+			name:           row.Name,
+			parentName:     row.ParentName,
+			matchRank:      rank,
+			popularity:     math.Log1p(float64(cnt)),
+			runeLen:        utf8.RuneCountInString(row.Name),
+		})
+	}
+	slices.SortStableFunc(out, func(a, b rankedSuggestion) int {
+		if a.matchRank != b.matchRank {
+			if a.matchRank > b.matchRank {
+				return -1
+			}
+			return 1
+		}
+		if a.popularity != b.popularity {
+			if a.popularity > b.popularity {
+				return -1
+			}
+			return 1
+		}
+		if a.runeLen != b.runeLen {
+			if a.runeLen < b.runeLen {
+				return -1
+			}
+			return 1
+		}
+		if a.name != b.name {
+			return strings.Compare(a.name, b.name)
+		}
+		return strings.Compare(string(a.suggestionType), string(b.suggestionType))
+	})
+	return out
 }
 
-// writeRandomSuggestions 随机推荐模式：五个名字池各随机取样（SQL 端
-// ORDER BY random()，每池上限 = 请求 limit，取舍理由见 suggestions.sql
-// 随机池节注释），handler 按池轮转交错合并——五维有货即混合出现，任一
-// 维缺货时其余维可填满 limit；同维同名已在 SQL 去重，跨维同名按协议各
-// 保留一条（type 字段区分），(type, name) 对天然唯一，直接截断到 limit。
-func (s *Server) writeRandomSuggestions(w http.ResponseWriter, r *http.Request, limit int) {
-	pools, err := s.fetchSuggestionPools(r.Context(), int64(limit))
+func classifySuggestionMatch(name, qLower string) suggestionMatchRank {
+	nameLower := strings.ToLower(name)
+	switch {
+	case nameLower == qLower:
+		return matchRankExact
+	case strings.HasPrefix(nameLower, qLower):
+		return matchRankPrefix
+	default:
+		return matchRankSubstring
+	}
+}
+
+func (s *Server) writeWeightedEmptySuggestions(w http.ResponseWriter, r *http.Request, limit int) {
+	nonTagPools, tagPool, err := s.fetchWeightedSuggestionPools(r.Context())
 	if err != nil {
-		s.internalErr(w, "随机搜索建议", err)
+		s.internalErr(w, "空态推荐搜索词", err)
 		return
 	}
-	items := make([]gen.SearchSuggestion, 0, limit)
-	for cursor := 0; len(items) < limit; cursor++ {
-		progressed := false
-		for _, pool := range pools {
-			if cursor >= len(pool.names) {
-				continue
-			}
-			items = append(items, gen.SearchSuggestion{
-				Type: pool.suggestionType,
-				Name: pool.names[cursor],
-			})
-			progressed = true
-			if len(items) >= limit {
-				break
-			}
-		}
-		if !progressed {
-			break // 五池全部取尽
-		}
-	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	items := selectWeightedEmptySuggestions(nonTagPools, tagPool, limit, rng)
 	writeJSON(w, http.StatusOK, gen.SearchSuggestions{Items: items})
 }
 
-// fetchSuggestionPools 拉取五个随机池（候选口径与 ListSearchSuggestions
-// 各分支逐一对应，见 suggestions.sql 随机池节；SQLite 单连接串行执行，
-// 并发无收益）。池顺序 = 协议维度顺序，也即交错合并的轮转顺序。
-func (s *Server) fetchSuggestionPools(ctx context.Context, poolCap int64) ([]suggestionPool, error) {
-	sources, err := s.q.RandomSourceSuggestionPool(ctx, poolCap)
+func (s *Server) fetchWeightedSuggestionPools(ctx context.Context) ([][]weightedCandidate, []weightedCandidate, error) {
+	sources, err := s.q.ListWeightedSourceSuggestionPool(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	characters, err := s.q.RandomCharacterSuggestionPool(ctx, poolCap)
+	characters, err := s.q.ListWeightedCharacterSuggestionPool(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cosAuthors, err := s.q.RandomCosAuthorSuggestionPool(ctx, poolCap)
+	cosAuthors, err := s.q.ListWeightedCosAuthorSuggestionPool(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cosWorks, err := s.q.RandomCosWorkSuggestionPool(ctx, poolCap)
+	cosWorks, err := s.q.ListWeightedCosWorkSuggestionPool(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	authors, err := s.q.RandomAuthorSuggestionPool(ctx, poolCap)
+	authors, err := s.q.ListWeightedAuthorSuggestionPool(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return []suggestionPool{
-		// source/cosWork 源列可空但带 IS NOT NULL 守卫，Valid 恒真（同本文件
-		// 补全分支的 sqlc 保守定型口径）。
-		{suggestionType: gen.SearchSuggestionTypeSource, names: validNames(sources)},
-		{suggestionType: gen.SearchSuggestionTypeCharacter, names: characters},
-		{suggestionType: gen.SearchSuggestionTypeCosAuthor, names: cosAuthors},
-		{suggestionType: gen.SearchSuggestionTypeCosWork, names: validNames(cosWorks)},
-		{suggestionType: gen.SearchSuggestionTypeAuthor, names: authors},
-	}, nil
+	tags, err := s.q.ListWeightedTagSuggestionPool(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	nonTagPools := [][]weightedCandidate{
+		buildNonTagPool(gen.SearchSuggestionTypeSource, sources),
+		buildNonTagPool(gen.SearchSuggestionTypeCharacter, characters),
+		buildNonTagPool(gen.SearchSuggestionTypeCosAuthor, cosAuthors),
+		buildNonTagPool(gen.SearchSuggestionTypeCosWork, cosWorks),
+		buildNonTagPool(gen.SearchSuggestionTypeAuthor, authors),
+	}
+	tagPool := buildTagPool(tags)
+	return nonTagPools, tagPool, nil
 }
 
-// validNames 摊平 NullString 池（守卫保证 Valid 恒真，见 fetchSuggestionPools 注释）。
-func validNames(nulls []sql.NullString) []string {
-	names := make([]string, 0, len(nulls))
-	for _, n := range nulls {
-		names = append(names, n.String)
+func buildNonTagPool[T db.ListWeightedSourceSuggestionPoolRow |
+	db.ListWeightedCharacterSuggestionPoolRow |
+	db.ListWeightedCosAuthorSuggestionPoolRow |
+	db.ListWeightedCosWorkSuggestionPoolRow |
+	db.ListWeightedAuthorSuggestionPoolRow](dim gen.SearchSuggestionType, rows []T) []weightedCandidate {
+	out := make([]weightedCandidate, 0, len(rows))
+	for _, raw := range rows {
+		r := db.ListWeightedSourceSuggestionPoolRow(raw)
+		if r.Name == "" {
+			continue
+		}
+		opens := float64(max(int64(0), r.OpenCount))
+		assets := float64(max(int64(0), r.AssetCount))
+		hot := 1.0 + nonTagOpenWeightFactor*math.Log1p(opens) + math.Log1p(assets)
+		cold := 1.0 / (1.0 + math.Log1p(opens) + nonTagColdAssetFactor*math.Log1p(assets))
+		out = append(out, weightedCandidate{
+			suggestionType: dim,
+			name:           r.Name,
+			parentName:     r.ParentName,
+			hotWeight:      hot,
+			coldWeight:     cold,
+		})
 	}
-	return names
+	return out
+}
+
+func buildTagPool(rows []db.ListWeightedTagSuggestionPoolRow) []weightedCandidate {
+	maxAssets := int64(1)
+	for _, r := range rows {
+		if r.AssetCount > maxAssets {
+			maxAssets = r.AssetCount
+		}
+	}
+	out := make([]weightedCandidate, 0, len(rows))
+	for _, r := range rows {
+		if r.Name == "" {
+			continue
+		}
+		opens := float64(max(int64(0), r.OpenCount))
+		assets := float64(max(int64(0), r.AssetCount))
+		hot := 1.0 + nonTagOpenWeightFactor*math.Log1p(opens) + math.Log1p(assets)
+		cold := 1.0 / (1.0 + math.Log1p(opens) + tagColdAssetFactor*math.Log1p(assets))
+
+		hasChildren := r.HasChildren != 0
+		isChild := r.ParentName != ""
+		switch {
+		case isChild:
+			hot *= childTagHotBoost
+		case hasChildren:
+			hot *= parentWithChildTagBoost
+		}
+
+		// 压低占全库过半的泛化顶层标签，避免「单人/室内」类宽词长期占坑。
+		if !isChild && maxAssets >= minMaxAssetsForGenericPen && float64(r.AssetCount)/float64(maxAssets) > genericRootAssetRatio {
+			hot *= genericRootHotPenalty
+			cold *= genericRootColdPenalty
+		}
+
+		out = append(out, weightedCandidate{
+			suggestionType: gen.SearchSuggestionTypeTag,
+			name:           r.Name,
+			parentName:     r.ParentName,
+			hidden:         r.Hidden != 0,
+			hotWeight:      hot,
+			coldWeight:     cold,
+		})
+	}
+	return out
+}
+
+// selectWeightedEmptySuggestions 纯函数：执行空态 70% 偏好/热度加权 + 30% 冷门探索抽样，
+// 并按 limit 动态控比标签/子集（默认 10 条混入 2–3 条，优先非隐标签）。
+func selectWeightedEmptySuggestions(nonTagPools [][]weightedCandidate, tagPool []weightedCandidate, limit int, rng *rand.Rand) []gen.SearchSuggestion {
+	if limit <= 0 {
+		return []gen.SearchSuggestion{}
+	}
+	nonTagTotal := 0
+	for _, p := range nonTagPools {
+		nonTagTotal += len(p)
+	}
+
+	visibleTags := make([]weightedCandidate, 0, len(tagPool))
+	hiddenTags := make([]weightedCandidate, 0)
+	for _, t := range tagPool {
+		if t.hidden {
+			hiddenTags = append(hiddenTags, t)
+		} else {
+			visibleTags = append(visibleTags, t)
+		}
+	}
+
+	tagTarget := computeEmptyTagQuota(limit)
+	// 先按可见标签配额；仅当总候选不足 limit 时才允许可见标签/隐标签顺延补齐。
+	tagCount := min(tagTarget, len(visibleTags))
+	nonTagCount := min(limit-tagCount, nonTagTotal)
+	// 若非标签池不够，先由剩余可见标签补，再由隐标签补。
+	if rem := limit - tagCount - nonTagCount; rem > 0 {
+		extraVis := min(rem, len(visibleTags)-tagCount)
+		tagCount += extraVis
+	}
+	hiddenCount := 0
+	if rem := limit - tagCount - nonTagCount; rem > 0 && len(hiddenTags) > 0 {
+		hiddenCount = min(rem, len(hiddenTags))
+	}
+
+	chosenTags := samplePoolHotCold(visibleTags, tagCount, rng)
+	if hiddenCount > 0 {
+		chosenTags = append(chosenTags, samplePoolHotCold(hiddenTags, hiddenCount, rng)...)
+	}
+	chosenNonTags := sampleMultiPoolsHotCold(nonTagPools, nonTagCount, rng)
+
+	return interleaveTagsAndNonTags(chosenNonTags, chosenTags)
+}
+
+func computeEmptyTagQuota(limit int) int {
+	switch {
+	case limit <= 1:
+		return 0
+	case limit <= 4:
+		return 1
+	case limit >= 8 && limit <= 12:
+		q := int(math.Round(float64(limit) * emptyTagQuotaRatio))
+		return max(emptyTagQuotaMinDefault, min(emptyTagQuotaMaxDefault, q))
+	default:
+		return max(1, int(math.Round(float64(limit)*emptyTagQuotaRatio)))
+	}
+}
+
+func samplePoolHotCold(pool []weightedCandidate, want int, rng *rand.Rand) []weightedCandidate {
+	if want <= 0 || len(pool) == 0 {
+		return nil
+	}
+	if want > len(pool) {
+		want = len(pool)
+	}
+	remaining := slices.Clone(pool)
+	hotWant := int(math.Round(float64(want) * emptyHotSampleRatio))
+	coldWant := want - hotWant
+
+	out := make([]weightedCandidate, 0, want)
+	for i := 0; i < hotWant && len(remaining) > 0; i++ {
+		idx := weightedDrawIndex(remaining, true, rng)
+		out = append(out, remaining[idx])
+		remaining = removeSwapUnordered(remaining, idx)
+	}
+	for i := 0; i < coldWant && len(remaining) > 0; i++ {
+		idx := weightedDrawIndex(remaining, false, rng)
+		out = append(out, remaining[idx])
+		remaining = removeSwapUnordered(remaining, idx)
+	}
+	return out
+}
+
+func sampleMultiPoolsHotCold(pools [][]weightedCandidate, want int, rng *rand.Rand) []weightedCandidate {
+	if want <= 0 {
+		return nil
+	}
+	working := make([][]weightedCandidate, len(pools))
+	for i := range pools {
+		working[i] = slices.Clone(pools[i])
+	}
+
+	hotWant := int(math.Round(float64(want) * emptyHotSampleRatio))
+	out := make([]weightedCandidate, 0, want)
+	cursor := 0
+	for len(out) < want {
+		picked := false
+		for step := 0; step < len(working); step++ {
+			dimIdx := (cursor + step) % len(working)
+			if len(working[dimIdx]) == 0 {
+				continue
+			}
+			useHot := len(out) < hotWant
+			idx := weightedDrawIndex(working[dimIdx], useHot, rng)
+			out = append(out, working[dimIdx][idx])
+			working[dimIdx] = removeSwapUnordered(working[dimIdx], idx)
+			cursor = (dimIdx + 1) % len(working)
+			picked = true
+			break
+		}
+		if !picked {
+			break
+		}
+	}
+	return out
+}
+
+func weightedDrawIndex(items []weightedCandidate, useHot bool, rng *rand.Rand) int {
+	total := 0.0
+	for i := range items {
+		w := items[i].coldWeight
+		if useHot {
+			w = items[i].hotWeight
+		}
+		if w > 0 {
+			total += w
+		}
+	}
+	if total <= 0 {
+		return rng.Intn(len(items))
+	}
+	target := rng.Float64() * total
+	acc := 0.0
+	for i := range items {
+		w := items[i].coldWeight
+		if useHot {
+			w = items[i].hotWeight
+		}
+		if w > 0 {
+			acc += w
+		}
+		if target < acc {
+			return i
+		}
+	}
+	return len(items) - 1
+}
+
+func removeSwapUnordered(items []weightedCandidate, idx int) []weightedCandidate {
+	last := len(items) - 1
+	items[idx] = items[last]
+	return items[:last]
+}
+
+// interleaveTagsAndNonTags 将抽出的标签/子集均匀穿插在其余维度推荐词之间。
+func interleaveTagsAndNonTags(nonTags, tags []weightedCandidate) []gen.SearchSuggestion {
+	total := len(nonTags) + len(tags)
+	out := make([]gen.SearchSuggestion, 0, total)
+	if len(tags) == 0 {
+		for i := range nonTags {
+			out = append(out, toSearchSuggestion(&nonTags[i]))
+		}
+		return out
+	}
+	if len(nonTags) == 0 {
+		for i := range tags {
+			out = append(out, toSearchSuggestion(&tags[i]))
+		}
+		return out
+	}
+
+	step := float64(total) / float64(len(tags)+1)
+	nextTagSlot := int(math.Round(step))
+	if nextTagSlot < 1 {
+		nextTagSlot = 1
+	}
+	ti, ni := 0, 0
+	for len(out) < total {
+		if ti < len(tags) && (ni >= len(nonTags) || len(out) >= nextTagSlot) {
+			out = append(out, toSearchSuggestion(&tags[ti]))
+			ti++
+			nextTagSlot = int(math.Round(step * float64(ti+1)))
+		} else {
+			out = append(out, toSearchSuggestion(&nonTags[ni]))
+			ni++
+		}
+	}
+	return out
+}
+
+func toSearchSuggestion(c *weightedCandidate) gen.SearchSuggestion {
+	return gen.SearchSuggestion{
+		Type:       c.suggestionType,
+		Name:       c.name,
+		ParentName: optionalParentName(c.parentName),
+	}
+}
+
+func suggestionKey(t gen.SearchSuggestionType, name string) string {
+	return string(t) + ":" + name
+}
+
+func optionalParentName(raw string) *string {
+	if raw == "" {
+		return nil
+	}
+	s := raw
+	return &s
 }

@@ -1,21 +1,26 @@
-"""资产详情与一步直执行元数据更新：asset.detail / asset.update（Phase 5 D-12 / D-18 / §19）。
+"""资产详情与一步直执行元数据更新：asset.detail / asset.update（Phase 5 + ADR-0060 T-04）。
 
 - asset.detail：只读读取单资产完整详情（外挂字幕摘要、sourceOrigin、characterEntries、指纹）；
-- asset.update：一步直执行更新标签、显式出处/角色与常规作者，支持 dryRun=true；
+- asset.update：一步直执行更新双域作用域标签（tagIds/tags，按媒体类型校验 scope、禁止跨池、
+  支持 dryRun 预览补齐祖先与 apply 后回读核验）、显式出处/角色与常规作者；
   COS 库或 capabilities.authorAttach=false 的库强制拦截常规作者挂靠与常规出处/角色写入。
 """
 from __future__ import annotations
 
 from urllib import parse
 
-from . import client as http_client, errors, validation
+from . import client as http_client, errors, media_types, validation
 from .runtime import ToolContext
 
 MAX_NEW_AUTHOR_NAMES = 20
 MAX_TAG_IDS = 200
+MAX_TAG_NAME_CHARS = 100
+MAX_TAG_TREE_HOPS = 8
 MAX_BATCH_UPDATE_ITEMS = 100
+TAG_SCOPES = ("video", "image")
 _UPDATE_FIELDS = (
     "tagIds",
+    "tags",
     "source",
     "characters",
     "characterEntries",
@@ -168,22 +173,223 @@ def _has_author_update(payload: dict) -> bool:
     return "authorIds" in payload or "newAuthorNames" in payload
 
 
+def tag_scope_for_media_type(media_type: str | None) -> str:
+    """按资产媒体类型推导唯一允许的标签作用域：video -> video；image/animated_image -> image。"""
+    if media_type == "video":
+        return "video"
+    if media_type in ("image", "animated_image"):
+        return "image"
+    return ""
+
+
+def infer_asset_tag_scope(asset: dict, *, fallback_file_name: str = "") -> str:
+    """优先依据资产权威 mediaType 推导标签池；响应省略时退回扩展名推断（兼容精简桩）。"""
+    scope = tag_scope_for_media_type(asset.get("mediaType"))
+    if scope:
+        return scope
+    for candidate in (asset.get("fileName"), fallback_file_name):
+        if isinstance(candidate, str) and candidate.strip():
+            cat = media_types.numbering_category(candidate.strip())
+            if cat in TAG_SCOPES:
+                return cat
+    return ""
+
+
+def fetch_tags_catalog(ctx: ToolContext) -> list[dict]:
+    """读取含隐标签在内的完整双域标签目录（GET /api/v1/tags?includeHidden=true）。"""
+    data = ctx.client.get("/api/v1/tags", {"includeHidden": "true"})
+    if not isinstance(data, list):
+        raise errors.internal_error("标签列表响应不是数组")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def _compute_ancestor_ids(tag_id: str, by_id: dict[str, dict]) -> list[str]:
+    ancestors: list[str] = []
+    seen = {tag_id}
+    cur = by_id.get(tag_id, {}).get("parentId")
+    hops = 0
+    while isinstance(cur, str) and cur and cur in by_id and cur not in seen and hops < MAX_TAG_TREE_HOPS:
+        seen.add(cur)
+        ancestors.append(cur)
+        cur = by_id[cur].get("parentId")
+        hops += 1
+    return ancestors
+
+
+def _tag_entry_summary(tag: dict) -> dict:
+    return {
+        "id": tag.get("id"),
+        "name": tag.get("name"),
+        "scope": tag.get("scope") or "",
+        "parentId": tag.get("parentId"),
+    }
+
+
+def _tag_names_or_ids(payload: dict) -> list[str]:
+    values = payload.get("tags")
+    if not isinstance(values, list):
+        raise errors.invalid_input("tags 必须是字符串数组（空数组=清空标签）")
+    if len(values) > MAX_TAG_IDS:
+        raise errors.invalid_input(f"tags 最多 {MAX_TAG_IDS} 项")
+    tokens: list[str] = []
+    for position, raw in enumerate(values):
+        if not isinstance(raw, str) or not raw.strip():
+            raise errors.invalid_input(f"tags[{position}] 必须是非空字符串")
+        token = raw.strip()
+        if len(token) > MAX_TAG_NAME_CHARS or any(ord(ch) < 32 for ch in token):
+            raise errors.invalid_input(f"tags[{position}] 非法或超过 {MAX_TAG_NAME_CHARS} 字符")
+        if token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _validate_tag_scope_match(tag: dict, asset_scope: str, *, field_label: str) -> None:
+    tag_scope = str(tag.get("scope") or "")
+    if asset_scope and tag_scope and tag_scope != asset_scope:
+        raise errors.invalid_input(
+            f"{field_label} 指向的标签属于 {tag_scope} 标签池，不能挂载到 {asset_scope} 资产",
+            {
+                "tagId": tag.get("id"),
+                "tagName": tag.get("name"),
+                "tagScope": tag_scope,
+                "assetScope": asset_scope,
+            },
+        )
+
+
+def resolve_asset_tags(
+    ctx: ToolContext,
+    *,
+    asset_scope: str,
+    tag_ids_in: list[str] | None,
+    tag_tokens_in: list[str] | None,
+    catalog_cache: list[dict] | None,
+    dry_run: bool,
+) -> tuple[dict, list[dict]]:
+    """按资产作用域校验 tagIds/tags（ID 或名），dryRun 预览祖先补齐，apply 按 scope 建新标。"""
+    catalog = list(catalog_cache) if catalog_cache is not None else fetch_tags_catalog(ctx)
+    by_id: dict[str, dict] = {}
+    by_scope_name: dict[tuple[str, str], dict] = {}
+    by_unscoped_name: dict[str, dict] = {}
+    for item in catalog:
+        tid = item.get("id")
+        if isinstance(tid, str) and tid:
+            by_id[tid] = item
+        name = item.get("name")
+        sc = str(item.get("scope") or "")
+        if isinstance(name, str) and name:
+            if sc:
+                by_scope_name[(sc, name)] = item
+            else:
+                by_unscoped_name[name] = item
+
+    requested_ids: list[str] = []
+    reused: list[dict] = []
+    to_create: list[str] = []
+
+    def _add_existing(tag: dict) -> None:
+        tid = str(tag["id"])
+        if tid not in requested_ids:
+            requested_ids.append(tid)
+            reused.append(_tag_entry_summary(tag))
+
+    for tid in (tag_ids_in or []):
+        tag = by_id.get(tid)
+        if tag is None:
+            raise errors.invalid_input(
+                f"标签 ID 不存在：{tid}",
+                {"tagId": tid, "assetScope": asset_scope},
+            )
+        _validate_tag_scope_match(tag, asset_scope, field_label="tagIds")
+        _add_existing(tag)
+
+    for token in (tag_tokens_in or []):
+        if token in by_id:
+            tag = by_id[token]
+            _validate_tag_scope_match(tag, asset_scope, field_label="tags")
+            _add_existing(tag)
+            continue
+        matched = by_scope_name.get((asset_scope, token)) if asset_scope else None
+        if matched is None:
+            matched = by_unscoped_name.get(token)
+        if matched is not None:
+            _validate_tag_scope_match(matched, asset_scope, field_label="tags")
+            _add_existing(matched)
+            continue
+        if not asset_scope:
+            raise errors.invalid_input(
+                f"无法推导资产标签作用域，禁止按名称创建标签：{token}",
+                {"tagName": token},
+            )
+        if token not in to_create:
+            to_create.append(token)
+
+    created: list[dict] = []
+    if not dry_run and to_create:
+        for name in to_create:
+            resp = ctx.client.post("/api/v1/tags", json_body={"name": name, "scope": asset_scope})
+            if not isinstance(resp, dict) or not isinstance(resp.get("id"), str) or not resp["id"]:
+                raise errors.internal_error(f"创建标签 {name!r} 响应缺少 id")
+            entry = {
+                "id": resp["id"],
+                "name": str(resp.get("name") or name),
+                "scope": str(resp.get("scope") or asset_scope),
+                "parentId": resp.get("parentId"),
+                "hidden": bool(resp.get("hidden")),
+            }
+            catalog.append(entry)
+            by_id[entry["id"]] = entry
+            by_scope_name[(entry["scope"], entry["name"])] = entry
+            created.append(_tag_entry_summary(entry))
+            if entry["id"] not in requested_ids:
+                requested_ids.append(entry["id"])
+
+    expected_ancestors: list[dict] = []
+    expected_final_ids: list[str] = []
+    requested_set = set(requested_ids)
+    for tid in requested_ids:
+        if tid not in expected_final_ids:
+            expected_final_ids.append(tid)
+        for anc_id in _compute_ancestor_ids(tid, by_id):
+            anc_tag = by_id[anc_id]
+            if asset_scope and str(anc_tag.get("scope") or "") not in ("", asset_scope):
+                continue
+            if anc_id not in expected_final_ids:
+                expected_final_ids.append(anc_id)
+            if anc_id not in requested_set and not any(a["id"] == anc_id for a in expected_ancestors):
+                expected_ancestors.append(_tag_entry_summary(anc_tag))
+
+    plan = {
+        "assetScope": asset_scope,
+        "requestedIds": requested_ids,
+        "reused": reused,
+        "toCreate": to_create,
+        "created": created,
+        "expectedAncestors": expected_ancestors,
+        "expectedFinalIds": sorted(expected_final_ids),
+    }
+    return plan, catalog
+
+
 def _update_single_asset(
     ctx: ToolContext,
     payload: dict,
     *,
     libraries_cache: dict[str, dict] | None = None,
     authors_cache: dict[str, dict] | None = None,
+    tags_cache: list[dict] | None = None,
     dry_run: bool = False,
-) -> dict:
-    """单资产更新核心；批量调用时复用库/作者索引避免 N 次重复 GET。"""
+) -> tuple[dict, list[dict] | None]:
+    """单资产更新核心；批量调用时复用库/作者/标签索引避免 N 次重复 GET。"""
     asset_id = _asset_id(payload)
-    wants_tags = "tagIds" in payload and payload["tagIds"] is not None
+    has_tag_ids = "tagIds" in payload and payload["tagIds"] is not None
+    has_tag_tokens = "tags" in payload and payload["tags"] is not None
+    wants_tags = has_tag_ids or has_tag_tokens
     wants_source = _has_source_update(payload)
     wants_authors = _has_author_update(payload)
     if not (wants_tags or wants_source or wants_authors):
         raise errors.invalid_input(
-            "至少提供一组更新字段：tagIds / (source|characters|characterEntries|resetToInferred) / (authorIds|newAuthorNames)"
+            "至少提供一组更新字段：tagIds/tags / (source|characters|characterEntries|resetToInferred) / (authorIds|newAuthorNames)"
         )
 
     asset = _read_asset(ctx, asset_id)
@@ -210,10 +416,33 @@ def _update_single_asset(
         )
 
     planned: dict = {}
-    tag_ids: list[str] | None = None
+    asset_scope = ""
+    tag_plan: dict | None = None
+    next_tags_cache = tags_cache
+    tag_ids_in: list[str] | None = None
+    tag_tokens_in: list[str] | None = None
     if wants_tags:
-        tag_ids = _tag_ids(payload)
-        planned["tags"] = {"before": _current_tag_ids(asset), "after": sorted(set(tag_ids))}
+        tag_ids_in = _tag_ids(payload) if has_tag_ids else None
+        tag_tokens_in = _tag_names_or_ids(payload) if has_tag_tokens else None
+        asset_scope = infer_asset_tag_scope(asset)
+        # 校验与规划阶段先以 dry_run=True 预解析，待 source/authors 全部校验通过后再执行建新标，
+        # 避免同请求后续字段校验失败时留下孤立新建标签。
+        tag_plan, next_tags_cache = resolve_asset_tags(
+            ctx,
+            asset_scope=asset_scope,
+            tag_ids_in=tag_ids_in,
+            tag_tokens_in=tag_tokens_in,
+            catalog_cache=tags_cache,
+            dry_run=True,
+        )
+        planned["tags"] = {
+            "assetScope": asset_scope,
+            "before": _current_tag_ids(asset),
+            "after": tag_plan["expectedFinalIds"],
+            "reused": tag_plan["reused"],
+            "toCreate": tag_plan["toCreate"],
+            "expectedAncestors": tag_plan["expectedAncestors"],
+        }
 
     source_body: dict | None = None
     if wants_source:
@@ -252,7 +481,7 @@ def _update_single_asset(
         }
 
     if dry_run:
-        return {
+        dry_out: dict = {
             "status": "dry_run",
             "dryRun": True,
             "assetId": asset_id,
@@ -260,13 +489,25 @@ def _update_single_asset(
             "libraryId": library_id,
             "planned": planned,
         }
+        if asset_scope:
+            dry_out["assetScope"] = asset_scope
+        return dry_out, next_tags_cache
 
     applied_ops: list[str] = []
     if source_body is not None:
         ctx.client.put(_asset_path(asset_id) + "/source-characters", source_body)
         applied_ops.append("source-characters")
-    if tag_ids is not None:
-        ctx.client.put(_asset_path(asset_id) + "/tags", {"tagIds": tag_ids})
+    if tag_plan is not None:
+        if tag_plan["toCreate"]:
+            tag_plan, next_tags_cache = resolve_asset_tags(
+                ctx,
+                asset_scope=asset_scope,
+                tag_ids_in=tag_ids_in,
+                tag_tokens_in=tag_tokens_in,
+                catalog_cache=next_tags_cache,
+                dry_run=False,
+            )
+        ctx.client.put(_asset_path(asset_id) + "/tags", {"tagIds": tag_plan["requestedIds"]})
         applied_ops.append("tags")
     if author_ids is not None:
         body: dict = {"authorIds": author_ids}
@@ -276,7 +517,7 @@ def _update_single_asset(
         applied_ops.append("authors")
 
     readback = _read_asset(ctx, asset_id)
-    return {
+    res_out: dict = {
         "status": "applied",
         "assetId": asset_id,
         "applied": applied_ops,
@@ -290,6 +531,22 @@ def _update_single_asset(
             "authors": readback.get("authors") or [],
         },
     }
+    if tag_plan is not None:
+        requested_set = set(tag_plan["requestedIds"])
+        final_tags = readback.get("tags") if isinstance(readback.get("tags"), list) else []
+        auto_filled = [
+            _tag_entry_summary(t) for t in final_tags
+            if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"] not in requested_set
+        ]
+        res_out["assetScope"] = asset_scope
+        res_out["tagVerification"] = {
+            "assetScope": asset_scope,
+            "createdTags": tag_plan["created"],
+            "expectedAncestors": tag_plan["expectedAncestors"],
+            "autoFilledAncestors": auto_filled,
+            "finalTagIds": _current_tag_ids(readback),
+        }
+    return res_out, next_tags_cache
 
 
 def _build_batch_entries(payload: dict) -> list[dict]:
@@ -346,13 +603,19 @@ def asset_update(ctx: ToolContext, payload: dict) -> dict:
 
     dry_run = payload.get("dryRun") is True
     if selectors[0] == "assetId":
-        return _update_single_asset(ctx, payload, dry_run=dry_run)
+        single_res, _ = _update_single_asset(ctx, payload, dry_run=dry_run)
+        return single_res
 
     entries = _build_batch_entries(payload)
-    # 批内只拉一次库列表；仅当批次内有作者更新时拉一次作者索引，避免 N 次重复 GET。
+    # 批内只拉一次库/作者/标签索引，避免 N 次重复 GET。
     libraries_cache = _library_map(ctx)
     needs_authors = any(_has_author_update(item) for item in entries)
     authors_cache = _authors_index(ctx) if needs_authors else None
+    needs_tags = any(
+        ("tagIds" in item and item["tagIds"] is not None) or ("tags" in item and item["tags"] is not None)
+        for item in entries
+    )
+    tags_cache = fetch_tags_catalog(ctx) if needs_tags else None
 
     results: list[dict] = []
     ok_count = 0
@@ -360,11 +623,12 @@ def asset_update(ctx: ToolContext, payload: dict) -> dict:
     for entry in entries:
         aid = entry["assetId"]
         try:
-            item_res = _update_single_asset(
+            item_res, tags_cache = _update_single_asset(
                 ctx,
                 entry,
                 libraries_cache=libraries_cache,
                 authors_cache=authors_cache,
+                tags_cache=tags_cache,
                 dry_run=dry_run,
             )
             results.append(item_res)
@@ -406,7 +670,7 @@ def asset_update(ctx: ToolContext, payload: dict) -> dict:
     else:
         overall = "failed"
 
-    return {
+    return errors.enrich_result_next_actions({
         "status": overall,
         "dryRun": dry_run,
         "counts": {
@@ -415,4 +679,4 @@ def asset_update(ctx: ToolContext, payload: dict) -> dict:
             "failed": fail_count,
         },
         "items": results,
-    }
+    })
