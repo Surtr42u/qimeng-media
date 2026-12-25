@@ -79,7 +79,7 @@ export function UpNextList({
         </button>
       </div>
       {isError && <QueryNotice message="推荐读取失败" retained={items.length > 0} busy={isFetching} onRetry={() => { void refetch() }} />}
-      <div className="upnext-list" ref={listRef} tabIndex={0} role="region" aria-label="接下来播放列表" aria-busy={isFetching}>
+      <div key={`${assetId}:${seed}`} className="upnext-list" ref={listRef} tabIndex={0} role="region" aria-label="接下来播放列表" aria-busy={isFetching}>
         {items.map((a, i) => {
           const targetTo = assetDetailWithSearch(a.id, search)
           const linkState: OverlayDetailState = { ids: navIds, index: i, ...(backdrop ? { backdrop } : {}) }
