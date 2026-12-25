@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { FolderPlus } from 'lucide-react'
 import type { Library } from '@/api/generated'
 import { DirTreeNodes } from '@/components/manage/DirTree'
@@ -7,6 +7,7 @@ import { DirFileList } from '@/components/manage/DirFileList'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { LoadingHint } from '@/components/ui/loading-hint'
 import { useDirTree } from '@/hooks/use-libraries'
+import { readLastLibraryId, writeLastLibraryId } from '@/lib/manage-library-memory'
 import { ManageQueryError } from './ManagePageHeader'
 
 /**
@@ -21,7 +22,14 @@ import { ManageQueryError } from './ManagePageHeader'
  * 库根（''），选库即看库根文件；换库重置回库根。
  */
 export function DirBrowser({ libraries }: { libraries: Library[] }) {
-  const [libId, setLibId] = useState('')
+  const [pickedLibId, setPickedLibId] = useState<string | null>(null)
+  const rememberedLibId = useMemo(() => readLastLibraryId(), [])
+  const libId =
+    pickedLibId !== null
+      ? pickedLibId
+      : rememberedLibId && libraries.some((l) => l.id === rememberedLibId)
+        ? rememberedLibId
+        : ''
   const enabled = libId !== ''
   // 选中目录（库内相对路径，'' = 库根）：缺省库根，换库时一并复位
   const [selectedDir, setSelectedDir] = useState('')
@@ -40,7 +48,8 @@ export function DirBrowser({ libraries }: { libraries: Library[] }) {
           <Select
             value={libId}
             onValueChange={(v) => {
-              setLibId(v)
+              setPickedLibId(v)
+              writeLastLibraryId(v)
               setSelectedDir('')
             }}
           >

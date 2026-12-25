@@ -37,6 +37,7 @@ export const MAINTENANCE_PATH = '/app/maintenance'
 export const MAINTENANCE_STORAGE_PATH = '/app/maintenance/storage'
 export const MAINTENANCE_LOGS_PATH = '/app/maintenance/client-errors'
 export const MAINTENANCE_DUPLICATES_PATH = '/app/maintenance/duplicates'
+export const MAINTENANCE_TRASH_PATH = '/app/maintenance/trash'
 
 /** 设置页路由（Sidebar 底部图标组入口） */
 export const SETTINGS_PATH = '/app/settings'

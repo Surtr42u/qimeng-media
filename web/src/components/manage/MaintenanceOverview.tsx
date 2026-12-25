@@ -5,7 +5,7 @@ import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { TIP_STYLE } from '@/components/data/chart-shared'
 import type { useMaintenanceMonitor } from '@/hooks/use-maintenance-monitor'
 import { formatBytes } from '@/lib/format'
-import { MAINTENANCE_DUPLICATES_PATH, MAINTENANCE_FILES_PATH, MAINTENANCE_UPLOAD_PATH, MAINTENANCE_STORAGE_PATH, MAINTENANCE_LOGS_PATH } from '@/lib/route-keys'
+import { MAINTENANCE_DUPLICATES_PATH, MAINTENANCE_FILES_PATH, MAINTENANCE_UPLOAD_PATH, MAINTENANCE_STORAGE_PATH, MAINTENANCE_LOGS_PATH, MAINTENANCE_TRASH_PATH } from '@/lib/route-keys'
 import { LOCALE_ZH } from '@/lib/constants'
 import { serviceUploadPath } from '@/lib/manage-origin'
 
@@ -103,7 +103,7 @@ export function MaintenanceOverview({ monitor, trashLabel, logsLabel }: {
         <CardHeading icon={<FolderSearch aria-hidden="true" />}>常用维护</CardHeading>
         <div className="monitor-shortcuts">
           <Link className="monitor-shortcut" to={MAINTENANCE_FILES_PATH}><FolderSearch aria-hidden="true" /><span><strong>文件管理</strong><small>目录、注册与扫描</small></span><ChevronRight aria-hidden="true" /></Link>
-          <Link className="monitor-shortcut" to="/app/maintenance/trash"><Trash2 aria-hidden="true" /><span><strong>回收站</strong><small>{trashLabel}</small></span><ChevronRight aria-hidden="true" /></Link>
+          <Link className="monitor-shortcut" to={MAINTENANCE_TRASH_PATH}><Trash2 aria-hidden="true" /><span><strong>回收站</strong><small>{trashLabel}</small></span><ChevronRight aria-hidden="true" /></Link>
           <Link className="monitor-shortcut" to={serviceUploadPath(MAINTENANCE_DUPLICATES_PATH)}><CopyCheck aria-hidden="true" /><span><strong>重复文件体检</strong><small>指纹查重合并与相似图审阅</small></span><ChevronRight aria-hidden="true" /></Link>
         </div>
       </section>

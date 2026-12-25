@@ -21,9 +21,17 @@ import { Pill } from '@/components/ui/pill'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { PanelTagTree } from './PanelTagTree'
 
-function FilterRow({ label, children }: { label: string; children: React.ReactNode }) {
+function FilterRow({
+  label,
+  wide = false,
+  children,
+}: {
+  label: string
+  wide?: boolean
+  children: React.ReactNode
+}) {
   return (
-    <div className="f-row">
+    <div className={`f-row${wide ? ' f-row--wide' : ''}`}>
       <span className="f-label">{label}</span>
       <div className="f-opts">{children}</div>
     </div>
@@ -70,6 +78,8 @@ function YearRange({
 export interface PanelFiltersProps {
   /** 面板折叠开关（父组件「更多筛选」按钮驱动，照原型 hidden 语义） */
   hidden: boolean
+  /** 嵌入统一玻璃筛选条第 2 行时去掉外框和重复模糊 */
+  inline?: boolean
   state: PanelFilterState
   /** 当前作用域标签池（经 buildTagTree 按中文拼音与数字自然序建树） */
   tagPool: Tag[]
@@ -90,6 +100,7 @@ export interface PanelFiltersProps {
 /** 「更多筛选」面板：排序/顺位/播放次数/大小/时间/标签模式/双域层级标签树（面板折叠由父组件控制 hidden） */
 export function PanelFilters({
   hidden,
+  inline = false,
   state,
   tagPool,
   tagScope,
@@ -106,8 +117,8 @@ export function PanelFilters({
   onAddTag,
 }: PanelFiltersProps) {
   return (
-    <div className="search-filters" hidden={hidden}>
-      <div>
+    <div className={`search-filters${inline ? ' search-filters--inline' : ''}`} hidden={hidden}>
+      <div className="f-grid">
         <FilterRow label="排序">
           {SORT_OPTIONS.map((v) => (
             <Pill key={v} active={state.sort === v} onClick={() => setFilter('sort', v)}>
@@ -136,7 +147,7 @@ export function PanelFilters({
             </Pill>
           ))}
         </FilterRow>
-        <FilterRow label="时间范围">
+        <FilterRow label="时间范围" wide={state.time === '按年份区间'}>
           {TIME_OPTIONS.map((v) => (
             <Pill key={v} active={state.time === v} onClick={() => setFilter('time', v)}>
               {v}
@@ -157,6 +168,8 @@ export function PanelFilters({
             </Pill>
           ))}
         </FilterRow>
+      </div>
+      <div className="f-tags-divider">
         <PanelTagTree
           tagPool={tagPool}
           tagScope={tagScope}
