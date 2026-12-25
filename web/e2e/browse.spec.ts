@@ -108,7 +108,7 @@ test('浏览回顾与榜单分开，进入报告保留窗口并呈现服务端�
   expect(alignment).toBe(true)
   await page.getByRole('button', { name: '全部', exact: true }).click()
   await expect(page.getByRole('region', { name: '兴趣变化', exact: true })).toContainText('选择近7天')
-  await page.getByRole('link', { name: '返回数据' }).click()
+  await page.locator('.manage-page-head').getByRole('link', { name: '数据', exact: true }).click()
   await expect(page).toHaveURL(/\/app\/data\?range=all/)
 })
 

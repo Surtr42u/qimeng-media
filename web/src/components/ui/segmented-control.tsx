@@ -27,6 +27,7 @@ export interface SegmentedOption<T extends string = string> {
   badge?: number | string
   disabled?: boolean
   ariaLabel?: string
+  ariaControls?: string
   title?: string
   icon?: ReactNode
 }
@@ -170,6 +171,7 @@ export function SegmentedControl<T extends string = string>({
             aria-selected={aria.ariaSelected}
             aria-checked={aria.ariaChecked}
             aria-pressed={aria.ariaPressed}
+            aria-controls={opt.ariaControls}
             aria-label={opt.ariaLabel}
             tabIndex={aria.tabIndex}
             disabled={isItemDisabled}

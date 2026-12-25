@@ -107,7 +107,7 @@ test('侧栏返回沿壳内历史回到首页后停止；直达和刷新不退�
   await back.dispatchEvent('click')
   await expect(page).toHaveURL(/\/app\/home$/)
   await page.locator('.settings-item[title="维护"]').click()
-  await page.getByRole('link', { name: /文件管理/ }).click()
+  await page.getByRole('link', { name: /数据管理/ }).click()
   await page.getByRole('link', { name: /上传文件/ }).click()
   await back.click()
   await expect(page).toHaveURL(/\/maintenance\/files$/)

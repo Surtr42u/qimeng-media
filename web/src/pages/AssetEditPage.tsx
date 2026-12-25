@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useBlocker, useLocation, useNavigate, useParams } from 'react-router'
+import { ArrowLeft } from 'lucide-react'
 import { toast } from 'sonner'
 import type { AssetDetail } from '@/api/generated'
 import { AuthorSuggestField, type AuthorAttachValue } from '@/components/manage/AuthorSuggestField'
@@ -255,9 +256,11 @@ export default function AssetEditPage() {
   }
 
   return (
-    <div className="page" id="page-asset-edit">
-      <div className="settings-actions">
-        <Pill
+    <div className="page manage-workspace" id="page-asset-edit">
+      <header className="manage-page-head">
+        <button
+          type="button"
+          className="manage-back"
           disabled={saving}
           onClick={() =>
             performAppBack({
@@ -269,13 +272,16 @@ export default function AssetEditPage() {
             })
           }
         >
-          ← 返回详情
-        </Pill>
-      </div>
-      <div className="page-head">
-        <h2>编辑资产</h2>
-        <p>维护关联作者与每作者来源区（保存为整体替换）</p>
-      </div>
+          <ArrowLeft aria-hidden="true" />
+          详情
+        </button>
+        <div className="manage-heading">
+          <div>
+            <h2>编辑资产</h2>
+            <p>维护关联作者与每作者来源区（保存为整体替换）</p>
+          </div>
+        </div>
+      </header>
       {!detail ? (
         <LoadingHint />
       ) : (

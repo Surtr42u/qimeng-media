@@ -1,7 +1,10 @@
+import { useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
+import { LogOut, Moon, Sun } from 'lucide-react'
 import { toast } from 'sonner'
 import { batchFailureReason } from '@/lib/batch'
 import type { RecommendMode } from '@/api/generated'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Switch } from '@/components/ui/switch'
 import { ManageUnsavedGuard } from '@/components/manage/ManageUnsavedGuard'
 import { CONFIG_BOUNDS } from '@/hooks/use-config'
@@ -9,6 +12,12 @@ import { useConfigForm } from '@/hooks/use-config-form'
 import { usePrefs, useSavePrefs } from '@/hooks/use-prefs'
 import { useAuthLogout } from '@/hooks/use-session'
 import { RECOMMEND_MODES, resolveRecommendMode } from '@/lib/recommend-modes'
+import { applyTheme, getThemeChoice, subscribeTheme, type ThemeChoice } from '@/lib/theme'
+
+const THEME_OPTIONS = [
+  { value: 'dark' as ThemeChoice, label: '深色', icon: <Moon aria-hidden="true" /> },
+  { value: 'light' as ThemeChoice, label: '浅色', icon: <Sun aria-hidden="true" /> },
+] as const
 
 /** 设置页只渲染配置与触发动作；草稿修订和提交快照由 useConfigForm 持有。 */
 
@@ -17,6 +26,11 @@ export default function SettingsPage() {
   const savePrefs = useSavePrefs()
   // 登出（ADR-0021 多会话）：吊销本设备会话后清本地态，AuthGate 切回登录门禁
   const logout = useAuthLogout()
+  const themeChoice = useSyncExternalStore<ThemeChoice>(
+    subscribeTheme,
+    getThemeChoice,
+    () => 'dark',
+  )
 
   const { cfg, isPending, save, setScan, setAutoAccept, canChangeMode, setAutomatic, dirty } = useConfigForm()
 
@@ -61,8 +75,11 @@ export default function SettingsPage() {
               <small>切换模式立即保存；手动数量修改后点“保存设置”。自动按CPU与可用内存分配。</small>
               {isPending && <small role="status">正在保存，请稍候…</small>}
             </div>
-            <label className="settings-field">
-              <span>缩略图长边</span>
+            <label className="settings-field settings-field--reserved">
+              <span className="settings-reserved-label">
+                缩略图长边
+                <em className="settings-reserved-tag">预留 · 暂不生效</em>
+              </span>
               <input
                 type="number"
                 min={CONFIG_BOUNDS.thumbEdge.min}
@@ -71,7 +88,7 @@ export default function SettingsPage() {
                 value={cfg.scan.thumbEdge}
                 onChange={(e) => setScan('thumbEdge', e.target.value)}
               />
-              <small>{CONFIG_BOUNDS.thumbEdge.min}–{CONFIG_BOUNDS.thumbEdge.max} px · 预留字段，暂不生效</small>
+              <small>{CONFIG_BOUNDS.thumbEdge.min}–{CONFIG_BOUNDS.thumbEdge.max} px · 仅保留配置项，当前版本不改变生成尺寸</small>
             </label>
           </div>
         </div>
@@ -98,11 +115,18 @@ export default function SettingsPage() {
           <div className="settings-card">
             <h3>界面</h3>
             <p>外观与主题</p>
-            <div className="settings-muted">
+            <div className="settings-theme-row">
               <span>主题模式</span>
-              {/* ADR-0031 暗色优先：无手动选择时默认深色；月亮按钮切换后持久化 */}
-              <span>默认深色（侧栏月亮按钮切换并记忆）</span>
+              <SegmentedControl<ThemeChoice>
+                size="sm"
+                role="radiogroup"
+                ariaLabel="主题模式"
+                value={themeChoice}
+                onChange={(next) => applyTheme(next)}
+                options={THEME_OPTIONS}
+              />
             </div>
+            <small className="settings-theme-hint">默认深色 · 切换即时生效并自动记忆，也可点击侧栏月亮按钮同步切换</small>
           </div>
           <div className="settings-preference-column">
             <div className="settings-card">
@@ -140,12 +164,14 @@ export default function SettingsPage() {
               >
                 {isPending ? '保存中…' : '保存设置'}
               </button>
+              <span className="settings-actions-divider" aria-hidden="true" />
               <button
-                className="save-btn"
+                className="settings-logout-btn"
                 type="button"
                 disabled={logout.isPending}
                 onClick={() => logout.mutate()}
               >
+                <LogOut aria-hidden="true" />
                 {logout.isPending ? '登出中…' : '退出登录'}
               </button>
             </div>
