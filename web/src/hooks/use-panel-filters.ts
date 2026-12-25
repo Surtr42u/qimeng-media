@@ -43,7 +43,9 @@ export function usePanelFilters(mediaType?: MediaType | null) {
 
   const lockedScope = tagScopeForMediaType(mediaType)
   const tagScope: TagScope = lockedScope ?? manualScope
-  const { data: tagPool = [] } = useTags({ scope: tagScope, includeHidden: showHidden })
+  // 恒拉完整同域标签池（含隐标签），由 PanelTagTree 按 showHidden 过滤展示，
+  // 确保「可见根 → 隐子 → 可见孙」3 级树关系不断链且切换开关零闪烁。
+  const { data: tagPool = [] } = useTags({ scope: tagScope, includeHidden: true })
   const createTag = useCreateTag()
 
   const setFilter = useCallback(

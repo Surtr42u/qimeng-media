@@ -3158,6 +3158,9 @@ class ScopedHierarchicalTagsMcpTests(unittest.TestCase):
                     if path == "/api/v1/tags":
                         self._send(200, tags)
                         return
+                    if path == "/api/v1/authors":
+                        self._send(200, {"items": [], "total": 0})
+                        return
                     if path.startswith("/api/v1/assets/"):
                         aid = path.rsplit("/", 1)[-1]
                         self._send(200, assets[aid])
@@ -3253,6 +3256,16 @@ class ScopedHierarchicalTagsMcpTests(unittest.TestCase):
             self.assertFalse(img_ok["isError"], img_ok)
             self.assertEqual("image", img_ok["structuredContent"]["result"]["assetScope"])
             self.assertEqual(["i-silk"], img_ok["structuredContent"]["result"]["tagVerification"]["finalTagIds"])
+
+            # 6) 后续字段校验失败时不得提前 POST /api/v1/tags 留下孤立新建标签
+            before_created = len(created_bodies)
+            bad_author = _call_mcp_tool(
+                server,
+                "asset.update",
+                {"assetId": "a-vid", "tags": ["不应落盘的孤立新标"], "authorIds": ["missing-author-id"]},
+            )
+            self.assertTrue(bad_author["isError"])
+            self.assertEqual(before_created, len(created_bodies))
 
     def test_asset_ingest_upload_creates_tag_in_asset_scope_not_video_default(self):
         with tempfile.TemporaryDirectory() as tmp:

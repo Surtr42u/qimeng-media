@@ -20,13 +20,12 @@ internal class DetailTagEditor(
     private val scope: CoroutineScope,
     private val reloadAssetOnly: () -> Unit,
 ) {
-    /** 打开弹窗：锁定当前资产所属标签作用域（video / image 含动图）并加载层级候选池。 */
+    /** 打开弹窗：锁定当前资产所属标签作用域（video / image 含动图）并恒拉完整候选池（含隐标签）。 */
     fun openTagSheet() {
         val asset = _uiState.value.asset ?: return
         val tagScope = TagScope.forMediaType(asset.mediaType)
-        val includeHidden = _uiState.value.showHiddenTags
         scope.launch {
-            runCatching { detailRepository.tagsByScope(tagScope, includeHidden = includeHidden) }
+            runCatching { detailRepository.tagsByScope(tagScope, includeHidden = true) }
                 .onSuccess { pool ->
                     _uiState.value = _uiState.value.copy(
                         tagSheetOpen = true,
@@ -53,9 +52,7 @@ internal class DetailTagEditor(
 
     fun toggleShowHiddenTags() {
         val current = _uiState.value
-        val nextShowHidden = !current.showHiddenTags
-        _uiState.value = current.copy(showHiddenTags = nextShowHidden, tagOpMessage = null)
-        reloadTagPool(current.tagScope, nextShowHidden)
+        _uiState.value = current.copy(showHiddenTags = !current.showHiddenTags, tagOpMessage = null)
     }
 
     /** 勾选即时本地联动：勾子补齐祖先，取消父级联移除子孙（保存前不落库）。 */
@@ -84,17 +81,24 @@ internal class DetailTagEditor(
             current.tagPool.firstOrNull { it.id == tagId }?.name.orEmpty()
         }
         if (tagName.isEmpty()) return
-        val snapshotSelected = current.selectedTagIds
+        // 服务端 DELETE /assets/{id}/tags/{tag} 事务内联动解绑全部子孙标签；
+        // 本地乐观移除与草稿同步移除同集合，避免解绑父标签后点「保存」把子标签连同父标签重新挂回。
+        val removedIds = collectDescendantIds(tagId, current.tagPool, { it.id }, { it.parentId }) + tagId
+        val removedTagsWithIndex = asset.tags.mapIndexedNotNull { idx, chip ->
+            if (chip.id in removedIds) idx to chip else null
+        }
+        val snapshotSelectedRemoved = current.selectedTagIds.filter { it in removedIds }
         _uiState.value = current.copy(
             unbindingTagIds = current.unbindingTagIds + tagId,
-            asset = asset.copy(tags = asset.tags.filterNot { it.id == tagId }),
-            selectedTagIds = current.selectedTagIds - tagId,
+            asset = asset.copy(tags = asset.tags.filterNot { it.id in removedIds }),
+            selectedTagIds = current.selectedTagIds.filterNot { it in removedIds },
         )
         scope.launch {
             runCatching { detailRepository.unbindTag(id, tagName) }
                 .onSuccess {
                     _uiState.value = _uiState.value.copy(
                         unbindingTagIds = _uiState.value.unbindingTagIds - tagId,
+                        selectedTagIds = _uiState.value.selectedTagIds.filterNot { it in removedIds },
                         errorMessage = null,
                     )
                     reloadAssetOnly()
@@ -102,19 +106,18 @@ internal class DetailTagEditor(
                 .onFailure { error ->
                     val rollback = _uiState.value
                     val restoredAsset = rollback.asset?.let { cur ->
-                        if (cur.tags.any { it.id == tagId }) {
-                            cur
-                        } else {
-                            val idx = removedTagIndex.coerceAtMost(cur.tags.size)
-                            cur.copy(tags = cur.tags.toMutableList().apply { add(idx, removedTag) })
+                        val merged = cur.tags.toMutableList()
+                        for ((idx, chip) in removedTagsWithIndex) {
+                            if (merged.none { it.id == chip.id }) {
+                                merged.add(idx.coerceAtMost(merged.size), chip)
+                            }
                         }
+                        cur.copy(tags = merged)
                     }
                     _uiState.value = rollback.copy(
                         unbindingTagIds = rollback.unbindingTagIds - tagId,
                         asset = restoredAsset,
-                        selectedTagIds = (
-                            if (tagId in snapshotSelected) rollback.selectedTagIds + tagId else rollback.selectedTagIds
-                            ).distinct(),
+                        selectedTagIds = (rollback.selectedTagIds + snapshotSelectedRemoved).distinct(),
                         errorMessage = "$ERROR_UNBIND_TAG${error.message ?: ""}",
                     )
                 }
@@ -189,7 +192,7 @@ internal class DetailTagEditor(
                         pendingTagDelete = null,
                         tagOpMessage = null,
                     )
-                    reloadTagPool(current.tagScope, current.showHiddenTags)
+                    reloadTagPool(current.tagScope)
                     reloadAssetOnly()
                 }
                 .onFailure { error ->
@@ -223,7 +226,7 @@ internal class DetailTagEditor(
                 .onSuccess {
                     val current = _uiState.value
                     _uiState.value = current.copy(tagOpMessage = null)
-                    reloadTagPool(current.tagScope, current.showHiddenTags)
+                    reloadTagPool(current.tagScope)
                     reloadAssetOnly()
                     onUpdated()
                 }
@@ -308,16 +311,16 @@ internal class DetailTagEditor(
             pendingTagDelete = null,
             tagOpMessage = null,
         )
-        reloadTagPool(current.tagScope, current.showHiddenTags)
+        reloadTagPool(current.tagScope)
         reloadAssetOnly()
     }
 
-    private fun reloadTagPool(tagScope: TagScope, includeHidden: Boolean) {
+    private fun reloadTagPool(tagScope: TagScope) {
         scope.launch {
-            runCatching { detailRepository.tagsByScope(tagScope, includeHidden = includeHidden) }
+            runCatching { detailRepository.tagsByScope(tagScope, includeHidden = true) }
                 .onSuccess { pool ->
                     val current = _uiState.value
-                    if (current.tagScope != tagScope || current.showHiddenTags != includeHidden) return@onSuccess
+                    if (current.tagScope != tagScope) return@onSuccess
                     _uiState.value = current.copy(tagPool = orderDetailTags(pool))
                 }
         }

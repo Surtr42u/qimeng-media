@@ -419,17 +419,21 @@ def _update_single_asset(
     asset_scope = ""
     tag_plan: dict | None = None
     next_tags_cache = tags_cache
+    tag_ids_in: list[str] | None = None
+    tag_tokens_in: list[str] | None = None
     if wants_tags:
         tag_ids_in = _tag_ids(payload) if has_tag_ids else None
         tag_tokens_in = _tag_names_or_ids(payload) if has_tag_tokens else None
         asset_scope = infer_asset_tag_scope(asset)
+        # 校验与规划阶段先以 dry_run=True 预解析，待 source/authors 全部校验通过后再执行建新标，
+        # 避免同请求后续字段校验失败时留下孤立新建标签。
         tag_plan, next_tags_cache = resolve_asset_tags(
             ctx,
             asset_scope=asset_scope,
             tag_ids_in=tag_ids_in,
             tag_tokens_in=tag_tokens_in,
             catalog_cache=tags_cache,
-            dry_run=dry_run,
+            dry_run=True,
         )
         planned["tags"] = {
             "assetScope": asset_scope,
@@ -494,6 +498,15 @@ def _update_single_asset(
         ctx.client.put(_asset_path(asset_id) + "/source-characters", source_body)
         applied_ops.append("source-characters")
     if tag_plan is not None:
+        if tag_plan["toCreate"]:
+            tag_plan, next_tags_cache = resolve_asset_tags(
+                ctx,
+                asset_scope=asset_scope,
+                tag_ids_in=tag_ids_in,
+                tag_tokens_in=tag_tokens_in,
+                catalog_cache=next_tags_cache,
+                dry_run=False,
+            )
         ctx.client.put(_asset_path(asset_id) + "/tags", {"tagIds": tag_plan["requestedIds"]})
         applied_ops.append("tags")
     if author_ids is not None:

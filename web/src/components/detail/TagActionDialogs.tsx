@@ -173,7 +173,7 @@ export function TagDeleteDialog({
               <div>
                 <strong>确认连同全部子孙标签删除？</strong>
                 <p>
-                  将永久移除「{tag.name}」及其 {details.childCount} 个直接子标签和所有后代标签，并清理约 {details.affectedAssetCount} 个资产上的相关标签关联。此操作不可撤销。
+                  将永久移除「{tag.name}」及其全部 {details.childCount} 个子孙标签，并清理约 {details.affectedAssetCount} 个资产上的相关标签关联。此操作不可撤销。
                 </p>
               </div>
             </div>

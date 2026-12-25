@@ -1,15 +1,13 @@
-## feat(tools,docs): Wave B MCP 双域层级标签与端点发现适配、全量权威文档现态同步（2026-12-25 第七百七十笔 · 待终审与云端 CI）
+## feat(api,server,web,app,desktop,tools,docs): 下一阶段总控（T-01–T-08）双域内置层级标签、搜索补全与自适应推荐 v2、详情返回修复与全场景网络自愈（2026-12-25 第七百七十笔 · PR #104）
 
-执行 AI：Gemini Helium（极高思考强度，Wave B MCP 双域层级标签适配与全量权威文档同步）
+执行 AI：Gemini Neon（超高思考强度，蜂群主控、协议/CI 收口与审查修补）+ 多子代理（Wave A `W1`、Wave B `W2`–`W6` 与 Wave C 独立只读 `@verifier`）
 
-- **集成分支背景（`feat/next-phase-v2@a4239f22`，尚未合入 `master` / 未出包装机）**：已合入 Wave A（`4eb492a0` / `f91614fa`：OpenAPI、迁移 `0031`、`ADR-0060`、`codegen.yml` Run `51749812953`）、`W2`（`7e49af09`：双域层级标签业务/受控 sidecar 导入 CLI/AI 标签权限收口/确定性备选端口池）、`W3`（`c3642651`：动态自适应推荐算法 v2/6 维搜索补全/常看标签按 `tagId`+`scope` 聚合）与 `W4`（`efdc7cb1`：Web 双域层级标签 UI、搜索 `tag` 徽标、推荐 3 模式卡片与 `T-07` 详情返回根修）；`W5`（Android/Desktop）仍在途，待合入后由主控补记 `android/README.md`/`desktop/README.md` 代码落点。
-- **MCP 能力升级与契约测试（分支 `feat/next-phase-w6-mcp-docs`，维持精确 19 工具）**：
-  - `library.manage` 新增 `action="tags"`（可选 `scope`/`includeHidden`，输出含 `depth`/`path`/`childIds` 的紧凑层级树）；`asset.query` 透传 `tagIds`/`tagMode`；
-  - `asset.update` 同时支持 `tagIds`/`tags`（名或 ID），按资产 `mediaType` 校验 `scope`（跨池 ID 直接拒 `INVALID_INPUT`），`dryRun` 预览新增/复用与预期祖先，`apply` 按 `scope` 建标（透传 `FORBIDDEN_SCOPE`）并回读核验祖先补齐；
-  - 根修 `asset.ingest`（`tools_ingest_v2.py`）`_resolve_tag_ids` 无 `scope` 建标缺陷，按资产作用域查找/创建并绑定，`mode="local"` 预检同步输出推断 `assetScope` 与 `tags`；
-  - `client.py` 兼容读取 `runtime-endpoint.json` 的 `instanceId` 并提供对齐 `8420/18420/28420/38420` 的零 Bearer 匿名探活 helper（`QIMENG_FALLBACK_PORTS` 可覆写，跳过 `18421`）；规则包升至 **`2026-12-25.1`**，`tools/list` 为 `14,667 B / 4,191 tokens`（≤ 4,500 硬上限）；同步扩展 `test_ai_mcp_v4_contract.py`、`test_ai_runtime_endpoint.py` 与 `test_ai_mcp_optimizations.py`。
-- **权威文档现态同步**：原位覆写 `docs/domain/{recommendation,engagement,filtering,statistics}.md`、`docs/DOMAIN_RULES.md`、`docs/api/{browse,engagement,auth-system}.md`、`docs/GUIDE_UI.md`、`docs/SECURITY.md`、`docs/ARCHITECTURE.md`、`docs/CAPABILITY_MAP.md`、`docs/AI_PLATFORM_TASKBOOK.md`、`docs/AI_PLATFORM_OPERATIONS.md`、`docs/adr/INDEX.md`、`docs/HANDOVER.md`、`server/README.md`、`web/README.md`、`deploy/README.md` 与 `tools/ai_maintenance/README.md`。
-- **验证与待补凭证**：本地实跑 `python -X utf8 -m unittest discover -s tools -p 'test_*.py'`、`tools/check_docs.py` 与 `tools/check_privacy.py`；**待 Wave C 独立终审与全套云端 CI 通过后补全 Run URL**。零触碰 `8420` 真库、`emulator-5554` 及主工作区未跟踪文件。
+- **全栈波次合入（`feat/next-phase-v2`，尚未合入 `master` / 未出包装机）**：
+  - **Wave A（`4eb492a0` / `f91614fa`）**：`api/openapi.yaml`、`server/migrations/0031_scoped_hierarchical_tags.{up,down}.sql`（FK 安全双表重建）、5 组 `sqlc` 查询、`ADR-0060` 与单次云端 `codegen.yml`（Run [`51749812953`](https://github.com/Surtr42u/qimeng-media/actions/runs/51749812953) ✓）回收 `api/sdk.lock` + `server/internal/store/db/*.go`；
+  - **Wave B（`W2`–`W6` 全量零冲突合入）**：`W2`（`7e49af09`：双域层级标签业务/受控 `import-tag-sidecar` CLI/AI 标签权限收口/确定性备选端口池 `18420/28420/38420`）；`W3`（`c3642651`：纯 Go 动态自适应推荐算法 v2 + 3 模式/6 维加权搜索补全与空态推荐/常看标签 `tagId`+`scope` 聚合）；`W4`（`efdc7cb1`：Web 双域层级标签 3 触点、搜索 `tag` 徽标、推荐 3 模式去 9 滑块、`T-07` 返回根修与 Vitest/Playwright）；`W5`（`824e519a`：Android `versionCode=42` 双域层级标签/搜索 `tag` 徽标/推荐 3 模式/同 `instanceId` 多端点池与 Wi-Fi 自愈，Tauri 桌面启动追端口与多端点回退）；`W6`（`20f6e3c1`：MCP 维持精确 19 工具与 `tools/list` `4,191 tokens`、新增 `library.manage(action="tags")`、修复 `asset.update`/`asset.ingest` 按 `scope` 建标、规则包 `2026-12-25.1` 及全量权威文档同步）。
+- **Wave C 独立只读 `@verifier` 终审与云端验证（[PR #104](https://github.com/Surtr42u/qimeng-media/pull/104)）**：
+  - 终审结论 **`PASS`（0 P0 / 0 P1）**，并同批清偿全部 5 项 P2 + 3 项 P3 改进（推荐文档 `minP90Floor=0.10` 口径对齐、Android `lastVerifiedAtMs` 改用 wall-clock、Android 详情与 Web 筛选恒拉含隐完整标签池且解绑父标签乐观级联移除子孙、Tauri 启动追端口总预算 `2800ms` 封顶、Web 级联删除文案统一、MCP `asset.update` 延迟至校验后建新标并补回归单测）；
+  - 基线 `6f2a6102` 取得 PR #104 **16/17** 云端通过（`ci` [`51780160762`](https://github.com/Surtr42u/qimeng-media/actions/runs/51780160762) **7/7 ✓**、`docs` [`51780160757`](https://github.com/Surtr42u/qimeng-media/actions/runs/51780160757) **2/2 ✓**、`ai-api-pilot` [`51780160785`](https://github.com/Surtr42u/qimeng-media/actions/runs/51780160785) **1/1 ✓**、`security` [`51780160778`](https://github.com/Surtr42u/qimeng-media/actions/runs/51780160778) 6/7，唯一失败为 `master` 既有 `es-toolkit <1.53.1` 告警，对应未授权升级的 Dependabot PR #103）；修补提交随 PR #104 云端复验。零触碰 `8420` 真库、`emulator-5554` 及主工作区未跟踪文件。
 
 ## docs(repo): 撰写下一阶段总控任务书、清理现态文档过时基线并归档 CHANGELOG（2026-12-25 第七百六十九笔）
 

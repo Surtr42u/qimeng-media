@@ -256,6 +256,7 @@ class ServerFailoverCoordinator internal constructor(
     private val networkDebounceMs: Long,
     private val failureCooldownMs: Long,
     private val lanDiscoverer: LanEndpointDiscoverer = LanEndpointDiscoverer.NONE,
+    private val wallClockMs: () -> Long = System::currentTimeMillis,
 ) : ReachabilityFailureListener {
 
     @Inject
@@ -501,7 +502,7 @@ class ServerFailoverCoordinator internal constructor(
             return@withLock FailoverOutcome.SessionChanged
         }
         serverConfig.switchActiveServerUrl(targetUrl)
-        val verifiedAt = clockMs().coerceAtLeast(0L)
+        val verifiedAt = wallClockMs().coerceAtLeast(0L)
         val existing = effectivePool.firstOrNull { it.url == targetUrl }
         if (existing != null) {
             serverConfig.upsertSavedEndpoint(existing.copy(lastVerifiedAtMs = verifiedAt))

@@ -30,7 +30,7 @@ score     = baseScore + randomFactor(AssetID, seed) × w.maxRandom − 0.8 × sh
 ```
 
 1. **分 `media_type` P90 `log1p` 分布归一化（抗单条极值压扁）**：
-   - 按 `video` / `image` / `animated_image` 三个桶分别收集正值有效互动量 `effectiveEngage`（`open + play`）与有效停留秒数 `effectiveDwell`，实时计算桶内 **P90 顺序统计分位**（下取整索引，最小下限 `1.0`；无正值样本时的安全正兜底：`engage=1.0`，`dwell` 为视频 `60.0s` / 静图 `15.0s` / 动图 `20.0s`）；
+   - 按 `video` / `image` / `animated_image` 三个桶分别收集正值有效互动量 `effectiveEngage`（`open + play`）与有效停留秒数 `effectiveDwell`，实时计算桶内 **P90 顺序统计分位**（下取整索引，最小下限 `0.10`，低于 `0.35` 历史底色避免压扁存量单次行为桶；无正值样本时的安全正兜底：`engage=1.0`，`dwell` 为视频 `60.0s` / 静图 `15.0s` / 动图 `20.0s`）；
    - 执行 `min(log1p(x) / log1p(p90), 1.0)`；`implicitScore = 0.60 × engNorm + 0.40 × dwlNorm`（桶内无 dwell 样本时退化为 `engNorm`）。
 2. **双层时间兴趣画像（捕捉口味变迁 + 兼容 legacy 历史）**：
    - 带精确 `day` 的行为按 **30 天半衰期**（`exp(-ln2 × ageDays / 30)`）指数衰减，且单条下限不低于历史底色 **`0.35`**；设全池近期带日操作占比为 `recentRatio`，则 `shortBoost = 1 + 0.50 × recentRatio`，权重为 `0.35 + (decay - 0.35) × shortBoost`；

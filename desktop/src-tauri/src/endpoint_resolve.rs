@@ -32,9 +32,10 @@ pub const DISCOVERY_PACKET_SIZE: usize = 96;
 pub const DISCOVERY_REQUEST_PREFIX: &str = "QIMENG_DISCOVER_V1:";
 pub const DISCOVERY_RESPONSE_PREFIX: &str = "QIMENG_SERVER_V1:";
 pub const DISCOVERY_NONCE_LEN: usize = 32;
-/// 启动追端口单次匿名探活与 UDP 发现超时（毫秒）。
-pub const STARTUP_PROBE_TIMEOUT_MS: u64 = 1200;
-pub const DISCOVERY_TIMEOUT_MS: u64 = 1000;
+/// 启动追端口单次匿名探活、UDP 发现与启动解析总预算上限（毫秒，防止离线主机黑洞卡死首窗）。
+pub const STARTUP_PROBE_TIMEOUT_MS: u64 = 900;
+pub const DISCOVERY_TIMEOUT_MS: u64 = 800;
+pub const STARTUP_RESOLVE_TOTAL_BUDGET_MS: u64 = 2800;
 const MAX_DISCOVERED_ENDPOINTS: usize = 16;
 
 static NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -440,17 +441,30 @@ where
     .await
 }
 
-/// 生产入口：使用真实匿名 HTTP 探活（短超时）与 `spawn_blocking` UDP `18421` 发现。
+/// 生产入口：使用真实匿名 HTTP 探活（受总预算封顶的短超时）与 `spawn_blocking` UDP `18421` 发现。
 pub async fn resolve_startup_config(cfg: &ServerConfig) -> Option<ResolvedEndpoint> {
     let runtime_paths = candidate_runtime_endpoint_paths();
-    let timeout = Duration::from_millis(STARTUP_PROBE_TIMEOUT_MS);
+    let probe_cap = Duration::from_millis(STARTUP_PROBE_TIMEOUT_MS);
+    let discovery_cap = Duration::from_millis(DISCOVERY_TIMEOUT_MS);
+    let deadline = Instant::now() + Duration::from_millis(STARTUP_RESOLVE_TOTAL_BUDGET_MS);
     resolve_startup_endpoint(
         cfg,
         &runtime_paths,
-        |url| async move { probe_instance_with_timeout(&url, timeout).await },
-        |preferred_host| async move {
+        move |url| async move {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("启动追端口总预算已耗尽".to_string());
+            }
+            probe_instance_with_timeout(&url, remaining.min(probe_cap)).await
+        },
+        move |preferred_host| async move {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Vec::new();
+            }
+            let disc_timeout = remaining.min(discovery_cap);
             tauri::async_runtime::spawn_blocking(move || {
-                discover_lan_urls(preferred_host, Duration::from_millis(DISCOVERY_TIMEOUT_MS))
+                discover_lan_urls(preferred_host, disc_timeout)
             })
             .await
             .unwrap_or_default()
