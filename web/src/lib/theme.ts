@@ -9,6 +9,7 @@
  */
 
 const THEME_STORAGE_KEY = 'qimeng_theme'
+const THEME_CHANGE_EVENT = 'qimeng:theme-change'
 
 /** theme-color meta 的两档值（= tokens.css 画布 --qm-bg 的 hex 形态；
  *  与 index.html 内联脚本双写，改动须两处同步） */
@@ -21,6 +22,15 @@ function syncThemeColor(dark: boolean): void {
 
 export type ThemeChoice = 'light' | 'dark'
 
+const themeListeners = new Set<(choice: ThemeChoice) => void>()
+
+function emitThemeChange(choice: ThemeChoice): void {
+  for (const listener of themeListeners) listener(choice)
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent<ThemeChoice>(THEME_CHANGE_EVENT, { detail: choice }))
+  }
+}
+
 function readStoredTheme(): ThemeChoice | null {
   const v = localStorage.getItem(THEME_STORAGE_KEY)
   return v === 'light' || v === 'dark' ? v : null
@@ -29,6 +39,29 @@ function readStoredTheme(): ThemeChoice | null {
 /** 当前是否深色（以 .dark class 为准——class 是全站唯一切换面） */
 export function isDark(): boolean {
   return document.documentElement.classList.contains('dark')
+}
+
+/** 读取当前激活主题（供设置页 SegmentedControl 与侧栏月亮按钮双向同步） */
+export function getThemeChoice(): ThemeChoice {
+  return isDark() ? 'dark' : 'light'
+}
+
+/** 订阅主题切换（同页任意入口调用 applyTheme/toggleTheme 或跨标签 storage 变化都会通知）。 */
+export function subscribeTheme(listener: (choice: ThemeChoice) => void): () => void {
+  themeListeners.add(listener)
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key !== THEME_STORAGE_KEY) return
+    const next: ThemeChoice = event.newValue === 'light' ? 'light' : 'dark'
+    document.documentElement.classList.toggle('dark', next === 'dark')
+    syncThemeColor(next === 'dark')
+    listener(next)
+  }
+  const hasWindow = typeof window !== 'undefined'
+  if (hasWindow) window.addEventListener('storage', onStorage)
+  return () => {
+    themeListeners.delete(listener)
+    if (hasWindow) window.removeEventListener('storage', onStorage)
+  }
 }
 
 /**
@@ -41,12 +74,15 @@ export function applyTheme(choice: ThemeChoice, persist = true): void {
   const swap = (): void => {
     document.documentElement.classList.toggle('dark', choice === 'dark')
     syncThemeColor(choice === 'dark')
+    emitThemeChange(choice)
   }
   if (persist) localStorage.setItem(THEME_STORAGE_KEY, choice)
   const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown }
   // prefers-reduced-motion 用户直接同步切换：全屏交叉溶解本身就是动画，不该绕过
   // 全局归零层（CSS 归零层管不到 View Transition 的浏览器合成阶段）
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const reducedMotion = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : true
   if (!reducedMotion && typeof doc.startViewTransition === 'function') {
     doc.startViewTransition(swap)
   } else {

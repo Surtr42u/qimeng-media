@@ -5,6 +5,7 @@
  * 原型是写死 dasharray，接真实数据后必须动态才与图例一致。
  */
 
+import type { ReactNode } from 'react'
 import { LoadingHint } from '@/components/ui/loading-hint'
 
 export interface DonutSlice {
@@ -29,6 +30,7 @@ export function DonutCard({
   emptyText = '暂无数据',
   centerValue,
   centerLabel,
+  actions,
 }: {
   title: string
   sub: string
@@ -37,11 +39,18 @@ export function DonutCard({
   emptyText?: string
   centerValue?: string
   centerLabel?: string
+  actions?: ReactNode
 }) {
+  const head = (
+    <div className="workspace-card-head">
+      <h3>{title}</h3>
+      {actions}
+    </div>
+  )
   if (loading) {
     return (
       <div className="donut-card">
-        <h3>{title}</h3>
+        {head}
         <p>{sub}</p>
         <LoadingHint className="m-note" />
       </div>
@@ -50,7 +59,7 @@ export function DonutCard({
   if (!slices.length) {
     return (
       <div className="donut-card">
-        <h3>{title}</h3>
+        {head}
         <p>{sub}</p>
         <p className="m-note">{emptyText}</p>
       </div>
@@ -69,7 +78,7 @@ export function DonutCard({
 
   return (
     <div className="donut-card">
-      <h3>{title}</h3>
+      {head}
       <p>{sub}</p>
       <div className="donut-row">
         <div className="donut-visual"><svg className="donut" viewBox="0 0 120 120" aria-hidden="true">

@@ -5,7 +5,14 @@
  */
 
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { getApiV1Rankings, getApiV1StatsOverview, getApiV1StatsTrends, getApiV1StatsTopAuthors, getApiV1StatsTopTags } from '@/api/generated'
+import {
+  getApiV1Rankings,
+  getApiV1StatsMostViewed,
+  getApiV1StatsOverview,
+  getApiV1StatsTopAuthors,
+  getApiV1StatsTopTags,
+  getApiV1StatsTrends,
+} from '@/api/generated'
 import { unwrapOffsetPage, unwrapSdkResult } from '@/lib/api-client'
 import { MAX_PAGE_SIZE } from '@/lib/constants'
 import { requireStatsOverview, requireStatsTrends } from '@/lib/stats-contract'
@@ -91,5 +98,15 @@ export function useStatsTopAuthors(range: TrendsRange, limit: number) {
 export function useStatsTopTags(range: TrendsRange, limit: number) {
   return useQuery({ queryKey: [...STATS_QUERY_KEY, 'top-tags', range, limit],
     queryFn: () => unwrapSdkResult(getApiV1StatsTopTags({ query: { range, limit } })),
+  })
+}
+
+export type MostViewedMetric = 'views' | 'seconds'
+
+/** 常看作品 Top N（按浏览次数或有效停留时长倒序，与服务端 GET /stats/most-viewed 契约对齐）。 */
+export function useStatsMostViewed(range: TrendsRange, metric: MostViewedMetric, limit: number) {
+  return useQuery({
+    queryKey: [...STATS_QUERY_KEY, 'most-viewed', range, metric, limit],
+    queryFn: () => unwrapSdkResult(getApiV1StatsMostViewed({ query: { range, metric, limit } })),
   })
 }

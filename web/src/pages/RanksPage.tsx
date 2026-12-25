@@ -1,14 +1,13 @@
-import { useMemo, type MouseEvent } from 'react'
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useMemo } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { ContentRankGrid } from '@/components/data/ContentRankGrid'
 import { RankRowList } from '@/components/data/RankRowList'
 import { StatsQueryContent } from '@/components/data/StatsQueryContent'
-import { PageHeading } from '@/components/ui/page-heading'
+import { ManagePageHeader } from '@/components/manage/ManagePageHeader'
 import { useRankings, useStatsTopAuthors, useStatsTopTags } from '@/hooks/use-stats'
 import { STATS_SEGMENTS, STATS_RANK_LIMIT } from '@/lib/stats-contract'
 import { MAX_PAGE_SIZE } from '@/lib/constants'
 import { authorRankRows, tagRankRows } from '@/lib/rank-rows'
-import { performAppBack } from '@/lib/navigation-back'
 import {
   assetDetail,
   assetDetailNavState,
@@ -38,7 +37,6 @@ const RANK_KEYS: readonly string[] = [RANK_CONTENT, RANK_TAGS, RANK_AUTHORS]
  */
 export default function RanksPage() {
   const { rank } = useParams()
-  const { pathname, search: locationSearch, state: locationState } = useLocation()
   const navigate = useNavigate()
   const key: RankKey = RANK_KEYS.includes(rank ?? '') ? (rank as RankKey) : RANK_CONTENT
 
@@ -46,11 +44,6 @@ export default function RanksPage() {
   const segment = STATS_SEGMENTS.find((item) => item.trends === search.get('range')) ?? STATS_SEGMENTS[3]
   const fallbackDataPath = `${DATA_PATH}?${new URLSearchParams({ range: segment.trends })}`
 
-  const handleBackClick = (event: MouseEvent<HTMLAnchorElement>): void => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-    event.preventDefault()
-    performAppBack({ navigate, pathname, search: locationSearch, state: locationState, fallbackPath: fallbackDataPath })
-  }
   const contentRank = useRankings(segment.period, MAX_PAGE_SIZE)
   const tagsQuery = useStatsTopTags(segment.trends, STATS_RANK_LIMIT)
   const authorsQuery = useStatsTopAuthors(segment.trends, STATS_RANK_LIMIT)
@@ -64,7 +57,13 @@ export default function RanksPage() {
 
   return (
     <div className="page personal-workspace data-workspace" id="page-ranks">
-      <PageHeading title={RANK_PAGE_TITLES[key]} description={`${segment.label} · ${key === RANK_CONTENT ? `前 ${MAX_PAGE_SIZE}` : `前 ${STATS_RANK_LIMIT}`} 项`} actions={<Link className="workspace-link" to={fallbackDataPath} onClick={handleBackClick}>返回数据</Link>} />
+      <ManagePageHeader
+        title={RANK_PAGE_TITLES[key]}
+        description={`${segment.label} · ${key === RANK_CONTENT ? `前 ${MAX_PAGE_SIZE}` : `前 ${STATS_RANK_LIMIT}`} 项`}
+        backTo={fallbackDataPath}
+        backLabel="数据"
+        preferHistoryBack
+      />
       <StatsQueryContent query={active} label={RANK_PAGE_TITLES[key]}>{key === RANK_CONTENT ? (
         <div className="rank-card">
           <p className="rank-note">按热度</p>
