@@ -19,8 +19,9 @@ import (
 	"qimeng-media/server/internal/store/db"
 )
 
-// GetApiV1Tags 标签池（含每标签关联文件数）。
-func (s *Server) GetApiV1Tags(w http.ResponseWriter, r *http.Request) {
+// GetApiV1Tags 标签池（含每标签关联文件数；scope/includeHidden 过滤待 W2-go-tags-net 实现）。
+func (s *Server) GetApiV1Tags(w http.ResponseWriter, r *http.Request, params gen.GetApiV1TagsParams) {
+	_ = params
 	rows, err := s.q.ListTags(r.Context())
 	if err != nil {
 		s.internalErr(w, "查询标签池", err)
@@ -67,8 +68,15 @@ func (s *Server) PostApiV1Tags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, gen.Tag{Id: &id, Name: &name, FileCount: &fc})
 }
 
-// DeleteApiV1TagsTagId 删除标签（外键级联清理全部资产绑定；媒体文件不动）。
-func (s *Server) DeleteApiV1TagsTagId(w http.ResponseWriter, r *http.Request, tagID string) {
+// PatchApiV1TagsTagId 更新标签（最小编译桥接占位，待 W2-go-tags-net 实现）。
+func (s *Server) PatchApiV1TagsTagId(w http.ResponseWriter, r *http.Request, tagID string) {
+	_ = tagID
+	writeErr(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "标签更新端点待 W2-go-tags-net 实现")
+}
+
+// DeleteApiV1TagsTagId 删除标签（外键级联清理全部资产绑定；childPolicy 策略待 W2-go-tags-net 实现）。
+func (s *Server) DeleteApiV1TagsTagId(w http.ResponseWriter, r *http.Request, tagID string, params gen.DeleteApiV1TagsTagIdParams) {
+	_ = params
 	if _, err := s.q.GetTag(r.Context(), tagID); errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, codeNotFound, "标签不存在")
 		return

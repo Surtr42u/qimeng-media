@@ -275,8 +275,8 @@ paths:
         - { name: includeCos,  in: query, schema: { type: boolean, default: false }, description: 含 COS 作者关联文件（默认排除，COS 走独立入口） }
         - { name: cosOnly,     in: query, schema: { type: boolean, default: false }, description: 只要 COS 作者关联文件（分区胶囊「COS」语义；与 includeCos 互斥，两者同时为真时 cosOnly 优先） }
         - { name: work,        in: query, schema: { type: array, items: { type: string } }, description: 'COS 作品名多选（COS 库 `作者/作品/文件` 目录结构的第二段，旧版「COS 角色」维度口径，见 DOMAIN_RULES §6）。多值语义：数组内 OR、与其余筛选维 AND；单元素 = 旧单值协议向后兼容' }
-        - { name: tagIds,      in: query, schema: { type: array, items: { type: string } } }
-        - { name: tagMode,     in: query, schema: { type: string, enum: [fuzzy, exact], default: fuzzy } }
+        - { name: tagIds,      in: query, schema: { type: array, items: { type: string } }, description: '按标签 ID 筛选（ADR-0060）：服务端自动将每个选中 tagId 展开为自身及全部子孙 tagId（支持 3 级标签树，含隐标签子树）' }
+        - { name: tagMode,     in: query, schema: { type: string, enum: [fuzzy, exact], default: fuzzy }, description: '标签多选组合语义：fuzzy=并集（命中任一选中标签及其子孙即入选）；exact=交集（每个选中标签节点至少命中自身或其任一子孙）' }
         - { name: viewRange,   in: query, schema: { $ref: "#/components/schemas/CountRange" } }
         - { name: playRange,   in: query, schema: { $ref: "#/components/schemas/CountRange" } }
         - { name: sizeRange,   in: query, schema: { $ref: "#/components/schemas/SizeRange" } }
@@ -286,7 +286,7 @@ paths:
         - { name: yearTo,      in: query, schema: { type: integer } }
         - { name: favorite,    in: query, schema: { type: boolean } }
         - { name: liked,       in: query, schema: { type: boolean }, description: 仅赞过（likes 表存在任意日行）的资产；false = 从未赞过 }
-        - { name: q,           in: query, schema: { type: string }, description: 全文搜索（空格分词；多词 AND；子串匹配文件名/文件夹路径/标签/作者/角色/出处任一维度；与全部筛选叠加） }
+        - { name: q,           in: query, schema: { type: string }, description: 全文搜索（空格分词；多词 AND；子串匹配文件名/文件夹路径/标签/作者/角色/出处任一维度；标签词跨视频与图集同时命中且含隐标签，与全部筛选叠加） }
         - { name: directory,   in: query, schema: { type: string }, description: '库内相对目录精确匹配（路径规范化后等值比较），只返回该目录的直接子文件、不含递归子目录；空串=库根（与 GET /dirs 的 DirTree 根节点 path="" 语义对齐）；缺省=不过滤。文件管理页目录树「文件行」数据源；非法路径（绝对路径/盘符/../逃逸/保留设备名等）返回 400 INVALID_PARAM；`a/..` 这类规范化后收敛为库根的相对路径同样拒绝（400）' }
         - { name: groupByDate, in: query, schema: { type: boolean, default: true }, description: 按日期分组返回（DOMAIN_RULES §8 标签规则） }
         - { name: tzOffsetMinutes, in: query, schema: { type: integer, minimum: -840, maximum: 840 }, description: '客户端本地时区相对 UTC 的偏移分钟数（东八区=480、西五区=-300；取值域 UTC−14~+14，超范围 400 INVALID_PARAM）。作用两处：① `dateFrom`/`dateTo` 按**客户端本地日历日**解释（缺省 0 = 既有 UTC 日口径，向后兼容）；② `dateCounts` 的日界分桶' }
@@ -414,23 +414,24 @@ paths:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HistoryPage" } } } }
   /api/v1/search/suggestions:
     get:
-      summary: 搜索框输入补全（五维候选，子串命中）
+      summary: 搜索框输入补全与空态推荐（六维候选，含标签/子集）
       description: |
-        搜索框输入补全（LEGACY_REQUIREMENTS §C + 用户 2026-09-05 拍板 3B）。
-        五个候选维度 = 出处 / 角色 / COS 作者 / COS 作品 / 常规作者；q 对候选
-        名做子串匹配（contains 语义，ASCII 大小写不敏感，DOMAIN_RULES §3
-        匹配口径）。五维合并去重后按名称长度升序、再名称字典序返回（短名
-        优先，贴近补全直觉）；同维同名去重为一条，跨维同名各保留一条
-        （type 字段即区分语义，前端渲染类型徽标）。作者维只返回实际有关联
-        文件的作者（LEGACY §C：零关联作者行对补全无意义；回收站删除即移出
-        assets 表，作者随之失去候选资格）；COS 作品维的 NULL 作品（无作品
-        子目录）不产生候选。q 为空（trim 后）且未开 recommend 时返回空列表；
-        recommend=true 且 q 为空时返回随机抽取的五维候选合并共 limit 条
-        （空态「推荐搜索」数据源，LEGACY 随机语义：每次请求随机、五维混合）。
+        搜索框输入补全与空态推荐（ADR-0060，升级自 LEGACY_REQUIREMENTS §C）。
+        六个候选维度 = 出处（source）/ 角色（character）/ COS 作者（cosAuthor）/
+        COS 作品（cosWork）/ 常规作者（author）/ 内置标签及子集（tag）。
+        - 输入补全（q 非空）：q 对候选名做子串匹配（contains 语义，ASCII 大小写不敏感）。
+          标签维纳入所有有关联资产的标签（含隐标签与子/孙集），跨 video/image 作用域同名
+          标签合并去重为 1 条；跨维同名各保留 1 条（type 徽标区分）。结果按三阶相关度排序：
+          ① 匹配等级（精确匹配 > 前缀匹配 > 子串匹配）→ ② 关联资产数（log1p 轻权重）→
+          ③ 名称短优先 + 字典序；若精确或前缀命中带子集的父标签且结果未满 limit，自动按关联数
+          补入 2–4 个高频子/孙标签（附 parentName）供一键收窄。
+        - 空态推荐（q 为空且 recommend=true）：采用 70% 个人偏好与资产热度加权抽样 +
+          30% 冷门探索抽样，并在默认 limit=10 条结果中动态混入 2–3 条高区分度标签/子集。
+        - q 为空且未开 recommend 时返回空列表；作者维仅返回有关联文件的作者。
       parameters:
-        - { name: q,     in: query, required: true, schema: { type: string }, description: 补全关键词（子串匹配、大小写不敏感；空串返回空列表；recommend=true 时空串切换为随机推荐模式） }
+        - { name: q,     in: query, required: true, schema: { type: string }, description: 补全关键词（子串匹配、大小写不敏感；空串返回空列表；recommend=true 时空串切换为加权推荐模式） }
         - { name: limit, in: query, schema: { type: integer, default: 10, maximum: 50 }, description: 返回条数上限 }
-        - { name: recommend, in: query, schema: { type: boolean, default: false }, description: "推荐搜索词模式：true 且 q 为空（trim 后）时返回随机抽取的五维候选合并共 limit 条（type 照常；同维同名一条、跨维同名各保留）；q 非空时忽略本参数，照常子串匹配" }
+        - { name: recommend, in: query, schema: { type: boolean, default: false }, description: "空态推荐搜索词模式：true 且 q 为空（trim 后）时按 70% 热度加权 + 30% 冷门探索抽样返回六维候选共 limit 条（默认混入 2–3 条标签/子集）；q 非空时忽略本参数，照常走三阶补全" }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SearchSuggestions" } } } }
   /api/v1/assets/{assetId}:
@@ -1020,27 +1021,67 @@ paths:
   # ---------- 标签 / 作者 / 时间轴 ----------
   /api/v1/tags:
     get:
-      summary: 标签列表（含每个标签的关联文件数）
+      summary: 双域层级标签列表（含作用域、父级、隐标签与关联文件数，ADR-0060）
+      parameters:
+        - { name: scope, in: query, schema: { $ref: "#/components/schemas/TagScope" }, description: '可选作用域过滤：video=视频标签池；image=图集标签池（图片与动图）；省略返回双域全部标签' }
+        - { name: includeHidden, in: query, schema: { type: boolean, default: false }, description: '是否包含隐标签（hidden=true）；默认 false 仅返回常用可见标签' }
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Tag" } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
     post:
-      summary: 新建标签
+      summary: 新建标签（支持指定作用域、父标签与隐标签标记）
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object, required: [name], properties: { name: { type: string } } }
+            schema: { $ref: "#/components/schemas/CreateTagRequest" }
       responses:
         "201": { description: 已创建, content: { application/json: { schema: { $ref: "#/components/schemas/Tag" } } } }
+        "400": { description: '参数错误（标签名为空、非法 scope、父标签不存在/跨 scope 或超过 3 级深度限制）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: '同 scope 下标签名已存在（TAG_EXISTS）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/tags/{tagId}:
-    delete:
-      summary: 删除标签（级联清理全部文件关联，DOMAIN_RULES §7；不动媒体文件本身）
+    patch:
+      summary: 更新标签（改名、调整父级或切换隐标签，ADR-0060）
+      description: |
+        局部更新标签的 name、parentId（含升级顶级）与 hidden 状态（不允许修改 scope）。
+        服务端硬校验：同 scope 内不可重名（409 TAG_EXISTS）、禁止自引用或成环、
+        父标签须同 scope、调整后整棵子树深度不得超过 3 级（均返回 400 INVALID_PARAM）。
+        推荐传 `clearParent: true` 显式升级为顶级标签，服务端同时兼容显式 JSON `"parentId": null`。
       parameters: [ { name: tagId, in: path, required: true, schema: { type: string } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateTagRequest" }
+      responses:
+        "200": { description: 已更新, content: { application/json: { schema: { $ref: "#/components/schemas/Tag" } } } }
+        "400": { description: '参数错误（空名、跨 scope 父标签、自引用/成环或子树超过 3 级深度）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: '同 scope 下标签名已存在（TAG_EXISTS）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    delete:
+      summary: 删除标签（无子标签直接删；含子标签须经 childPolicy 明确处置，不动媒体文件）
+      description: |
+        删除指定标签并清理关联（DOMAIN_RULES §7 / ADR-0060）。
+        若目标标签存在子标签且请求未指定 childPolicy，拒绝静默删除并返回 409 TAG_HAS_CHILDREN
+        （details 附 childCount 与 affectedAssetCount），由客户端引导用户选择：
+        转为隐标签（改调 PATCH hidden=true）、promote（子标签升级挂接原父级/顶级）或
+        cascade（连同全部子孙标签一并删除）。
+      parameters:
+        - { name: tagId, in: path, required: true, schema: { type: string } }
+        - { name: childPolicy, in: query, schema: { $ref: "#/components/schemas/TagDeleteChildPolicy" }, description: '目标标签含子标签时的处置策略：promote=子标签升级至上一级/顶级；cascade=连同全部子孙标签一并删除；省略且存在子标签时返回 409 TAG_HAS_CHILDREN' }
       responses:
         "204": { description: 已删除并清理关联 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: '目标标签存在子标签且未传 childPolicy（TAG_HAS_CHILDREN，details 含 childCount 与 affectedAssetCount）', content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/assets/{assetId}/tags:
     put:
-      summary: 替换资产标签集合
+      summary: 替换资产标签集合（同域校验 + 自动补齐祖先标签）
+      description: |
+        整体替换该资产的标签绑定（ADR-0060）：
+        1. 校验每个 tagId 均存在且其 scope 与资产媒体类型匹配（video → video，image/animated_image → image），
+           不存在或跨 scope 一律返回 400 INVALID_PARAM；
+        2. 事务内自动补齐所有选中子/孙标签的祖先标签并更新资产 tag_set_updated_at。
       parameters: [ { $ref: "#/components/parameters/AssetId" } ]
       requestBody:
         required: true
@@ -1049,14 +1090,17 @@ paths:
             schema: { type: object, required: [tagIds], properties: { tagIds: { type: array, items: { type: string } } } }
       responses:
         "204": { description: OK }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/assets/{assetId}/tags/{tag}:
     delete:
-      summary: 逐条解除单个标签关联（DOMAIN_RULES §7）
+      summary: 逐条解除单个标签关联（同域解析 + 删父联删子孙，DOMAIN_RULES §7 / ADR-0060）
       description: |
-        只删除该资产上指定标签名的一条关联，其余关联的 created_at 一律不动
-        （区别于 PUT /assets/{assetId}/tags 整体替换会刷新全部关联时间）。
-        幂等语义：标签存在但该资产本就未挂载 → 204（无变更照常 204）；
-        资产不存在或标签池中无此名标签 → 404（标签名拼错不静默吞掉）。
+        按资产所属 scope（video → video；image/animated_image → image）解析标签名并解除绑定，
+        其余无关标签的 created_at 一律不动（区别于 PUT /assets/{assetId}/tags 整体替换）。
+        若解除的是父标签，服务端在事务内联动解除该资产上该父标签的全部子孙标签关联。
+        幂等语义：同域标签存在但该资产本就未挂载 → 204（无变更照常 204）；
+        资产不存在或该资产所属 scope 的标签池中无此名标签 → 404（拼错或跨池不静默吞掉）。
         {tag} 为 URL 编码后的标签名；含路径分隔符 / 的标签名不适用本端点
         （路径单段限制），此类标签的解除用 PUT 全量替换承载。
       parameters:
@@ -1589,7 +1633,7 @@ paths:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/TopAuthorItem" } } } } }
   /api/v1/stats/top-tags:
     get:
-      summary: 常看标签（窗口内带该标签资产被打开次数倒序，DOMAIN_RULES §5/§7）
+      summary: 常看标签（窗口内按 tagId/scope 分池聚合的打开次数倒序，DOMAIN_RULES §5/§7，ADR-0060）
       parameters:
         - { name: range, in: query, schema: { type: string, enum: [day, week, month, quarter, year, all, 7d, 90d], default: month } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 }, description: 服务端钳制：缺省 20，>50 取 50，<1 取默认 20 }
@@ -1597,11 +1641,11 @@ paths:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/TopTagItem" } } } } }
   /api/v1/recommendations/prefs:
     get:
-      summary: 读取推荐偏好（9 维权重）
+      summary: 读取推荐偏好（v2 模式 + 旧权重过渡兼容，ADR-0060）
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RecommendPrefs" } } } }
     put:
-      summary: 更新推荐偏好
+      summary: 更新推荐偏好（推荐仅提交 mode）
       requestBody:
         required: true
         content:
@@ -2192,12 +2236,12 @@ components:
       type: object
       required: [code, message]
       properties:
-        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/...） }
+        code:    { type: string, description: 机器可读错误码（PATH_ESCAPE/TOO_LARGE/INVALID_TYPE/DUPLICATE_ASSET/CONTENT_VERSION_CONFLICT/LIBRARY_MEDIA_TYPE_DISALLOWED/SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/TAG_EXISTS/TAG_HAS_CHILDREN/...） }
         message: { type: string, description: 人类可读信息（不含内部路径） }
         details:
           type: object
           additionalProperties: true
-          description: 可选结构化错误详情（如 DUPLICATE_ASSET 附 details.duplicates）
+          description: 可选结构化错误详情（如 DUPLICATE_ASSET 附 details.duplicates；TAG_HAS_CHILDREN 附 details.childCount 与 details.affectedAssetCount）
 
     AuthSetupRequest:
       type: object
@@ -2884,7 +2928,7 @@ components:
 
     SearchSuggestions:
       type: object
-      description: GET /api/v1/search/suggestions 响应：五维合并去重排序后的补全候选（q 为空且未开 recommend 时 items 为空数组；recommend=true 且 q 为空时为随机抽取的五维候选）
+      description: GET /api/v1/search/suggestions 响应：六维合并去重排序后的补全候选（q 为空且未开 recommend 时 items 为空数组；recommend=true 且 q 为空时为 70% 热度加权 + 30% 探索抽样的六维候选，默认混入 2–3 条标签/子集）
       required: [items]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/SearchSuggestion" } }
@@ -2894,13 +2938,15 @@ components:
       description: 一条补全候选
       required: [type, name]
       properties:
-        type: { $ref: "#/components/schemas/SearchSuggestionType" }
-        name: { type: string, description: 候选名（可回传搜索框继续检索；出处/角色/COS 作品对应 GET /assets 的 source/character/work，两类作者经作者端点定位） }
+        type:       { $ref: "#/components/schemas/SearchSuggestionType" }
+        name:       { type: string, description: 候选名（可回传搜索框继续检索；点击标签/子集推荐词直接以关键词 q=<标签名> 跨类型检索） }
+        parentName: { type: [string, "null"], description: '可选父标签名（仅 type=tag 且为子/孙标签时非空，供前端渲染「父名 · 子集」徽标；顶级标签与非标签维为 null 或省略）' }
 
     SearchSuggestionType:
       type: string
-      enum: [source, character, cosAuthor, cosWork, author]
-      description: 候选维度：source=出处、character=角色、cosAuthor=COS 作者、cosWork=COS 作品（assets.cos_work）、author=常规作者（仅实际有关联文件者）
+      enum: [source, character, cosAuthor, cosWork, author, tag]
+      x-enum-varnames: [SearchSuggestionTypeSource, SearchSuggestionTypeCharacter, SearchSuggestionTypeCosAuthor, SearchSuggestionTypeCosWork, SearchSuggestionTypeAuthor, SearchSuggestionTypeTag]
+      description: 候选维度：source=出处、character=角色、cosAuthor=COS 作者、cosWork=COS 作品（assets.cos_work）、author=常规作者（仅实际有关联文件者）、tag=内置标签/子集（跨 video/image 同名合并去重，仅实际有关联文件者）
 
     SourceCount:
       type: object
@@ -3042,7 +3088,7 @@ components:
         source:           { type: [string, "null"], maxLength: 100, description: '可选显式出处规范名（提供非空值或配合 characters/characterEntries 写入 source_origin=explicit；省略=保持自动推断）' }
         characters:       { type: array, maxItems: 64, items: { type: string, maxLength: 100 }, description: '可选显式角色名列表（与 source 组合写入 asset_characters）' }
         characterEntries: { type: array, maxItems: 64, items: { $ref: "#/components/schemas/AssetCharacterEntry" }, description: '可选带出处归属的角色明细列表（优先级高于 characters）' }
-        tags:             { type: array, maxItems: 64, items: { type: string, maxLength: 100 }, description: '可选标签名列表（按名查找或自动创建并绑定）' }
+        tags:             { type: array, maxItems: 64, items: { type: string, maxLength: 100 }, description: '可选标签名列表（按入库资产媒体类型对应 scope——video→video、image/animated_image→image——查找或自动创建并绑定，同时自动补齐祖先标签）' }
         authorIds:        { type: array, maxItems: 32, items: { type: string }, description: '可选常规作者 ID 列表（仅常规库支持；COS 库传入拒绝）' }
         newAuthorNames:   { type: array, maxItems: 32, items: { type: string, maxLength: 200 }, description: '可选按名新建/复用的常规作者名列表（仅常规库支持；COS 库传入拒绝）' }
 
@@ -3056,7 +3102,7 @@ components:
         source:           { type: [string, "null"], maxLength: 100 }
         characters:       { type: array, maxItems: 64, items: { type: string, maxLength: 100 } }
         characterEntries: { type: array, maxItems: 64, items: { $ref: "#/components/schemas/AssetCharacterEntry" } }
-        tags:             { type: array, maxItems: 64, items: { type: string, maxLength: 100 } }
+        tags:             { type: array, maxItems: 64, items: { type: string, maxLength: 100 }, description: '可选默认标签名列表（按目标资产所属 scope 解析/创建并自动补齐祖先）' }
         authorIds:        { type: array, maxItems: 32, items: { type: string } }
         newAuthorNames:   { type: array, maxItems: 32, items: { type: string, maxLength: 200 } }
 
@@ -3464,11 +3510,45 @@ components:
         likedToday: { type: boolean }
         likeCount:  { type: integer }
 
+    TagScope:
+      type: string
+      enum: [video, image]
+      x-enum-varnames: [TagScopeVideo, TagScopeImage]
+      description: '标签作用域（ADR-0060）：video=视频标签池（仅视频资产）；image=图集标签池（图片与动图资产）'
+
+    TagDeleteChildPolicy:
+      type: string
+      enum: [promote, cascade]
+      x-enum-varnames: [TagDeleteChildPolicyPromote, TagDeleteChildPolicyCascade]
+      description: '删除含子标签的父标签时的处置策略：promote=仅删父标签并将直接子标签升级挂载至原父级（或顶级）；cascade=连同全部子孙标签一并删除并清理资产关联'
+
+    CreateTagRequest:
+      type: object
+      description: 新建标签请求（POST /api/v1/tags）；省略 scope 时默认 video（兼容旧客户端）
+      required: [name]
+      properties:
+        name:     { type: string, minLength: 1, maxLength: 100, description: '标签名（同 scope 内唯一；跨 video/image 允许同名共存）' }
+        scope:    { $ref: "#/components/schemas/TagScope" }
+        parentId: { type: [string, "null"], description: '可选父标签 ID；须同 scope 且树最大深度不超过 3 级；null/省略为顶级标签' }
+        hidden:   { type: boolean, default: false, description: '是否创建为隐标签（默认 false）' }
+
+    UpdateTagRequest:
+      type: object
+      description: '更新标签请求（PATCH /api/v1/tags/{tagId}）；局部更新语义，未提供字段保持原值。升级顶级推荐显式传 clearParent=true，服务端亦兼容显式 JSON "parentId": null'
+      properties:
+        name:        { type: string, minLength: 1, maxLength: 100, description: '新标签名（同 scope 内不可重名）' }
+        parentId:    { type: [string, "null"], description: '新父标签 ID（须同 scope、不可自引用/成环、调整后子树深度 ≤ 3；显式 JSON null 表示升级为顶级）' }
+        clearParent: { type: boolean, description: '显式清除父标签并升级为顶级标签（true 时优先于 parentId，消除各端 SDK 省略与 null 的歧义）' }
+        hidden:      { type: boolean, description: '隐标签开关（true 时默认不在筛选与常用选择器展示，搜索与推荐照常生效）' }
+
     Tag:
       type: object
       properties:
         id:        { type: string }
+        scope:     { $ref: "#/components/schemas/TagScope" }
         name:      { type: string }
+        parentId:  { type: [string, "null"], description: '父标签 ID；null 或缺省表示一级（根）标签' }
+        hidden:    { type: boolean, default: false, description: '是否隐标签（true 时默认不在筛选与常用选择器展示，全文搜索与推荐照常使用）' }
         fileCount: { type: integer }
 
     CreatorProfileCandidate:
@@ -3777,9 +3857,11 @@ components:
 
     TopTagItem:
       type: object
-      required: [tag, views]
+      required: [tagId, tag, scope, views]
       properties:
-        tag:   { type: string, description: 标签名（tags.name，全局唯一） }
+        tagId: { type: string, description: 标签 ID（tags.id；后端按 tagId 聚合，跨 scope 同名标签分开计数） }
+        tag:   { type: string, description: 标签名（tags.name，同 scope 内唯一） }
+        scope: { $ref: "#/components/schemas/TagScope" }
         views: { type: integer, description: 窗口内带该标签资产的 open 事件次数 }
 
     StatsTotals:
@@ -3835,19 +3917,27 @@ components:
       properties:
         assetId: { type: string, format: uuid, description: 已入库资产 ID（下载 SDK 代码项目的 assetId） }
 
+    RecommendMode:
+      type: string
+      enum: [smart, focused, explore]
+      default: smart
+      x-enum-varnames: [RecommendModeSmart, RecommendModeFocused, RecommendModeExplore]
+      description: '动态自适应推荐模式（v2，ADR-0060）：smart=智能推荐（默认，近期+长期兴趣动态均衡+经典回温+适度未看探索+防连刷）；focused=精准对味（强化近期高回看/长停留对应的标签子集、角色、作者与作品亲和）；explore=探索发现（大幅降低已常看权重，优先挖掘未看冷门、久别重逢与最新入库）'
+
     RecommendPrefs:
       type: object
-      description: 九维权重（全部 format double——同 ViewEventReport.seconds 根修口径，客户端 SDK 原生小数直传 JSON 数字）
+      description: 推荐偏好（v2 以 mode 为核心，默认 smart；原 9 维权重数值字段保留为已弃用可选字段仅作旧客户端与存量 kv_settings 过渡兼容，新客户端仅读写 mode）
       properties:
-        tagRelevance: { type: number, format: double, default: 0.22 }
-        tagCollection: { type: number, format: double, default: 0.15 }
-        engagement:   { type: number, format: double, default: 0.10 }
-        recency:      { type: number, format: double, default: 0.15 }
-        likeScore:    { type: number, format: double, default: 0.05 }
-        discovery:    { type: number, format: double, default: 0.20 }
-        freshness:    { type: number, format: double, default: 0.05 }
-        browseDepth:  { type: number, format: double, default: 0.03 }
-        maxRandom:    { type: number, format: double, default: 0.30 }
+        mode:          { $ref: "#/components/schemas/RecommendMode" }
+        tagRelevance:  { type: number, format: double, default: 0.22, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段，v2 推荐由 mode 驱动）' }
+        tagCollection: { type: number, format: double, default: 0.15, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
+        engagement:    { type: number, format: double, default: 0.10, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
+        recency:       { type: number, format: double, default: 0.15, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
+        likeScore:     { type: number, format: double, default: 0.05, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
+        discovery:     { type: number, format: double, default: 0.20, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
+        freshness:     { type: number, format: double, default: 0.05, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
+        browseDepth:   { type: number, format: double, default: 0.03, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
+        maxRandom:     { type: number, format: double, default: 0.30, deprecated: true, description: '已弃用（旧版 9 维权重过渡兼容字段）' }
 
     ClientConfig:
       type: object
