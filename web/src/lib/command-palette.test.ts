@@ -1,14 +1,48 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ALBUMS_PATH,
+  DATA_PATH,
+  HOME_PATH,
+  MAINTENANCE_DUPLICATES_PATH,
+  MAINTENANCE_FILES_PATH,
+  MAINTENANCE_LOGS_PATH,
+  MAINTENANCE_PATH,
+  MAINTENANCE_TRASH_PATH,
+  MAINTENANCE_UPLOAD_PATH,
+  MINE_PATH,
+  SETTINGS_PATH,
+} from './route-keys'
+import {
   STATIC_COMMANDS,
   buildCommandItems,
   fuzzyScore,
 } from './command-palette'
 
 describe('command-palette 纯函数', () => {
-  it('包含全部 13 个页面入口与 2 个快捷动作', () => {
+  it('覆盖全部 13 个约定页面跳转与 2 个快捷动作', () => {
     expect(STATIC_COMMANDS.filter((c) => c.group === '页面')).toHaveLength(13)
     expect(STATIC_COMMANDS.filter((c) => c.group === '快捷动作')).toHaveLength(2)
+    const targets = new Set(STATIC_COMMANDS.map((c) => c.to).filter(Boolean))
+    for (const path of [
+      HOME_PATH,
+      `${HOME_PATH}?tab=cos`,
+      `${HOME_PATH}?tab=hot`,
+      ALBUMS_PATH,
+      MINE_PATH,
+      DATA_PATH,
+      MAINTENANCE_PATH,
+      MAINTENANCE_FILES_PATH,
+      MAINTENANCE_UPLOAD_PATH,
+      MAINTENANCE_DUPLICATES_PATH,
+      MAINTENANCE_TRASH_PATH,
+      MAINTENANCE_LOGS_PATH,
+      SETTINGS_PATH,
+    ]) {
+      expect(targets.has(path), path).toBe(true)
+    }
+    const actions = new Set(STATIC_COMMANDS.map((c) => c.actionKey).filter(Boolean))
+    expect(actions.has('toggle-theme')).toBe(true)
+    expect(actions.has('refresh')).toBe(true)
   })
 
   it('fuzzyScore 满足前缀 > 子串 > 子序列 > 不匹配', () => {
