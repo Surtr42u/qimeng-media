@@ -17,6 +17,7 @@ import {
   syncNavigationHistory,
 } from '@/lib/navigation-back'
 import { HOME_PATH, isAssetDetailPath, listKeyFromPath, readBackdropKey } from '@/lib/route-keys'
+import { CommandPalette } from './CommandPalette'
 import { ShellRefreshContext } from './refresh-context'
 import { Sidebar } from './Sidebar'
 import { TopBar } from './TopBar'
@@ -50,6 +51,7 @@ export function AppShell() {
   const queryClient = useQueryClient()
   const [spinning, setSpinning] = useState(false)
   const [showBackTop, setShowBackTop] = useState(false)
+  const [cmdkOpen, setCmdkOpen] = useState(false)
   // 刷新信号（context 版，原 window CustomEvent 'qm:refresh'）：数值递增即
   // 「刷新按钮被按过一次」，经 ShellRefreshContext 下发给叠加组内的首页 tab
   // （消费方 useShellRefresh——HomePage 推荐/cos 换 seed、热榜重置分页）
@@ -177,11 +179,12 @@ export function AppShell() {
       <div className="layout">
         <Sidebar />
         <div className="main">
-          <TopBar />
+          <TopBar onOpenCommandPalette={() => setCmdkOpen(true)} />
           <main className="content" ref={contentRef}>
             <Outlet />
           </main>
         </div>
+        <CommandPalette open={cmdkOpen} onOpenChange={setCmdkOpen} onRefresh={refresh} />
         {/* F7：详情叠加期（含其上打开的图片查看器期）条件卸载，不渲染即不可点
             （不用 hidden 属性——.layout .refresh-fab 的 display:flex 会压过
             [hidden] 的 UA display:none，见 prototype.css .page[hidden] 同款坑） */}

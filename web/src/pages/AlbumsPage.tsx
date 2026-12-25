@@ -1,17 +1,23 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
+import { ChevronDown, X } from 'lucide-react'
 import type { AssetSummary } from '@/api/generated'
 import { MediaCard } from '@/components/media/MediaCard'
 import { BrowseToolbar } from '@/components/media/BrowseToolbar'
 import { QueryNotice } from '@/components/ui/query-notice'
-import { X } from 'lucide-react'
 import { InfiniteTail } from '@/components/media/InfiniteTail'
 import { FourDimFilterBar } from '@/components/filters/FourDimFilterBar'
 import { PanelFilters } from '@/components/filters/PanelFilters'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { SkeletonGrid } from '@/components/ui/skeleton-grid'
-import { ChevronDownIcon } from '@/components/shell/icons'
 import { DEFAULT_PAGE_SIZE, LOCALE_ZH } from '@/lib/constants'
 import { groupAlbumsByDate } from '@/lib/album-grouping'
+import {
+  buildFourDimSummaryChips,
+  buildPanelSummaryChips,
+  countActivePanelFilters,
+  type FilterSummaryChip,
+} from '@/lib/filter-summary'
 import { deviceTzOffsetMinutes } from '@/lib/format'
 import {
   applyFourDimPick,
@@ -28,23 +34,24 @@ import { useFourDimFacets, useFourDimPanelUi } from '@/hooks/use-four-dim-filter
 import { panelAssetParams, usePanelFilters } from '@/hooks/use-panel-filters'
 import { assetToCard, useAssetsInfinite, type AssetListParams } from '@/hooks/use-assets'
 
+type FilterMode = 'dims' | 'more'
+
 /**
- * 相册页（原型 #page-albums 移植，四维胶囊聚合共享 FourDimFilterBar / useFourDimFacets）：
- * 四维胶囊筛选（分区/作者/角色/类型，GET /assets/facets 排自身口径）+ 面板七行 +
- * 按日期分组网格（口径单源 lib/album-grouping.ts）。
+ * 相册页：紧凑两行轻玻璃筛选条（第 1 行=滑动小胶囊「分类维度 | 更多筛选」+ 已选摘要芯片 + 折叠钮；
+ * 第 2 行=当前激活子面板，两面板互斥不堆叠）+ 按日期分组网格。
  */
 export default function AlbumsPage() {
   const navigate = useNavigate()
 
   const [filters, setFilters] = useState<FourDimFilterState>(defaultFourDimState)
   const ui = useFourDimPanelUi()
-  const [panelOpen, setPanelOpen] = useState(false)
+  const [filterMode, setFilterMode] = useState<FilterMode>('dims')
+  const [drawerOpen, setDrawerOpen] = useState(true)
 
   const panel = usePanelFilters(filters.mediaType)
   const hasFilter = hasFourDimFilter(filters) || isPanelActive(panel.state)
+  const panelActiveCount = useMemo(() => countActivePanelFilters(panel.state), [panel.state])
 
-  // 本地日界的固定偏移（协议 tzOffsetMinutes）：请求参数、分组标签、日键三者同值——
-  // 服务端按它分桶，客户端按它算键，夏令时区域才不会劈叉（详见 format.dateLabel）
   const tzOffsetMinutes = useMemo(() => deviceTzOffsetMinutes(), [])
 
   const listParams = useMemo<AssetListParams>(
@@ -115,8 +122,117 @@ export default function AlbumsPage() {
     setFilters(defaultFourDimState())
     panel.reset()
     ui.resetUi()
-    setPanelOpen(false)
+    setFilterMode('dims')
+    setDrawerOpen(true)
   }
+
+  const summaryChips = useMemo(
+    () => [
+      ...buildFourDimSummaryChips(filters),
+      ...buildPanelSummaryChips(panel.state, panel.tagPool),
+    ],
+    [filters, panel.state, panel.tagPool],
+  )
+
+  const removeChip = (chip: FilterSummaryChip): void => {
+    switch (chip.kind) {
+      case 'partition':
+        setFilters((prev) => ({ ...prev, partition: 'all', authorSel: null, characterSel: null }))
+        break
+      case 'author':
+        setFilters((prev) => ({ ...prev, authorSel: null }))
+        break
+      case 'character':
+        setFilters((prev) => ({ ...prev, characterSel: null }))
+        break
+      case 'mediaType':
+        setFilters((prev) => ({ ...prev, mediaType: null }))
+        break
+      case 'sort':
+        panel.setFilter('sort', '默认')
+        break
+      case 'order':
+        panel.setFilter('order', '降序')
+        break
+      case 'plays':
+        panel.setFilter('plays', '全部')
+        break
+      case 'size':
+        panel.setFilter('size', '全部')
+        break
+      case 'time':
+        panel.setFilter('time', '全部')
+        break
+      case 'tag':
+        panel.removeTag(chip.tagId)
+        break
+    }
+  }
+
+  const modeOptions = useMemo(
+    () => [
+      { value: 'dims' as const, label: '分类维度', ariaLabel: '分类维度' },
+      {
+        value: 'more' as const,
+        label: '更多筛选',
+        ariaLabel: '更多筛选',
+        badge: panelActiveCount > 0 ? panelActiveCount : undefined,
+      },
+    ],
+    [panelActiveCount],
+  )
+
+  const handleModeChange = (next: FilterMode): void => {
+    if (next === filterMode) {
+      setDrawerOpen((open) => !open)
+      return
+    }
+    setFilterMode(next)
+    setDrawerOpen(true)
+  }
+
+  const filterHeader = (
+    <div className="filter-bar-head">
+      <SegmentedControl
+        size="sm"
+        role="group"
+        ariaLabel="筛选面板模式"
+        options={modeOptions}
+        value={filterMode}
+        allowReselect
+        showIndicator={drawerOpen}
+        onChange={handleModeChange}
+      />
+      <div className="filter-bar-meta">
+        {summaryChips.length > 0 ? (
+          <div className="filter-summary-chips" role="group" aria-label="已选筛选条件">
+            {summaryChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                className="filter-chip"
+                aria-label={`移除筛选 ${chip.label}`}
+                onClick={() => removeChip(chip)}
+              >
+                <span>{chip.label}</span>
+                <X size={12} aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <button
+          type="button"
+          className={`filter-bar-toggle${drawerOpen ? ' open' : ''}`}
+          aria-expanded={drawerOpen}
+          aria-label={drawerOpen ? '收起筛选区' : '展开筛选区'}
+          title={drawerOpen ? '收起筛选区' : '展开筛选区'}
+          onClick={() => setDrawerOpen((v) => !v)}
+        >
+          <ChevronDown size={15} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  )
 
   const renderCard = (a: AssetSummary) => (
     <MediaCard key={a.id} {...assetToCard(a)} onOpen={openDetail} />
@@ -168,35 +284,29 @@ export default function AlbumsPage() {
         onToggleDim={ui.toggleDim}
         onPickValue={pickValue}
         onToggleExpanded={ui.toggleExpanded}
-        trailing={
-          <button
-            type="button"
-            className={`more-filter${panelOpen ? ' open' : ''}${hasFilter ? ' active' : ''}`}
-            aria-expanded={panelOpen}
-            onClick={() => setPanelOpen((v) => !v)}
-          >
-            更多筛选
-            <ChevronDownIcon />
-          </button>
-        }
+        header={filterHeader}
+        hideDims={!drawerOpen || filterMode !== 'dims'}
       >
-        <PanelFilters
-          hidden={!panelOpen}
-          state={panel.state}
-          tagPool={panel.tagPool}
-          tagScope={panel.tagScope}
-          scopeLocked={panel.scopeLocked}
-          showHidden={panel.showHidden}
-          tagInputOpen={panel.tagInputOpen}
-          setFilter={panel.setFilter}
-          onChangeTagScope={panel.setTagScope}
-          onToggleShowHidden={panel.toggleShowHidden}
-          onToggleTag={panel.toggleTag}
-          onRemoveTag={panel.removeTag}
-          onOpenTagInput={panel.openTagInput}
-          onCloseTagInput={panel.closeTagInput}
-          onAddTag={panel.addTag}
-        />
+        {drawerOpen && filterMode === 'more' ? (
+          <PanelFilters
+            inline
+            hidden={false}
+            state={panel.state}
+            tagPool={panel.tagPool}
+            tagScope={panel.tagScope}
+            scopeLocked={panel.scopeLocked}
+            showHidden={panel.showHidden}
+            tagInputOpen={panel.tagInputOpen}
+            setFilter={panel.setFilter}
+            onChangeTagScope={panel.setTagScope}
+            onToggleShowHidden={panel.toggleShowHidden}
+            onToggleTag={panel.toggleTag}
+            onRemoveTag={panel.removeTag}
+            onOpenTagInput={panel.openTagInput}
+            onCloseTagInput={panel.closeTagInput}
+            onAddTag={panel.addTag}
+          />
+        ) : null}
       </FourDimFilterBar>
 
       {items.length === 0 && isFetching ? (

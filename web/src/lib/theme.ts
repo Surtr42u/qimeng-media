@@ -12,7 +12,7 @@ const THEME_STORAGE_KEY = 'qimeng_theme'
 
 /** theme-color meta 的两档值（= tokens.css 画布 --qm-bg 的 hex 形态；
  *  与 index.html 内联脚本双写，改动须两处同步） */
-const THEME_COLOR = { light: '#f3f3f9', dark: '#0b0c16' } as const
+const THEME_COLOR = { light: '#f7f8fa', dark: '#111216' } as const
 
 function syncThemeColor(dark: boolean): void {
   const meta = document.querySelector('meta[name="theme-color"]')

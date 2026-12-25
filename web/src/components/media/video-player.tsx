@@ -100,8 +100,8 @@ function readPrimaryColor(): string {
 }
 
 /**
- * 进度条点击/拖拽 seek 归一：项目全局 `html { zoom: 1.1 }`（prototype.css）下，
- * ArtPlayer 官方坐标换算会造成 seek 偏置，接管捕获阶段消除偏置。
+ * 进度条点击/拖拽 seek 归一：统一按 clientX 与进度条 getBoundingClientRect()
+ * 的视觉坐标比例换算，消除跨参照系或浏览器缩放下的 seek 偏置。
  */
 function attachProgressSeekFix(container: HTMLElement, art: Artplayer): () => void {
   let dragging = false

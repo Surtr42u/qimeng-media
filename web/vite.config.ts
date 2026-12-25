@@ -32,8 +32,8 @@ export default defineConfig({
         // theme_color/background_color 只接受具体色值（PWA 规范），不能写 CSS var()。
         // 取 tokens.css 画布 --qm-bg 的 hex 形态（ADR-0031 暗色优先：manifest 底随暗色画布；
         // 与 index.html 内联脚本 / lib/theme.ts THEME_COLOR 三处双写，改动须同步）。
-        theme_color: '#0b0c16',
-        background_color: '#0b0c16',
+        theme_color: '#111216',
+        background_color: '#111216',
         display: 'standalone',
         start_url: '/',
         icons: [

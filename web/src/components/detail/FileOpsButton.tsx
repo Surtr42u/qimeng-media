@@ -26,7 +26,7 @@ export function FileOpsButton({ asset }: { asset: AssetDetail }) {
     <>
       <button
         type="button"
-        className="detail-act"
+        className="detail-act detail-act--quiet"
         onClick={() => setMode('move')}
         title="移动到其他目录 / 重命名"
       >
@@ -35,7 +35,7 @@ export function FileOpsButton({ asset }: { asset: AssetDetail }) {
       </button>
       <button
         type="button"
-        className="detail-act"
+        className="detail-act detail-act--quiet"
         onClick={() => setReplaceOpen(true)}
         title="无损替换原件（旧原件将移入回收站，保留浏览/收藏/标签/作者）"
       >
@@ -44,7 +44,7 @@ export function FileOpsButton({ asset }: { asset: AssetDetail }) {
       </button>
       <button
         type="button"
-        className="detail-act"
+        className="detail-act detail-act--quiet detail-act--danger"
         onClick={() => setMode('delete')}
         title="移入回收站（可在维护页恢复）"
       >
