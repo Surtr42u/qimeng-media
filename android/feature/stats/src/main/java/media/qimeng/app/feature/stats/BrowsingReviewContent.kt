@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -66,11 +68,32 @@ internal fun BrowsingReviewContent(review: BrowsingReviewValues) {
             Text("探索与回访", style = MaterialTheme.typography.titleMedium)
             Text(if (review.range == "all") "全部已记录浏览" else "${review.fromDay} — ${review.toDay}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("本期浏览 ${review.viewCount} 次" + if (review.range != "all") "  ·  上期 ${review.previousViewCount} 次" else "",
-                style = MaterialTheme.typography.bodyMedium)
+            val deltaPercent = if (review.range != "all" && review.comparisonAvailable && review.previousViewCount > 0L) {
+                reviewDeltaPercent(review.viewCount, review.previousViewCount)
+            } else null
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "本期浏览 ${review.viewCount} 次" + if (review.range != "all") "  ·  上期 ${review.previousViewCount} 次" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (deltaPercent != null) {
+                    DeltaPillBadge(
+                        text = formatReviewDeltaBadge(deltaPercent),
+                        highlight = deltaPercent > 0,
+                    )
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ReviewMetric("首次浏览", review.firstViews, "次", Modifier.weight(1f))
                 ReviewMetric("再次浏览", review.repeatViews, "次", Modifier.weight(1f))
+            }
+            explorationSplitPercents(review.firstViews, review.repeatViews)?.let { split ->
+                ExplorationSplitBar(split = split)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ReviewMetric("浏览内容", review.uniqueFiles, "个", Modifier.weight(1f))
@@ -153,9 +176,72 @@ private fun ReviewInterestValue(label: String, share: Double, views: Long, modif
 }
 
 @Composable
+private fun ExplorationSplitBar(split: ExplorationSplit) {
+    val firstColor = MaterialTheme.colorScheme.primary
+    val repeatColor = QimengBrandColors.ActivityAnimated
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (split.firstPercent > 0) {
+                Box(
+                    modifier = Modifier
+                        .weight(split.firstPercent.toFloat())
+                        .fillMaxHeight()
+                        .background(firstColor),
+                )
+            }
+            if (split.repeatPercent > 0) {
+                Box(
+                    modifier = Modifier
+                        .weight(split.repeatPercent.toFloat())
+                        .fillMaxHeight()
+                        .background(repeatColor),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(firstColor))
+                Text(
+                    text = "首次探索 ${split.firstPercent}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "回访重温 ${split.repeatPercent}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Box(Modifier.size(7.dp).clip(CircleShape).background(repeatColor))
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReviewActivity(review: BrowsingReviewValues) {
     ReviewSection {
-        var selectedHour by remember { mutableStateOf<Int?>(null) }
+        var selectedHour by remember(review.range, review.fromDay, review.toDay) { mutableStateOf<Int?>(null) }
+        val peakHour = peakActiveHour(review.hours)
+        val highlightedHour = selectedHour ?: peakHour?.hour
+        val displayedHour = highlightedHour?.let { target -> review.hours.firstOrNull { it.hour == target } }
         val peak = (review.hours.maxOfOrNull { it.seconds } ?: 0L).coerceAtLeast(1L)
         val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         val colors = listOf(QimengBrandColors.ActivityBlue, QimengBrandColors.ActivityVideo, QimengBrandColors.ActivityAnimated)
@@ -176,10 +262,22 @@ private fun ReviewActivity(review: BrowsingReviewValues) {
                 for (line in 0..3) { val x = size.width * line / 4f; drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx()) }
             }, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 review.hours.forEach { hour ->
+                    val isHighlighted = hour.hour == highlightedHour
+                    val isPeak = hour.hour == peakHour?.hour
                     Box(Modifier.weight(1f).fillMaxHeight()
-                        .background(if (hour.hour == selectedHour) colors[0].copy(alpha = 0.09f) else androidx.compose.ui.graphics.Color.Transparent)
+                        .background(
+                            if (isHighlighted) {
+                                colors[0].copy(alpha = if (selectedHour != null) 0.14f else 0.09f)
+                            } else {
+                                androidx.compose.ui.graphics.Color.Transparent
+                            },
+                        )
                         .clickable(role = Role.Button) { selectedHour = hour.hour }
-                        .semantics { contentDescription = "${hour.hour}时，${hour.seconds}秒，${hour.views}次浏览"; selected = hour.hour == selectedHour }, contentAlignment = Alignment.BottomCenter) {
+                        .semantics {
+                            contentDescription = "${hour.hour}时，${hour.seconds}秒，${hour.views}次浏览" +
+                                if (isPeak) "，最活跃时段" else ""
+                            selected = isHighlighted
+                        }, contentAlignment = Alignment.BottomCenter) {
                         Column(Modifier.fillMaxWidth().height((hour.seconds.toFloat() / peak * 136).dp).clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))) {
                             listOf(hour.imageSeconds, hour.videoSeconds, hour.animatedSeconds).forEachIndexed { index, seconds ->
                                 Box(Modifier.fillMaxWidth().height((seconds.toFloat() / peak * 136).dp).background(colors[index]))
@@ -200,8 +298,30 @@ private fun ReviewActivity(review: BrowsingReviewValues) {
                 }
             }
         }
-        Text(selectedHour?.let { String.format(Locale.CHINA, "%02d:00–%02d:00 · %s · %d 次浏览", it, it + 1, formatDurationDetail(review.hours[it].seconds), review.hours[it].views) } ?: "点击柱形查看小时详情",
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val hourSummaryText = when {
+            selectedHour != null && displayedHour != null -> String.format(
+                Locale.CHINA,
+                "%02d:00–%02d:00 · %s · %d 次浏览",
+                displayedHour.hour,
+                displayedHour.hour + 1,
+                formatDurationDetail(displayedHour.seconds),
+                displayedHour.views,
+            )
+            displayedHour != null -> String.format(
+                Locale.CHINA,
+                "%02d:00–%02d:00 最活跃 · %s · %d 次浏览",
+                displayedHour.hour,
+                displayedHour.hour + 1,
+                formatDurationDetail(displayedHour.seconds),
+                displayedHour.views,
+            )
+            else -> "暂无活跃时段数据"
+        }
+        Text(
+            text = hourSummaryText,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Text("按服务端本地时间 · 统计详情停留，视频不等同播放时长", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -168,6 +168,25 @@ fun StatsDetailScreen(
                                 rows = sourceDistributionRows(state),
                             )
                         }
+                        state.overviewValues?.let { overview ->
+                            overview.libraryHealth?.let { health ->
+                                item {
+                                    LibraryHealthDetailCard(
+                                        totalFiles = overview.totalFiles,
+                                        health = health,
+                                    )
+                                }
+                            }
+                            if (overview.engagement != null || overview.libraryGrowth != null) {
+                                item {
+                                    EngagementGrowthDetailCard(
+                                        range = viewModel.range,
+                                        engagement = overview.engagement,
+                                        growth = overview.libraryGrowth,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
