@@ -1,7 +1,7 @@
 # 筛选体系（枚举全表）
 
 > 本专题是领域规则正文；[领域目录](../DOMAIN_RULES.md)保留原 §编号。公式与常量保持原义，标记「逐字遵守」者未经用户明确要求不得改变。
-> **代码落点**：`server/internal/store/{searchtoken,natsort}/`、`server/internal/store/queries/{browse,facets,search,authors,name_suggestions}.sql`、`server/internal/search/`、`server/internal/httpapi/{assets,assets_filters,assets_list,facets,dirs,authors}.go`。
+> **代码落点**：`server/internal/store/{searchtoken,natsort}/`、`server/internal/store/queries/{browse,facets,search,suggestions,authors,name_suggestions}.sql`、`server/internal/search/`、`server/internal/httpapi/{assets,assets_filters,assets_list,facets,suggestions,dirs,authors}.go`。
 
 ## 3. 筛选体系（枚举全表）
 
@@ -16,7 +16,7 @@
 | 文件大小 | 全部、`<1MB`、`1-10MB`、`10-50MB`、`>50MB` |
 | 时间范围 | 全部、今天、本周、本月、近三月、本年、按年份区间 |
 | 点赞 | 全部、已赞（`likes` 存在任意日行）、未赞 |
-| 标签与模式 | 多选；模糊（任一命中）/ 精确（全部命中，无标签时不生效） |
+| 标签与模式 | 双域（`video`/`image`）层级多选；服务端自动将每个选中 `tagId` 展开为自身及全部子孙 `tagId`（含隐标签子树）：`fuzzy`=并集命中任一、`exact`=每个选中节点至少命中自身或其任一子孙 |
 | 分区/作品/角色/作者 | 由来源匹配引擎与作者体系产出；`source`/`character`/`work` 为**数组参数，同维内 OR、跨维 AND**（单值兼容单元素数组；`source` 可含「其他」桶；`character` 元素内 `+` 仍为组合 AND） |
 
 ---
@@ -24,7 +24,7 @@
 ### 全文搜索口径（`q` 参数）
 
 - **分词与分区**：按空白拆词、多词 AND（空白串视为未搜索）。**API 默认分区**：`GET /api/v1/assets` 未传分区参数（`includeCos`/`cosOnly` 均缺省）时默认 = **常规**（即 `includeCos=false`，排除 COS；仅 `favorite=true` 且未显式传分区参数时特例默认含 COS）。**UI 搜索默认分区**：Web 搜索页默认选中「全部（常规 ∪ COS）」，请求时显式传入 `includeCos=true`；切到「常规」时不传分区参数，切到「COS」传 `cosOnly=true`（`cosOnly` 优先于 `includeCos`）。
-- **6 维命中面**（每词命中任一即算）：① 文件名（`file_name`）、② 文件夹路径（`rel_path` 目录段）、③ 标签名、④ 作者 `display_name`（常规/COS）、⑤ 角色规范名（`asset_characters`）、⑥ 出处规范名（`source`）。
+- **6 维命中面**（每词命中任一即算）：① 文件名（`file_name`）、② 文件夹路径（`rel_path` 目录段）、③ 标签名（**跨 `video` 与 `image` 双池同时命中且含隐标签**，如搜 `丝袜`/`黑丝` 同时返回视频与图集，再由类型胶囊收窄）、④ 作者 `display_name`（常规/COS）、⑤ 角色规范名（`asset_characters`）、⑥ 出处规范名（`source`）。
 - **统一匹配函数**：列表、计数（`totalMatched`/`dateCounts`）与分面（`GET /assets/facets`）共用唯一 SQL 标量函数 **`qimeng_search_token(all_text, token)`**（`internal/store/searchtoken`，禁止另写第二份判断）：
   1. **非数字词**：先按任意长度子串匹配（ASCII 大小写不敏感，`%`/`_`/`\` 为字面字符）。原词未命中且形如 `prefix + trailingDigits`（`prefix` 不以 `(`/（/`[`/【 结尾）时，若满足 ① `prefix` 含至少 1 个非 ASCII 字符（如 `天使15` → `天使 15`，排除 `天使 150`/`天使 (15)`），或 ② `prefix` 为纯 ASCII、长 `≥2`、含字母且原词不在技术词黑名单（`mp4`/`mp3`/`h264`/`h265`/`x264`/`x265`/`av1`/`vp8`/`vp9`/`m4a`/`m4v`/`utf8`/`utf16`/`sha256`/`md5`，覆盖 `DVA34` → `DVA 34`），则走 `Match(text, prefix) && 独立数字段匹配(trailingDigits)`（Phase 3 D-06）。
   2. **纯数字编号词**：独立数字段匹配（前后非 ASCII 数字），`11` 不命中 `110`/`2011`/`1080`；`1080p`/`.mp4` 内数字仍算独立段。
@@ -48,7 +48,9 @@
   - **作者行** = 常规出处分组（只计非 COS，`NULL` 归「其他」桶）∪ COS 作者（`kind` 区分 `source`/`author`，常规 TXT 作者不进此行）；
   - **角色行** = 常规角色规范名（`kind=character`）∪ COS 作品名 `cos_work`（`kind=work`，`NULL` 排除）；
   - **排自身与子集**：前端每维独立缺自身参数请求，服务端对传入的 `source`/`authorId` 均照常收窄（支撑作者集合页收窄作品维）；`favorite=1` / `history=1` 为全局子集约束，同时收窄含分区栏在内的全部四维。
-- **搜索补全（`GET /search/suggestions`）**：五维候选（`source`/`character`/`cosAuthor`/`cosWork`/`author`），子串匹配（ASCII 大小写不敏感、无通配）、同维去重/跨维保留、按**名称长度升序 → 字典序**排列（默认 10、上限 50）；作者维仅含实际有关联文件的作者，忽略 `cos_work=NULL`；`q` 空且 `recommend=1` 时五池各自 `ORDER BY random()` 轮转交错补足 `limit` 条。
+- **搜索补全与空态推荐（`GET /search/suggestions`，[ADR-0060](../adr/0060-双域内置层级标签与动态自适应推荐.md)）**：6 维候选（`source`/`character`/`cosAuthor`/`cosWork`/`author`/`tag`），跨 `video`/`image` 同名标签合并去重为 1 条，子标签附可选 `parentName`（默认 10、上限 50）：
+  - **输入补全（`q` 非空）**：纳入全部有关联资产的标签（含隐标签与子/孙集）；按**三阶相关度**排序（① 精确匹配 > 前缀匹配 > 子串匹配 → ② `log1p(assetCount)` 热度降序 → ③ 名称字符数升序 + 字典序）；当精确/前缀命中带子集的父标签时自动补入 **2–4 个**高频子集（已满 `limit` 且精确命中时至多置换尾部 2 条低优先级子串槽位）。
+  - **空态推荐（`q` 空且 `recommend=1`）**：改为 **「70% 个人偏好与资产热度加权抽样 + 30% 冷门探索抽样」**；动态控比标签配额（默认 10 条混入 **2–3 条**可见高区分度标签/子集，子集权重 `×1.45`、带子集父标签 `×1.20`，压低占比超 50% 的泛化顶层标签防占坑）。点击任意标签词直接以 `q=<标签名>` 跨类型搜索。
 
 ---
 

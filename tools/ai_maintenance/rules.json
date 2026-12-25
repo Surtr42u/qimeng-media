@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-12-21.2",
-  "rulepackVersion": "2026-12-21.2",
+  "rulesVersion": "2026-12-25.1",
+  "rulepackVersion": "2026-12-25.1",
   "platform": {
     "platformVersion": "3.0.0",
     "toolContractVersion": "4.0.0",
@@ -11,7 +11,8 @@
     "openapi": "api/openapi.yaml",
     "taskbook": "docs/AI_PLATFORM_TASKBOOK.md",
     "adr": "docs/adr/0056-独立AI接入平台架构.md",
-    "note": "协议以 api/openapi.yaml 为准；本文件是 Phase 5 精简规则源（19 工具、11 场景隔离导游、零硬编码本机路径/UUID/私人账号）。"
+    "adrTags": "docs/adr/0060-双域内置层级标签与动态自适应推荐.md",
+    "note": "协议以 api/openapi.yaml 为准；本文件是现行精简规则源（19 工具、11 场景隔离导游、ADR-0060 双域层级标签规则、零硬编码本机路径/UUID/私人账号）。"
   },
   "toolConfig": {
     "disabled": [],
@@ -61,10 +62,10 @@
       ],
       "rules": [
         "两层漏斗：按任务调用 guide(scene) 仅加载单个场景作战清单（≤2KB），绝不跨场景混读。",
-        "动态查库：调 library.manage(action='list') 取实时 libraryId/kind/allowedMediaTypes，严禁硬编码库 UUID。",
-        "一步直执行：普通写支持 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true。",
-        "环境与只读诊断：调 health.check(includeEnv=true) 核对脱敏配置，按需传 includeDiagnostics=true / includeServerLogs=true / includeClientLogs=true 排障；大结果/研究帧用 read_ref 续读。",
-        "安全红线：禁止测试写入 8420 真库，禁止泄露 Token/Cookie/私人账号/本机绝对路径。"
+        "动态查库/标签树：library.manage(action='list') 取实时库属性；library.manage(action='tags', scope='video'|'image', includeHidden=...) 查双域 3 级标签树。",
+        "一步直执行：普通写 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true；改/删标签池结构仅管理员会话。",
+        "只读诊断：health.check(includeEnv=true，按需 includeDiagnostics=true / includeServerLogs=true / includeClientLogs=true)；大结果/帧用 read_ref。",
+        "安全红线：禁测试写 8420 真库，禁泄 Token/Cookie/私人账号/绝对路径。"
       ]
     },
     "regular_ingest": {
@@ -80,10 +81,10 @@
         "QIMENG_AI_STORAGES"
       ],
       "rules": [
-        "查库与缺号：先 library.manage(list) 核对 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号补最小空号。",
-        "命名规范：常规 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`）；系列 `{出处}  {系列名} {序号}.ext`（各部角色不同逐部写 explicit characters 并改基名后回写）；多版本同号加 ` ({版本序号})`。",
-        "入库防呆：files.browse 标 likelyIncomplete=true 时禁急入库；默认 asset.ingest(mode='local'，≤100项，Go 需 library.write)；localIngestReady=false 或跨机兜底 mode='upload'（支持批量≤100及串联 asset.update 写元数据，Go 需 asset.upload）。",
-        "错误自愈：遇 SOURCE_BUSY / INCOMPLETE_MEDIA / VIDEO_PROBE_TIMEOUT / LIBRARY_MEDIA_TYPE_DISALLOWED / DUPLICATE_ASSET / TARGET_EXISTS 按返回 nextAction 处置（超时可重试勿误删重下）；未识别作者关联「其他搁置」。"
+        "查库/标签：先 library.manage(list) 核 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号；打标先 library.manage(tags, scope='video'|'image')，image/animated_image 归 image 池且禁跨池。",
+        "命名：{出处}  {角色} {编号}.ext（组图加 ({页})）；系列 {出处}  {系列} {序}.ext（改基名回写 characters）；多版加 ({版})。",
+        "入库：files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local', ≤100, library.write)；跨机/无读根兜底 upload(asset.upload, 串联 asset.update)。",
+        "自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置；未识别作者关联「其他搁置」。"
       ]
     },
     "cos_pack_ingest": {
@@ -268,6 +269,10 @@
       "library.manage": {
         "endpoints": [
           {
+            "method": "GET",
+            "path": "/api/v1/tags"
+          },
+          {
             "method": "PUT",
             "path": "/api/v1/libraries/{libraryId}/allowed-media-types"
           },
@@ -451,7 +456,8 @@
     }
   },
   "tags": {
-    "policy": "标签保持明文/FTS/UNIQUE 语义，仅经 asset.update 做资产级标签集合整体替换（ADR-0052），不做标签加密或代号映射。"
+    "policy": "双域内置层级标签（ADR-0060）：video 与 image（含 animated_image）两池独立、UNIQUE(scope,name)、最大深度 3 级（根/子/孙）；隐标签（hidden=true）默认不占选择器版面但全文搜索与推荐照常命中；资产写子/孙标签时事务内自动补齐祖先、删父联删子孙；保持明文/FTS/无加密（沿用 ADR-0052）。",
+    "aiBoundary": "外部 AI 可经 library.manage(action='tags') 读取标签树，并经 asset.update（tagIds/tags）/ asset.ingest 按资产 mediaType 所属 scope 受控打标（跨池 ID 直接拦截返回 INVALID_INPUT；按名新建标签需 Go tag.write）。PATCH / DELETE /api/v1/tags/{tagId}（改名/调父/隐标签/删父 3 策略）维持管理员会话独占，AI 凭据一律 403 FORBIDDEN_SCOPE。"
   },
   "backup": {
     "policy": "便携 JSON v2 导入导出已随 Phase 1 退役；灾备与跨机迁移统一走在线 SQLite 热备快照（VACUUM INTO + .sha256）与独立管理员 CLI `qimeng-server restore-snapshot`（不向 AI 开放）。"
@@ -470,6 +476,7 @@
     "TARGET_EXISTS": "目标路径已存在不同内容文件；请先调用 asset.sequence_gaps 查询空号换新编号，严禁覆盖。",
     "FILE_REF_STALE": "源文件自上次浏览后已变动（可能刚下载完成）；请重新调用 files.browse 获取最新 fileRef 再入库。",
     "CONFLICT": "目标路径已存在不同内容文件或 revision/状态冲突；若为入库/改名冲突先调用 asset.sequence_gaps 查询空号换新编号（严禁覆盖），否则重新读取现状再决定。",
+    "TAG_HAS_CHILDREN": "目标标签含子标签且未传 childPolicy；仅管理员会话可处置（转为隐标签 / promote 升级子标签 / cascade 连同子孙删除），AI 凭据禁止修改或删除标签池。",
     "TWITTER_ACCESS_BLOCKED": "X/Twitter CDN 返回 401/403/429，抓取已中止且断点未推进；检查 Cookie 或稍后重试。"
   },
   "workflows": [
@@ -518,7 +525,7 @@
       "research": "研究辅助：服务端研究网关或本机研究脚本，只产证据，不写业务数据。",
       "author.profile.write": "作者写入：新建常规作者、更新档案/来源区或离线头像缓存（支持 dryRun）。",
       "author.cleanup": "作者清理：常规作者改名（支持 dryRun）与原子合并（不可撤销，需 confirm=true）。",
-      "asset.write": "资产写入：更新标签/显式出处角色/常规作者（支持 dryRun）与同指纹重复合并（需 confirm=true）。",
+      "asset.write": "资产写入：更新双域作用域标签（tagIds/tags，禁跨池；建新标另需 tag.write）/显式出处角色/常规作者（支持 dryRun）与同指纹重复合并（需 confirm=true）。",
       "asset.upload": "媒体入库：HTTP 流式上传兜底（asset.ingest mode='upload'，Go 侧校验 asset.upload；串联元数据另需 asset.write，新建标签另需 tag.write）。注：mode='local' 与 twitter.archive push 走 ingest-local/batch，Go 侧实际校验 library.write。",
       "library.write": "媒体库写入：更新库级 allowedMediaTypes 白名单、触发库扫描或批量本机直接入库（ingest-local/batch，Go 侧实际校验 library.write）。",
       "asset.delete": "移入回收站：删除资产一律先移回收站（需 confirm=true），不提供永久删除。",
@@ -688,6 +695,7 @@
         "actionPermissions": {
           "list": "read",
           "audit": "read",
+          "tags": "read",
           "set_policy": "library.write",
           "scan": "library.write"
         }

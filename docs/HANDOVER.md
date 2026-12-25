@@ -10,9 +10,10 @@
     1. **PR #100（`a8b142ab`，Android `v40`）**：超大图首帧懒解与 `+1` 适配底图预热、在途原图下载单飞接力 + 200ms 取消宽限、120Hz 网格主线程瘦身与 Tab 防双实例、视频头部 2 MiB 纯内存秒开预热与拖拽 `CLOSEST_SYNC` 优化；
     2. **PR #101（`38a8e108`）**：MCP 宿主单类型 Schema 投影与协作取消、`asset.update` 批量化（`assetIds`/`items` ≤100）、本地 D-19 字幕脚手架 `tools/subtitle_kit/subtitle_tool.py` 及 `_server-common.cmd` 本机忽略覆写入口 `.env.local.cmd`；
     3. **PR #102（`87a77cca`，Android `v41`）**：Startup Profile DEX 排布、相册后台分组与 Compose 1.12 `LazyLayoutCacheWindow`、`ImageDecoder` + `ALLOCATOR_HARDWARE` 零拷贝底图、Media3 1.11 原生 `ScrubbingMode` + `DefaultPreloadManager` 内存预解复用（云端出包 Run `51069780197`）。
-- **下一阶段已拍板总控任务书（待新会话开启 `/swarm` 执行）**：
-  - 唯一执行入口：[**`docs/NEXT_PHASE_TASKBOOK.md`**](NEXT_PHASE_TASKBOOK.md)（2026-12-25 用户全项拍板，零业务代码变更）。
-  - 涵盖 5 块协同交付：① 双域独立内置层级标签体系（`video` / `image` 含动图，Migration `0031` + 隐标签 + 删父 3 策略 + 跨类搜索 + 受控导入 `build/ai-sidecar/` 713 图/169 视频 + MCP 支持 + `ADR-0060`）；② 搜索框 6 维加权补全与空态推荐（混入标签/子集）；③ 动态自适应智能推荐算法 v2 + 3 模式精简（去 9 滑块、COS 严格隔离）；④ Web 详情 `goNeighbor` 返回逻辑修复（`replace: true` 消除 1↔2 循环退栈）；⑤ 全场景网络与端口自动追随（Go 短备选端口池 + 反代头、Android 同 `instanceId` 多端点池与 Wi-Fi UDP 自愈、Tauri 直接启动追端口）。
+- **下一阶段研发集成进度（`feat/next-phase-v2` 进行中，尚未合入 `master` / 尚未出包装机）**：
+  - 唯一执行总控：[**`docs/NEXT_PHASE_TASKBOOK.md`**](NEXT_PHASE_TASKBOOK.md)（`T-01`–`T-08`）。
+  - **已落盘集成分支 `feat/next-phase-v2`（`a4239f22`）及子分支 `feat/next-phase-w6-mcp-docs`**：① Wave A（`4eb492a0` / `f91614fa`，schema `0031`、`ADR-0060`、OpenAPI、云端 `codegen.yml` Run `51749812953`）；② `W2`（`7e49af09`：双域层级标签业务/sidecar 导入 CLI/AI 标签权限收口/确定性备选端口池）；③ `W3`（`c3642651`：动态自适应推荐算法 v2/6 维搜索补全/常看标签 `tagId`+`scope` 聚合）；④ `W4`（`efdc7cb1`：Web 双域层级标签 UI、搜索 `tag` 徽标、推荐 3 模式卡片与 `T-07` 详情返回根修）；⑤ `W6`（分支 `feat/next-phase-w6-mcp-docs`：MCP `2026-12-25.1` 双域层级标签与端点发现适配、全量权威文档现态同步）。
+  - **仍在途 / 待办**：`W5`（Android/Desktop 双域标签、3 模式、多端点池与桌面追端口）并行开发中；待 `W5` 合入后由主控核对并补记 `android/README.md`/`desktop/README.md` 代码落点，经 Wave C 独立终审、全套云端 CI 全绿合入 `master`，再按授权出包、热备并执行 `import-tag-sidecar` 生产植入。
 - **独立旁路 / 硬件外置非阻断事项**：
   1. **`OBS-2` Android 视频偶发卡顿/重缓冲**：2026-12-22 已整理只读取证报告 [OBS-2-EVIDENCE-20261222.md](OBS-2-EVIDENCE-20261222.md)（暂存主工作区未提交），记录了 12-22 21:46–21:48 两条 `Video rebuffer`、服务端 `/media/orig` 慢请求与相关代码事实；独立排期，不与下一阶段总控任务书耦合。
   2. **播放器大文件、仓外项目与未来 NAS 验收**：`BiliPlayerView.kt` 与 `video-player.tsx` 暂不提前拆；仓外 `shiguang-bot` 仓库按需处理 `BL-MCP-4` / `bot_recent_groups`；日常三端交互回归、真实 FlClash 代理研究、蜂窝↔Wi-Fi 实网切网、离线 `restore-snapshot` 实机演练与未来购置 NAS 硬件后的部署/掉电/`0600`/`0700` 挂载卷权限复验仍按需推进。
@@ -28,7 +29,7 @@
 | Web / PWA | 由 PC 服务端托管 `web/dist`（统一窗口全屏、统一返回/LIFO 弹层栈、搜索与重复体检叠加保态/成对允许/并排对比、自动诊断包查阅） |
 | Android 纯客户端 | 轻量纯客户端 APK，支持局域网自动发现、最近 5 地址记忆、LAN ↔ Tailscale 主备自动切换、1:1 原图直出与自动诊断包上报（见 [android/README](../android/README.md)） |
 | 桌面连接壳 | Tauri 2 薄壳加载同源 Web UI（保存前匿名探活 `/api/v1/instance`、完整 origin 守卫、侧键/`Alt+←/→` 返回与 `--server-url` 端口跟随，见 [desktop/README](../desktop/README.md)） |
-| 外部 AI 工具平台 | 本机 CLI / stdio MCP（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，`3.0.0 / 4.0.0 / 2026-12-21.2`，19 工具 + 11 场景 `guide(scene)`，含 `asset.update` 批量与本地 `tools/subtitle_kit` 字幕脚手架）；凭据走独立 AI client token + scope 审计 |
+| 外部 AI 工具平台 | 本机 CLI / stdio MCP（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，主干 `2026-12-21.2` / `W6` 分支 `2026-12-25.1`，19 工具 + 11 场景 `guide(scene)`）；凭据走独立 AI client token + scope 审计 |
 
 ## 2. 当前源码、运行包与验证边界
 

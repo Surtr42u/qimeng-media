@@ -139,3 +139,27 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.hardened.ym
 原生Windows/Linux服务默认通配监听时使用UDP18421回答App，HTTP仍用原端口。宿主机防火墙需允许受信局域网的UDP18421入站及HTTP端口；程序更新可能使防火墙规则失配。手机与主机必须可互通，访客Wi-Fi/AP隔离、VPN路由和VLAN可能阻断广播或后续HTTP。换网后重新寻找，无需固定IP；这不提高链路速度，也不跨互联网自动连接。
 
 NAS Docker的默认bridge样例继续支持手填HTTP地址，不能接收物理网卡广播；仅增加UDP端口映射不能保证广播被转发。若需要自动发现，在支持的Linux NAS上使用host网络（`network_mode: host`，移除`ports`映射，HTTP实际端口须与访问端口一致），并按NAS防火墙放行。host会扩大容器网络可见面，部署时须核对端口冲突与原鉴权配置；本轮没有目标NAS设备验收，不修改现有生产compose的网络策略。IPv6-only、绑定指定IP和HTTPS反代继续使用手填地址。
+
+## Windows 永久保留 8420 端口与备选端口池（T-08）
+
+为避免 Windows 更新或启用 Hyper-V/WSL2/Docker 后 `winnat` 动态抢占 `8420`，可在管理员 PowerShell 中一次性执行以下**可选**命令将 `8420` 从动态排除池中永久保留给本机（须先临时停 `winnat`，执行完立即恢复）：
+
+```powershell
+# 管理员 PowerShell 执行（可选；先确认当前无关键 WSL/Docker 会话受影响）
+net stop winnat
+netsh int ipv4 add excludedportrange protocol=tcp startport=8420 numberofports=1 store=persistent
+net start winnat
+netsh interface ipv4 show excludedportrange protocol=tcp
+```
+
+即使未执行上述保留，PC 启动器与服务端已内置**确定性短备选端口池**：首选 `8420` 不可用时按序尝试 **`18420, 28420, 38420`**（跨度 10,000 避开连续 100 端口 `winnat` 块且避开 `18421` 局域网发现端口；可用 `QIMENG_FALLBACK_PORTS` 逗号分隔覆写），全部被占才兜底随机 `:0`，并写入含 `instanceId` 的 `<DataDir>/runtime-endpoint.json`（`0600`）。
+
+## 反向代理与 HTTPS 穿透对接（FRP / Tailscale Serve / Cloudflare Tunnel）
+
+服务端全部媒体/字幕直链均为站内相对路径、鉴权走 `Bearer` 头（无 Cookie）且 SSE 已固定 `X-Accel-Buffering: no`，可直接挂接以下三种 HTTPS 穿透方式（**严禁裸露公网 HTTP 或开启 `QIMENG_AUTH_DEV_MODE`**）：
+
+1. **前置配置**：关闭 `QIMENG_AUTH_DEV_MODE`，并将你的公网/隧道域名（仅填主机名，不含协议与端口）加入环境变量 `QIMENG_TRUSTED_HOSTS`（逗号分隔，否则 `hostCheck` 会返回 `403 INVALID_PARAM`）。
+2. **Tailscale Serve（最省心，免自管证书）**：在本机/NAS 启用后将 HTTPS 反向代理到 `http://127.0.0.1:8420`（若走备选端口请填实际监听端口），例如 `tailscale serve --bg http://127.0.0.1:8420`；同时把 Tailscale MagicDNS 主机名加入 `QIMENG_TRUSTED_HOSTS`。
+3. **FRP（Nginx/Caddy TLS 终止）**：`frpc` 仅转发内网 `127.0.0.1:8420` 至公网反代，反代层必须强制 HTTPS、透传 `Host` 与 `X-Forwarded-Proto: https`、关闭代理缓冲（`proxy_buffering off;` 配合服务端 `X-Accel-Buffering: no` 保证 SSE 实时推送）且不要限制大文件上传体（兼容断点分片）。
+4. **Cloudflare Tunnel**：`cloudflared` ingress 指向 `http://127.0.0.1:8420`，将对应域名写入 `QIMENG_TRUSTED_HOSTS`（无需在路由器开放任何入站端口）。
+5. **客户端接入**：将 HTTPS 穿透域名作为「远程/穿透」端点添加至 Android 或桌面壳的多端点列表；所有地址与令牌仅在设备本地保存，**切勿提交真实域名、内网 IP 或令牌入库**。

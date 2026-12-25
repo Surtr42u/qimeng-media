@@ -26,6 +26,14 @@ TOKEN_MAX_LENGTH = 8192
 API_BASE_ENV = "QIMENG_API_BASE"
 API_TOKEN_ENV = "QIMENG_API_TOKEN"
 RUNTIME_ENDPOINT_FILE_ENV = "QIMENG_RUNTIME_ENDPOINT_FILE"
+FALLBACK_PORTS_ENV = "QIMENG_FALLBACK_PORTS"
+# 与 server/cmd/qimeng/listen_fallback.go 保持一致：首选 8420 + 跨度 10000 短备选端口池，避开 18421 局域网发现端口。
+DEFAULT_LOOPBACK_PORT = 8420
+DEFAULT_FALLBACK_PORTS: tuple[int, ...] = (18420, 28420, 38420)
+DISCOVERY_UDP_PORT = 18421
+INSTANCE_PROBE_TIMEOUT_SECONDS = 2.0
+INSTANCE_PROBE_MAX_BYTES = 64 << 10
+MAX_INSTANCE_ID_LENGTH = 128
 # 与 server/cmd/qimeng/listen_fallback.go runtimeEndpointMaxReadBytes 保持一致。
 RUNTIME_ENDPOINT_MAX_BYTES = 16 << 10
 # 流式落盘分块大小：不把大响应整块读进内存，也不使用
@@ -230,10 +238,11 @@ def _read_regular_bounded_bytes(path: str, max_bytes: int) -> bytes:
     return raw
 
 
-def read_runtime_endpoint_url(path: str) -> str:
-    """安全读取 Go 服务端 runtime-endpoint.json 并仅返回 http 回环 origin。
+def read_runtime_endpoint(path: str) -> dict:
+    """安全读取 Go 服务端 runtime-endpoint.json，返回 {localUrl, port, instanceId?}。
 
-    错误消息仅引用 QIMENG_RUNTIME_ENDPOINT_FILE，绝不回显路径或文件内容。
+    仅接受 http 回环地址；instanceId 为可选字段（T-08）。错误消息仅引用变量名，
+    绝不回显路径或文件内容。
     """
     raw = _read_regular_bounded_bytes(path, RUNTIME_ENDPOINT_MAX_BYTES)
     try:
@@ -264,7 +273,98 @@ def read_runtime_endpoint_url(path: str) -> str:
         raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 仅允许 http 回环地址")
     if port is not None and not 1 <= port <= 65535:
         raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} 中的端点端口非法")
-    return validated
+
+    result: dict = {"localUrl": validated, "port": port if port is not None else 80}
+    raw_instance = data.get("instanceId")
+    if raw_instance is not None:
+        if not isinstance(raw_instance, str):
+            raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} instanceId 字段必须是字符串")
+        inst = raw_instance.strip()
+        if len(inst) > MAX_INSTANCE_ID_LENGTH or any(ord(ch) < 32 for ch in inst):
+            raise ConfigError(f"{RUNTIME_ENDPOINT_FILE_ENV} instanceId 字段非法")
+        if inst:
+            result["instanceId"] = inst
+    return result
+
+
+def read_runtime_endpoint_url(path: str) -> str:
+    """安全读取 Go 服务端 runtime-endpoint.json 并仅返回 http 回环 origin。
+
+    错误消息仅引用 QIMENG_RUNTIME_ENDPOINT_FILE，绝不回显路径或文件内容。
+    """
+    return str(read_runtime_endpoint(path)["localUrl"])
+
+
+def fallback_loopback_ports(env=None) -> tuple[int, ...]:
+    """解析确定性短备选端口池（默认 18420/28420/38420，跳过 18421 局域网发现端口）。"""
+    source = os.environ if env is None else env
+    raw = str(source.get(FALLBACK_PORTS_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_FALLBACK_PORTS
+    ports: list[int] = []
+    for token in raw.split(","):
+        text = token.strip()
+        if not text.isdigit():
+            continue
+        port = int(text)
+        if 1 <= port <= 65535 and port != DISCOVERY_UDP_PORT and port not in ports:
+            ports.append(port)
+    return tuple(ports)
+
+
+def loopback_candidate_urls(env=None, *, preferred_port: int = DEFAULT_LOOPBACK_PORT) -> list[str]:
+    """返回确定性回环候选地址列表：首选端口 → 备选端口池（去重保序）。"""
+    ordered: list[int] = []
+    if 1 <= preferred_port <= 65535 and preferred_port != DISCOVERY_UDP_PORT:
+        ordered.append(preferred_port)
+    for port in fallback_loopback_ports(env):
+        if port not in ordered:
+            ordered.append(port)
+    return [f"http://127.0.0.1:{port}" for port in ordered]
+
+
+def _probe_anonymous_instance(url: str, *, opener=None, timeout: float = INSTANCE_PROBE_TIMEOUT_SECONDS) -> dict | None:
+    """匿名 GET /api/v1/instance（零 Authorization、禁重定向、禁代理、有界 64 KiB）。"""
+    active_opener = opener or _build_opener("http")
+    req = request.Request(url.rstrip("/") + "/api/v1/instance", method="GET", headers={"Accept": "application/json"})
+    try:
+        data = send(active_opener, req, token="", timeout=timeout, max_bytes=INSTANCE_PROBE_MAX_BYTES)
+    except (HTTPStatusError, NetworkError, ResponseError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    inst = data.get("instanceId")
+    ver = data.get("version")
+    if not isinstance(inst, str) or not inst.strip() or not isinstance(ver, str) or not ver.strip():
+        return None
+    return {"instanceId": inst.strip(), "version": ver.strip()}
+
+
+def discover_loopback_api_base(env=None, *, expected_instance_id: str = "", opener=None) -> str:
+    """按 runtime-endpoint.json → 8420/18420/28420/38420 匿名探测本机回环实例（绝不发 Bearer）。"""
+    source = os.environ if env is None else env
+    expected = expected_instance_id.strip()
+    candidates: list[str] = []
+    endpoint_file = str(source.get(RUNTIME_ENDPOINT_FILE_ENV) or "").strip()
+    if endpoint_file:
+        try:
+            ep = read_runtime_endpoint(endpoint_file)
+            candidates.append(str(ep["localUrl"]))
+            if not expected and ep.get("instanceId"):
+                expected = str(ep["instanceId"])
+        except ConfigError:
+            pass
+    for url in loopback_candidate_urls(source):
+        if url not in candidates:
+            candidates.append(url)
+    for url in candidates:
+        info = _probe_anonymous_instance(url, opener=opener)
+        if info is None:
+            continue
+        if expected and info["instanceId"] != expected:
+            continue
+        return url
+    return ""
 
 
 def resolve_api_base(env=None) -> str:

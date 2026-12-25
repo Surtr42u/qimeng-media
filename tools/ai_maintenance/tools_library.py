@@ -1,12 +1,13 @@
-"""媒体库管理工具：library.manage（list / audit / set_policy / scan）。
+"""媒体库与标签池管理工具：library.manage（list / audit / set_policy / scan / tags）。
 
-设计（Phase 5 D-18）：
+设计（Phase 5 D-18 + ADR-0060 T-04）：
 - 彻底移除旧 tools_library_policy.py 中基于 rules.json 的硬编码库 UUID 表；
 - list 动态读取 GET /api/v1/libraries（含 kind、allowedMediaTypes、capabilities）；
 - audit 以服务端权威 allowedMediaTypes 为准分页巡检越界资产，对 kind=cos 自动附带
   includeCos=true 避免 §19 误报 0 项；
 - set_policy 一步调用 PUT /api/v1/libraries/{libraryId}/allowed-media-types（支持 dryRun）；
-- scan 触发 POST /api/v1/libraries/{libraryId}/scan 并回读 scanState。
+- scan 触发 POST /api/v1/libraries/{libraryId}/scan 并回读 scanState；
+- tags 只读读取双域层级标签树（GET /api/v1/tags，可选 scope / includeHidden）。
 """
 from __future__ import annotations
 
@@ -16,8 +17,10 @@ from . import errors
 from .runtime import ToolContext
 
 VALID_MEDIA_TYPES = ("image", "animated_image", "video")
+VALID_TAG_SCOPES = ("video", "image")
 DEFAULT_AUDIT_MAX_PER_LIBRARY = 500
 MAX_AUDIT_PER_LIBRARY = 2000
+MAX_TAG_TREE_DEPTH = 3
 
 
 def _libraries(ctx: ToolContext) -> list[dict]:
@@ -173,8 +176,97 @@ def _action_scan(ctx: ToolContext, payload: dict) -> dict:
     }
 
 
+def _build_tag_tree_summary(raw_tags: list[dict], *, scope: str | None, include_hidden: bool) -> dict:
+    """将扁平标签数组装配为带路径、深度与子节点 ID 的紧凑树摘要（防成环死循环）。"""
+    by_id: dict[str, dict] = {}
+    children_by_parent: dict[str, list[str]] = {}
+    for item in raw_tags:
+        if not isinstance(item, dict):
+            continue
+        tid = item.get("id")
+        if not isinstance(tid, str) or not tid:
+            continue
+        by_id[tid] = item
+    for tid, item in by_id.items():
+        pid = item.get("parentId")
+        if isinstance(pid, str) and pid and pid in by_id and pid != tid:
+            children_by_parent.setdefault(pid, []).append(tid)
+
+    def _lineage(tid: str) -> tuple[list[str], int]:
+        parts = [str(by_id[tid].get("name") or tid)]
+        seen = {tid}
+        cur = by_id[tid].get("parentId")
+        while isinstance(cur, str) and cur and cur in by_id and cur not in seen and len(seen) <= MAX_TAG_TREE_DEPTH + 4:
+            seen.add(cur)
+            parts.append(str(by_id[cur].get("name") or cur))
+            cur = by_id[cur].get("parentId")
+        parts.reverse()
+        return parts, len(parts)
+
+    enriched: list[dict] = []
+    by_scope: dict[str, int] = {"video": 0, "image": 0}
+    roots: list[str] = []
+    for tid, item in by_id.items():
+        sc = str(item.get("scope") or "")
+        if sc in by_scope:
+            by_scope[sc] += 1
+        pid = item.get("parentId")
+        norm_pid = pid if isinstance(pid, str) and pid else None
+        path_parts, depth = _lineage(tid)
+        child_ids = sorted(children_by_parent.get(tid, ()))
+        if norm_pid is None or norm_pid not in by_id:
+            roots.append(tid)
+        enriched.append({
+            "id": tid,
+            "scope": sc,
+            "name": str(item.get("name") or ""),
+            "parentId": norm_pid,
+            "hidden": bool(item.get("hidden")),
+            "fileCount": int(item.get("fileCount") or 0),
+            "depth": depth,
+            "path": "/".join(path_parts),
+            "childIds": child_ids,
+        })
+    enriched.sort(key=lambda row: (row["scope"], row["path"], row["name"], row["id"]))
+    roots.sort(key=lambda rid: (str(by_id[rid].get("scope") or ""), str(by_id[rid].get("name") or ""), rid))
+    result: dict = {
+        "action": "tags",
+        "includeHidden": include_hidden,
+        "count": len(enriched),
+        "byScope": by_scope,
+        "roots": roots,
+        "tags": enriched,
+    }
+    if scope:
+        result["scope"] = scope
+    return result
+
+
+def _action_tags(ctx: ToolContext, payload: dict) -> dict:
+    raw_scope = payload.get("scope")
+    scope: str | None = None
+    if raw_scope is not None:
+        if not isinstance(raw_scope, str) or raw_scope not in VALID_TAG_SCOPES:
+            raise errors.invalid_input("scope 必须是 video 或 image")
+        scope = raw_scope
+    raw_hidden = payload.get("includeHidden")
+    if raw_hidden is not None and not isinstance(raw_hidden, bool):
+        raise errors.invalid_input("includeHidden 必须是布尔值")
+    include_hidden = bool(raw_hidden)
+
+    query: dict = {}
+    if scope is not None:
+        query["scope"] = scope
+    if include_hidden:
+        query["includeHidden"] = "true"
+    data = ctx.client.get("/api/v1/tags", query or None)
+    if not isinstance(data, list):
+        raise errors.internal_error("标签列表响应不是数组")
+    return _build_tag_tree_summary(data, scope=scope, include_hidden=include_hidden)
+
+
 def library_manage(ctx: ToolContext, payload: dict) -> dict:
-    """统一媒体库管理入口：list / audit / set_policy / scan。"""
+    """统一媒体库与标签池管理入口：list / audit / set_policy / scan / tags。"""
     action = str(payload.get("action") or "list").strip()
     if action == "list":
         return _action_list(ctx)
@@ -184,4 +276,6 @@ def library_manage(ctx: ToolContext, payload: dict) -> dict:
         return _action_set_policy(ctx, payload)
     if action == "scan":
         return _action_scan(ctx, payload)
-    raise errors.invalid_input("action 必须是 list / audit / set_policy / scan")
+    if action == "tags":
+        return _action_tags(ctx, payload)
+    raise errors.invalid_input("action 必须是 list / audit / set_policy / scan / tags")

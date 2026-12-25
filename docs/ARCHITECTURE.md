@@ -43,7 +43,7 @@
 - 不做复杂 Web AI 权限审批管理 UI（维持 Go 服务端硬约束 + 静态凭据 + `ai_audit` 审计表）；
 - 不做搜索结果关键词高亮；
 - 不做全自动静默删重（SHA-256 与 dHash/pHash 均须显式人工确认，物理删除必经回收站）；
-- 不推翻已落库的历史数据库迁移（`0001`–`0030`，只增不改）与已迁入的个人历史浏览/收藏数据。
+- 不推翻已落库的历史数据库迁移（`0001`–`0031`，只增不改）与已迁入的个人历史浏览/收藏数据。
 
 上表是需求起点，NAS 集中存储是目标形态。Phase 1 已收口为单中心 Go 服务端（PC 原生过渡部署 / 未来 NAS Docker）+ 纯客户端（Android 轻量客户端 / Web / Tauri 2 桌面壳，仅持有本地配置、可控缓存、离线事件队列与上传任务元数据；原 Android 内嵌单机形态已退役）。实际安装、硬件与验收状态统一见 [HANDOVER](HANDOVER.md)。
 
@@ -113,7 +113,7 @@
 | 包 | 职责 | 禁止 |
 |---|---|---|
 | `httpapi` | 请求校验、鉴权、调编排服务、序列化 | 业务规则 |
-| `mediawrite` | 上传、本机直入库（`ingest-local`）、移动/改名与回收站/恢复/到期清扫、共用入库、实时上传策略、完成凭据同事务提交、资产标签整体替换事务（`ReplaceAssetTags`）、同 `library.kind` 重复体检合并与相似聚类装配、存储诊断、库变更事件及单 worker 的脏位合并指标刷新（main 启停/关库前收齐）；生产在 main 显式装配并与 HTTP 共用修订号服务 | HTTP/SDK 类型、领域公式、第二份业务数据 |
+| `mediawrite` | 上传、本机直入库（`ingest-local`）、移动/改名与回收站/恢复/到期清扫、共用入库、实时上传策略、完成凭据同事务提交、双域层级标签池与祖先联动事务（`tags.go`/`tags_tree.go`）、受控 sidecar 标注导入（`sidecar_import.go`/`sidecar_import_plan.go`）、同 `library.kind` 重复体检合并与相似聚类装配、存储诊断、库变更事件及单 worker 的脏位合并指标刷新（main 启停/关库前收齐）；生产在 main 显式装配并与 HTTP 共用修订号服务 | HTTP/SDK 类型、领域公式、第二份业务数据 |
 | `authorimport` | 作者 TXT 导入/重导保护/移除/统一重建事务；片段存取复用 authorattach | HTTP/SDK 类型、修改解析与匹配算法 |
 | `scanner` | 全量/增量扫描、变更检测、移动合并、动态监听生命周期及后台全扫跨库限并发；配置/成本边界见 server README | 直接写库（经 store） |
 | `thumbnail` | 缩略图生成队列（256 表示预算、服务级关闭收齐续生、有界工作池、前台优先准入/同任务提升、懒生成、策略 `v5` 单档 `1024px` WebP 85 + 4 KiB 容器魔数探测，缺失 libwebp 降级 mjpeg q2） | 无界接纳；后台Submit阻塞业务请求（前台图片请求可限时等待自身生成） |
@@ -123,7 +123,7 @@
 | `perceptualhash` | 纯 Go 缩略图感知哈希（dHash64/pHash64，WebP/JPEG/PNG `DecodeConfig` 像素上限保护）与有界防链式漂移视觉相似聚类（鸽笼多索引 MIH + 锚点星型聚类，Phase 6 D-13）；`purity_test.go` AST 锁定仅依赖纯内存/图像标准库与 `golang.org/x/image/webp` | HTTP/DB/`os`/`os/exec`/`net` 依赖、调用 ffmpeg、触碰原件或自动删除 |
 | `phashbackfill` | P2 感知哈希后台单并发补算 Worker：仅经 `os.Root(dataDir/thumbs)` 只读打开 Phase 2 `1024px` 缩略图补算 `asset_perceptual_hashes`（256 游标、防抖唤醒、15m 兜底、停机 Wait 收敛） | HTTP 依赖、读取媒体原件、启动 ffmpeg 或绕过 `bgbudget` 让路 |
 | `search` | FTS5 索引维护与查询 | — |
-| `recommend` | 推荐/排行算法 | **任何 IO**（纯函数，输入输出领域结构体） |
+| `recommend` | 动态自适应推荐 v2（`affinity.go`/`rerank.go` 等纯函数）与排行算法 | **任何 IO**（纯函数，输入输出领域结构体） |
 | `recommendfeed` | 推荐输入装载、启动多 seed 复用本轮输入及 seed 无关准备并独立评分、有限不同键准入/服务级计算生命周期、可取消等待、限容量短期 ID 顺序快照、当前页资格/元数据装载及每日展示计数批量事务记账（`RecordDailyShown`） | HTTP/协议对象、修改评分公式、改写资产或用户行为事实 |
 | `discovery` | 独立混合发现的纯选择与只读候选/摘要编排；HTTP仅签名序列化，双端不评分 | HTTP/SDK对象、写入展示或行为数据、修改周期排行公式 |
 | `ranking` | 只读排行榜热度键装载、调用 recommend 选页、按页装配元数据/累计计数；httpapi 仅适配协议 | 写入业务数据、HTTP 依赖、复制热度公式 |
@@ -185,6 +185,7 @@
 - **出处/角色真相化与库级媒体类型白名单（Migration `0028`，Phase 5 D-12/D-18）**：`assets.source_origin`（`inferred`/`explicit` 约束，默认 `inferred`）使人工/AI 显式标注在重扫、改名与引擎自愈中免疫覆盖；`asset_characters` 在迁移事务内升级为非空 `source_name TEXT NOT NULL DEFAULT ''`（存量回填 `COALESCE(assets.source, '')`）与复合主键 `(asset_id, source_name, character_name)`，重建 FTS 触发器并新增两组复合覆盖索引 `idx_asset_characters_source_char_asset` / `idx_asset_characters_char_source_asset`（由 `store/migration_0028_test.go` EXPLAIN 计划断言锁定）；同批为 `libraries` 新增可选列 `allowed_media_types`（`TEXT NOT NULL DEFAULT ''`，空=不限制，供上传/入库魔数硬拦截）
 - **视觉感知哈希（Migration `0029`，Phase 6 D-13）**：独立新建 `asset_perceptual_hashes(asset_id PRIMARY KEY ON DELETE CASCADE, thumb_rel_path, dhash64, phash64, algo_version, computed_at)` 及索引 `idx_asset_phash_algo_asset`，不修改 `assets` 表；由 `phashbackfill` 仅经 `os.Root(dataDir/thumbs)` 纯 Go 解码 `1024px` 缩略图后台补算，供 `GET /api/v1/duplicates/similar` 只读聚类审阅
 - **重复成对忽略（Migration `0030`，BL-DUP-3）**：独立新建 `duplicate_ignores(asset_id_a, asset_id_b, scope, content_version_a, content_version_b, created_at)`（`asset_id_a < asset_id_b`，`ON DELETE CASCADE`），支持同指纹与相似图双域成对人工允许，任一资产无损替换递增 `content_version` 自动失效重提示，绝不修改或删除真实资产
+- **双域内置层级标签与隐标签（Migration `0031`，[ADR-0060](adr/0060-双域内置层级标签与动态自适应推荐.md)）**：`tags` 重建为 `scope`（`video` / `image`，动图归 `image`）、`parent_id`（`ON DELETE SET NULL`，硬上限 3 级）、`hidden`（`0/1`），唯一约束演进为 `UNIQUE(scope, name)` 并建索引 `idx_tags_scope_parent`；既有历史标签无损归入 `video` 池，`asset_tags` 与 `assets_fts` 触发器完整重建保留；`server/cmd/qimeng/import_tag_sidecar.go` 提供默认 `--dry-run` 的受控私有 sidecar 导入子命令（写入前自动 `0600` 在线热备）。
 - **导出备份与外挂字幕目录拓扑不变量（D-19）**：导出备份（阅读/数据导出、作者镜像）与外挂字幕严格沿用既有「`<库根父目录>` 同级编号目录结构」（如 `1  阅读记录`、`4 作者`、`5  字幕/<库名>/...`），严禁另建分散或隐藏的新存储根路径（详见 [文件操作规则](domain/files.md)）
 - **移动合并**：
   - App/API 主动移动 → 服务端直接改路径属性，标签/作者/统计/收藏全部无感保留
@@ -263,7 +264,7 @@
 
 SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取提交持久性；连接池新连接和重连均由 DSN 保持。SQLite 主库及已存在的 `-wal`/`-shm` 伴生文件、热备快照本体与 `.sha256`、离线恢复落盘库与 `pre-restore` 保护备份均收紧至 `0600`，`DataDir/backups/` 备份目录收紧至 `0700`（不支持 POSIX 权限的挂载卷或 Windows 降级记 Warn 不阻断；未来 NAS 实机权限待复验）。原件/回收站 meta 与 DB 不因此成为跨系统原子事务，真实掉电/设备验证单列。
 
-原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0030` 与已迁入事件身份原样保留（后续新增从 `0031` 起连续只增），历史跨端规则留档见 [迁移专题](domain/migration.md)。
+原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0031` 与已迁入事件身份原样保留（后续新增从 `0032` 起连续只增），历史跨端规则留档见 [迁移专题](domain/migration.md)。
 
 eventstats 编排在写事务内读取真相并重建派生统计；stats/materialize 保持纯函数。回收站恢复在原资产事务内调用单资产重建；缩略图表示版本贯通 URL/磁盘/客户端预取，规则见 [缩略图专题](domain/thumbnails.md)。
 ## 外部 AI 接入平台与维护执行面
@@ -298,7 +299,7 @@ Web / Windows / Android ──→ 同一 /api/v1（不强制经过 AI 工具层�
 - **搜索语义**：共享 Go 搜索层对「名称 + 合同编号」按独立数字段匹配，`(n)` 定位组图页码；非数字关键词保持既有文件名/文件夹/标签/作者/角色/出处多字段子串搜索；Web/Android 使用同一 API 语义，客户端不重复实现匹配规则。
 - **研究边界**：本地历史探针退役；Go provider/Lens 网关为可选能力且默认关闭；不为 Fake-IP 放行地址段、不放宽 SSRF、不新增默认外网抓取；Lens sidecar 未使用不自动运行。外部 AI 自身联网研究优先，结果只通过受控业务工具写入。
 
-实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：独立 AI 工具层现已演进至 `3.0.0 / 4.0.0 / 2026-12-21.2`（19 工具 + 11 场景 `guide(scene)`，PR #101 已补 MCP 宿主单类型 Schema 投影、`asset.update` 批量化与本地字幕脚手架），原 Go 维护 worker 与设备结果包通道已分别于 Phase 5 / Phase 1 退役；现行边界与工具契约见 [AI 平台现行任务书](AI_PLATFORM_TASKBOOK.md) 与 [工具手册](../tools/ai_maintenance/README.md)，下一阶段双域层级标签支持（`T-04`）见 [NEXT_PHASE_TASKBOOK](NEXT_PHASE_TASKBOOK.md)，真实新模型盲测、NAS 执行器与真机整理仍待现场验收。
+实施状态（已验证/已安装分开记录，详见 [HANDOVER](HANDOVER.md)）：独立 AI 工具层现已演进至 `3.0.0 / 4.0.0 / 2026-12-25.1`（19 工具 + 11 场景 `guide(scene)`，支持双域层级标签树查询 `library.manage(action='tags')` 与受控作用域打标 `asset.update`/`asset.ingest`，以及 `runtime-endpoint.json` `instanceId` 与确定性备选端口池匿名探测），原 Go 维护 worker 与设备结果包通道已分别于 Phase 5 / Phase 1 退役；现行边界与工具契约见 [AI 平台现行任务书](AI_PLATFORM_TASKBOOK.md) 与 [工具手册](../tools/ai_maintenance/README.md)，真实新模型盲测、NAS 执行器与真机整理仍待现场验收。
 
 ### 维护任务账本与设备结果包（历史表保留，代码与端点已退役）
 
