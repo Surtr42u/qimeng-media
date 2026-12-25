@@ -2,89 +2,523 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>连接服务器 · 绮梦影库</title>
-  <!-- 品牌色对齐 android res/values/colors.xml：底 #FAFAFA(qm_bg)、图标底 #DDBC98 -->
+  <!-- Obsidian Clean 净澈暗炭 + 浅色自动跟随玻璃美学（三端统一视觉 Token） -->
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { height: 100%; }
+    :root {
+      color-scheme: dark;
+      --canvas-bg: #111216;
+      --canvas-glow-a: rgba(139, 155, 255, 0.11);
+      --canvas-glow-b: rgba(94, 118, 245, 0.07);
+      --card-bg: rgba(24, 26, 32, 0.84);
+      --card-border: rgba(255, 255, 255, 0.09);
+      --card-shadow: 0 24px 52px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      --surface-subtle: rgba(255, 255, 255, 0.03);
+      --surface-hover: rgba(139, 155, 255, 0.10);
+      --input-bg: #20232B;
+      --input-bg-focus: #232731;
+      --input-border: rgba(255, 255, 255, 0.09);
+      --text-primary: #F2F3F7;
+      --text-secondary: #B4B8C5;
+      --text-muted: #828796;
+      --accent: #8B9BFF;
+      --accent-hover: #9DA9FF;
+      --accent-active: #7A8BF5;
+      --accent-fg: #0F1118;
+      --accent-soft: rgba(139, 155, 255, 0.14);
+      --accent-border: rgba(139, 155, 255, 0.38);
+      --focus-ring: rgba(139, 155, 255, 0.24);
+      --badge-lan-bg: rgba(255, 255, 255, 0.07);
+      --badge-lan-fg: #B4B8C5;
+      --error-bg: rgba(248, 113, 113, 0.12);
+      --error-border: rgba(248, 113, 113, 0.30);
+      --error-fg: #FCA5A5;
+      --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --canvas-bg: #F7F8FA;
+        --canvas-glow-a: rgba(75, 92, 230, 0.08);
+        --canvas-glow-b: rgba(108, 125, 245, 0.06);
+        --card-bg: rgba(255, 255, 255, 0.88);
+        --card-border: rgba(24, 25, 31, 0.09);
+        --card-shadow: 0 20px 44px rgba(24, 25, 31, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+        --surface-subtle: rgba(24, 25, 31, 0.025);
+        --surface-hover: rgba(75, 92, 230, 0.07);
+        --input-bg: #EFF1F5;
+        --input-bg-focus: #FFFFFF;
+        --input-border: rgba(24, 25, 31, 0.10);
+        --text-primary: #18191F;
+        --text-secondary: #525663;
+        --text-muted: #6E7382;
+        --accent: #4B5CE6;
+        --accent-hover: #3F50DC;
+        --accent-active: #3444C7;
+        --accent-fg: #FFFFFF;
+        --accent-soft: rgba(75, 92, 230, 0.10);
+        --accent-border: rgba(75, 92, 230, 0.32);
+        --focus-ring: rgba(75, 92, 230, 0.18);
+        --badge-lan-bg: rgba(24, 25, 31, 0.06);
+        --badge-lan-fg: #525663;
+        --error-bg: rgba(220, 38, 38, 0.07);
+        --error-border: rgba(220, 38, 38, 0.24);
+        --error-fg: #B91C1C;
+        --scrollbar-thumb: rgba(24, 25, 31, 0.16);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
     body {
-      font-family: system-ui, "Microsoft YaHei", sans-serif;
-      background: #FAFAFA;
-      color: #1B1B1F;
+      height: 100%;
+    }
+
+    body {
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      background-color: var(--canvas-bg);
+      background-image:
+        radial-gradient(420px 260px at 14% 8%, var(--canvas-glow-a), transparent 72%),
+        radial-gradient(360px 240px at 88% 92%, var(--canvas-glow-b), transparent 74%);
+      color: var(--text-primary);
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 16px;
       user-select: none;
+      -webkit-font-smoothing: antialiased;
+      overflow-y: auto;
     }
-    .card { width: 100%; max-width: 372px; padding: 0 24px; }
-    .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-    .brand img { width: 40px; height: 40px; border-radius: 8px; }
-    h1 { font-size: 19px; font-weight: 600; }
-    .sub { font-size: 12px; color: #8A8A93; margin-bottom: 20px; }
-    label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
-    input, textarea {
+
+    .card {
+      width: 100%;
+      max-width: 416px;
+      padding: 22px 22px 20px;
+      border-radius: 18px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      box-shadow: var(--card-shadow);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .brand__icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 11px;
+      flex-shrink: 0;
+      border: 1px solid var(--card-border);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.20);
+    }
+
+    .brand__text {
+      min-width: 0;
+    }
+
+    h1 {
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      line-height: 1.25;
+      color: var(--text-primary);
+    }
+
+    .sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      line-height: 1.4;
+    }
+
+    .field {
+      margin-bottom: 12px;
+    }
+
+    label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    input,
+    textarea {
       width: 100%;
       padding: 10px 12px;
-      font-size: 14px;
+      font-size: 13.5px;
       font-family: inherit;
-      border: 1px solid #D9D9DE;
-      border-radius: 8px;
-      background: #FFFFFF;
-      color: #1B1B1F;
+      border: 1px solid var(--input-border);
+      border-radius: 10px;
+      background: var(--input-bg);
+      color: var(--text-primary);
       outline: none;
+      transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
     }
-    textarea { font-size: 12px; resize: none; line-height: 1.45; }
-    input:focus, textarea:focus { border-color: #DDBC98; box-shadow: 0 0 0 2px rgba(221, 188, 152, .35); }
-    .hint { font-size: 12px; color: #8A8A93; margin: 6px 0 12px; }
+
+    input::placeholder,
+    textarea::placeholder {
+      color: var(--text-muted);
+      opacity: 0.85;
+    }
+
+    textarea {
+      font-size: 12px;
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      resize: none;
+      line-height: 1.48;
+    }
+
+    input:focus,
+    textarea:focus {
+      background: var(--input-bg-focus);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--focus-ring);
+    }
+
+    .hint {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 5px;
+      line-height: 1.4;
+    }
+
+    /* 局域网自动发现紧凑区域 */
+    .discover {
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--card-border);
+    }
+
+    .discover__row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .discover__info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .discover__title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      line-height: 1.3;
+    }
+
+    .discover__status {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .discover__status.is-accent {
+      color: var(--accent);
+    }
+
+    .btn-scan {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease, opacity 140ms ease;
+    }
+
+    .btn-scan:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--accent);
+    }
+
+    .btn-scan:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-scan:focus-visible,
+    .server-pill:focus-visible,
+    .btn-primary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .btn-scan:disabled {
+      opacity: 0.62;
+      cursor: default;
+    }
+
+    .btn-scan__icon {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+
+    .btn-scan.is-scanning .btn-scan__icon {
+      animation: qm-spin 0.9s linear infinite;
+    }
+
+    @keyframes qm-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .discover__list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 9px;
+      padding-top: 9px;
+      border-top: 1px solid var(--card-border);
+      max-height: 106px;
+      overflow-y: auto;
+    }
+
+    .discover__list[hidden] {
+      display: none;
+    }
+
+    .discover__list::-webkit-scrollbar {
+      width: 5px;
+    }
+
+    .discover__list::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 999px;
+    }
+
+    .server-pill {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      font-family: inherit;
+      text-align: left;
+      background: var(--input-bg);
+      border: 1px solid var(--input-border);
+      border-radius: 999px;
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 100ms ease;
+    }
+
+    .server-pill:hover {
+      background: var(--surface-hover);
+      border-color: var(--accent-border);
+    }
+
+    .server-pill:active {
+      transform: translateY(0.5px);
+    }
+
+    .server-pill.is-selected {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--focus-ring);
+    }
+
+    .server-pill__url {
+      font-size: 12px;
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      color: var(--text-primary);
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .server-pill__meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .server-pill__id {
+      font-size: 10.5px;
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }
+
+    .server-pill__badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      line-height: 1.25;
+    }
+
+    .server-pill__badge--local {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .server-pill__badge--lan {
+      background: var(--badge-lan-bg);
+      color: var(--badge-lan-fg);
+    }
+
     .error {
       display: none;
       font-size: 12px;
-      color: #C0392B;
-      background: #FDEDEC;
-      border: 1px solid #F5C6CB;
-      border-radius: 6px;
-      padding: 8px 10px;
+      line-height: 1.45;
+      color: var(--error-fg);
+      background: var(--error-bg);
+      border: 1px solid var(--error-border);
+      border-radius: 10px;
+      padding: 9px 11px;
       margin-bottom: 12px;
-      word-break: break-all;
+      word-break: break-word;
       user-select: text;
     }
-    button {
+
+    .btn-primary {
       width: 100%;
-      padding: 11px 0;
+      padding: 11px 14px;
       font-size: 14px;
-      font-weight: 600;
-      color: #1B1B1F;
-      background: #DDBC98;
+      font-weight: 650;
+      font-family: inherit;
+      letter-spacing: 0.01em;
+      color: var(--accent-fg);
+      background: var(--accent);
       border: none;
-      border-radius: 8px;
+      border-radius: 11px;
       cursor: pointer;
+      transition: background-color 140ms ease, transform 100ms ease, opacity 140ms ease, box-shadow 140ms ease;
     }
-    button:hover:not(:disabled) { background: #D0AE85; }
-    button:disabled { opacity: .6; cursor: default; }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      box-shadow: 0 6px 20px var(--focus-ring);
+    }
+
+    .btn-primary:active:not(:disabled) {
+      background: var(--accent-active);
+      transform: translateY(1px);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.58;
+      cursor: default;
+      box-shadow: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation: none !important;
+        transition: none !important;
+      }
+      .btn-scan:active:not(:disabled),
+      .server-pill:active,
+      .btn-primary:active:not(:disabled) {
+        transform: none;
+      }
+    }
   </style>
 </head>
 <body>
-  <div class="card">
+  <main class="card">
     <div class="brand">
-      <img src="app-icon.png" alt="绮梦影库" />
-      <h1>绮梦影库</h1>
+      <img class="brand__icon" src="app-icon.png" alt="绮梦影库" />
+      <div class="brand__text">
+        <h1>绮梦影库</h1>
+        <p class="sub">连接到你的 NAS 媒体库服务器</p>
+      </div>
     </div>
-    <p class="sub">连接到你的 NAS 媒体库服务器</p>
 
-    <label for="server-url">主服务器地址</label>
-    <input id="server-url" type="text" placeholder="http://192.0.2.8:8420"
-           autocomplete="off" spellcheck="false" autofocus />
-    <p class="hint">与手机 App 登录页填同一个地址；端口是服务端默认的 8420</p>
+    <div class="field">
+      <label for="server-url">主服务器地址</label>
+      <input
+        id="server-url"
+        type="text"
+        placeholder="http://192.0.2.8:8420"
+        autocomplete="off"
+        spellcheck="false"
+        autofocus
+      />
+      <p class="hint">与手机 App 登录页填同一个地址；端口默认为服务端 8420</p>
+    </div>
 
-    <label for="fallback-urls">备用地址（可选，每行一个）</label>
-    <textarea id="fallback-urls" rows="2"
-              placeholder="https://nas.example.ts.net:8420&#10;https://qimeng.example.com"
-              autocomplete="off" spellcheck="false"></textarea>
-    <p class="hint">主地址不可达且实例 ID 匹配时自动回退</p>
+    <section class="discover" aria-label="局域网自动发现">
+      <div class="discover__row">
+        <div class="discover__info">
+          <div class="discover__title">局域网自动发现</div>
+          <div id="discover-status" class="discover__status" aria-live="polite">
+            快速扫描同网段可用服务端
+          </div>
+        </div>
+        <button id="scan-btn" class="btn-scan" type="button" aria-busy="false">
+          <svg class="btn-scan__icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M13.2 8A5.2 5.2 0 1 1 11.67 4.33"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+            />
+            <path
+              d="M11.9 2.1v2.6H9.3"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span id="scan-btn-label">扫描局域网</span>
+        </button>
+      </div>
+      <div id="discover-list" class="discover__list" role="list" hidden></div>
+    </section>
 
-    <div id="error" class="error"></div>
-    <button id="save" type="button">保存并连接</button>
-  </div>
+    <div class="field">
+      <label for="fallback-urls">备用地址（可选，每行一个）</label>
+      <textarea
+        id="fallback-urls"
+        rows="2"
+        placeholder="https://nas.example.ts.net:8420&#10;https://qimeng.example.com"
+        autocomplete="off"
+        spellcheck="false"
+      ></textarea>
+      <p class="hint">主地址不可达且实例 ID 匹配时自动回退</p>
+    </div>
+
+    <div id="error" class="error" role="alert"></div>
+    <button id="save" class="btn-primary" type="button">保存并连接</button>
+  </main>
 
   <script>
     // 纯静态页 + withGlobalTauri 注入的全局 API，无需前端构建步骤（字段名以 Tauri 2 官方文档为准）
@@ -93,34 +527,184 @@
     const fallbackInput = document.getElementById('fallback-urls');
     const button = document.getElementById('save');
     const errorBox = document.getElementById('error');
+    const scanBtn = document.getElementById('scan-btn');
+    const scanBtnLabel = document.getElementById('scan-btn-label');
+    const discoverStatus = document.getElementById('discover-status');
+    const discoverList = document.getElementById('discover-list');
+
+    let isScanning = false;
+    let isSubmitting = false;
+    let discoveredServers = [];
 
     function showError(msg) {
       errorBox.textContent = msg;
       errorBox.style.display = 'block';
     }
 
+    function clearError() {
+      errorBox.textContent = '';
+      errorBox.style.display = 'none';
+    }
+
+    function setDiscoverStatus(text, accent) {
+      discoverStatus.textContent = text;
+      discoverStatus.classList.toggle('is-accent', Boolean(accent));
+    }
+
+    function syncSelectedPills() {
+      const current = input.value.trim();
+      const pills = discoverList.querySelectorAll('.server-pill');
+      for (const pill of pills) {
+        const matched = Boolean(current) && pill.dataset.url === current;
+        pill.classList.toggle('is-selected', matched);
+        pill.setAttribute('aria-pressed', matched ? 'true' : 'false');
+      }
+    }
+
+    function renderDiscoveredServers(servers) {
+      discoveredServers = Array.isArray(servers) ? servers : [];
+      discoverList.replaceChildren();
+
+      if (discoveredServers.length === 0) {
+        discoverList.hidden = true;
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      for (const item of discoveredServers) {
+        if (!item || typeof item.url !== 'string' || !item.url.trim()) continue;
+        const url = item.url.trim();
+        const instanceId = typeof item.instance_id === 'string' ? item.instance_id.trim() : '';
+        const shortId = instanceId.slice(0, 8);
+        const isLocal = Boolean(item.is_local);
+
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'server-pill';
+        pill.setAttribute('role', 'listitem');
+        pill.dataset.url = url;
+        pill.title = shortId ? `${url} · ${shortId}` : url;
+
+        const urlEl = document.createElement('span');
+        urlEl.className = 'server-pill__url';
+        urlEl.textContent = url;
+
+        const metaEl = document.createElement('span');
+        metaEl.className = 'server-pill__meta';
+
+        if (shortId) {
+          const idEl = document.createElement('span');
+          idEl.className = 'server-pill__id';
+          idEl.textContent = shortId;
+          metaEl.appendChild(idEl);
+        }
+
+        const badgeEl = document.createElement('span');
+        badgeEl.className = isLocal
+          ? 'server-pill__badge server-pill__badge--local'
+          : 'server-pill__badge server-pill__badge--lan';
+        badgeEl.textContent = isLocal ? '本机' : '局域网';
+        metaEl.appendChild(badgeEl);
+
+        pill.appendChild(urlEl);
+        pill.appendChild(metaEl);
+
+        pill.addEventListener('click', () => {
+          input.value = url;
+          clearError();
+          syncSelectedPills();
+          input.focus();
+          try {
+            input.setSelectionRange(url.length, url.length);
+          } catch (_) {
+            // 忽略不支持 selectionRange 的输入环境
+          }
+        });
+
+        frag.appendChild(pill);
+      }
+
+      if (frag.childNodes.length === 0) {
+        discoverList.hidden = true;
+        return;
+      }
+
+      discoverList.appendChild(frag);
+      discoverList.hidden = false;
+      syncSelectedPills();
+    }
+
+    function setScanningState(active) {
+      isScanning = active;
+      scanBtn.disabled = active || isSubmitting || !invoke;
+      scanBtn.classList.toggle('is-scanning', active);
+      scanBtn.setAttribute('aria-busy', active ? 'true' : 'false');
+      scanBtnLabel.textContent = active ? '扫描中…' : '扫描局域网';
+    }
+
+    async function scanLanServers(options = {}) {
+      const silent = Boolean(options.silent);
+      if (!invoke || isScanning) return;
+      setScanningState(true);
+      setDiscoverStatus(silent ? '正在自动发现局域网服务…' : '正在扫描局域网…', false);
+
+      try {
+        const results = await invoke('discover_lan_servers');
+        const list = Array.isArray(results) ? results : [];
+        renderDiscoveredServers(list);
+        if (list.length > 0) {
+          setDiscoverStatus(`发现 ${list.length} 个可用服务，点击填入`, true);
+        } else {
+          setDiscoverStatus('未发现局域网服务，可手动填写', false);
+        }
+      } catch (_) {
+        renderDiscoveredServers([]);
+        // 静默或主动扫描失败均不弹红错，引导手动填写
+        setDiscoverStatus('未发现局域网服务，可手动填写', false);
+      } finally {
+        setScanningState(false);
+      }
+    }
+
     if (!invoke) {
       // 开发时直接用浏览器打开本页才会出现
       showError('未检测到 Tauri 运行环境，请通过应用窗口打开本页');
       button.disabled = true;
+      scanBtn.disabled = true;
     } else {
-      // 回显已保存地址与备用地址（切换服务器场景）
+      // 回显已保存地址与备用地址（切换服务器场景）；首次启动无配置时后台静默扫描一次
       invoke('get_server_config')
         .then((cfg) => {
-          if (cfg?.server_url) input.value = cfg.server_url;
+          const hasSavedUrl = Boolean(cfg?.server_url);
+          if (hasSavedUrl) input.value = cfg.server_url;
           if (Array.isArray(cfg?.fallback_urls) && cfg.fallback_urls.length > 0) {
             fallbackInput.value = cfg.fallback_urls.join('\n');
           }
+          if (!hasSavedUrl) {
+            void scanLanServers({ silent: true });
+          }
         })
         .catch(() => {
-          invoke('get_server_url').then((url) => { if (url) input.value = url; }).catch(() => {});
+          invoke('get_server_url')
+            .then((url) => {
+              if (url) {
+                input.value = url;
+              } else {
+                void scanLanServers({ silent: true });
+              }
+            })
+            .catch(() => {
+              void scanLanServers({ silent: true });
+            });
         });
     }
 
     async function submit() {
-      if (button.disabled) return;
-      errorBox.style.display = 'none';
+      if (button.disabled || isSubmitting) return;
+      clearError();
+      isSubmitting = true;
       button.disabled = true;
+      scanBtn.disabled = true;
       button.textContent = '连接中…';
       const fallbackUrls = fallbackInput.value
         .split(/\r?\n/)
@@ -132,12 +716,16 @@
       } catch (e) {
         // Rust 侧 Err(String) 是面向用户的中文提示
         showError(typeof e === 'string' ? e : (e?.message ?? String(e)));
+        isSubmitting = false;
         button.disabled = false;
+        scanBtn.disabled = isScanning || !invoke;
         button.textContent = '保存并连接';
       }
     }
 
     button.addEventListener('click', submit);
+    scanBtn.addEventListener('click', () => { void scanLanServers({ silent: false }); });
+    input.addEventListener('input', syncSelectedPills);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
   </script>
 </body>

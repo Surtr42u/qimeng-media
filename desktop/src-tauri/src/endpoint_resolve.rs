@@ -10,7 +10,7 @@
 
 use crate::probe::probe_instance_with_timeout;
 use crate::server_config::{normalize_server_url, ServerConfig};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::future::Future;
@@ -37,8 +37,20 @@ pub const STARTUP_PROBE_TIMEOUT_MS: u64 = 900;
 pub const DISCOVERY_TIMEOUT_MS: u64 = 800;
 pub const STARTUP_RESOLVE_TOTAL_BUDGET_MS: u64 = 2800;
 const MAX_DISCOVERED_ENDPOINTS: usize = 16;
+/// 局域网一键扫描最多返回的已验证服务端条数上限（有界）。
+pub const MAX_DISCOVERED_SERVERS: usize = 8;
+/// 局域网一键扫描单次匿名探活超时上限（毫秒）。
+pub const SCAN_PROBE_TIMEOUT_MS: u64 = 900;
 
 static NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 局域网一键扫描发现并经匿名 `/api/v1/instance` 探活验证的服务端条目。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DiscoveredServer {
+    pub url: String,
+    pub instance_id: String,
+    pub is_local: bool,
+}
 
 #[derive(Debug, Deserialize)]
 struct RuntimeEndpointFile {
@@ -309,6 +321,173 @@ pub fn discover_lan_urls(preferred_host: Option<Ipv4Addr>, timeout: Duration) ->
         }
     }
     results
+}
+
+/// 规范化、安全过滤（仅保留本机回环与私网局域网）、去重并整理候选发现地址：
+/// 本机回环优先排前，其余按发现先后保留，总数受 `MAX_DISCOVERED_ENDPOINTS` 封顶。
+pub fn prepare_discovery_candidates(raw_urls: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut local = Vec::new();
+    let mut lan = Vec::new();
+    for raw in raw_urls {
+        let Ok(norm) = normalize_server_url(&raw) else {
+            continue;
+        };
+        let is_local = is_loopback_url(&norm);
+        if !is_local && !is_private_lan_url(&norm) {
+            continue;
+        }
+        if !seen.insert(norm.clone()) {
+            continue;
+        }
+        if is_local {
+            local.push(norm);
+        } else {
+            lan.push(norm);
+        }
+    }
+    local.extend(lan);
+    local.truncate(MAX_DISCOVERED_ENDPOINTS);
+    local
+}
+
+/// 汇总整理探活通过的发现结果（纯函数）：
+/// 规范化 URL、过滤非法/非局域网回环地址与空 `instance_id`、按 URL 去重、
+/// 稳定排序（本机回环最前 → 最近可用地址次之 → 其余按响应先后），并截断至 `max_items`。
+pub fn finalize_discovered_servers(
+    entries: Vec<DiscoveredServer>,
+    preferred_url: Option<&str>,
+    max_items: usize,
+) -> Vec<DiscoveredServer> {
+    if max_items == 0 {
+        return Vec::new();
+    }
+    let preferred_norm = preferred_url.and_then(|u| normalize_server_url(u).ok());
+    let mut seen = HashSet::new();
+    let mut cleaned = Vec::new();
+    for entry in entries {
+        let Ok(norm_url) = normalize_server_url(&entry.url) else {
+            continue;
+        };
+        let instance_id = entry.instance_id.trim();
+        if instance_id.is_empty() {
+            continue;
+        }
+        let is_local = is_loopback_url(&norm_url);
+        if !is_local && !is_private_lan_url(&norm_url) {
+            continue;
+        }
+        if !seen.insert(norm_url.clone()) {
+            continue;
+        }
+        cleaned.push(DiscoveredServer {
+            url: norm_url,
+            instance_id: instance_id.to_string(),
+            is_local,
+        });
+    }
+    cleaned.sort_by_key(|server| {
+        if server.is_local {
+            0u8
+        } else if preferred_norm.as_deref() == Some(server.url.as_str()) {
+            1u8
+        } else {
+            2u8
+        }
+    });
+    cleaned.truncate(max_items);
+    cleaned
+}
+
+/// 过滤探活失败项并将成功项汇总去重、排序与截断（纯函数，供生产扫描与单元测试共用）。
+pub fn collect_probed_servers(
+    outcomes: Vec<(String, Result<String, String>)>,
+    preferred_url: Option<&str>,
+    max_items: usize,
+) -> Vec<DiscoveredServer> {
+    let verified = outcomes
+        .into_iter()
+        .filter_map(|(url, res)| {
+            let instance_id = res.ok()?;
+            let is_local = is_loopback_url(&url);
+            Some(DiscoveredServer {
+                url,
+                instance_id,
+                is_local,
+            })
+        })
+        .collect();
+    finalize_discovered_servers(verified, preferred_url, max_items)
+}
+
+/// 可注入探活与发现依赖的局域网扫描编排函数，便于确定性单测。
+#[cfg(test)]
+pub async fn discover_lan_servers_with<P, PFut, D, DFut>(
+    runtime_paths: &[PathBuf],
+    preferred_url: Option<&str>,
+    mut probe_fn: P,
+    discover_fn: D,
+) -> Vec<DiscoveredServer>
+where
+    P: FnMut(String) -> PFut,
+    PFut: Future<Output = Result<String, String>>,
+    D: FnOnce() -> DFut,
+    DFut: Future<Output = Vec<String>>,
+{
+    let mut raw_urls: Vec<String> = runtime_paths
+        .iter()
+        .filter_map(|p| read_runtime_endpoint_file(p))
+        .collect();
+    raw_urls.extend(discover_fn().await);
+    let candidates = prepare_discovery_candidates(raw_urls);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut outcomes = Vec::with_capacity(candidates.len());
+    for url in candidates {
+        let res = probe_fn(url.clone()).await;
+        outcomes.push((url, res));
+    }
+    collect_probed_servers(outcomes, preferred_url, MAX_DISCOVERED_SERVERS)
+}
+
+/// 生产入口：复用本机 `runtime-endpoint.json` 与 UDP `18421` 发现，
+/// 并发执行匿名 `/api/v1/instance` 探活（禁重定向、零凭据），返回去重排序后的有界服务端列表。
+pub async fn discover_lan_servers_live() -> Vec<DiscoveredServer> {
+    let mut raw_urls: Vec<String> = candidate_runtime_endpoint_paths()
+        .iter()
+        .filter_map(|p| read_runtime_endpoint_file(p))
+        .collect();
+    let udp_urls = tauri::async_runtime::spawn_blocking(|| {
+        discover_lan_urls(None, Duration::from_millis(DISCOVERY_TIMEOUT_MS))
+    })
+    .await
+    .unwrap_or_default();
+    raw_urls.extend(udp_urls);
+
+    let candidates = prepare_discovery_candidates(raw_urls);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let probe_timeout = Duration::from_millis(SCAN_PROBE_TIMEOUT_MS);
+    let mut tasks = Vec::with_capacity(candidates.len());
+    for url in candidates {
+        let handle = tauri::async_runtime::spawn(async move {
+            let res = probe_instance_with_timeout(&url, probe_timeout).await;
+            (url, res)
+        });
+        tasks.push(handle);
+    }
+
+    let mut outcomes = Vec::with_capacity(tasks.len());
+    for handle in tasks {
+        if let Ok(outcome) = handle.await {
+            outcomes.push(outcome);
+        }
+    }
+    collect_probed_servers(outcomes, None, MAX_DISCOVERED_SERVERS)
 }
 
 async fn try_candidates<P, PFut>(
@@ -733,6 +912,215 @@ mod tests {
                 should_bind_instance: false,
                 should_persist_primary: false,
             })
+        );
+    }
+
+    #[test]
+    fn 发现结果整理_去重排序本机与最近优先并截断上限() {
+        let mut entries = vec![
+            // 非法与非私网/Tailscale/空 instance_id 均被过滤
+            DiscoveredServer {
+                url: "https://evil.example.com".to_string(),
+                instance_id: "inst-evil".to_string(),
+                is_local: true,
+            },
+            DiscoveredServer {
+                url: "http://100.64.10.2:8420".to_string(),
+                instance_id: "inst-ts".to_string(),
+                is_local: false,
+            },
+            DiscoveredServer {
+                url: "http://192.168.1.11:8420".to_string(),
+                instance_id: "   ".to_string(),
+                is_local: false,
+            },
+            // 合法局域网 + 重复项（带末尾斜杠）
+            DiscoveredServer {
+                url: "http://192.168.1.20:8420/".to_string(),
+                instance_id: "inst-lan-1".to_string(),
+                is_local: false,
+            },
+            DiscoveredServer {
+                url: "http://192.168.1.20:8420".to_string(),
+                instance_id: "inst-lan-1-dup".to_string(),
+                is_local: false,
+            },
+            // 最近可用地址
+            DiscoveredServer {
+                url: "http://192.168.1.30:8420".to_string(),
+                instance_id: "inst-recent".to_string(),
+                is_local: false,
+            },
+            // 本机回环（即使入参 is_local=false 也会按 URL 重算为 true 并排最前）
+            DiscoveredServer {
+                url: "http://127.0.0.1:8420/".to_string(),
+                instance_id: " inst-local ".to_string(),
+                is_local: false,
+            },
+        ];
+        // 追加多个局域网地址验证有界截断（总共 11 条合法唯一，截断至 8 条）
+        for octet in 40..48 {
+            entries.push(DiscoveredServer {
+                url: format!("http://192.168.1.{octet}:8420"),
+                instance_id: format!("inst-extra-{octet}"),
+                is_local: false,
+            });
+        }
+
+        let finalized = finalize_discovered_servers(
+            entries,
+            Some("http://192.168.1.30:8420/"),
+            MAX_DISCOVERED_SERVERS,
+        );
+        assert_eq!(finalized.len(), MAX_DISCOVERED_SERVERS);
+        assert_eq!(
+            finalized[0],
+            DiscoveredServer {
+                url: "http://127.0.0.1:8420".to_string(),
+                instance_id: "inst-local".to_string(),
+                is_local: true,
+            }
+        );
+        assert_eq!(
+            finalized[1],
+            DiscoveredServer {
+                url: "http://192.168.1.30:8420".to_string(),
+                instance_id: "inst-recent".to_string(),
+                is_local: false,
+            }
+        );
+        assert_eq!(
+            finalized[2],
+            DiscoveredServer {
+                url: "http://192.168.1.20:8420".to_string(),
+                instance_id: "inst-lan-1".to_string(),
+                is_local: false,
+            }
+        );
+        assert!(finalize_discovered_servers(vec![], None, MAX_DISCOVERED_SERVERS).is_empty());
+        assert!(finalize_discovered_servers(finalized, None, 0).is_empty());
+    }
+
+    #[test]
+    fn 局域网扫描编排_过滤探活失败与合并本机回环() {
+        let dir = temp_dir("scan_merge");
+        let ep_file = dir.join(RUNTIME_ENDPOINT_FILE_NAME);
+        fs::write(&ep_file, r#"{"localUrl":"http://127.0.0.1:18420"}"#).unwrap();
+
+        let mut probed = Vec::new();
+        let found = tauri::async_runtime::block_on(discover_lan_servers_with(
+            &[ep_file],
+            Some("http://192.168.1.50:8420"),
+            |url| {
+                probed.push(url.clone());
+                async move {
+                    match url.as_str() {
+                        "http://127.0.0.1:18420" => Ok("inst-local-01".to_string()),
+                        "http://192.168.1.40:8420" => Err("timeout".to_string()),
+                        "http://192.168.1.45:8420" => Ok("inst-lan-45".to_string()),
+                        "http://192.168.1.50:8420" => Ok("inst-lan-50".to_string()),
+                        _ => Err("unreachable".to_string()),
+                    }
+                }
+            },
+            || async {
+                vec![
+                    "https://public.example.com".to_string(),
+                    "http://192.168.1.40:8420".to_string(),
+                    "http://192.168.1.45:8420/".to_string(),
+                    "http://192.168.1.45:8420".to_string(),
+                    "http://192.168.1.50:8420".to_string(),
+                    "http://127.0.0.1:18420".to_string(),
+                ]
+            },
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        // 外部 URL 与重复项不会重复触发探活
+        assert_eq!(
+            probed,
+            vec![
+                "http://127.0.0.1:18420".to_string(),
+                "http://192.168.1.40:8420".to_string(),
+                "http://192.168.1.45:8420".to_string(),
+                "http://192.168.1.50:8420".to_string(),
+            ]
+        );
+        // 探活失败项被过滤，排序为：本机回环 → 最近可用 → 其余局域网
+        assert_eq!(
+            found,
+            vec![
+                DiscoveredServer {
+                    url: "http://127.0.0.1:18420".to_string(),
+                    instance_id: "inst-local-01".to_string(),
+                    is_local: true,
+                },
+                DiscoveredServer {
+                    url: "http://192.168.1.50:8420".to_string(),
+                    instance_id: "inst-lan-50".to_string(),
+                    is_local: false,
+                },
+                DiscoveredServer {
+                    url: "http://192.168.1.45:8420".to_string(),
+                    instance_id: "inst-lan-45".to_string(),
+                    is_local: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn 局域网扫描编排_空列表与全探活失败场景() {
+        let mut probe_count = 0usize;
+        let empty = tauri::async_runtime::block_on(discover_lan_servers_with(
+            &[],
+            None,
+            |_url| {
+                probe_count += 1;
+                async { Ok("should-not-run".to_string()) }
+            },
+            || async { Vec::new() },
+        ));
+        assert!(empty.is_empty());
+        assert_eq!(probe_count, 0);
+
+        let all_failed = tauri::async_runtime::block_on(discover_lan_servers_with(
+            &[],
+            None,
+            |_url| async { Err("connection refused".to_string()) },
+            || async {
+                vec![
+                    "http://192.168.1.88:8420".to_string(),
+                    "http://127.0.0.1:8420".to_string(),
+                ]
+            },
+        ));
+        assert!(all_failed.is_empty());
+    }
+
+    #[test]
+    fn 局域网扫描编排_真实回环匿名探活验证() {
+        let (target_url, stop) = spawn_instance_server("inst-scan-live");
+        let dir = temp_dir("scan_live");
+        let ep_file = dir.join(RUNTIME_ENDPOINT_FILE_NAME);
+        fs::write(&ep_file, format!(r#"{{"localUrl":"{target_url}"}}"#)).unwrap();
+
+        let found = tauri::async_runtime::block_on(discover_lan_servers_with(
+            &[ep_file],
+            None,
+            |url| async move { probe_instance_with_timeout(&url, Duration::from_millis(800)).await },
+            || async { vec!["http://127.0.0.1:9".to_string()] },
+        ));
+        stop.store(true, Ordering::Relaxed);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            found,
+            vec![DiscoveredServer {
+                url: target_url,
+                instance_id: "inst-scan-live".to_string(),
+                is_local: true,
+            }]
         );
     }
 }
