@@ -597,13 +597,16 @@ WITH asset_opens AS (
       AND v.asset_id IN (SELECT asset_id FROM asset_tags)
     GROUP BY v.asset_id
 )
-SELECT au.name AS tag, CAST(SUM(ao.opens) AS INTEGER) AS views
+SELECT au.id AS tag_id,
+       au.name AS tag,
+       au.scope AS scope,
+       CAST(SUM(ao.opens) AS INTEGER) AS views
 FROM asset_opens ao
 JOIN assets a ON a.asset_id = ao.asset_id
 JOIN asset_tags aa ON aa.asset_id = a.asset_id
 JOIN tags au ON au.id = aa.tag_id
-GROUP BY au.id, au.name
-ORDER BY views DESC, au.name
+GROUP BY au.id, au.name, au.scope
+ORDER BY views DESC, au.name, au.id
 LIMIT ?1
 `
 
@@ -613,7 +616,9 @@ type TopOpenTagsParams struct {
 }
 
 type TopOpenTagsRow struct {
+	TagID string
 	Tag   string
+	Scope string
 	Views int64
 }
 
@@ -628,7 +633,12 @@ func (q *Queries) TopOpenTags(ctx context.Context, arg TopOpenTagsParams) ([]Top
 	var items []TopOpenTagsRow
 	for rows.Next() {
 		var i TopOpenTagsRow
-		if err := rows.Scan(&i.Tag, &i.Views); err != nil {
+		if err := rows.Scan(
+			&i.TagID,
+			&i.Tag,
+			&i.Scope,
+			&i.Views,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

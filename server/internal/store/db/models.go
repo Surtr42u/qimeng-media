@@ -259,7 +259,10 @@ type PortableEventIdentity struct {
 
 type Tag struct {
 	ID        string
+	Scope     string
 	Name      string
+	ParentID  sql.NullString
+	Hidden    int64
 	CreatedAt string
 }
 
