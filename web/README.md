@@ -6,7 +6,7 @@
 
 | 功能域 | 路由 | 页面 / 入口文件 | 核心 Hooks / Lib / 组件 |
 |---|---|---|---|
-| 路由与叠加保态 | `/app/*` | [`src/router.tsx`](src/router.tsx) | [`components/layout/AssetOverlayGroupLayout.tsx`](src/components/layout/AssetOverlayGroupLayout.tsx)、[`lib/route-keys.ts`](src/lib/route-keys.ts)、[`lib/overlay-dismiss.ts`](src/lib/overlay-dismiss.ts)、[`lib/navigation-back.ts`](src/lib/navigation-back.ts)、[`hooks/use-overlay-dismiss.ts`](src/hooks/use-overlay-dismiss.ts)、[`hooks/use-sidebar-back.ts`](src/hooks/use-sidebar-back.ts) |
+| 路由与叠加保态 | `/app/*` | [`src/router.tsx`](src/router.tsx) | [`components/layout/AssetOverlayGroupLayout.tsx`](src/components/layout/AssetOverlayGroupLayout.tsx)、[`components/shell/CommandPalette.tsx`](src/components/shell/CommandPalette.tsx)、[`components/ui/segmented-control.tsx`](src/components/ui/segmented-control.tsx)、[`lib/route-keys.ts`](src/lib/route-keys.ts)、[`lib/overlay-dismiss.ts`](src/lib/overlay-dismiss.ts)、[`lib/navigation-back.ts`](src/lib/navigation-back.ts)、[`hooks/use-overlay-dismiss.ts`](src/hooks/use-overlay-dismiss.ts)、[`hooks/use-sidebar-back.ts`](src/hooks/use-sidebar-back.ts) |
 | 首页（推荐/COS/排行） | `/app`、`/app/ranks` | [`pages/HomePage.tsx`](src/pages/HomePage.tsx)、[`pages/RanksPage.tsx`](src/pages/RanksPage.tsx) | [`hooks/use-assets.ts`](src/hooks/use-assets.ts)、[`components/media/`](src/components/media) |
 | 相册与四维筛选 | `/app/albums` | [`pages/AlbumsPage.tsx`](src/pages/AlbumsPage.tsx) | [`hooks/use-four-dim-filters.ts`](src/hooks/use-four-dim-filters.ts)、[`hooks/use-panel-filters.ts`](src/hooks/use-panel-filters.ts)、[`components/filters/FourDimFilterBar.tsx`](src/components/filters/FourDimFilterBar.tsx)、[`components/filters/PanelTagTree.tsx`](src/components/filters/PanelTagTree.tsx)、[`lib/tag-tree.ts`](src/lib/tag-tree.ts) |
 | 搜索页 | `/app/search` | [`pages/SearchPage.tsx`](src/pages/SearchPage.tsx)、[`pages/search-state.ts`](src/pages/search-state.ts) | `use-assets.ts`、`components/detail/AssetFileName.tsx` |
@@ -14,7 +14,7 @@
 | 我的（关注/收藏/历史） | `/app/mine` | [`pages/MinePage.tsx`](src/pages/MinePage.tsx) | [`hooks/use-mine-workspace.ts`](src/hooks/use-mine-workspace.ts)、[`hooks/use-history.ts`](src/hooks/use-history.ts) |
 | 数据统计与浏览回顾 | `/app/data`、`/app/data/review` | [`pages/DataPage.tsx`](src/pages/DataPage.tsx)、[`pages/BrowsingReviewPage.tsx`](src/pages/BrowsingReviewPage.tsx) | [`hooks/use-data-dashboard.ts`](src/hooks/use-data-dashboard.ts)、[`hooks/use-browsing-review.ts`](src/hooks/use-browsing-review.ts)、[`components/data/`](src/components/data) |
 | 作者管理与公开档案 | `/app/authors`、`/app/collection/...` | [`pages/AuthorsPage.tsx`](src/pages/AuthorsPage.tsx)、[`pages/CollectionPage.tsx`](src/pages/CollectionPage.tsx)、[`pages/collection-state.ts`](src/pages/collection-state.ts)、[`pages/CreatorProfilePage.tsx`](src/pages/CreatorProfilePage.tsx) | [`hooks/use-authors.ts`](src/hooks/use-authors.ts)、[`hooks/use-creator-profile.ts`](src/hooks/use-creator-profile.ts)、[`components/author/`](src/components/author) |
-| 上传与整理工作台 | `/app/maintenance/files/*` | [`pages/LibraryUploadPage.tsx`](src/pages/LibraryUploadPage.tsx)、[`pages/LibraryFilesPage.tsx`](src/pages/LibraryFilesPage.tsx)、[`pages/TrashPage.tsx`](src/pages/TrashPage.tsx) | `lib/upload-queue-store.ts`、`lib/upload-chunked.ts`、`lib/upload-attach.ts`、`lib/upload-persistence.ts`、[`hooks/use-file-ops.ts`](src/hooks/use-file-ops.ts)、[`components/manage/`](src/components/manage)（`UploadWorkbench`） |
+| 上传与整理工作台 | `/app/maintenance/files/*` | [`pages/LibraryUploadPage.tsx`](src/pages/LibraryUploadPage.tsx)、[`pages/LibraryFilesPage.tsx`](src/pages/LibraryFilesPage.tsx)、[`pages/TrashPage.tsx`](src/pages/TrashPage.tsx) | `lib/upload-queue-store.ts`、`lib/upload-chunked.ts`、`lib/upload-attach.ts`、`lib/upload-persistence.ts`、`lib/manage-library-memory.ts`、[`hooks/use-file-ops.ts`](src/hooks/use-file-ops.ts)、[`components/manage/`](src/components/manage)（`UploadWorkbench`、`ManageWorkbenchTabs`） |
 | 重复体检与维护仪表盘 | `/app/maintenance`、`/duplicates` | [`pages/MaintenancePage.tsx`](src/pages/MaintenancePage.tsx)、[`pages/DuplicatesPage.tsx`](src/pages/DuplicatesPage.tsx)、[`pages/StorageDetailsPage.tsx`](src/pages/StorageDetailsPage.tsx)、[`pages/ClientErrorsPage.tsx`](src/pages/ClientErrorsPage.tsx) | [`hooks/use-duplicates.ts`](src/hooks/use-duplicates.ts)、[`hooks/use-client-logs.ts`](src/hooks/use-client-logs.ts)、[`hooks/use-maintenance-monitor.ts`](src/hooks/use-maintenance-monitor.ts)、`lib/duplicates.ts`、`lib/similar-duplicates.ts`、`lib/diagnostic-bundles.ts`、[`components/maintenance/`](src/components/maintenance)、[`components/manage/`](src/components/manage)（`MaintenanceOverview`） |
 | 设置、库/词表/资料目录 | `/app/settings`、`/app/maintenance/files/backup` | [`pages/SettingsPage.tsx`](src/pages/SettingsPage.tsx)、[`pages/LibraryRegistryPage.tsx`](src/pages/LibraryRegistryPage.tsx)、[`pages/VocabularyEditPage.tsx`](src/pages/VocabularyEditPage.tsx)、[`pages/BackupImportExportPage.tsx`](src/pages/BackupImportExportPage.tsx) | [`hooks/use-config-form.ts`](src/hooks/use-config-form.ts)、[`hooks/use-libraries.ts`](src/hooks/use-libraries.ts)、[`hooks/use-maintenance-folder.ts`](src/hooks/use-maintenance-folder.ts)、[`lib/recommend-modes.ts`](src/lib/recommend-modes.ts)、[`components/manage/`](src/components/manage)（`SourceVocabularyCard`、`VocabularyGroupsCard`） |
 
@@ -25,10 +25,10 @@
 - **技术栈（禁擅改）**：React + Vite + TypeScript(strict) + Tailwind CSS 4 + shadcn/ui + TanStack Query + PWA 插件；动效零 JS 库（全 CSS / 原生 View Transition API，ADR-0031）。
 - **目录边界**：`src/api/`（`make sdk` 生成，禁手改）→ `src/hooks/`（唯一数据获取层）→ `src/components/` & `src/pages/`（纯渲染，禁 `fetch`/`axios`/运行时 SDK 导入，由 `tests/architecture.test.ts` AST 自动门禁校验；允许 SDK 纯类型与懒加载）。
 - **唯一传输例外**：`lib/upload-chunked.ts` 直接走 XHR（规避生成客户端缺 abort 与 403 拦截误伤，ADR-0028）。
-- **设计语言（ADR-0031 Aurora Glass）**：
-  - 暗色优先（默认深色，浅色「晨雾玻璃」）；主题默认值在 `index.html` 内联脚本与 `lib/theme.ts` 双写须同步；
-  - 视觉规范唯一源 = `src/tokens.css`（组件一律用 `var(--qm-*)`，禁硬编码颜色），样式层 = `src/styles/glass.css`（支持 `@supports` 无模糊退化）；
-  - 全局 `html { zoom: 1.1 }` 及三处补偿（radix popper / 图片查看器 `--zoom-inverse` / `:fullscreen zoom:1`）互指维护，不可单点修改。
+- **设计语言（Obsidian Clean · 净澈暗炭 + 轻玻璃浮层，演进自 ADR-0031）**：
+  - 暗色优先（默认净澈暗炭 `#111216`，浅色净澈浅灰白 `#F7F8FA`）；主题默认值在 `index.html` 内联脚本、`vite.config.ts` 与 `lib/theme.ts` 同步维护；
+  - 视觉规范唯一源 = `src/tokens.css`（组件一律用 `var(--qm-*)`，禁硬编码颜色），静态卡片走不透明实底 `--qm-panel`，磨砂玻璃仅用于漂浮层（顶栏/侧栏/筛选条/弹层/命令面板/FAB），`src/styles/glass.css` 支持 `@supports` 无模糊降级与 `prefers-reduced-motion`；
+  - 已彻底移除历史全局 `html { zoom: 1.1 }` 及全部反向 zoom 补偿，全站与全屏/查看器统一 1:1 逻辑像素坐标。
 
 ---
 

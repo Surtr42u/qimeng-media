@@ -54,7 +54,7 @@ npm run build     # 出包（产物在 src-tauri/target/release/bundle/）
 
 ## 行为说明
 
-- **保存前实例探活与直接启动自动追端口（`T-08`）**：设置窗提交地址（含可选备用穿透/远程地址 `fallback_urls`）后，在 Rust 侧向 `<normalized>/api/v1/instance` 发起匿名 `GET` 探活（5 秒超时、禁用重定向、限制 64 KiB 响应体，严格校验 HTTP 200 与非空 `instanceId` 并落盘 `server.json` 的 `instance_id`），失败不覆盖既有配置；无 `--server-url` 直接启动且主地址不可达时，本机回环按安全规则（禁符号链接、≤16 KiB、仅信任回环地址）读 `runtime-endpoint.json` 并探短备选端口（`8420/18420/28420/38420`），局域网 IP 探同主机备选端口及 UDP `18421` 发现，仍不可达再试 `fallback_urls`——所有候选均须先匿名校验 `instanceId` 与已保存 `instance_id` 严格一致后方更新 `ServerState` 导航守卫。
+- **保存前实例探活、一键局域网发现与启动自动追端口（`T-08`）**：设置窗（`ui/setup.html`，对齐三端 `Obsidian Clean` 暗/浅玻璃风格）提供 `discover_lan_servers` 一键局域网扫描（复用本机 `runtime-endpoint.json` 与 UDP `18421` 发现并逐个匿名探活 `/api/v1/instance`，首次无配置自动静默扫、点击候选胶囊回填主地址）；提交地址（含可选备用地址 `fallback_urls`）后在 Rust 侧发起匿名 `GET /api/v1/instance`（5 秒超时、禁用重定向、64 KiB 上限，校验 HTTP 200 与非空 `instanceId` 并落盘 `server.json` 的 `instance_id`），失败不覆盖既有配置；无 `--server-url` 直接启动且主地址不可达时按回环 `runtime-endpoint.json` / 短备选端口（`8420/18420/28420/38420`）/ UDP `18421` / `fallback_urls` 追端口，所有候选均须先匿名校验 `instanceId == cfg.instance_id` 后方更新 `ServerState`。
 - **完整 origin 导航与子窗守卫**：主窗与受管子窗的 `on_navigation` 与 `on_new_window` 均按完整 origin `(scheme, host, port_or_known_default)` 校验（处理 `http:80` / `https:443` 等价，保留 `about:blank` 兜底，拒绝跨 scheme、不同端口、不同主机与非法 scheme）。
 - **切换服务器自动关闭旧子窗**：探活成功并更新 `ServerState` 后、跳转主窗前，遍历关闭全部非 `main`、非 `setup` 子窗口，避免切服残留旧服原件子窗（`WindowEvent::Destroyed` 仅在主窗与设置窗均不存在时退出）。
 - **CSP（2026-09-20 审计 R14）**：`tauri.conf.json` 的 CSP 只注入本地页
