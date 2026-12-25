@@ -13,6 +13,10 @@ type Overview struct {
 	Assets                                        db.SummarizeAssetsRow
 	Sizes                                         db.SummarizeSourceSizesRow
 	Opens                                         db.SummarizeOpenWindowRow
+	Health                                        db.SummarizeLibraryHealthRow
+	Favorites                                     db.SummarizeFavoritesRow
+	Likes                                         db.SummarizeLikesRow
+	Growth                                        db.SummarizeLibraryGrowthRow
 	TodayViews, TotalViews, NormalCount, CosCount int64
 	Average                                       *float64
 	Window                                        stats.Totals
@@ -62,7 +66,25 @@ func LoadOverview(ctx context.Context, q *db.Queries, rng stats.Range, now time.
 	if result.NormalCount, err = q.CountRegularAssets(ctx); err != nil {
 		return result, err
 	}
-	if result.Opens, err = q.SummarizeOpenWindow(ctx, OpenWindowStart(rng, now)); err != nil {
+	fromTs := OpenWindowStart(rng, now)
+	if result.Opens, err = q.SummarizeOpenWindow(ctx, fromTs); err != nil {
+		return result, err
+	}
+	if result.Health, err = q.SummarizeLibraryHealth(ctx); err != nil {
+		return result, err
+	}
+	fromDay := ""
+	if start := WindowStart(rng, now); rng != stats.RangeAll && !start.IsZero() {
+		fromDay = store.FormatDay(start)
+	}
+	toDay := store.FormatDay(now)
+	if result.Favorites, err = q.SummarizeFavorites(ctx, fromTs); err != nil {
+		return result, err
+	}
+	if result.Likes, err = q.SummarizeLikes(ctx, db.SummarizeLikesParams{FromDay: fromDay, ToDay: toDay}); err != nil {
+		return result, err
+	}
+	if result.Growth, err = q.SummarizeLibraryGrowth(ctx, fromTs); err != nil {
 		return result, err
 	}
 	if result.Opens.Files > 0 {
