@@ -114,4 +114,20 @@ class StatsViewModelTest {
         assertEquals(listOf(null, TagScope.VIDEO, TagScope.IMAGE), mixed.map { it.scope })
         assertEquals("标签", mixed[1].query)
     }
+
+    @Test fun `统计主页保留新维度对象供健康与互动卡渲染`() = runTest {
+        val health = StatsLibraryHealthValues(everViewedFilesCount = 6, neverViewedFilesCount = 4)
+        val engagement = StatsEngagementValues(favoriteFilesCount = 5, windowFavoritesCount = 1, totalLikesCount = 20L, likedFilesCount = 4, windowLikesCount = 3)
+        val growth = StatsLibraryGrowthValues(windowAddedFilesCount = 2, windowAddedSizeBytes = 256L)
+        val repository = StatsTestRepository().apply {
+            overviewProvider = {
+                statsOverview().copy(libraryHealth = health, engagement = engagement, libraryGrowth = growth)
+            }
+        }
+        val vm = StatsViewModel(repository)
+        advanceUntilIdle()
+        assertEquals(health, vm.uiState.value.overview?.libraryHealth)
+        assertEquals(engagement, vm.uiState.value.overview?.engagement)
+        assertEquals(growth, vm.uiState.value.overview?.libraryGrowth)
+    }
 }

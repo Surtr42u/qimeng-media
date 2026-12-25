@@ -62,6 +62,31 @@ class SdkStatsRepositoryTest {
         assertEquals(27, value.viewedTagsCount)
         assertEquals(90, value.windowTotals.seconds)
         assertEquals(8, value.mediaTypeWindowTotals.getValue("animated_image").viewCount)
+        assertNull(value.libraryHealth)
+        assertNull(value.engagement)
+        assertNull(value.libraryGrowth)
+    }
+
+    @Test fun `统计总览完整映射库健康与互动及入库增长新字段`() = runTest {
+        val body = """{"totalFiles":100,"imageCount":70,"stillImageCount":55,"animatedImageCount":15,"videoCount":30,
+            "totalSizeBytes":4096,"viewedFilesCount":64,"viewedAuthorsCount":35,"viewedTagsCount":27,
+            "windowTotals":$total,"mediaTypeWindowTotals":$types,"sourceWindowTotals":$sources,
+            "libraryHealth":{"everViewedFilesCount":64,"neverViewedFilesCount":36,"authoredFilesCount":82,"taggedFilesCount":71,"unorganizedFilesCount":12},
+            "engagement":{"favoriteFilesCount":18,"windowFavoritesCount":4,"totalLikesCount":256,"likedFilesCount":45,"windowLikesCount":19},
+            "libraryGrowth":{"windowAddedFilesCount":11,"windowAddedSizeBytes":1024}}"""
+        val value = repository(body) { assertTrue(it.contains("range=day")) }.overview("day")
+        assertEquals(64, value.libraryHealth?.everViewedFilesCount)
+        assertEquals(36, value.libraryHealth?.neverViewedFilesCount)
+        assertEquals(82, value.libraryHealth?.authoredFilesCount)
+        assertEquals(71, value.libraryHealth?.taggedFilesCount)
+        assertEquals(12, value.libraryHealth?.unorganizedFilesCount)
+        assertEquals(18, value.engagement?.favoriteFilesCount)
+        assertEquals(4, value.engagement?.windowFavoritesCount)
+        assertEquals(256L, value.engagement?.totalLikesCount)
+        assertEquals(45, value.engagement?.likedFilesCount)
+        assertEquals(19, value.engagement?.windowLikesCount)
+        assertEquals(11, value.libraryGrowth?.windowAddedFilesCount)
+        assertEquals(1024L, value.libraryGrowth?.windowAddedSizeBytes)
     }
 
     @Test fun `真实SDK保留日期桶身份和同轴维度计数`() = runTest {

@@ -64,7 +64,42 @@ class StatsDetailViewModelTest {
         assertEquals(listOf(5, 3, 2), vm.uiState.value.distribution.map { it.count })
         assertEquals(mapOf("image" to 6, "video" to 3, "animated_image" to 2), vm.uiState.value.typeWindowViews)
         assertEquals(mapOf("normal" to 8, "cos" to 3), vm.uiState.value.sourceWindowViews)
+        assertNull(vm.uiState.value.overviewValues?.libraryHealth)
+        assertNull(vm.uiState.value.overviewValues?.engagement)
+        assertNull(vm.uiState.value.overviewValues?.libraryGrowth)
         assertTrue(repository.trendCalls.isEmpty())
+    }
+
+    @Test fun `分布模式透传库健康互动与入库增长明细`() = runTest {
+        val health = StatsLibraryHealthValues(
+            everViewedFilesCount = 6,
+            neverViewedFilesCount = 4,
+            authoredFilesCount = 8,
+            taggedFilesCount = 7,
+            unorganizedFilesCount = 1,
+        )
+        val engagement = StatsEngagementValues(
+            favoriteFilesCount = 5,
+            windowFavoritesCount = 2,
+            totalLikesCount = 42L,
+            likedFilesCount = 9,
+            windowLikesCount = 7,
+        )
+        val growth = StatsLibraryGrowthValues(windowAddedFilesCount = 3, windowAddedSizeBytes = 512L)
+        val repository = StatsTestRepository().apply {
+            overviewProvider = {
+                statsOverview().copy(
+                    libraryHealth = health,
+                    engagement = engagement,
+                    libraryGrowth = growth,
+                )
+            }
+        }
+        val vm = StatsDetailViewModel(handle(StatsDetailMode.DISTRIBUTION), repository, MediaBatchIndex())
+        advanceUntilIdle()
+        assertEquals(health, vm.uiState.value.overviewValues?.libraryHealth)
+        assertEquals(engagement, vm.uiState.value.overviewValues?.engagement)
+        assertEquals(growth, vm.uiState.value.overviewValues?.libraryGrowth)
     }
 
     @Test fun `作者标签摘要保留未截断总数`() = runTest {

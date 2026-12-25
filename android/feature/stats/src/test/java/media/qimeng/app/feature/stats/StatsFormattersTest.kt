@@ -1,6 +1,13 @@
 package media.qimeng.app.feature.stats
 
+import media.qimeng.app.core.model.ReviewHourValues
+import media.qimeng.app.core.model.StatsEngagementValues
+import media.qimeng.app.core.model.StatsLibraryGrowthValues
+import media.qimeng.app.core.model.StatsLibraryHealthValues
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -134,5 +141,75 @@ class StatsFormattersTest {
         assertEquals(0, rankProgressPercent(0, 50))
         assertEquals(0, rankProgressPercent(10, 0))
         assertEquals(0, rankProgressPercent(0, 0))
+    }
+
+    @Test
+    fun `详情页紧凑计数支持Long域`() {
+        assertEquals("0", formatCountDetail(0L))
+        assertEquals("1.2k", formatCountDetail(1_234L))
+        assertEquals("12.3万", formatCountDetail(123_456L))
+    }
+
+    @Test
+    fun `覆盖率百分比与扩展字段存在性边界`() {
+        assertNull(coveragePercent(0, 0))
+        assertNull(coveragePercent(5, -1))
+        assertEquals(0, coveragePercent(0, 100))
+        assertEquals(0, coveragePercent(-3, 100))
+        assertEquals(67, coveragePercent(2, 3))
+        assertEquals(100, coveragePercent(120, 100))
+
+        assertFalse(statsOverview().hasLibraryInsightData())
+        assertTrue(statsOverview().copy(libraryHealth = StatsLibraryHealthValues()).hasLibraryInsightData())
+        assertTrue(statsOverview().copy(engagement = StatsEngagementValues()).hasLibraryInsightData())
+        assertTrue(statsOverview().copy(libraryGrowth = StatsLibraryGrowthValues()).hasLibraryInsightData())
+    }
+
+    @Test
+    fun `浏览回顾环比百分比与徽标格式`() {
+        assertNull(reviewDeltaPercent(10, 0))
+        assertNull(reviewDeltaPercent(10, -5))
+        assertEquals(50, reviewDeltaPercent(6, 4))
+        assertEquals(-25, reviewDeltaPercent(3, 4))
+        assertEquals(0, reviewDeltaPercent(4, 4))
+        assertEquals("+50%", formatReviewDeltaBadge(50))
+        assertEquals("-25%", formatReviewDeltaBadge(-25))
+        assertEquals("0%", formatReviewDeltaBadge(0))
+    }
+
+    @Test
+    fun `探索回访拆分恒和为100且空值返回null`() {
+        assertNull(explorationSplitPercents(0, 0))
+        assertNull(explorationSplitPercents(-1, -2))
+        assertEquals(ExplorationSplit(100, 0), explorationSplitPercents(5, 0))
+        assertEquals(ExplorationSplit(0, 100), explorationSplitPercents(0, 5))
+        assertEquals(ExplorationSplit(33, 67), explorationSplitPercents(2, 4))
+        val odd = explorationSplitPercents(1, 2)!!
+        assertEquals(100, odd.firstPercent + odd.repeatPercent)
+    }
+
+    @Test
+    fun `峰值活跃小时按时长优先再看次数与较早小时`() {
+        assertNull(peakActiveHour(emptyList()))
+        assertNull(peakActiveHour((0..23).map { ReviewHourValues(it, views = 0, seconds = 0) }))
+
+        val bySeconds = listOf(
+            ReviewHourValues(9, views = 10, seconds = 120),
+            ReviewHourValues(21, views = 4, seconds = 300),
+            ReviewHourValues(22, views = 8, seconds = 300),
+        )
+        assertEquals(22, peakActiveHour(bySeconds)?.hour)
+
+        val tiedSecondsAndViews = listOf(
+            ReviewHourValues(21, views = 5, seconds = 300),
+            ReviewHourValues(22, views = 5, seconds = 300),
+        )
+        assertEquals(21, peakActiveHour(tiedSecondsAndViews)?.hour)
+
+        val viewsOnly = listOf(
+            ReviewHourValues(8, views = 0, seconds = 0),
+            ReviewHourValues(14, views = 3, seconds = 0),
+        )
+        assertEquals(14, peakActiveHour(viewsOnly)?.hour)
     }
 }

@@ -27,7 +27,7 @@ internal data class DistributionRowUi(val label: String, val metrics: List<Distr
 // ==================== 模式内容装配（旧版 renderFavorites/renderAuthorsTags/renderDistribution 数据口径） ====================
 
 /** 档位 → 洞察行「近X」用字（旧版 rangeLabel 逐字：7天/30天/全部时间，注意「全部时间」非「全部」） */
-private fun rangeLabel(range: StatsRangeOption): String = when (range) {
+internal fun rangeLabel(range: StatsRangeOption): String = when (range) {
     StatsRangeOption.SEVEN_DAYS -> "7天"
     StatsRangeOption.THIRTY_DAYS -> "30天"
     StatsRangeOption.ALL -> "全部时间"

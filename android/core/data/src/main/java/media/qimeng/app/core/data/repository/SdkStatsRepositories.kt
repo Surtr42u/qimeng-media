@@ -17,6 +17,9 @@ import media.qimeng.app.core.model.ThumbnailCacheProgress
 import media.qimeng.app.core.model.MostViewedEntry
 import media.qimeng.app.core.model.RankingEntry
 import media.qimeng.app.core.model.RecommendMode
+import media.qimeng.app.core.model.StatsEngagementValues
+import media.qimeng.app.core.model.StatsLibraryGrowthValues
+import media.qimeng.app.core.model.StatsLibraryHealthValues
 import media.qimeng.app.core.model.StatsOverviewValues
 import media.qimeng.app.core.model.StatsTotals
 import media.qimeng.app.core.model.STATS_PROTOCOL_UPDATE_MESSAGE
@@ -83,6 +86,30 @@ class SdkStatsRepository @Inject constructor(
             animatedImageSizeBytes = overview.perTypeSizeBytes?.animatedImage ?: 0L,
             normalSizeBytes = overview.perSourceSizeBytes?.normal ?: 0L,
             cosSizeBytes = overview.perSourceSizeBytes?.cos ?: 0L,
+            libraryHealth = overview.libraryHealth?.let {
+                StatsLibraryHealthValues(
+                    everViewedFilesCount = it.everViewedFilesCount,
+                    neverViewedFilesCount = it.neverViewedFilesCount,
+                    authoredFilesCount = it.authoredFilesCount,
+                    taggedFilesCount = it.taggedFilesCount,
+                    unorganizedFilesCount = it.unorganizedFilesCount,
+                )
+            },
+            engagement = overview.engagement?.let {
+                StatsEngagementValues(
+                    favoriteFilesCount = it.favoriteFilesCount,
+                    windowFavoritesCount = it.windowFavoritesCount,
+                    totalLikesCount = it.totalLikesCount,
+                    likedFilesCount = it.likedFilesCount,
+                    windowLikesCount = it.windowLikesCount,
+                )
+            },
+            libraryGrowth = overview.libraryGrowth?.let {
+                StatsLibraryGrowthValues(
+                    windowAddedFilesCount = it.windowAddedFilesCount,
+                    windowAddedSizeBytes = it.windowAddedSizeBytes,
+                )
+            },
         )
     }
 

@@ -39,6 +39,39 @@ data class StatsOverviewValues(
     val normalSizeBytes: Long = 0,
     /** COS 来源（关联 COS 作者）资产大小求和（字节；谓词同 sourceCosCount） */
     val cosSizeBytes: Long = 0,
+    /** 库健康与整理度（旧服务端未返回时为 null） */
+    val libraryHealth: StatsLibraryHealthValues? = null,
+    /** 收藏与点赞互动汇总（旧服务端未返回时为 null） */
+    val engagement: StatsEngagementValues? = null,
+    /** 选定时间窗口新入库增量（旧服务端未返回时为 null） */
+    val libraryGrowth: StatsLibraryGrowthValues? = null,
+)
+
+/**
+ * 当前现存媒体库健康度与整理覆盖率（静态库存口径，不随时间窗口变化；
+ * everViewedFilesCount + neverViewedFilesCount = totalFiles）。
+ */
+data class StatsLibraryHealthValues(
+    val everViewedFilesCount: Int = 0,
+    val neverViewedFilesCount: Int = 0,
+    val authoredFilesCount: Int = 0,
+    val taggedFilesCount: Int = 0,
+    val unorganizedFilesCount: Int = 0,
+)
+
+/** 现存资产收藏与点赞互动汇总（兼含当前全量与选定时间窗口增量；all 窗口增量等于全量）。 */
+data class StatsEngagementValues(
+    val favoriteFilesCount: Int = 0,
+    val windowFavoritesCount: Int = 0,
+    val totalLikesCount: Long = 0L,
+    val likedFilesCount: Int = 0,
+    val windowLikesCount: Int = 0,
+)
+
+/** 选定时间窗口内新入库现存资产增量（all 窗口等于总文件数与总容量）。 */
+data class StatsLibraryGrowthValues(
+    val windowAddedFilesCount: Int = 0,
+    val windowAddedSizeBytes: Long = 0L,
 )
 
 /**

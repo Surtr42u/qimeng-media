@@ -107,6 +107,14 @@ fun StatsScreen(
                 onOpen = { onOpenDetail(StatsDetailMode.DISTRIBUTION, state.selectedRange) },
             )
         }
+        state.overview?.takeIf { it.hasLibraryInsightData() }?.let { overview ->
+            item {
+                LibraryHealthEngagementCard(
+                    overview = overview,
+                    onOpenDetail = { onOpenDetail(StatsDetailMode.DISTRIBUTION, state.selectedRange) },
+                )
+            }
+        }
         item {
             BrowsingReviewEntry(onOpen = { onOpenDetail(StatsDetailMode.REVIEW, state.selectedRange) })
         }
@@ -433,7 +441,7 @@ private const val TREND_EMPTY_TEXT = "暂无趋势数据"
  * 统计卡圆角（2026-09-13 用户终裁对齐旧版截图：旧版全部统计卡走 bg_stat_card
  * drawable，corners=20dp 纯色填充；此前用主题默认 shape 圆角偏小）
  */
-private val STAT_CARD_CORNER_RADIUS = 20.dp
+internal val STAT_CARD_CORNER_RADIUS = 20.dp
 
 /** 趋势图固定高度（一屏内不挤压列表；纯展示尺寸） */
 private const val TREND_CHART_HEIGHT_DP = 200
@@ -455,7 +463,7 @@ private const val TOP_EMPTY_TEXT = "暂无数据"
 
 /** 日间统计与柔白背景保持同色材质；深色保留原软表面。 */
 @Composable
-private fun statsCardColor() = if (isQimengDarkTheme()) {
+internal fun statsCardColor() = if (isQimengDarkTheme()) {
     MaterialTheme.colorScheme.surfaceVariant
 } else {
     MaterialTheme.colorScheme.surfaceContainerLow
