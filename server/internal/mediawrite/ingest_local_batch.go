@@ -380,36 +380,84 @@ func (s *Service) attachIngestTags(ctx context.Context, assetID string, rawTags 
 	}
 	defer s.rollback(tx, "写入初始标签")
 	qtx := s.q.WithTx(tx)
+
+	asset, err := qtx.GetAsset(ctx, assetID)
+	if err != nil {
+		return fail(InternalFailure, "读取入库资产作用域", err)
+	}
+	assetScope := TagScopeForMediaType(asset.MediaType)
+	if !IsValidTagScope(assetScope) {
+		return fail(InvalidIngestMetadata, "资产媒体类型不支持标签作用域", nil)
+	}
+	allTags, err := qtx.ListAllTags(ctx)
+	if err != nil {
+		return fail(InternalFailure, "读取标签树", err)
+	}
+	tree := NewTagTree(allTags)
 	nowStr := store.FormatTimestamp(s.now())
 
-	seen := make(map[string]struct{}, len(rawTags))
+	resolvedIDs := make([]string, 0, len(rawTags))
+	seenInput := make(map[string]struct{}, len(rawTags))
 	for _, raw := range rawTags {
-		name := strings.TrimSpace(raw)
-		if name == "" {
+		token := strings.TrimSpace(raw)
+		if token == "" {
 			continue
 		}
-		if _, dup := seen[name]; dup {
+		if _, dup := seenInput[token]; dup {
 			continue
 		}
-		seen[name] = struct{}{}
-		tag, gerr := qtx.GetTagByName(ctx, name)
+		seenInput[token] = struct{}{}
+
+		tag, ok := tree.byID[token]
+		if ok {
+			if tag.Scope != assetScope {
+				return fail(InvalidIngestMetadata,
+					fmt.Sprintf("标签 %s 属于 %s 标签池，不能挂载到 %s 资产", tag.Name, tag.Scope, assetScope), nil)
+			}
+			resolvedIDs = append(resolvedIDs, tag.ID)
+			continue
+		}
+
+		byName, gerr := qtx.GetTagByScopeAndName(ctx, db.GetTagByScopeAndNameParams{
+			Scope: assetScope,
+			Name:  token,
+		})
 		if errors.Is(gerr, sql.ErrNoRows) {
-			tag, gerr = qtx.CreateTag(ctx, db.CreateTagParams{
+			byName, gerr = qtx.CreateScopedTag(ctx, db.CreateScopedTagParams{
 				ID:        uuid.NewString(),
-				Name:      name,
+				Scope:     assetScope,
+				Name:      token,
 				CreatedAt: nowStr,
 			})
+			if gerr == nil {
+				tree.byID[byName.ID] = byName
+			}
 		}
 		if gerr != nil {
 			return fail(InternalFailure, "解析或创建初始标签", gerr)
 		}
-		if err := qtx.AddAssetTag(ctx, db.AddAssetTagParams{
-			AssetID:   assetID,
-			TagID:     tag.ID,
-			CreatedAt: nowStr,
-			Origin:    store.OriginClient,
-		}); err != nil {
-			return fail(InternalFailure, "绑定初始标签", err)
+		resolvedIDs = append(resolvedIDs, byName.ID)
+	}
+
+	seenExpanded := make(map[string]struct{}, len(resolvedIDs)*2)
+	for _, id := range resolvedIDs {
+		for _, ancID := range tree.AncestorsAndSelf(id) {
+			ancTag, exists := tree.byID[ancID]
+			if !exists || ancTag.Scope != assetScope {
+				continue
+			}
+			if _, dup := seenExpanded[ancID]; dup {
+				continue
+			}
+			seenExpanded[ancID] = struct{}{}
+			if err := qtx.AddAssetTagIgnore(ctx, db.AddAssetTagIgnoreParams{
+				AssetID:   assetID,
+				TagID:     ancID,
+				CreatedAt: nowStr,
+				Origin:    store.OriginClient,
+			}); err != nil {
+				return fail(InternalFailure, "绑定初始标签", err)
+			}
 		}
 	}
 	if err := qtx.TouchAssetTagSet(ctx, db.TouchAssetTagSetParams{

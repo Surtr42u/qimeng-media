@@ -47,6 +47,7 @@ const (
 	codeTooLarge           = "TOO_LARGE"
 	codeThumbnailFailed    = "THUMBNAIL_FAILED"
 	codeTagExists          = "TAG_EXISTS"
+	codeTagHasChildren     = "TAG_HAS_CHILDREN"
 	codeSignatureMissing   = "SIGNATURE_MISSING"
 	codeScanInProgress     = "SCAN_IN_PROGRESS"
 	codePathNotFound       = "PATH_NOT_FOUND"

@@ -235,9 +235,39 @@ function Write-SelectedPortFile {
     Set-Content -LiteralPath $PortFile -Value ([string]$SelectedPort) -NoNewline -Encoding utf8NoBOM
 }
 
+function Get-FallbackPortPool {
+    param(
+        [string]$RawValue = [Environment]::GetEnvironmentVariable('QIMENG_FALLBACK_PORTS'),
+        [int[]]$DefaultPorts = @(18420, 28420, 38420),
+        [int[]]$ReservedPorts = @(18421)
+    )
+
+    $result = New-Object System.Collections.Generic.List[int]
+    $seen = [System.Collections.Generic.HashSet[int]]::new()
+    if ([string]::IsNullOrWhiteSpace($RawValue)) {
+        foreach ($p in @($DefaultPorts)) {
+            if ($p -lt 1 -or $p -gt 65535) { continue }
+            if ($ReservedPorts -contains $p) { continue }
+            if ($seen.Add($p)) { $result.Add($p) }
+        }
+        return $result.ToArray()
+    }
+    foreach ($token in ($RawValue -split ',')) {
+        $trimmed = $token.Trim()
+        if ($trimmed -notmatch '^\d{1,5}$') { continue }
+        $p = [int]$trimmed
+        if ($p -lt 1 -or $p -gt 65535) { continue }
+        if ($ReservedPorts -contains $p) { continue }
+        if ($seen.Add($p)) { $result.Add($p) }
+    }
+    return $result.ToArray()
+}
+
 function Select-FallbackPort {
     param(
         [object[]]$ExcludedRanges = @(),
+        [int[]]$PreferredFallbackPorts,
+        [int]$ExcludePort = 0,
         [int]$MinPort = 18422,
         [int]$MaxPort = 48420,
         [int[]]$ReservedPorts = @(18421),
@@ -250,12 +280,31 @@ function Select-FallbackPort {
     if ($MinPort -lt 1 -or $MaxPort -gt 65535 -or $MinPort -gt $MaxPort -or $MaxAttempts -lt 1) {
         return $null
     }
+    if (-not $PSBoundParameters.ContainsKey('PreferredFallbackPorts')) {
+        $PreferredFallbackPorts = @(Get-FallbackPortPool -ReservedPorts $ReservedPorts)
+    }
+
     $tried = [System.Collections.Generic.HashSet[int]]::new()
+    # 第 1 阶段：按序尝试确定性短备选端口池（默认 18420, 28420, 38420；支持 QIMENG_FALLBACK_PORTS 覆写）。
+    foreach ($candidate in @($PreferredFallbackPorts)) {
+        if ($candidate -lt 1 -or $candidate -gt 65535) { continue }
+        if ($candidate -eq $ExcludePort) { continue }
+        if (-not $tried.Add($candidate)) { continue }
+        if ($ReservedPorts -contains $candidate) { continue }
+        if (@(Get-ReservedRangesForPort -Ranges $ExcludedRanges -Port $candidate).Count -gt 0) { continue }
+        if (@(& $GetListeners $candidate).Count -gt 0) { continue }
+        $probe = & $ProbePort $candidate
+        if ($null -ne $probe -and $probe.Status -eq 'Listening') {
+            return $candidate
+        }
+    }
+
+    # 第 2 阶段：短备选池全部不可用时兜底随机端口范围。
     for ($i = 0; $i -lt $MaxAttempts; $i++) {
         $candidate = [int](& $NextRandom $MinPort $MaxPort)
         if ($candidate -lt 1 -or $candidate -gt 65535) { continue }
-        if ($tried.Contains($candidate)) { continue }
-        [void]$tried.Add($candidate)
+        if ($candidate -eq $ExcludePort) { continue }
+        if (-not $tried.Add($candidate)) { continue }
         if ($ReservedPorts -contains $candidate) { continue }
         if (@(Get-ReservedRangesForPort -Ranges $ExcludedRanges -Port $candidate).Count -gt 0) { continue }
         if (@(& $GetListeners $candidate).Count -gt 0) { continue }
@@ -293,16 +342,16 @@ Write-Host ('[preflight] 检查监听端口 {0}（来源：{1}）...' -f $Port, 
 $existingListeners = @(Get-PortListeners -Port $Port)
 if ($existingListeners.Count -gt 0) {
     if ($AutoFallback) {
-        Write-Host ('[WARN] 首选端口 {0} 已被其他进程占用，自动切换空闲随机端口（不会结束任何进程）。' -f $Port)
+        Write-Host ('[WARN] 首选端口 {0} 已被其他进程占用，自动切换备选/空闲端口（不会结束任何进程）。' -f $Port)
         Write-PortOwners $existingListeners
         $ranges = @(Get-ExcludedTcpPortRanges -Lines @(Get-ExcludedTcpRangeLines))
-        $fallbackPort = Select-FallbackPort -ExcludedRanges $ranges
+        $fallbackPort = Select-FallbackPort -ExcludedRanges $ranges -ExcludePort $Port
         if ($null -ne $fallbackPort) {
-            Write-Host ('[OK] 已自动选择空闲随机端口 {0}（原首选端口 {1} 被占用）。' -f $fallbackPort, $Port)
+            Write-Host ('[OK] 已自动选择备选/空闲端口 {0}（原首选端口 {1} 被占用）。' -f $fallbackPort, $Port)
             Write-SelectedPortFile -PortFile $PortFile -SelectedPort $fallbackPort
             exit 0
         }
-        Write-Host '[ERROR] 未能在 18422..48420 内找到可用空闲端口；后端不会启动。'
+        Write-Host '[ERROR] 未能在备选端口池及 18422..48420 内找到可用空闲端口；后端不会启动。'
         exit 4
     }
     Write-Host ('[ERROR] 端口 {0} 已被占用；后端不会启动。' -f $Port)
@@ -327,15 +376,15 @@ if ($AutoFallback) {
     } else {
         ('绑定失败：' + $probe.Message)
     }
-    Write-Host ('[WARN] 首选端口 {0} {1}，自动切换空闲随机端口...' -f $Port, $reason)
+    Write-Host ('[WARN] 首选端口 {0} {1}，自动切换备选/空闲端口...' -f $Port, $reason)
     $ranges = @(Get-ExcludedTcpPortRanges -Lines @(Get-ExcludedTcpRangeLines))
-    $fallbackPort = Select-FallbackPort -ExcludedRanges $ranges
+    $fallbackPort = Select-FallbackPort -ExcludedRanges $ranges -ExcludePort $Port
     if ($null -ne $fallbackPort) {
-        Write-Host ('[OK] 已自动选择空闲随机端口 {0}（原首选端口 {1} 不可用，无需停 winnat）。' -f $fallbackPort, $Port)
+        Write-Host ('[OK] 已自动选择备选/空闲端口 {0}（原首选端口 {1} 不可用，无需停 winnat）。' -f $fallbackPort, $Port)
         Write-SelectedPortFile -PortFile $PortFile -SelectedPort $fallbackPort
         exit 0
     }
-    Write-Host '[ERROR] 未能在 18422..48420 内找到可用空闲端口；后端不会启动。'
+    Write-Host '[ERROR] 未能在备选端口池及 18422..48420 内找到可用空闲端口；后端不会启动。'
     exit 4
 }
 

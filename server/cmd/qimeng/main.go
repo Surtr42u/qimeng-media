@@ -115,6 +115,15 @@ func main() {
 		return
 	}
 
+	// 受控 sidecar 标签导入子命令（ADR-0060 / T-02：默认 dry-run，写入前校验完整性与热备快照）。
+	if len(os.Args) > 1 && os.Args[1] == importTagSidecarCommand {
+		if err := runImportTagSidecarCommand(os.Args[2:], os.Stdout, bootLogger); err != nil {
+			bootLogger.Error("sidecar 标签导入失败", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	configPath := flag.String("config", "config.yaml", "配置文件路径（yaml，可不存在；环境变量始终优先于文件）")
 	showVersion := flag.Bool("version", false, "输出构建身份 JSON 后退出；不加载配置、不创建数据目录")
 	flag.Parse()
@@ -436,7 +445,12 @@ func main() {
 		logger.Warn("首选监听端口不可用，已自动切换至空闲端口",
 			"fallbackFrom", cfg.Listen, "listen", actualListen, "port", actualPort)
 	}
-	ep := buildRuntimeEndpoint(os.Getpid(), actualPort, actualListen, time.Now())
+	instanceID, err := store.EnsureInstanceID(context.Background(), conn)
+	if err != nil {
+		logger.Error("读取或初始化实例身份失败", "error", err)
+		os.Exit(1)
+	}
+	ep := buildRuntimeEndpoint(os.Getpid(), actualPort, actualListen, instanceID, time.Now())
 	if epErr := writeRuntimeEndpoint(cfg.DataDir, ep); epErr != nil {
 		logger.Warn("写入运行时端点文件失败（不影响服务监听）", "file", runtimeEndpointFile, "error", epErr)
 	}

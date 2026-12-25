@@ -226,11 +226,18 @@ func requiredAIScope(method, path string) (aiauth.Scope, string, bool) {
 			return aiauth.ScopeAssetDelete, "asset.delete", true
 		}
 		return "", "", false
-	case path == "/api/v1/tags" || strings.HasPrefix(path, "/api/v1/tags/"):
+	case path == "/api/v1/tags":
 		if read {
 			return aiauth.ScopeRead, "read", true
 		}
-		return aiauth.ScopeTagWrite, "tag.write", true
+		if method == http.MethodPost {
+			return aiauth.ScopeTagWrite, "tag.write", true
+		}
+		return "", "", false
+	case strings.HasPrefix(path, "/api/v1/tags/"):
+		// PATCH / DELETE /api/v1/tags/{tagId} 涉及改树结构、隐标签与删标签池，
+		// 维持管理员会话独占，禁止 AI 凭据直接修改或删除标签池（ADR-0060 / T-04）。
+		return "", "", false
 	case path == "/api/v1/sources/custom" || path == "/api/v1/sources/custom-groups":
 		if read {
 			return aiauth.ScopeRead, "read", true

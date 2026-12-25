@@ -5,6 +5,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 
 	"qimeng-media/server/internal/filing"
 	"qimeng-media/server/internal/httpapi/gen"
+	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/search"
 	"qimeng-media/server/internal/store"
 )
@@ -320,7 +322,9 @@ func newAssetFilters(params gen.GetApiV1AssetsParams, directory *string, tzOffse
 		f.AuthorID = nullStr(*params.AuthorId)
 	}
 	if params.TagIds != nil && len(*params.TagIds) > 0 {
-		f.TagIdsJson = jsonString(*params.TagIds)
+		if groups := mediawrite.ExpandTagFilterGroups(nil, *params.TagIds); len(groups) > 0 {
+			f.TagIdsJson = jsonValue(groups)
+		}
 	}
 	f.TagMode = "fuzzy"
 	if params.TagMode != nil && *params.TagMode == gen.Exact {
@@ -374,6 +378,26 @@ func newAssetFilters(params gen.GetApiV1AssetsParams, directory *string, tzOffse
 		f.SourceOrigin = nullStr(string(*params.SourceOrigin))
 	}
 	return f
+}
+
+// expandTagFilterGroups 在列表/计数/日期桶查询之前，将请求的 tagIds 经内存标签树
+// 展开为二维 JSON 数组 [["root","child1"],["tag2"]]（ADR-0060 子树筛选语义）。
+// 未传 tagIds 时保持 f.TagIdsJson 为 nil（不触发额外查库，也不破坏 fileDate 窄路径）。
+func (s *Server) expandTagFilterGroups(ctx context.Context, tagIDs *[]string, f *assetFilters) error {
+	if tagIDs == nil || len(*tagIDs) == 0 {
+		return nil
+	}
+	allTags, err := s.q.ListAllTags(ctx)
+	if err != nil {
+		return err
+	}
+	groups := mediawrite.ExpandTagFilterGroups(allTags, *tagIDs)
+	if len(groups) == 0 {
+		f.TagIdsJson = nil
+		return nil
+	}
+	f.TagIdsJson = jsonValue(groups)
+	return nil
 }
 
 // splitCharacters 按 '+'/'x'/'&'/空格 分隔拆多角色表达
