@@ -78,6 +78,7 @@ desktop/
     ├── icons/              # `npm run icon` 生成，勿手工编辑
     └── src/
         ├── main.rs             # 窗口/托盘/命令编排 + 启动追端口 + 主/子窗守卫 + 切服关子窗
+        ├── diag.rs             # 壳侧生命周期诊断落盘（exe 旁 qimeng-shell.log，不入库）
         ├── endpoint_resolve.rs # 回环 runtime-endpoint.json / 短备选端口 / UDP 18421 / fallback_urls 同 instanceId 追端口（带单测）
         ├── probe.rs            # 保存前与启动追端口匿名 /api/v1/instance 探活与响应校验（带单测）
         ├── server_config.rs    # 地址规范化 + 完整 origin 导航守卫纯函数 + server.json（兼容旧单字段与 instance_id/fallback_urls）

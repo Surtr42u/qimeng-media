@@ -36,7 +36,7 @@
 - **`uploadId` 与 7 天去重**：直传 query 与分片创建 body 可选 `uploadId`（UUID）与 `sourceMtime`（Unix 毫秒）。新任务重试不得换 `uploadId`；完成凭据与资产同事务保留 7 天，同参重放原资产（不重计数/富化/通知），参数冲突 `409 UPLOAD_ID_CONFLICT`，原资产已删 `410 UPLOAD_ASSET_GONE`。旧无 ID 直传仍兼容但不承诺去重。
 - **`sourceMtime` 约定**：缺省取接收时间；Android 首次上传固定入队时间并同步写归档副本、再传透传该时间；`addedAt` 始终为当前实例入库时刻，日期筛选用 `modifiedAt`（详述见 [domain/files](../domain/files.md#上传目标时间与重试边界adr-00420049)）。
 - **容量与存储错误码**：会话数/暂存总预算含孤儿分片，超额 `429 UPLOAD_CAPACITY`；目录/余量不可用 `507 STORAGE_UNAVAILABLE`（配置见 [server/README](../../server/README.md#上传与存储预算)）。
-- **客户端持久化与 AI 工具**：Web IndexedDB 故障可见且支持本地 IO 重试（不重发上传/换 ID），终态删失败写本地 `terminal` 标记；AI 侧现行上传入口为 `asset.ingest(mode='upload')`（单文件纯上传，Go scope 为 `asset.upload`，用稳定 `operationId` 作 `uploadId` 并支持 `dryRun=true`；注意当前静默忽略附带元数据字段）；仅库内已投放文件才调 `library.manage(action='scan')` 并查状态核验。
+- **客户端持久化与 AI 工具**：Web IndexedDB 故障可见且支持本地 IO 重试（不重发上传/换 ID），终态删失败写本地 `terminal` 标记；AI 侧现行上传入口为 `asset.ingest(mode='upload')`（支持单文件与批量 ≤100 项，Go scope 为 `asset.upload`，用稳定 `operationId` 派生 `uploadId` 并支持 `dryRun=true`；上传后按资产所属 `scope` 自动串联 `asset.update` 写入元数据并回读校验，串联需 `asset.write`、新建标签需 `tag.write`，半成功返 `status="partial"` 与 `nextAction`，严禁重复上传）；仅库内已投放文件才调 `library.manage(action='scan')` 并查状态核验。
 
 ## 上传整理（本机同步，Phase 1 已退役）
 

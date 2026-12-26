@@ -1,3 +1,13 @@
+## docs(repo): 巡查并对齐全仓现行文档至 master@21cb2d9e / schema 0031（2026-12-26 第七百七十四笔）
+
+执行 AI：Gemini Helium（极高思考强度，主代理巡查与跨文档现态对齐）
+
+- **过时描述修正与现态对齐**：
+  - **交接、能力与计划基线**：[`HANDOVER.md`](HANDOVER.md) 补齐 [PR #107](https://github.com/Surtr42u/qimeng-media/pull/107)（`master@21cb2d9e`）并区分已装机产物（PC/桌面 `29a50b3e`、Android `303e6b45`）与已合入源码待重装内容；[`CAPABILITY_MAP.md`](CAPABILITY_MAP.md) 清除多处停留在 `061ef641`/`dbc84433`/`87a77cca` 与「`OBS-2` 待排查」的旧描述；[`PROJECT_PLAN.md`](PROJECT_PLAN.md) 补记 PR #106/#107 收官状态。
+  - **架构与模块代码地图**：[`ARCHITECTURE.md`](ARCHITECTURE.md) 维护日期更新为 `2026-12-26`、`sourcematcher` 内置组数 `130 → 133`（核对 `source_groups_data.go` 实测 133 组），并补齐 `diagbundle`/`buildinfo`/`safego` 三包；[`server/README.md`](../server/README.md) 补齐 `internal/libraryrevision/`；[`desktop/README.md`](../desktop/README.md) 补齐 `diag.rs`；[`SECURITY.md`](SECURITY.md) 代码落点补齐 `endpoint_resolve.rs`。
+  - **API / 领域 / 外部 AI 文档与历史外观留档**：[`docs/api/browse.md`](api/browse.md) 内置组数 `130 → 133`；[`docs/api/files.md`](api/files.md) 将 `asset.ingest(mode='upload')` 由旧「单文件纯上传、静默忽略元数据」对齐至现行批量 ≤100 项 + 自动串联 `asset.update` 与 `status="partial"`；[`docs/domain/authors.md`](domain/authors.md) 将 COS 推荐流说明由旧「十维打分」对齐至动态自适应推荐算法 v2；[`docs/domain/migration.md`](domain/migration.md) 历史迁移范围 `0001–0029 → 0001–0031`；[`docs/ANDROID_UI_TASKBOOK.md`](ANDROID_UI_TASKBOOK.md) 现行日间底色 `#F1F2F4 → #F7F8FA`；[`AI_PLATFORM_API_GAPS.md`](AI_PLATFORM_API_GAPS.md) 对齐 `schema 0031` / `ADR-0060` 并将 `tag.write` 收窄描述为仅创建（`PATCH`/`DELETE` 管理员独占）；[`AI_PLATFORM_TASKBOOK.md`](AI_PLATFORM_TASKBOOK.md) 与 [`AI_PLATFORM_OPERATIONS.md`](AI_PLATFORM_OPERATIONS.md) 更新为已合入主干状态并清除过期任务书与旧 SHA 引用。
+- **范围边界与验证**：未改写任何历史档案、`docs/adr/` 或未跟踪本地文件，亦未修改 `api/openapi.yaml` 以避免无云端 `codegen.yml` 时破坏 `api/sdk.lock`（记录其 3 处描述词旧文案留待下次协议变更顺带更新）；已实跑 `python -X utf8 tools/check_docs.py` 与 `python -X utf8 tools/check_privacy.py`，未执行本地构建/业务测试、未触碰 `8420` 真库与 Android 设备。
+
 ## perf(app,server,docs): 落地 OBS-2 视频缓冲隔离与海报态限流、升级双端诊断抓包范围并收敛低算力 NAS 后端 CPU/内存占用（2026-12-26 第七百七十三笔）
 
 执行 AI：Gemini Neon（超高思考强度，蜂群主控、分支集成、终审修补与权威文档同步）+ Gemini Helium（极高思考强度，`w-android-obs2` Android 视频缓冲与诊断升级）+ Gemini Neon（高思考强度，`w-server-perf` 服务端慢请求遥测与 NAS CPU/内存审计优化；`obs2-verifier` 独立只读终审）
