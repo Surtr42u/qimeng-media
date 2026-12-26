@@ -11,8 +11,8 @@ import { canGoBackInApp, performAppBack } from '@/lib/navigation-back'
  *   避免从维护总览或其他页面进入却硬跳 /app/maintenance/files；
  * - 链接 href/文案保留 origin 兜底以兼容刷新直达与中键新标签。
  */
-export function ManagePageHeader({ title, description, backTo, backLabel, preferHistoryBack = false, actions }: {
-  title: string; description: string; backTo?: string; backLabel?: string; preferHistoryBack?: boolean; actions?: ReactNode
+export function ManagePageHeader({ title, description, backTo, backLabel, actions }: {
+  title: string; description: string; backTo?: string; backLabel?: string; actions?: ReactNode
 }) {
   const { pathname, search, state } = useLocation()
   const navigate = useNavigate()
@@ -21,11 +21,6 @@ export function ManagePageHeader({ title, description, backTo, backLabel, prefer
 
   const handleBackClick = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-    if (preferHistoryBack) {
-      event.preventDefault()
-      performAppBack({ navigate, pathname, search, state, fallbackPath: target })
-      return
-    }
     if (backTo || !canGoBackInApp()) return
     event.preventDefault()
     performAppBack({ navigate, pathname, search, state, fallbackPath: origin.path })

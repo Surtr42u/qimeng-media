@@ -43,7 +43,7 @@ import {
   rankPath,
   tagCollectionPath,
 } from '@/lib/route-keys'
-import { STATS_SEGMENTS, statsReadMessage } from '@/lib/stats-contract'
+import { STATS_RANK_LIMIT, STATS_SEGMENTS, statsReadMessage } from '@/lib/stats-contract'
 import {
   computeCoveragePercent,
   computePeriodDelta,
@@ -181,7 +181,7 @@ export default function DataPage() {
             <div className="data-metric-label">
               <Icon aria-hidden="true" />
               <span>{metric.label}</span>
-              {metric.key === 'views' && viewsDelta ? (
+              {metric.key === 'views' && overview && viewsDelta ? (
                 <em className={`data-delta-badge is-${viewsDelta.tone}`}>{viewsDelta.label}</em>
               ) : null}
             </div>
@@ -440,7 +440,11 @@ export default function DataPage() {
           <Link to={rankPath(RANK_TAGS, current.trends)}>查看全部</Link>
         </div>
         <div className="data-tag-rank-meta">
-          <p className="rank-note">Top 5 · 窗口浏览次数</p>
+          <p className="rank-note">
+            {tagScope === 'all'
+              ? 'Top 5 · 窗口浏览次数'
+              : `前 ${STATS_RANK_LIMIT} 榜筛选 · 最多 5 项`}
+          </p>
           <SegmentedControl
             size="sm"
             role="group"
@@ -452,7 +456,7 @@ export default function DataPage() {
         </div>
         <StatsQueryContent query={tagQuery} label="标签榜">
           {tagScope !== 'all' && data.tagRows.length === 0 && (tagQuery.data?.length ?? 0) > 0
-            ? <p className="workspace-empty-note">当前 Top 5 榜单暂无{tagScope === 'video' ? '视频' : '图集'}标签</p>
+            ? <p className="workspace-empty-note">当前前 {STATS_RANK_LIMIT} 榜单暂无{tagScope === 'video' ? '视频' : '图集'}标签</p>
             : (
               <RankRowList
                 rows={data.tagRows}

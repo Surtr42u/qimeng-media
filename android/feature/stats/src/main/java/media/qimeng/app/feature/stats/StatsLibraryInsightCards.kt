@@ -33,21 +33,23 @@ import media.qimeng.app.core.ui.component.formatBytesHumanReadable
 import media.qimeng.app.core.ui.theme.QimengBrandColors
 import media.qimeng.app.core.ui.theme.softDaylightShadow
 
-private val INSIGHT_PROGRESS_HEIGHT = 4.dp
-private val INSIGHT_BADGE_CORNER = 999.dp
-private val INSIGHT_CELL_GAP = 14.dp
-private const val INSIGHT_MUTED_BAR_ALPHA = 0.45f
-private const val INSIGHT_DIVIDER_ALPHA = 0.55f
+internal val INSIGHT_PROGRESS_HEIGHT = 4.dp
+internal val INSIGHT_BADGE_CORNER = 999.dp
+internal val INSIGHT_CELL_GAP = 14.dp
+internal const val INSIGHT_DIVIDER_ALPHA = 0.55f
+private const val INSIGHT_TRACK_ALPHA = 0.55f
 private const val FULL_PERCENT_FLOAT = 100f
 
 /**
  * 统计主页「库健康与互动」概览卡片（Obsidian Clean）：
  * 仅在服务端至少返回 [StatsOverviewValues.libraryHealth] / [StatsOverviewValues.engagement] /
  * [StatsOverviewValues.libraryGrowth] 之一时渲染，避免旧服务端出现空壳。
+ * 分布详情页的两张展开卡片拆置于同包 `StatsLibraryDetailCards.kt`。
  */
 @Composable
 internal fun LibraryHealthEngagementCard(
     overview: StatsOverviewValues,
+    range: StatsRangeOption,
     onOpenDetail: () -> Unit,
 ) {
     val health = overview.libraryHealth
@@ -110,8 +112,8 @@ internal fun LibraryHealthEngagementCard(
                         when (cell) {
                             InsightCell.VIEWED -> health?.let { ViewedCoverageCell(overview.totalFiles, it, cellModifier) }
                             InsightCell.ORGANIZED -> health?.let { OrganizationCoverageCell(overview.totalFiles, it, cellModifier) }
-                            InsightCell.ENGAGEMENT -> engagement?.let { EngagementSummaryCell(it, cellModifier) }
-                            InsightCell.GROWTH -> growth?.let { WindowGrowthCell(it, cellModifier) }
+                            InsightCell.ENGAGEMENT -> engagement?.let { EngagementSummaryCell(it, range, cellModifier) }
+                            InsightCell.GROWTH -> growth?.let { WindowGrowthCell(it, range, cellModifier) }
                         }
                     }
                     if (rowCells.size < 2) Spacer(modifier = Modifier.weight(1f))
@@ -228,23 +230,25 @@ private fun LabeledCoverageBar(
 @Composable
 private fun EngagementSummaryCell(
     engagement: StatsEngagementValues,
+    range: StatsRangeOption,
     modifier: Modifier,
 ) {
+    val showWindowDelta = range != StatsRangeOption.ALL
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "互动汇总",
+            text = if (showWindowDelta) "互动汇总" else "累计互动",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         EngagementMetricLine(
             label = "收藏",
             totalText = formatCountCompact(engagement.favoriteFilesCount),
-            deltaText = "+${formatCountCompact(engagement.windowFavoritesCount)}",
+            deltaText = if (showWindowDelta) "+${formatCountCompact(engagement.windowFavoritesCount)}" else null,
         )
         EngagementMetricLine(
             label = "点赞",
             totalText = formatCountCompact(engagement.totalLikesCount),
-            deltaText = "+${formatCountCompact(engagement.windowLikesCount)}",
+            deltaText = if (showWindowDelta) "+${formatCountCompact(engagement.windowLikesCount)}" else null,
         )
     }
 }
@@ -253,7 +257,7 @@ private fun EngagementSummaryCell(
 private fun EngagementMetricLine(
     label: String,
     totalText: String,
-    deltaText: String,
+    deltaText: String?,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -276,23 +280,31 @@ private fun EngagementMetricLine(
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
-        DeltaPillBadge(text = deltaText, highlight = true)
+        if (deltaText != null) {
+            DeltaPillBadge(text = deltaText, highlight = true)
+        }
     }
 }
 
 @Composable
 private fun WindowGrowthCell(
     growth: StatsLibraryGrowthValues,
+    range: StatsRangeOption,
     modifier: Modifier,
 ) {
+    val isAll = range == StatsRangeOption.ALL
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "本窗口新入库",
+            text = if (isAll) "累计入库规模" else "本窗口新入库",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = "+${formatCountCompact(growth.windowAddedFilesCount)} 个",
+            text = if (isAll) {
+                "${formatCountCompact(growth.windowAddedFilesCount)} 个"
+            } else {
+                "+${formatCountCompact(growth.windowAddedFilesCount)} 个"
+            },
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary,
@@ -300,191 +312,16 @@ private fun WindowGrowthCell(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = "新增容量 ${formatBytesHumanReadable(growth.windowAddedSizeBytes)}",
+            text = if (isAll) {
+                "累计容量 ${formatBytesHumanReadable(growth.windowAddedSizeBytes)}"
+            } else {
+                "新增容量 ${formatBytesHumanReadable(growth.windowAddedSizeBytes)}"
+            },
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-/**
- * 分布详情页「库健康与整理度」明细卡（静态库存口径，不随时间窗口变化）。
- */
-@Composable
-internal fun LibraryHealthDetailCard(
-    totalFiles: Int,
-    health: StatsLibraryHealthValues,
-) {
-    val shape = RoundedCornerShape(STAT_CARD_CORNER_RADIUS)
-    val mutedFill = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = INSIGHT_MUTED_BAR_ALPHA)
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = shape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .softDaylightShadow(shape),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "库健康与整理度",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "静态库存口径 · 共 ${formatCountDetail(totalFiles)} 个现存文件",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            HealthDetailRow("历史已看", "至少浏览 1 次", health.everViewedFilesCount, totalFiles, MaterialTheme.colorScheme.primary)
-            HealthDetailRow("未看库存", "历史 0 次浏览", health.neverViewedFilesCount, totalFiles, mutedFill)
-            HealthDetailRow("作者归属", "含常规与 COS 作者", health.authoredFilesCount, totalFiles, MaterialTheme.colorScheme.primary)
-            HealthDetailRow("标签覆盖", "至少打有 1 个标签", health.taggedFilesCount, totalFiles, QimengBrandColors.ActivityAnimated)
-            HealthDetailRow("待整理", "无作者且无标签", health.unorganizedFilesCount, totalFiles, mutedFill)
-        }
-    }
-}
-
-@Composable
-private fun HealthDetailRow(
-    label: String,
-    caption: String,
-    count: Int,
-    totalFiles: Int,
-    fillColor: Color,
-) {
-    val pct = coveragePercent(count, totalFiles)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = caption,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = "${formatCountDetail(count)} · ${pct?.let { "$it%" } ?: DETAIL_UNAVAILABLE_TEXT}",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        InsightProgressBar(percent = pct ?: 0, fillColor = fillColor)
-    }
-}
-
-/**
- * 分布详情页「互动与入库增长」明细卡（兼容仅返回部分子对象的服务端）。
- */
-@Composable
-internal fun EngagementGrowthDetailCard(
-    range: StatsRangeOption,
-    engagement: StatsEngagementValues?,
-    growth: StatsLibraryGrowthValues?,
-) {
-    if (engagement == null && growth == null) return
-    val cells = buildList {
-        if (engagement != null) {
-            add(Triple("当前收藏", formatCountDetail(engagement.favoriteFilesCount), "现存已收藏文件"))
-            add(Triple("窗口新增收藏", "+${formatCountDetail(engagement.windowFavoritesCount)}", "统计窗口：${rangeLabel(range)}"))
-            add(Triple("累计获赞", formatCountDetail(engagement.totalLikesCount), "获赞文件 ${formatCountDetail(engagement.likedFilesCount)} 个"))
-            add(Triple("窗口新增点赞", "+${formatCountDetail(engagement.windowLikesCount)}", "统计窗口：${rangeLabel(range)}"))
-        }
-        if (growth != null) {
-            add(Triple("窗口新入库", "+${formatCountDetail(growth.windowAddedFilesCount)} 个", "按入库时间统计"))
-            add(Triple("新增入库容量", formatSizeDetail(growth.windowAddedSizeBytes), "统计窗口：${rangeLabel(range)}"))
-        }
-    }
-    val shape = RoundedCornerShape(STAT_CARD_CORNER_RADIUS)
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = shape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .softDaylightShadow(shape),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "互动与入库增长",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "统计窗口：${rangeLabel(range)}",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            cells.chunked(2).forEachIndexed { rowIndex, rowCells ->
-                if (rowIndex > 0) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = INSIGHT_DIVIDER_ALPHA),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(INSIGHT_CELL_GAP),
-                ) {
-                    rowCells.forEach { (label, value, sub) ->
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = value,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = sub,
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (rowCells.size < 2) Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
     }
 }
 
@@ -495,7 +332,7 @@ internal fun DeltaPillBadge(text: String, highlight: Boolean) {
         color = if (highlight) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceVariant
+            MaterialTheme.colorScheme.surfaceContainerHighest
         },
     ) {
         Text(
@@ -512,8 +349,12 @@ internal fun DeltaPillBadge(text: String, highlight: Boolean) {
     }
 }
 
+/**
+ * 线性占比条：底槽使用半透明 `outlineVariant`，在深色 `surfaceVariant` 主页卡与
+ * `surface` 详情卡上均保持清晰可见对比度。
+ */
 @Composable
-private fun InsightProgressBar(
+internal fun InsightProgressBar(
     percent: Int,
     fillColor: Color,
     modifier: Modifier = Modifier,
@@ -524,7 +365,7 @@ private fun InsightProgressBar(
             .fillMaxWidth()
             .height(INSIGHT_PROGRESS_HEIGHT)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = INSIGHT_TRACK_ALPHA)),
     ) {
         if (clamped > 0) {
             Box(

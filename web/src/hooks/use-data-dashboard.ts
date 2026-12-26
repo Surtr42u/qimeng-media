@@ -11,7 +11,7 @@ import {
 import { LOCALE_ZH } from '@/lib/constants'
 import { authorDisplayName, formatBytes, formatDurationSeconds } from '@/lib/format'
 import { authorRankRows, filterTopTagsByScope, tagRankRows } from '@/lib/rank-rows'
-import { STATS_SEGMENTS } from '@/lib/stats-contract'
+import { STATS_RANK_LIMIT, STATS_SEGMENTS } from '@/lib/stats-contract'
 import {
   buildInventorySlices,
   buildViewDonutSlices,
@@ -39,7 +39,7 @@ export function useDataDashboard(
   const { inventoryDim, inventoryMetric, donutDim, tagScope, mostViewedMetric } = options
   const overviewQuery = useStatsOverview(current.trends)
   const trendQuery = useTrends(current.trends)
-  const tagQuery = useStatsTopTags(current.trends, RANK_TOP_PREVIEW_COUNT)
+  const tagQuery = useStatsTopTags(current.trends, STATS_RANK_LIMIT)
   const authorQuery = useStatsTopAuthors(current.trends, RANK_TOP_PREVIEW_COUNT)
   const mostViewedQuery = useStatsMostViewed(current.trends, mostViewedMetric, RANK_TOP_PREVIEW_COUNT)
   const authorsQuery = useAuthors()
@@ -59,7 +59,7 @@ export function useDataDashboard(
     [overview, donutDim],
   )
   const filteredTags = useMemo(
-    () => filterTopTagsByScope(tagQuery.data ?? [], tagScope),
+    () => filterTopTagsByScope(tagQuery.data ?? [], tagScope).slice(0, RANK_TOP_PREVIEW_COUNT),
     [tagQuery.data, tagScope],
   )
   const tagRows = useMemo(() => tagRankRows(filteredTags), [filteredTags])

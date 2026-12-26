@@ -24,7 +24,6 @@ export default function BrowsingReviewPage() {
       description="看看自己如何探索、回访，以及兴趣如何变化"
       backTo={`${DATA_PATH}?range=${current.trends}`}
       backLabel="数据"
-      preferHistoryBack
     />
     <div className="data-window-bar">
       <SegmentedControl
@@ -40,6 +39,7 @@ export default function BrowsingReviewPage() {
     <StatsQueryContent query={query} label="浏览回顾">
       {query.data && (
         <BrowsingReviewContent
+          key={query.data.range}
           review={query.data}
           heatmapBuckets={heatmapQuery.data}
           heatmapLoading={heatmapQuery.isPending}

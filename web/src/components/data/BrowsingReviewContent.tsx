@@ -125,6 +125,10 @@ export function BrowsingReviewContent({
   const [selectedHour, setSelectedHour] = useState<number | null>(null)
   const peakHour = useMemo(() => findPeakHour(review.hours), [review.hours])
   const activeHour = selectedHour ?? peakHour
+  const activeHourBucket = useMemo(
+    () => (activeHour === null ? null : review.hours.find(hour => hour.hour === activeHour) ?? null),
+    [activeHour, review.hours],
+  )
   const peak = Math.max(1, ...review.hours.map(hour => hour.seconds))
   const exploreSplit = computeExploreSplit(review.firstViews, review.repeatViews)
   const categories = [
@@ -146,12 +150,12 @@ export function BrowsingReviewContent({
       </div>
       <div className="review-activity-legend">{categories.map(category => <div className={category.tone} key={category.key}><strong>{category.label}</strong><span><Duration seconds={review[category.key]} /></span></div>)}</div>
       <div className="review-hour-detail" role="status">
-        {activeHour === null
+        {activeHourBucket === null
           ? '点击柱形查看小时详情'
           : <>
-              <strong>{String(activeHour).padStart(2, '0')}:00–{String(activeHour + 1).padStart(2, '0')}:00</strong>
-              {activeHour === peakHour && <em className="review-peak-badge">峰值时段</em>}
-              <span><Duration seconds={review.hours[activeHour].seconds} /> · {review.hours[activeHour].views} 次浏览</span>
+              <strong>{String(activeHourBucket.hour).padStart(2, '0')}:00–{String(activeHourBucket.hour + 1).padStart(2, '0')}:00</strong>
+              {activeHourBucket.hour === peakHour && <em className="review-peak-badge">峰值时段</em>}
+              <span><Duration seconds={activeHourBucket.seconds} /> · {activeHourBucket.views} 次浏览</span>
             </>}
       </div>
       <p className="rank-note">按服务端本地时间 · 统计已记录的详情停留，视频不等同播放时长</p>

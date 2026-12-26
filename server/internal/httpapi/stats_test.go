@@ -579,9 +579,9 @@ func TestStatsOverviewEngagementAndGrowthWindows(t *testing.T) {
 	// 7d  含 [today-6d 00:00, ∞)
 	// day 含 [today-29d 00:00, ∞)
 	tToday := localDayShift(env, 0, 10, 0, 0)
-	t7dEdge := localDayShift(env, -6, 0, 0, 0)         // 7d 精确含边界
-	tJustOut7d := localDayShift(env, -7, 23, 59, 59)   // 7d 窗外 1 秒、day 窗内
-	tOutDay := localDayShift(env, -40, 12, 0, 0)       // 7d & day 窗外、all 窗内
+	t7dEdge := localDayShift(env, -6, 0, 0, 0)       // 7d 精确含边界
+	tJustOut7d := localDayShift(env, -7, 23, 59, 59) // 7d 窗外 1 秒、day 窗内
+	tOutDay := localDayShift(env, -40, 12, 0, 0)     // 7d & day 窗外、all 窗内
 
 	a := seedAssetAt("a-today.jpg", 100, tToday)
 	b := seedAssetAt("b-7d-edge.jpg", 200, t7dEdge)

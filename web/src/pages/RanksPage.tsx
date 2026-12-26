@@ -62,7 +62,6 @@ export default function RanksPage() {
         description={`${segment.label} · ${key === RANK_CONTENT ? `前 ${MAX_PAGE_SIZE}` : `前 ${STATS_RANK_LIMIT}`} 项`}
         backTo={fallbackDataPath}
         backLabel="数据"
-        preferHistoryBack
       />
       <StatsQueryContent query={active} label={RANK_PAGE_TITLES[key]}>{key === RANK_CONTENT ? (
         <div className="rank-card">

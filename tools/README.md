@@ -17,7 +17,7 @@
 | `tools/release_manifest.py` / `cold_backup.py` | 发布版本清单校验 / 停服冷备与恢复辅助 | 见 [docs/RESTORE.md](../docs/RESTORE.md#ai-升级与回退执行清单) |
 | `tools/migrate_backup_layout.py` | 旧三代维护目录只读核对与 `--apply` 复制升两代布局（永不删除旧文件） | 见 [authors API](../docs/api/authors.md#作者总表镜像的两代分代目录2026-11-07) |
 | `tools/discover_lan.py` | 局域网 UDP 18421 发现调试客户端（不发 token） | 见 [server/README](../server/README.md#局域网发现) |
-| `tools/ui-preview/` | Web 144 项合成夹具独立预览服务器（不连真库） | [ui-preview/README.md](ui-preview/README.md) |
+| `tools/ui-preview/` | Web 144 项合成夹具独立预览服务器（不连真库，含全维度统计/健康度/互动增长/常看榜与浏览回顾夹具） | [ui-preview/README.md](ui-preview/README.md) |
 | `tools/research_kit/` / `research_sidecar/` | 低 token 识图/作者核实批处理工具包 & 本机 Google Lens sidecar | [research_kit/README.md](research_kit/README.md)、[research_sidecar/README.md](research_sidecar/README.md) |
 | `tools/subtitle_kit/` | 本机外挂字幕与静默 `faster-whisper` ASR 脚手架（`probe`/`transcribe`/`render`/`validate`，遵循 D-19 拓扑） | [subtitle_kit/README.md](subtitle_kit/README.md) |
 | `tools/twitter_skill/` | 外部参考技能副本（Phase 5 起原生抓取已内置 `ai_maintenance` `twitter.archive`） | [twitter_skill/README.md](twitter_skill/README.md) |
