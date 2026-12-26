@@ -43,8 +43,10 @@ enum class SearchMediaType(val kind: MediaKind?) {
 data class SearchUiState(
     val phase: SearchPhase = SearchPhase.EMPTY,
     val query: String = "",
-    /** 入口态的推荐搜索词（q 空 + recommend=true） */
+    /** 入口态的推荐搜索词（q 空 + recommend=true，上限 [SearchViewModel.RECOMMEND_WORDS_LIMIT]，保留服务端智能加权与多维交错顺序） */
     val recommendWords: List<NameSuggestion> = emptyList(),
+    /** 推荐搜索词是否正在刷新（「换一批」防连点与弱态提示） */
+    val isRefreshingRecommend: Boolean = false,
     /** 搜索历史（客户端 DataStore，≤20 条去重最新在前） */
     val history: List<String> = emptyList(),
     /** 建议列表（从短到长 + 右侧类型徽标） */
@@ -95,6 +97,8 @@ class SearchViewModel @Inject constructor(
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
     private var suggestJob: Job? = null
+    private var recommendJob: Job? = null
+    private var recommendGeneration = 0
 
     /**
      * 结果代际号：查询变化（submit）即递增。弱网下仓库响应可能乱序归位（与相册页同族缺陷，
@@ -287,12 +291,33 @@ class SearchViewModel @Inject constructor(
         _gridColumns.value = target
     }
 
+    /** 刷新入口态推荐搜索词（「换一批」按钮；取消在途旧请求，防乱序覆盖） */
+    fun refreshRecommendWords() {
+        loadRecommendWords()
+    }
+
     private fun loadRecommendWords() {
-        viewModelScope.launch {
-            runSuspendCatching {
-                mediaRepository.suggestions(q = "", limit = SUGGEST_LIMIT, recommend = true)
-            }.onSuccess { list ->
-                _uiState.value = _uiState.value.copy(recommendWords = list.sortedShortestFirst())
+        recommendJob?.cancel()
+        val gen = ++recommendGeneration
+        _uiState.value = _uiState.value.copy(isRefreshingRecommend = true)
+        recommendJob = viewModelScope.launch {
+            try {
+                runSuspendCatching {
+                    mediaRepository.suggestions(
+                        q = "",
+                        limit = RECOMMEND_WORDS_LIMIT,
+                        recommend = true,
+                    )
+                }.onSuccess { list ->
+                    // 保留服务端智能加权与多维交错排序，不在客户端按字数重排
+                    if (gen == recommendGeneration) {
+                        _uiState.value = _uiState.value.copy(recommendWords = list)
+                    }
+                }
+            } finally {
+                if (gen == recommendGeneration) {
+                    _uiState.value = _uiState.value.copy(isRefreshingRecommend = false)
+                }
             }
         }
     }
@@ -367,8 +392,11 @@ class SearchViewModel @Inject constructor(
         /** 补全防抖（输入停顿 300ms 才出网；调度常量具名化） */
         const val SUGGEST_DEBOUNCE_MS = 300L
 
-        /** 补全/推荐词条数上限（规格书 §搜索页 ≤10 条；协议 limit 缺省 10） */
+        /** 补全词条数上限（输入联想 q 非空、recommend=false；协议 limit 缺省 10） */
         const val SUGGEST_LIMIT = 10
+
+        /** 空态推荐搜索词条数上限（q 空 + recommend=true；适度丰富推荐维度与「换一批」内容） */
+        const val RECOMMEND_WORDS_LIMIT = 16
 
         // 分页大小不再本地定义：共享常量 core/model LIST_PAGE_SIZE（协议 /assets
         // 缺省 60，2026-09-07 审查 P3 与相册/收藏/历史同款单源）。

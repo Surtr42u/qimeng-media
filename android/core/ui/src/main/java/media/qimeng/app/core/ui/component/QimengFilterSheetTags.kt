@@ -32,7 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import media.qimeng.app.core.model.PanelTagMode
@@ -48,7 +51,10 @@ import media.qimeng.app.core.ui.theme.QimengDimens
 private const val HIDDEN_TAG_ALPHA = 0.65f
 private val SCOPE_PILL_HEIGHT = FILTER_PILL_HEIGHT
 private val SCOPE_SEGMENTED_WIDTH = 148.dp
-private val TAG_MODE_SEGMENTED_WIDTH = 112.dp
+// 略放宽至 120dp（内宽 116dp、单段 58dp、文案区 50dp），避免「含任一/含全部」在放大字体下贴边或省略。
+private val TAG_MODE_SEGMENTED_WIDTH = 120.dp
+private val TOOLBAR_PILL_FONT_SIZE = 11.sp
+private val TOOLBAR_PILL_LINE_HEIGHT = 12.65.sp
 
 /**
  * 筛选面板「双域层级标签」区块（ADR-0060）：
@@ -208,6 +214,17 @@ private fun TagScopeToolbar(
     onToggleShowHiddenTags: () -> Unit,
     onOpenAddDialog: () -> Unit,
 ) {
+    val toolbarPillTextStyle = MaterialTheme.typography.labelMedium.copy(
+        fontSize = TOOLBAR_PILL_FONT_SIZE,
+        lineHeight = TOOLBAR_PILL_LINE_HEIGHT,
+        letterSpacing = 0.sp,
+        textAlign = TextAlign.Center,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+        ),
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -240,7 +257,7 @@ private fun TagScopeToolbar(
             ) {
                 Text(
                     text = if (showHiddenTags) "隐藏已显" else "显示隐藏",
-                    fontSize = 11.sp,
+                    style = toolbarPillTextStyle,
                     color = if (showHiddenTags) MaterialTheme.colorScheme.onTertiaryContainer
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -258,8 +275,7 @@ private fun TagScopeToolbar(
             ) {
                 Text(
                     text = stringResource(R.string.ui_filter_add_tag),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = toolbarPillTextStyle.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.primary,
                 )
             }

@@ -98,8 +98,11 @@ class SearchViewModelTest {
         val assetsCalls = mutableListOf<AssetsCall>()
         val suggestCalls = mutableListOf<SuggestCall>()
 
-        /** 建议固定返回值（sortedShortestFirst 断言用） */
+        /** 建议固定返回值（推荐保留服务端顺序；输入补全 sortedShortestFirst 断言用） */
         var suggestResult: List<NameSuggestion> = emptyList()
+
+        /** 推荐词可选异步闸门（换一批取消/并发/失败测试用；null 时直接返回 suggestResult） */
+        var recommendGate: (suspend (callIndex: Int) -> List<NameSuggestion>)? = null
 
         override suspend fun assets(query: AssetQuery): AssetPageResult {
             val call = AssetsCall(query, CompletableDeferred())
@@ -115,7 +118,11 @@ class SearchViewModelTest {
         override suspend fun rankings(period: RankingPeriod, limit: Int, offset: Int): List<MediaAsset> = emptyList()
 
         override suspend fun suggestions(q: String, limit: Int, recommend: Boolean): List<NameSuggestion> {
+            val callIndex = suggestCalls.size
             suggestCalls += SuggestCall(q, limit, recommend)
+            if (recommend) {
+                recommendGate?.let { return it(callIndex) }
+            }
             return suggestResult
         }
 
@@ -192,13 +199,15 @@ class SearchViewModelTest {
             val viewModel = viewModel(repo, historyRepo)
             advanceUntilIdle()
 
-            // 入口态：初始化拉推荐词（q 空 + recommend=true + limit 10），无结果请求
+            // 入口态：初始化拉推荐词（q 空 + recommend=true + limit 16），无结果请求
             assertEquals(SearchPhase.EMPTY, viewModel.uiState.value.phase)
             assertEquals(listOf(""), repo.suggestCalls.map { it.q })
             assertEquals(listOf(true), repo.suggestCalls.map { it.recommend })
-            assertEquals(SearchViewModel.SUGGEST_LIMIT, repo.suggestCalls[0].limit)
-            // 从短到长
-            assertEquals(listOf("测试作品M", "测试作品MM"), viewModel.uiState.value.recommendWords.map { it.name })
+            assertEquals(SearchViewModel.RECOMMEND_WORDS_LIMIT, repo.suggestCalls[0].limit)
+            assertEquals(16, SearchViewModel.RECOMMEND_WORDS_LIMIT)
+            assertEquals(10, SearchViewModel.SUGGEST_LIMIT)
+            // 推荐词保留服务端智能加权与交错顺序，不再按长度重排
+            assertEquals(listOf("测试作品MM", "测试作品M"), viewModel.uiState.value.recommendWords.map { it.name })
             assertTrue(repo.assetsCalls.isEmpty())
 
             // 输入：立刻切建议态；防抖窗口内不出网
@@ -234,6 +243,49 @@ class SearchViewModelTest {
             advanceUntilIdle()
             assertEquals(listOf("a"), viewModel.uiState.value.items.map { it.id })
             assertFalse(viewModel.uiState.value.isLoading)
+        }
+
+    @Test
+    fun `换一批推荐词 - 取消旧代在途请求，保留服务端顺序且失败不清空旧词`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val repo = FakeMediaRepository()
+            val historyRepo = FakeSearchHistoryRepository()
+            val gates = mutableMapOf<Int, CompletableDeferred<List<NameSuggestion>>>()
+            repo.recommendGate = { callIndex ->
+                gates.getOrPut(callIndex) { CompletableDeferred() }.await()
+            }
+            val viewModel = viewModel(repo, historyRepo)
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.isRefreshingRecommend)
+            assertEquals(1, repo.suggestCalls.size)
+            assertEquals(SearchViewModel.RECOMMEND_WORDS_LIMIT, repo.suggestCalls[0].limit)
+
+            // 初始化未返回时点「换一批」：旧请求被取消，仅新代结果生效并保留服务端顺序
+            viewModel.refreshRecommendWords()
+            advanceUntilIdle()
+            assertEquals(2, repo.suggestCalls.size)
+            assertTrue(viewModel.uiState.value.isRefreshingRecommend)
+            assertEquals(SearchViewModel.RECOMMEND_WORDS_LIMIT, repo.suggestCalls[1].limit)
+
+            val fresh = listOf(
+                NameSuggestion(name = "长出处名称AAA", kind = SuggestionKind.SOURCE),
+                NameSuggestion(name = "短", kind = SuggestionKind.TAG),
+                NameSuggestion(name = "中长度CC", kind = SuggestionKind.CHARACTER),
+            )
+            gates.getValue(1).complete(fresh)
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.isRefreshingRecommend)
+            assertEquals(listOf("长出处名称AAA", "短", "中长度CC"), viewModel.uiState.value.recommendWords.map { it.name })
+
+            // 再次「换一批」发生业务异常：保留现有推荐词并复位刷新态
+            viewModel.refreshRecommendWords()
+            advanceUntilIdle()
+            assertEquals(3, repo.suggestCalls.size)
+            assertTrue(viewModel.uiState.value.isRefreshingRecommend)
+            gates.getValue(2).completeExceptionally(RuntimeException("network fail"))
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.isRefreshingRecommend)
+            assertEquals(listOf("长出处名称AAA", "短", "中长度CC"), viewModel.uiState.value.recommendWords.map { it.name })
         }
 
     // ---------- 返回族（镜像旧版 handleBack：结果/建议态一律清词回入口；点搜索栏路径另测） ----------
