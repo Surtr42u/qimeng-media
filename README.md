@@ -100,7 +100,6 @@ CI 覆盖协议、多平台服务端、Web、SDK 生成链、Android 与桌面�
 | `docs/PROJECT_PLAN.md` | 已收官里程碑与未来储备，按需追溯 |
 | [GUIDE_UI](docs/GUIDE_UI.md) | 本仓现行交互约束与各端入口 |
 | [HANDOVER](docs/HANDOVER.md) | 当前源码、运行包与验证边界 |
-| [NEXT_PHASE_TASKBOOK](docs/NEXT_PHASE_TASKBOOK.md) | 现行下一阶段总控任务书（双域内置层级标签、搜索与动态推荐 v2、返回与全场景网络） |
 | [AI_PLATFORM_TASKBOOK](docs/AI_PLATFORM_TASKBOOK.md) | 外部 AI 接入平台现行 19 工具契约与运维边界 |
 | [RESTORE](docs/RESTORE.md) | 备份类型、停服恢复与隔离演练 |
 | [历史索引](docs/history/INDEX.md) | 分期 CHANGELOG、已结项重构归档与任务书，按编号关键词查 |

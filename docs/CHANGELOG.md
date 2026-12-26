@@ -1,3 +1,17 @@
+## chore(deps,desktop,docs): 合批升级全部 6 项 Dependabot 依赖、随 Tauri 2.13.0 退役 ADR-0047 本地 glib 补丁并登记生产库 sidecar 标签植入结项（2026-12-26 第七百七十二笔）
+
+执行 AI：Gemini Neon（超高思考强度，受控 sidecar 标签植入与核验、6 项 Dependabot 依赖升级审阅、ADR-0047 退役与任务书归档）
+
+- **前序主干合入与手机装机补录（不改写历史正文）**：[PR #105](https://github.com/Surtr42u/qimeng-media/pull/105) 终版 `3f4cc10b` 取得 `ci` [`51923646826`](https://github.com/Surtr42u/qimeng-media/actions/runs/51923646826) **7/7 ✓**、`docs` [`51923646805`](https://github.com/Surtr42u/qimeng-media/actions/runs/51923646805) ✓、`ai-api-pilot` [`51923646886`](https://github.com/Surtr42u/qimeng-media/actions/runs/51923646886) ✓，合入 **`master@303e6b45`** 并清理实验分支；随主干触发 `build-apk` [`51925659485`](https://github.com/Surtr42u/qimeng-media/actions/runs/51925659485) ✓ 并通过 USB 静默保留数据覆盖安装至真机 `NX721J`（`versionCode=42`，`Success`，未触碰 `emulator-5554`）。
+- **生产库双域内置层级标签 sidecar 受控植入（`T-02` / §4.5 结项）**：先 `--dry-run` 预检确认 0 跳过后，执行 `qimeng-server.exe import-tag-sidecar --apply` 自动生成 `0600` 在线热备至 `build/pre-sidecar-20261226.local/qimeng-pre-sidecar.db`（`58,712,064` 字节 + `.sha256`），单事务成功植入图集 **77 标签 / 24 层级边 / 4,923 绑定（713 资产，含 `后入→后入式`、`束缚→拘束` 归一）** 与视频 **12 子标签（总计 37 视频标签 / 12 层级边 / 含 `连体丝袜`）**；只读校验 `PRAGMA integrity_check = ok`，跨类全文检索（`丝袜`、`黑丝`、`过膝靴`、`全裸`）与 `:8420` 现网服务即时生效；已结项任务书归档至 [`docs/history/NEXT_PHASE_TASKBOOK-ARCHIVE-20261226.md`](history/NEXT_PHASE_TASKBOOK-ARCHIVE-20261226.md)。
+- **全部 6 项 Dependabot 依赖合批升级与 `ADR-0047` 正式退役（取代 PR #66/#67/#68/#79/#80/#103）**：
+  - Web：`es-toolkit 1.52.0 → 1.54.0`（修复 `npm-vulnerabilities (web)` 高危告警）、`lucide-react 1.59.0 → 1.94.0`；
+  - 服务端：`github.com/shirou/gopsutil/v4 v4.26.9 → v4.26.11`（含间接 `purego v0.11.3`、`perfstat`）；
+  - 桌面壳：`@tauri-apps/cli 2.12.4 → 2.12.6`、`tauri 2.12.5 → 2.13.0`（上游 GTK 链原生升级至安全版本 **`glib 0.22.11`**）；
+  - CI Actions：`.github/workflows/{ci,build-apk}.yml` 升级 `gradle/actions/setup-gradle` `v6.4.0 → v6.4.1`（固定完整 40 位 SHA `8da46b539cd8fe6ab27ca75128919a18d757604c`）；
+  - **整件退役 `ADR-0047`**：按 `ADR-0047` 退役条件，移除 `desktop/vendor/`（121 文件 `glib 0.18.5` 补丁快照）、`desktop/src-tauri/Cargo.toml` `[patch.crates-io]`、`desktop/src-tauri/Cargo.lock` 残留 `[[patch.unused]]`、`tools/check_glib_patch.py`、`tools/test_check_glib_patch.py`、`tools/check_docs.py` 特例与 `.github/workflows/security.yml` `glib-regression` 专属门禁，继续由 `cargo-audit` 常规守护。
+- **文档与验证**：同步更新 `AGENTS.md`、`README.md`、`llms.txt`、`desktop/README.md`、`tools/README.md`、`docs/SECURITY.md`、`docs/ARCHITECTURE.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`、`docs/PROJECT_PLAN.md`、`docs/adr/0047-glib安全补丁回移植.md`、`docs/adr/INDEX.md`、`docs/history/INDEX.md` 与本记录；本地已跑 `python -X utf8 tools/check_docs.py`、`python -X utf8 -m unittest discover -s tools -p 'test_check_docs.py'` 与 `python -X utf8 tools/check_privacy.py`，全量编译、单测与依赖安全门禁由云端 PR 工作流验证。
+
 ## feat(api,server,web,app,docs): 三端 Obsidian Clean UI/UX 全面优化、全维度数据统计升级与 Android 实机体验收口（2026-12-26 第七百七十一笔 · PR #105）
 
 执行 AI：Gemini Neon（超高思考强度，蜂群主控、跨端统计联调、PC/桌面/Android 出包装机与 Android 实机收口）+ 多子代理（三端 UI/UX 与统计并行实现及独立只读审查）
@@ -34,7 +48,7 @@
 
 执行 AI：Gemini Neon（超高思考强度，需求对齐、只读真库统计分析、任务书起草与现态文档清理）
 
-- **新增现行总控任务书**：创建 [`docs/NEXT_PHASE_TASKBOOK.md`](NEXT_PHASE_TASKBOOK.md)，完整冻结经用户 2026-12-25 逐项拍板的 8 项裁决（`T-01`–`T-08`）、分波次 `/swarm` 无冲突任务卡、前置探路精确源码落点与验收清单，涵盖双域内置层级标签（`video`/`image` 含动图，Migration `0031` + 隐标签 + 删父 3 策略 + 跨类搜索 + 受控 sidecar 导入 CLI + MCP 支持 + `ADR-0060`）、搜索框 6 维加权补全/空态推荐、自适应动态智能推荐算法 v2 + 3 模式精简（去 9 小数滑块、严守常规/COS 物理隔离）、Web 详情 `goNeighbor` 返回逻辑修复及全场景多 Wi-Fi/端口占用/未来穿透网络连通（Go 短备选端口池、Android 同 `instanceId` 多端点池与 Wi-Fi UDP 自愈、Tauri 直接启动追端口）。
+- **新增现行总控任务书**：创建 [`docs/NEXT_PHASE_TASKBOOK.md`](history/NEXT_PHASE_TASKBOOK-ARCHIVE-20261226.md)（后已归档），完整冻结经用户 2026-12-25 逐项拍板的 8 项裁决（`T-01`–`T-08`）、分波次 `/swarm` 无冲突任务卡、前置探路精确源码落点与验收清单，涵盖双域内置层级标签（`video`/`image` 含动图，Migration `0031` + 隐标签 + 删父 3 策略 + 跨类搜索 + 受控 sidecar 导入 CLI + MCP 支持 + `ADR-0060`）、搜索框 6 维加权补全/空态推荐、自适应动态智能推荐算法 v2 + 3 模式精简（去 9 小数滑块、严守常规/COS 物理隔离）、Web 详情 `goNeighbor` 返回逻辑修复及全场景多 Wi-Fi/端口占用/未来穿透网络连通（Go 短备选端口池、Android 同 `instanceId` 多端点池与 Wi-Fi UDP 自愈、Tauri 直接启动追端口）。
 - **清理过时描述与消除体积提醒**：同步 [`AGENTS.md`](../AGENTS.md)、[`README.md`](../README.md)、[`llms.txt`](../llms.txt)、[`docs/HANDOVER.md`](HANDOVER.md)、[`docs/PROJECT_PLAN.md`](PROJECT_PLAN.md)、[`docs/CAPABILITY_MAP.md`](CAPABILITY_MAP.md)、[`docs/ARCHITECTURE.md`](ARCHITECTURE.md)、[`docs/AI_PLATFORM_TASKBOOK.md`](AI_PLATFORM_TASKBOOK.md) 与 [`docs/AI_PLATFORM_OPERATIONS.md`](AI_PLATFORM_OPERATIONS.md) 至现态基线 `master@87a77cca`（补记 PR #100–#102 与 `OBS-2` 取证报告现状，清除旧“外挂 AI 标签三路径未拍板”草稿与过期入口链接，严守源码基线与装机记录分离）；原样归档本文件最旧 4 笔（第七百五十七～七百六十笔）至 [`docs/history/CHANGELOG-20261220-20261221.md`](history/CHANGELOG-20261220-20261221.md) 并登记 [`docs/history/INDEX.md`](history/INDEX.md)，精简 [`android/README.md`](../android/README.md) 冗余措辞保留全部代码落点与技术契约。
 - **验证与边界**：纯文档与任务书交付，零业务代码/OpenAPI/SQL 改动，未向 `8420` 真库写测试数据，未触碰 Android 设备及主工作区既有未跟踪文件；本地实跑 `python -X utf8 tools/check_docs.py` 与 `python -X utf8 tools/check_privacy.py` 验证。
 

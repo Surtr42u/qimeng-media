@@ -139,7 +139,7 @@
 ## 依赖与供应链
 
 - **工具链与扫描**：Go 最低版本随安全公告补丁升级（当前 1.27.5，覆盖 GO-2026-7037–7052 等安全补丁）；Dependabot 每周提常规与安全升级 PR（不自动合并，须过完整门禁）；`security.yml` 固定扫描工具版本、`high` 起阻断、Actions 固定 40 位提交 SHA 与 `contents: read`（由 `check_docs.py` 强检）。本项目无 PHP 运行链，不适用 PHP-FPM/FastCGI 类风险。
-- **Docker 与桌面补丁**：基础镜像 `debian:bookworm-slim` 固定 SHA-256 digest，提供非 root / `cap_drop ALL` 叠加配置（见 `deploy/README.md`）；Linux GTK 链 `glib 0.18` 采用 `desktop/vendor/glib` 官方归档 + 上游 #1343 两行回移植（ADR-0047），由 CI 来源校验与 Linux release 回归验证，不伪造版本或关闭告警。
+- **Docker 与桌面依赖**：基础镜像 `debian:bookworm-slim` 固定 SHA-256 digest，提供非 root / `cap_drop ALL` 叠加配置（见 `deploy/README.md`）；桌面壳升级 `tauri 2.13.0` 后上游 GTK 链已直接采用安全版本 `glib 0.22.11`，原 [ADR-0047](adr/0047-glib安全补丁回移植.md) 本地 `desktop/vendor/glib` 补丁及专属回归门禁已按退役条件整件移除，由 `cargo-audit` 持续守护。
 - **签名密钥与 PC 出包**：Android 云端签名使用 GitHub Encrypted Secret `QIMENG_DEBUG_KEYSTORE_B64`（严禁提交/回显/入 artifact；Secret 名称与公开指纹引用不属泄露）；日常 PC 产物经 `build-pc.yml` 出包并逐文件校验哈希清单。
 
 ---
