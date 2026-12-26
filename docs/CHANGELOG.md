@@ -1,3 +1,24 @@
+## feat(api,server,web,app,docs): 三端 Obsidian Clean UI/UX 全面优化、全维度数据统计升级与 Android 实机体验收口（2026-12-26 第七百七十一笔 · PR #105）
+
+执行 AI：Gemini Neon（超高思考强度，蜂群主控、跨端统计联调、PC/桌面/Android 出包装机与 Android 实机收口）+ 多子代理（三端 UI/UX 与统计并行实现及独立只读审查）
+
+- **前序主干合入补录（不改写历史正文）**：[PR #104](https://github.com/Surtr42u/qimeng-media/pull/104) 已合入 **`master@00e4df8d`**（schema `0031`、`ADR-0060`、Android `versionCode=42`）。
+- **协议与全维度统计扩展（OpenAPI + Go 服务端，零数据库迁移变更）**：
+  - `api/openapi.yaml` 扩展 `StatsOverview` 新增 `libraryHealth`（静态库存已看/未看/作者/标签/待整理覆盖）、`engagement`（收藏/点赞存量与窗口新增）与 `libraryGrowth`（窗口新入库文件数与容量），经云端 `codegen.yml` 回收 `api/sdk.lock` 与 `server/internal/store/db/daily_stats.sql.go`；
+  - 服务端 `server/internal/httpapi/stats*.go` 接入三组聚合查询并补齐回归单测，同步扩展 `tools/ui-preview/` 离线隔离预览夹具。
+- **Web / 桌面端 Obsidian Clean 视觉与交互升级**：
+  - 统一明暗双套 Obsidian Clean 清爽底幕、滑动小胶囊分段导航、`Ctrl+K`/`Cmd+K` 全局命令面板与顶部紧凑两行轻玻璃筛选栏；
+  - 维护页保持顶部实时系统监控卡位置不变，下置 5 大高频维护入口与折叠补算就绪条；维护/榜单/回顾/编辑子页统一标题上方 `← 上级页` 返回头；设置页支持日夜滑动胶囊实时切主题；数据页与浏览回顾接入库健康进度条、互动与入库增长、常看 Top 5、环比徽标与近 90 天热力图。
+- **Android 实机深度打磨与体验收口（严禁在手机端展示服务端硬件监控）**：
+  - **配色与质感**：保留 Obsidian Clean 干净底幕（日 `#F7F8FA`/`#FFFFFF`、夜 `#111216`/`#181A20`），将全局 `primary` 回归温和中性墨灰/珠白（`#2B2E38`/`#DCE0EC`），柔蓝 `#53A4E8` 专用于进度条与数据可视化点缀，消除满屏刺眼蓝字/蓝图标；
+  - **统计体验**：主页独立展示「库健康与互动」卡，分布统计详情聚焦类型与来源构成不再重复呈现（移除冗余 `StatsLibraryDetailCards.kt`）；`StatsViewModel.onVisible()` 在已有数据时改走 `loadRange(..., silent = true)` 静默刷新并缓存折线列表，根治子页返回重建趋势图闪烁卡顿；
+  - **万能筛选面板紧凑一屏化**：`QimengFilterSheet` 合并「顺位（降序/升序）」至排序方式标题行右侧、合并「标签模式（含任一/含全部）」至标签标题行右侧、将「+ 添加」收进标签作用域工具栏右侧、统一播放次数文案与 `28dp × 9dp` 紧凑胶囊间距并补充顶栏草稿激活计数 `AlbumPanelDraft.activeFilterCount()`；
+  - **详情原图居中锁定**：`QimengMotion.detailEnter`/`detailPopExit` 改用纯淡入淡出避免过渡缩放污染 `AndroidView(ZoomImageView)` 窗口坐标，`ZoomImageView` 仅在放大沉浸态触发 `preserveScreenPosition` 并在复位同步锚点，根治大图初入向右下方偏移错位（补 `ZoomResizePolicyTest` 与 `StatsViewModelTest`/`AlbumPanelFilterTest` 单测）。
+- **装机现状、验证与文档同步**：
+  - **PC + Tauri 桌面壳**：2026-12-26 已冷备旧版 `dbc84433`（`schema=30`）至 `build/prev-dbc84433-20261226.local/` 并在隔离副本演练 `0030 → 0031` 迁移通过后，完成 `29a50b3e` 云端产物部署（`build-pc` [`51912485307`](https://github.com/Surtr42u/qimeng-media/actions/runs/51912485307) ✓ 124/124 SHA-256 校验通过；`build-desktop` [`51912490981`](https://github.com/Surtr42u/qimeng-media/actions/runs/51912490981) ✓），现网 `qimeng.db` `integrity_check = ok`、`schema_migrations = (31, 0)`；
+  - **Android 真机（`NX721J`）**：前序 `e39a9407`（`build-apk` [`51918022204`](https://github.com/Surtr42u/qimeng-media/actions/runs/51918022204) ✓）已 USB 实机验收，本批合入主干后随主干云端 `build-apk` 出包覆盖安装（零触碰 `emulator-5554`）；
+  - 同步更新 `README.md`、`docs/GUIDE_UI.md`、`android/README.md`、`web/README.md`、`docs/api/engagement.md`、`tools/README.md`、`tools/ui-preview/README.md`、`docs/HANDOVER.md`、`docs/CAPABILITY_MAP.md`、`docs/PROJECT_PLAN.md` 与本记录；本地已跑 `python -X utf8 tools/check_docs.py` 与 `python -X utf8 tools/check_privacy.py`，编译/单测/lint 由 PR #105 云端工作流验证。
+
 ## feat(api,server,web,app,desktop,tools,docs): 下一阶段总控（T-01–T-08）双域内置层级标签、搜索补全与自适应推荐 v2、详情返回修复与全场景网络自愈（2026-12-25 第七百七十笔 · PR #104）
 
 执行 AI：Gemini Neon（超高思考强度，蜂群主控、协议/CI 收口与审查修补）+ 多子代理（Wave A `W1`、Wave B `W2`–`W6` 与 Wave C 独立只读 `@verifier`）
@@ -59,55 +80,6 @@
 
 - **字幕/ASR 本地工具链规范补齐**：`tools/ai_maintenance/rules.json` 的 `subtitles` 与 `sceneGuides.subtitles` 增补本地工具链规则（MCP 19 工具不提供 ASR；生成前检查本机 Python `faster-whisper` 与 HuggingFace 缓存 `Systran/faster-whisper-large-v3`（主力）/ `-small`（快速初检），ffmpeg 静默抽取 16k 单声道 WAV 本地调用；勿重复下载已缓存模型、勿写入本机绝对路径），`tools/ai_maintenance/README.md` 同步增加「字幕 / ASR 本地执行约定（非 MCP 工具）」；规则包与 `rulesVersion` 升至 **`2026-12-21.2`**，同步更新 `versions.py`、现行权威文档版本引用及 4 份测试断言。
 - **验证与边界**：纯规则/文档与版本常量调整，零业务代码、OpenAPI、Schema 与迁移变化；已运行 `python -X utf8 tools/check_docs.py` 与规则包静态校验（`guide("subtitles")` ≤2,048 B、版本一致）；按约定未在本地运行自动单测/构建，未触碰 `8420` 真库与 Android 设备。
-
-## docs(repo): 登记 PR #98 主干合入（master@dbc84433）与 PC / 真机 NX721J 双端云端更新台账（2026-12-21 第七百六十四笔）
-
-执行 AI：Gemini Neon（超高思考强度，PR #98 主干合入、云端双端出包、PC 服务端与真机覆盖装机及交接台账收口）
-
-- **PR #98 终版合入凭证补录（不改写历史正文）**：[PR #98](https://github.com/Surtr42u/qimeng-media/pull/98) 终版 `80e3f4de` 取得四条云端工作流 **17/17 全绿**（`ci` [`50812222682`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222682) 7/7 ✓、`docs` [`50812222821`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222821) 2/2 ✓、`security` [`50812222738`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222738) 7/7 ✓、`ai-api-pilot` [`50812222683`](https://github.com/Surtr42u/qimeng-media/actions/runs/50812222683) 1/1 ✓）并合入 **`master@dbc84433`**；主干推送复验 `ci` [`50815165831`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815165831) ✓、`docs` [`50815165980`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815165980) ✓、`security` [`50815166036`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815166036) ✓ 全绿，GitHub Dependabot 开放告警归 **`0`**。
-- **双端云端出包与本机/真机装机（`master@dbc84433`，schema `0030`）**：
-  - **PC 服务端 + Web**：云端 `build-pc` [`50815198722`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815198722) ✓；逐文件校验 `release-manifest.json` 全部 **123 项** SHA-256/字节数及 `openapiSha256`/`sdkLockSha256`/`-version`（`0.2.3+dbc84433`，`modified=false`）；备份 `061ef641` 程序与 `web/dist` 至 `build/prev-061ef641/`，只读核验 `qimeng.db`（`integrity_check = ok`，`schema_migrations = (30, 0)`）；脱离终端会话常驻启动于 `:8420` 并跨会话复验 `/readyz`、`/api/v1/instance` 与 `/` 均返回 `200`。
-  - **Android 真机（`NX721J`）**：云端 `build-apk` [`50815208334`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815208334) ✓（`assembleRelease` + 单测 + `lintRelease` 全过）；已通过 USB ADB 显式匹配真机 `NX721J` 保留数据覆盖安装（`app-release.apk` `11,616,984` 字节，`versionCode=39`，`versionName=0.2.3`，`Success`，未触碰 `emulator-5554`）。
-- **验证与边界**：纯文档台账更新，零业务代码改动；本地已跑 `python -X utf8 tools/check_docs.py`（0 错）与 `python -X utf8 tools/check_privacy.py --mode staged`；未向 `8420` 真库写入任何测试数据，未触碰 `emulator-5554` 及主工作区未跟踪文件。
-
-## refactor(api,server,web,app,tools,docs): Phase 2b 缩略图协议收口、Wave 3 AI 工具层拆分精简与 Web 依赖安全告警修复（2026-12-21 第七百六十三笔）
-
-执行 AI：Gemini Neon（超高思考强度，主控协调、分支集成、ADR-0056 `_meta.domain` 校准、云端 `codegen.yml` 回收与权威文档同步）+ Gemini Neon（高思考强度，Phase 2b 跨端收口与 Web 依赖告警子代理）+ Gemini Helium（极高思考强度，Wave 3 AI 工具层三大模块拆分、遗留单测符号清理与 `tools/list` 体积压缩子代理）
-
-- **前序主干合入补录（不改写历史正文）**：[PR #97](https://github.com/Surtr42u/qimeng-media/pull/97) 已全绿合入 **`master@b590b730`**。
-- **Phase 2b 缩略图协议与跨端兼容彻底收口（分支 `chore/phase2b-wave3-closing`，零数据库迁移变化，保持 `v5` 磁盘缓存键公式与旧布局清理不变）**：
-  - **OpenAPI 与三端 SDK**：移除 `api/openapi.yaml` 中 `GET /media/thumb/{assetId}` 的 `size` 查询参数与 `AssetDetail.thumbUrlMd` 过渡兼容别名，更新 `/media/thumb/{assetId}` 与 `/api/v1/thumbnails/progress` 现态描述，并经云端 `codegen.yml`（Run [`50808976757`](https://github.com/Surtr42u/qimeng-media/actions/runs/50808976757)）重生成三端 SDK 并回收更新 `api/sdk.lock`；
-  - **Go 服务端与 Android 版本号**：`server/internal/httpapi/assets_media_url.go` 移除 `canonicalThumbQuerySize`/`thumbSize` 并简化 `thumbURL(assetID, content...)` 统一下发 `/media/thumb/{assetId}?exp=...&sig=...&v=...`，`media.go` 直取 `s.thumbs.CanonicalSize()`，`assets_detail.go` 移除 `ThumbUrlMd` 赋值，全量同步调用点与 `browse_test`/`assets_media_url_window_test`/`duplicates_similar_test`/`round2_regression_test`；`server/internal/buildinfo/android-version-code.txt` 递增 `38 → 39`；
-  - **Web 与 Android 客户端**：`web/src/pages/AssetEditPage.tsx` 移除 `detail.thumbUrlMd` 回退；Android 清理 `AssetDetailModels`/`SdkDetailMappers`/`MediaDetailFastCache`/`OriginalImageLoaderPipeline`/`ZoomableOriginalImage` 与 `VideoStage.kt` 旧双层封面逻辑（删 `VideoPosterLayeringTest.kt`），同步更新 `SignedMediaCacheKeys` 注释与单测、`SdkDetailMappersTest` 及 `DetailViewModelTest`。
-- **Wave 3 `tools/ai_maintenance/` 彻底收官（规则包维持 `2026-12-21.1`）**：
-  - **三大超长模块无环 Facade 拆分**：`recipes.py`（1,778 → 908 行）拆出 `recipes_primitives.py`（511 行）+ `recipes_validate.py`（441 行）；`media_naming.py`（1,625 → 810 行）拆出 `media_naming_parser.py`（662 行）+ `media_naming_locks.py`（236 行）；`model_output.py`（1,190 → 676 行）拆出 `model_output_store.py`（610 行）；5 个新子模块全部同步加入 `package.CORE_REQUIRED`，顶层 import DAG 严格无环且完整保留 monkeypatch 兼容点；
-  - **遗留仅单测符号清理与测试平滑迁移**：移除 `tools_author.py` 的 `author_create`/`_author_snapshot`、`tools_media.py` 的 `media_organize_prepare`（及 7 个零调用私有辅助）与 `catalog.py` 的 `platform_tool_describe`/`platform_rules`，同步修正 `media_scan.py`/`model_output.py`/`mcp_server.py`/`catalog.py` 过时指引，并将 7 份单测平滑迁移至现行公共接口（`author.upsert`、`asset.organize`/`media_naming.prepare_plan`、`media_scan.build_scan_plan`、`guide`/`platform_catalog`/`platform_context`/`model_output`）；
-  - **`tools/list` 体积扩容**：精炼 19 工具顶层与属性描述，同时遵守 ADR-0056 保留每工具 `_meta.domain`（高危 3 工具附加 `requiresConfirmation: true`），紧凑体积由 `15,575 B / 4,450 tokens` 降至 **`13,930 B / 3,980 tokens`**（余量由 `50` 扩至 **`520 tokens`**）。
-- **Web 依赖安全告警修复（Dependabot `#18`/`#19`/`#20`）**：经 `npm update --package-lock-only minimatch terser` 精准更新 `web/package-lock.json`：`minimatch` `11.0.7 → 11.0.20`（`@isaacs/nonrecursive-glob-match` `1.1.0 → 1.1.9`）修复 `GHSA-3924-r96c-gp9w` / `GHSA-c859-jr93-m5j4`，`terser` `5.51.2 → 5.51.4` 修复 `GHSA-6jpm-p5cq-9q44`；`web/package.json` 零改动且 `filelist` 内部 `minimatch` `5.1.9` 未受影响。
-- **独立终审、云端实证与现行边界**：独立只读审查员（`Gemini Neon` 高思考强度）核验全量 59 变更文件确认代码层面 **0 P0 / 0 P1 缺陷**，并顺手清偿其检出的 2 处文档口径偏差（`docs/api/browse.md` 两处残留旧 `size` 措辞与 6 处 `tools/list` 同口径 `13,930 B / 3,980 tokens`）；代码 SHA `682b04a1` 取得四条云端工作流 **17/17 全绿**：`ci` [`50809768758`](https://github.com/Surtr42u/qimeng-media/actions/runs/50809768758) **7/7 ✓**、`docs` [`50809768678`](https://github.com/Surtr42u/qimeng-media/actions/runs/50809768678) **2/2 ✓**、`security` [`50809768604`](https://github.com/Surtr42u/qimeng-media/actions/runs/50809768604) **7/7 ✓**、`ai-api-pilot` [`50809768734`](https://github.com/Surtr42u/qimeng-media/actions/runs/50809768734) **1/1 ✓**。同步更新 `docs/api/browse.md`、`docs/domain/thumbnails.md`、`docs/CAPABILITY_MAP.md`、`docs/PROJECT_PLAN.md`、`web/README.md`、`tools/ai_maintenance/README.md`、`tools/README.md`、`docs/AI_PLATFORM_TASKBOOK.md`、`docs/HANDOVER.md` 与本记录；合入主干后将由云端 `build-pc`/`build-apk` 统一出包更新 PC 与手机运行包。
-
-## chore(web,docs): 清理 4 处 React lint 告警、归档 CHANGELOG 2026-12-14 条目并收口 Wave 3 交接（2026-12-21 第七百六十二笔）
-
-执行 AI：Gemini 4 Neon（超高思考强度，主控协调与 PR 集成）+ Gemini Helium（极高思考强度，Swarm polish-w25 Web lint 清理、CHANGELOG 归档与交接同步）
-
-- **PR #96 终版合入凭证补录（Wave 2，不改写历史正文）**：[PR #96](https://github.com/Surtr42u/qimeng-media/pull/96) 已全绿合入 **`master@c498e12a`**（终版 `2d5a3294`：`ci` [`50754881350`](https://github.com/Surtr42u/qimeng-media/actions/runs/50754881350) **7/7 ✓**、`docs` [`50754881364`](https://github.com/Surtr42u/qimeng-media/actions/runs/50754881364) **2/2 ✓**、`security` [`50754881375`](https://github.com/Surtr42u/qimeng-media/actions/runs/50754881375) **7/7 ✓**、`ai-api-pilot` [`50754881295`](https://github.com/Surtr42u/qimeng-media/actions/runs/50754881295) **1/1 ✓**）。
-- **Web 端 4 处 React lint 告警清理（分支 `chore/web-lint-and-handover-polish`，最小精准修改，零交互回归）**：
-  - `web/src/components/maintenance/DuplicateAssetRow.tsx`、`web/src/components/author/AuthorAvatar.tsx`：改用惰性初始化 `useState(() => typeof IntersectionObserver === 'undefined')` 并在 `useEffect` 早退，消除 effect 内同步 `setVisible(true)` 的级联渲染告警；
-  - `web/src/pages/RanksPage.tsx`：将 `?? []` 收进 `useMemo` 并清理未再使用的局部变量 `tags`/`authors`，消除依赖抖动告警；
-  - `web/src/hooks/use-client-logs.ts` 提取 `diagnosticBundleDetailQueryOptions` 并新增 `useFetchDiagnosticBundleDetail`（基于 `queryClient.fetchQuery`，遵守 `web/tests/architecture.test.ts` AST 边界）；`web/src/components/maintenance/DiagnosticBundlesPanel.tsx` 移除 `downloadTargetId` 状态与 `useEffect` 内同步 `setDownloadTargetId(null)`，改在 `handleDownload` 异步拉取后触发 `triggerJsonDownload` + `toast`（以 `downloadingId` 维护防连点与「准备中…」状态，下载未缓存包时照旧展开时间线并共享 Query 缓存/同飞去重）。
-- **CHANGELOG 分期归档与 Wave 3 交接收口**：将本文件最旧 4 笔 2026-12-14 条目（第七百五十三～七百五十六笔）原样归档至 [`docs/history/CHANGELOG-20261214.md`](history/CHANGELOG-20261214.md) 并登记 [`docs/history/INDEX.md`](history/INDEX.md)，消除 35 KB 体积软提醒；更新 [`docs/HANDOVER.md`](HANDOVER.md) 将 Wave 2 更新为已合入 `master@c498e12a` 并收口 Wave 3 精确入口（Phase 2b 可开工、`tools/ai_maintenance/` 大文件/`TEST_ONLY`/描述压缩、Dependabot 3 条 `web/package-lock.json` 中低告警、播放器大文件/`OBS-2`/仓外/NAS 项及三端运行包仍保持 `061ef641`）。
-- **验证与边界**：本地按约定不跑 `npm install`/`npm test`，已实跑 `python -X utf8 tools/check_docs.py --base master` 与 `python -X utf8 tools/check_privacy.py`；Web 构建、Lint、AST 边界与单测交云端 GitHub Actions CI 复验；未触碰 `8420` 真库、`qimeng-data/`、`emulator-5554` 及主工作区未跟踪文件。
-
-## refactor(tools,docs): 第二波 AI 可维护性加固——死代码清理、三大超长模块拆分、duplicate_ignores 对齐与防漂移守卫（2026-12-21 第七百六十一笔）
-
-执行 AI：Gemini 4 Neon（超高思考强度，主控协调与 PR 集成）+ Gemini 4 Neon（高思考强度，Swarm ai-audit-w2 架构审计、ai-dup-cleanup-w2 死代码清理与 duplicate_ignores 对齐、verifier-w2 独立只读终审）+ Gemini Helium（极高思考强度，Swarm ai-split-w2 三大模块拆分与 ai-polish-w2 文档台账同步）
-
-- **PR #95 终版合入凭证补录（Wave 1，不改写历史正文）**：[PR #95](https://github.com/Surtr42u/qimeng-media/pull/95) 已全绿合入 **`master@5595a0b1`**（终版 `19c5d613`：`ci` [`50751320657`](https://github.com/Surtr42u/qimeng-media/actions/runs/50751320657) **7/7 ✓**、`docs` [`50751320646`](https://github.com/Surtr42u/qimeng-media/actions/runs/50751320646) **2/2 ✓**、`security` [`50751320626`](https://github.com/Surtr42u/qimeng-media/actions/runs/50751320626) **7/7 ✓**、`ai-api-pilot` [`50751320694`](https://github.com/Surtr42u/qimeng-media/actions/runs/50751320694) **1/1 ✓**）。
-- **交付范围（PR #96，Wave 2，分支 `chore/wave2-ai-maintainability`，已同步主干至 `1a1132e0`，已验证代码 SHA `456c5d99`，零 Go/OpenAPI/SQL/Migration 变更）**：
-  - **第二轮死代码清理与误导提示修复（`ai-dup-cleanup-w2`）**：按 AST 全仓可达性清理 `tools_author.py`、`tools_asset.py`、`tools_media.py`、`tools_query.py`、`tools_trash.py`、`targets.py` 共 6 文件死代码（净减 **~1,580 行**，与 Wave 1 删除的 4 个零引用旧脚本 1,260 行累计净减 **~2,840 行**），保留必留复用及 `TEST_ONLY` 旧单测符号；修复 `errors.py`（`source_in_library_root` 指引）与 `catalog.py`/`cli.py` 两处过时示例/死链。
-  - **三大超长模块 Facade 拆分（`ai-split-w2`）**：拆解 `package.py` + `package_doctor.py`、`tools_research_work.py` + `research_work_urls.py` + `research_work_collector.py`、`twitter_engine.py` + `twitter_store.py` + `twitter_actions.py`，顶层符号与单测 monkeypatch 兼容点完整保留，顶层 import DAG 严格无环，并同步补齐 `package.CORE_REQUIRED`。
-  - **MCP `duplicate.manage` 对齐 `duplicate_ignores` 与防漂移守卫（`ai-dup-cleanup-w2` / `ai-polish-w2`）**：`ApiClient.delete` 兼容可选 `query`；`duplicate.manage` 新增 `ignores`（只读查看免确认）、`ignore`（批量允许整组/单对，`dryRun=true`）与 `unignore`（幂等撤销单对，`dryRun=true`），写操作维持服务端管理员会话独占（AI 凭据透传 403 `FORBIDDEN_SCOPE` + `nextAction`）；规则包升至 **`2026-12-21.1`**（`tools/list` `15,575 B / 4,450 tokens`，上限 `4,500`）；`test_ai_contract_consistency.py` 增 3 项轻量守卫（禁孤儿 `tools_*.py`、19/19 工具对真实 OpenAPI `supported`、`TASK_ALIASES` playbook 存在性）；全仓测试与权威文档版本对齐 `2026-12-21.1`（`docs/HANDOVER.md` 原位收敛 Wave 3 续接清单）。
-- **独立终审、云端实证与现行边界**：`verifier-w2` 独立只读审查确认 **0 P0 / P1 / P2 可确认缺陷**并放行；代码 SHA `456c5d99` 取得四条云端工作流 **17/17 全部通过**：`ci` [`50752711133`](https://github.com/Surtr42u/qimeng-media/actions/runs/50752711133) **7/7 ✓**、`docs` [`50752711124`](https://github.com/Surtr42u/qimeng-media/actions/runs/50752711124) **2/2 ✓**、`security` [`50752711121`](https://github.com/Surtr42u/qimeng-media/actions/runs/50752711121) **7/7 ✓**、`ai-api-pilot` [`50752711105`](https://github.com/Surtr42u/qimeng-media/actions/runs/50752711105) **1/1 ✓**。本批未改 OpenAPI/Schema，未更新三端本机运行包（仍保持 `061ef641`），未触碰 `8420` 真库与 Android 设备。
 
 ## AI 署名约定（沿用旧项目 QimengMedia 惯例）
 

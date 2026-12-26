@@ -33,9 +33,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import media.qimeng.app.core.model.PanelTagMode
 import media.qimeng.app.core.model.PendingTagDelete
 import media.qimeng.app.core.model.TagDeleteChildPolicy
 import media.qimeng.app.core.model.TagScope
@@ -46,12 +46,14 @@ import media.qimeng.app.core.ui.R
 import media.qimeng.app.core.ui.theme.QimengDimens
 
 private const val HIDDEN_TAG_ALPHA = 0.65f
-private val SCOPE_PILL_HEIGHT = QimengDimens.ChipHeight
-private val SCOPE_SEGMENTED_WIDTH = 168.dp
+private val SCOPE_PILL_HEIGHT = FILTER_PILL_HEIGHT
+private val SCOPE_SEGMENTED_WIDTH = 148.dp
+private val TAG_MODE_SEGMENTED_WIDTH = 112.dp
 
 /**
  * 筛选面板「双域层级标签」区块（ADR-0060）：
- * - 顶行：视频标签 / 图集标签作用域切换胶囊（已选 mediaType 时自动锁定）+ 右侧「显示隐藏」开关；
+ * - 标题行：左「标签（已选数）」+ 右紧凑「含任一 | 含全部」匹配模式切换；
+ * - 工具栏：左「视频标签 | 图集标签」作用域滑动胶囊（已选 mediaType 自动锁定）+ 右「显示隐藏」「+ 添加」；
  * - 树形渐进展示：默认仅铺开一级根标签，带子集根标签附展开角标与子集计数，点击展开 2/3 级；
  * - 长按删除：若服务端返回 409 TAG_HAS_CHILDREN 则弹出 3 选 1 引导框。
  */
@@ -60,10 +62,12 @@ private val SCOPE_SEGMENTED_WIDTH = 168.dp
 internal fun TagsSection(
     tags: List<TagSummary>,
     selectedIds: List<String>,
+    tagMode: PanelTagMode,
     tagScope: TagScope,
     tagScopeLocked: Boolean,
     showHiddenTags: Boolean,
     pendingTagDelete: PendingTagDelete?,
+    onTagModeChange: (PanelTagMode) -> Unit,
     onSelectTagScope: (TagScope) -> Unit,
     onToggleShowHiddenTags: () -> Unit,
     onToggleTag: (String) -> Unit,
@@ -73,18 +77,40 @@ internal fun TagsSection(
     onDeletePendingTagWithPolicy: (TagDeleteChildPolicy) -> Unit,
     onDismissPendingTagDelete: () -> Unit,
 ) {
-    SectionLabel(stringResource(R.string.ui_filter_tags_section))
+    val tagsTitle = stringResource(R.string.ui_filter_tags_section)
+    val headerLabel = if (selectedIds.isEmpty()) tagsTitle else "$tagsTitle · ${selectedIds.size}"
+    val modeLabels = listOf(
+        stringResource(R.string.ui_filter_tag_mode_fuzzy),
+        stringResource(R.string.ui_filter_tag_mode_exact),
+    )
+    val modeValues = listOf(PanelTagMode.FUZZY, PanelTagMode.EXACT)
+
+    SectionHeaderRow(label = headerLabel) {
+        QimengSegmentedPill(
+            options = modeLabels,
+            selectedIndex = modeValues.indexOf(tagMode).coerceAtLeast(0),
+            onSelect = { index ->
+                modeValues.getOrNull(index)?.let(onTagModeChange)
+            },
+            trackHeight = FILTER_INLINE_SEGMENT_HEIGHT,
+            fontSize = FILTER_INLINE_SEGMENT_FONT_SIZE,
+            modifier = Modifier.width(TAG_MODE_SEGMENTED_WIDTH),
+        )
+    }
+
+    var showAddDialog by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<TagSummary?>(null) }
+    var expandedIds by remember(tagScope) { mutableStateOf(setOf<String>()) }
+
     TagScopeToolbar(
         tagScope = tagScope,
         tagScopeLocked = tagScopeLocked,
         showHiddenTags = showHiddenTags,
         onSelectTagScope = onSelectTagScope,
         onToggleShowHiddenTags = onToggleShowHiddenTags,
+        onOpenAddDialog = { showAddDialog = true },
     )
 
-    var showAddDialog by remember { mutableStateOf(false) }
-    var pendingDelete by remember { mutableStateOf<TagSummary?>(null) }
-    var expandedIds by remember(tagScope) { mutableStateOf(setOf<String>()) }
     val treeRoots = remember(tags, showHiddenTags) {
         tags.toTagSummaryTree(includeHidden = showHiddenTags)
     }
@@ -94,13 +120,13 @@ internal fun TagsSection(
             text = "当前作用域暂无标签",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = QimengDimens.SpaceS),
+            modifier = Modifier.padding(vertical = QimengDimens.SpaceXS),
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS)) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceM),
+                horizontalArrangement = Arrangement.spacedBy(FILTER_PILL_COL_SPACING),
                 verticalArrangement = Arrangement.spacedBy(FILTER_PILL_ROW_SPACING),
             ) {
                 treeRoots.forEach { node ->
@@ -143,7 +169,6 @@ internal fun TagsSection(
         }
     }
 
-    AddTagRow(onClick = { showAddDialog = true })
     if (showAddDialog) {
         AddTagDialog(
             scopeLabel = tagScope.label,
@@ -181,6 +206,7 @@ private fun TagScopeToolbar(
     showHiddenTags: Boolean,
     onSelectTagScope: (TagScope) -> Unit,
     onToggleShowHiddenTags: () -> Unit,
+    onOpenAddDialog: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -220,6 +246,24 @@ private fun TagScopeToolbar(
                 )
             }
         }
+        Surface(
+            onClick = onOpenAddDialog,
+            shape = RoundedCornerShape(QimengDimens.PillCornerRadius),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.height(SCOPE_PILL_HEIGHT),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = QimengDimens.SpaceM),
+            ) {
+                Text(
+                    text = stringResource(R.string.ui_filter_add_tag),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
     }
 }
 
@@ -238,7 +282,7 @@ private fun ExpandedChildrenBlock(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = QimengDimens.SpaceM),
+            .padding(start = QimengDimens.SpaceS),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = QimengDimens.SpaceM, vertical = QimengDimens.SpaceS),
@@ -251,7 +295,7 @@ private fun ExpandedChildrenBlock(
             )
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceS),
+                horizontalArrangement = Arrangement.spacedBy(FILTER_PILL_COL_SPACING),
                 verticalArrangement = Arrangement.spacedBy(FILTER_PILL_ROW_SPACING),
             ) {
                 parentNode.children.forEach { child ->
@@ -306,7 +350,7 @@ private fun TagChip(
                 if (selected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.secondaryContainer,
             )
-            .height(QimengDimens.ChipHeight),
+            .height(FILTER_PILL_HEIGHT),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -314,15 +358,15 @@ private fun TagChip(
                 .fillMaxHeight()
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(
-                    start = QimengDimens.ChipHorizontalPadding,
-                    end = if (expandCount != null) QimengDimens.SpaceXS else QimengDimens.ChipHorizontalPadding,
+                    start = FILTER_PILL_HORIZONTAL_PADDING,
+                    end = if (expandCount != null) QimengDimens.SpaceXS else FILTER_PILL_HORIZONTAL_PADDING,
                 ),
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = FILTER_PILL_FONT_SIZE,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                 ),
                 color = if (selected) MaterialTheme.colorScheme.onPrimary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -344,22 +388,6 @@ private fun TagChip(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun AddTagRow(onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(QimengDimens.PillCornerRadius),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = stringResource(R.string.ui_filter_add_tag),
-            style = MaterialTheme.typography.labelLarge,
-            textAlign = TextAlign.Start,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 

@@ -113,7 +113,6 @@ fun StatsScreen(
                 LibraryHealthEngagementCard(
                     overview = overview,
                     range = state.selectedRange,
-                    onOpenDetail = { onOpenDetail(StatsDetailMode.DISTRIBUTION, state.selectedRange) },
                 )
             }
         }

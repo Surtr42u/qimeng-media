@@ -156,6 +156,22 @@ fun AlbumFilterState.hasActiveFilters(): Boolean =
         tagIds.isNotEmpty()
 
 /**
+ * 面板草稿已偏离默认值的维度数（与 [hasActiveFilters] 同口径，单源供面板顶栏徽标展示）：
+ * 排序/顺位/观看/播放/大小/时间（含年份起止）/标签各计 1 项；`tagMode` 单独修改不计入。
+ */
+fun AlbumPanelDraft.activeFilterCount(): Int {
+    var count = 0
+    if (sort != AssetSort.DEFAULT) count++
+    if (order != SortOrder.DESC) count++
+    if (viewRange != PanelCountRange.ALL) count++
+    if (playRange != PanelCountRange.ALL) count++
+    if (sizeRange != PanelSizeRange.ALL) count++
+    if (dateRange != PanelDateRange.ALL || yearFrom != null || yearTo != null) count++
+    if (tagIds.isNotEmpty()) count++
+    return count
+}
+
+/**
  * 面板字段 → GET /assets 查询包覆写（协议展开单源，任务Y Y4b 自 AlbumFilter.toAssetQuery
  * 提炼：相册页与首页 COS 流共用同一展开口径，禁第二份手抄）。
  * 默认档一律映射为不传（viewRange/playRange/sizeRange=ALL→null、tagIds 空→null、

@@ -33,24 +33,23 @@ import media.qimeng.app.core.ui.component.formatBytesHumanReadable
 import media.qimeng.app.core.ui.theme.QimengBrandColors
 import media.qimeng.app.core.ui.theme.softDaylightShadow
 
-internal val INSIGHT_PROGRESS_HEIGHT = 4.dp
-internal val INSIGHT_BADGE_CORNER = 999.dp
-internal val INSIGHT_CELL_GAP = 14.dp
-internal const val INSIGHT_DIVIDER_ALPHA = 0.55f
+private val INSIGHT_PROGRESS_HEIGHT = 4.dp
+private val INSIGHT_BADGE_CORNER = 999.dp
+private val INSIGHT_CELL_GAP = 14.dp
+private const val INSIGHT_DIVIDER_ALPHA = 0.55f
 private const val INSIGHT_TRACK_ALPHA = 0.55f
 private const val FULL_PERCENT_FLOAT = 100f
 
 /**
- * 统计主页「库健康与互动」概览卡片（Obsidian Clean）：
+ * 统计主页「库健康与互动」独立概览卡片（Obsidian Clean）：
  * 仅在服务端至少返回 [StatsOverviewValues.libraryHealth] / [StatsOverviewValues.engagement] /
- * [StatsOverviewValues.libraryGrowth] 之一时渲染，避免旧服务端出现空壳。
- * 分布详情页的两张展开卡片拆置于同包 `StatsLibraryDetailCards.kt`。
+ * [StatsOverviewValues.libraryGrowth] 之一时渲染，避免旧服务端出现空壳；
+ * 仅在统计主页展示，分布统计详情聚焦类型与来源构成不再重复呈现。
  */
 @Composable
 internal fun LibraryHealthEngagementCard(
     overview: StatsOverviewValues,
     range: StatsRangeOption,
-    onOpenDetail: () -> Unit,
 ) {
     val health = overview.libraryHealth
     val engagement = overview.engagement
@@ -68,7 +67,6 @@ internal fun LibraryHealthEngagementCard(
 
     val shape = RoundedCornerShape(STAT_CARD_CORNER_RADIUS)
     Surface(
-        onClick = onOpenDetail,
         color = statsCardColor(),
         shape = shape,
         modifier = Modifier
@@ -79,22 +77,11 @@ internal fun LibraryHealthEngagementCard(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "库健康与互动",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "查看明细 ›",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+            Text(
+                text = "库健康与互动",
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             val rows = cells.chunked(2)
             rows.forEachIndexed { rowIndex, rowCells ->
                 if (rowIndex > 0) {
@@ -326,7 +313,7 @@ private fun WindowGrowthCell(
 }
 
 @Composable
-internal fun DeltaPillBadge(text: String, highlight: Boolean) {
+private fun DeltaPillBadge(text: String, highlight: Boolean) {
     Surface(
         shape = RoundedCornerShape(INSIGHT_BADGE_CORNER),
         color = if (highlight) {
@@ -354,7 +341,7 @@ internal fun DeltaPillBadge(text: String, highlight: Boolean) {
  * `surface` 详情卡上均保持清晰可见对比度。
  */
 @Composable
-internal fun InsightProgressBar(
+private fun InsightProgressBar(
     percent: Int,
     fillColor: Color,
     modifier: Modifier = Modifier,

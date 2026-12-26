@@ -1,22 +1,21 @@
 # HANDOVER - 当前工作交接
 
-> 只记录当前形态、最新装机/源码基线、在途任务书入口、剩余非阻断事项与本地操作红线。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-25。
+> 只记录当前形态、最新装机/源码基线、在途事项、剩余非阻断事项与本地操作红线。能力缺口见 [能力地图](CAPABILITY_MAP.md)，架构见 [ARCHITECTURE](ARCHITECTURE.md)，规则按 [AGENTS](../AGENTS.md) 路由读取。维护日期：2026-12-26。
 
-## 现行基线与下一阶段入口（2026-12-25）
+## 现行基线与近期交付（2026-12-26）
 
-- **主干最新源码基线：`master@87a77cca`（schema `0030`，`0001`–`0030` 只增不改，下一可用编号 `0031`；Android `versionCode = 41`）**：
-  - **2026-12-21 已结项重构与三波加固**：Phase 1–7、PR #88–#90、PR #92（`master@061ef641`，schema `0030`）、Wave 1–3（PR #95–#97）及 Phase 2b + Wave 3 收官（[PR #98](https://github.com/Surtr42u/qimeng-media/pull/98) `master@dbc84433`、`versionCode=39`，Dependabot 开放告警归 `0`）均已全绿合入；原重构总控书归档至 [REFACTOR-RUNBOOK-ARCHIVE-20261221](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)。
-  - **2026-12-22 增量演进（PR #100–#102，已合入 `master@87a77cca`）**：
-    1. **PR #100（`a8b142ab`，Android `v40`）**：超大图首帧懒解与 `+1` 适配底图预热、在途原图下载单飞接力 + 200ms 取消宽限、120Hz 网格主线程瘦身与 Tab 防双实例、视频头部 2 MiB 纯内存秒开预热与拖拽 `CLOSEST_SYNC` 优化；
-    2. **PR #101（`38a8e108`）**：MCP 宿主单类型 Schema 投影与协作取消、`asset.update` 批量化（`assetIds`/`items` ≤100）、本地 D-19 字幕脚手架 `tools/subtitle_kit/subtitle_tool.py` 及 `_server-common.cmd` 本机忽略覆写入口 `.env.local.cmd`；
-    3. **PR #102（`87a77cca`，Android `v41`）**：Startup Profile DEX 排布、相册后台分组与 Compose 1.12 `LazyLayoutCacheWindow`、`ImageDecoder` + `ALLOCATOR_HARDWARE` 零拷贝底图、Media3 1.11 原生 `ScrubbingMode` + `DefaultPreloadManager` 内存预解复用（云端出包 Run `51069780197`）。
-- **下一阶段研发集成进度（`feat/next-phase-v2` 进行中，尚未合入 `master` / 尚未出包装机）**：
-  - 唯一执行总控：[**`docs/NEXT_PHASE_TASKBOOK.md`**](NEXT_PHASE_TASKBOOK.md)（`T-01`–`T-08`）。
-  - **已合入集成分支 `feat/next-phase-v2`（Wave A + Wave B `W1`–`W6` 全量落盘）**：① Wave A（`4eb492a0` / `f91614fa`，schema `0031`、`ADR-0060`、OpenAPI、云端 `codegen.yml` Run `51749812953`）；② `W2`（`7e49af09`：双域层级标签业务/sidecar 导入 CLI/AI 标签权限收口/确定性备选端口池）；③ `W3`（`c3642651`：动态自适应推荐算法 v2/6 维搜索补全/常看标签 `tagId`+`scope` 聚合）；④ `W4`（`efdc7cb1`：Web 双域层级标签 UI、搜索 `tag` 徽标、推荐 3 模式卡片与 `T-07` 详情返回根修）；⑤ `W5`（`824e519a`：Android `versionCode=42` 双域层级标签/搜索 `tag` 徽标/推荐 3 模式/多端点自适应池与 Wi-Fi 同 `instanceId` 自愈，Tauri 桌面追端口与多端点回退）；⑥ `W6`（`20f6e3c1`：MCP `2026-12-25.1` 双域层级标签与端点发现适配、全量权威文档现态同步）。
-  - **Wave C 终审与 PR #104 云端门禁**：独立只读 `@verifier` 终审结论 **`PASS`（0 P0 / 0 P1）**，5 项 P2 + 3 项 P3 改进已同批清偿；[PR #104](https://github.com/Surtr42u/qimeng-media/pull/104)（`6f2a6102`）取得 **16/17** 通过（`ci` 7/7 ✓、`docs` 2/2 ✓、`ai-api-pilot` 1/1 ✓、`security` 6/7，唯一失败为 `master` 既有 `es-toolkit <1.53.1` Dependabot PR #103），修补提交随后复验；**尚未合入 `master`、未出包装机，待用户授权后推进合入与 §4.5 生产部署/sidecar 导入**。
-- **独立旁路 / 硬件外置非阻断事项**：
-  1. **`OBS-2` Android 视频偶发卡顿/重缓冲**：2026-12-22 已整理只读取证报告 `docs/OBS-2-EVIDENCE-20261222.md`（暂存主工作区未提交），记录了 12-22 21:46–21:48 两条 `Video rebuffer`、服务端 `/media/orig` 慢请求与相关代码事实；独立排期，不与下一阶段总控任务书耦合。
-  2. **播放器大文件、仓外项目与未来 NAS 验收**：`BiliPlayerView.kt` 与 `video-player.tsx` 暂不提前拆；仓外 `shiguang-bot` 仓库按需处理 `BL-MCP-4` / `bot_recent_groups`；日常三端交互回归、真实 FlClash 代理研究、蜂窝↔Wi-Fi 实网切网、离线 `restore-snapshot` 实机演练与未来购置 NAS 硬件后的部署/掉电/`0600`/`0700` 挂载卷权限复验仍按需推进。
+- **主干最新演进基线（schema `0031`，`0001`–`0031` 只增不改，下一可用编号 `0032`；Android `versionCode = 42`）**：
+  - **2026-12-21～12-22 重构与性能演进（已合入 `master`）**：Phase 1–7 原地重构（[REFACTOR-RUNBOOK-ARCHIVE-20261221](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)）、PR #95–#98（`master@dbc84433`）与 PR #100–#102（`master@87a77cca`，Android `v40`/`v41` 启动/网格/显存底图/预解复用、MCP 宿主适配与本地字幕脚手架）均已全绿合入。
+  - **2026-12-25 下一阶段总控（[PR #104](https://github.com/Surtr42u/qimeng-media/pull/104)，已合入 `master@00e4df8d`）**：按 [NEXT_PHASE_TASKBOOK](NEXT_PHASE_TASKBOOK.md)（`T-01`–`T-08`）交付双域内置层级标签（Migration `0031`、`ADR-0060`、`import-tag-sidecar` CLI）、6 维加权搜索补全与空态推荐、动态自适应推荐算法 v2 + 3 模式（去 9 滑块、常规/COS 物理隔离）、Web `goNeighbor` 返回根修、全场景多端点网络自愈（Go 备选端口池、Android 同 `instanceId` 多端点池与 Wi-Fi UDP 自愈、Tauri 启动追端口）及 MCP `2026-12-25.1`。
+  - **2026-12-26 三端 UI/UX 全面优化与全维度统计升级（[PR #105](https://github.com/Surtr42u/qimeng-media/pull/105)，收口合入主干）**：
+    1. 三端统一 `Obsidian Clean` 清爽底幕（Web `#F7F8FA`/`#FFFFFF` + `#111216`/`#181A20`，Android 中性墨灰主色 `#2B2E38`/`#DCE0EC` 配柔蓝图表点缀 `#53A4E8`）、滑动小胶囊分段导航、Web 顶部紧凑两行轻玻璃筛选栏与 `Ctrl+K` 命令面板、维护页保留顶部实时监控卡并收拢 5 大高频运维入口、统一子页 `← 上级页` 返回头；
+    2. 全栈扩展 `StatsOverview` 静态库健康（`libraryHealth`）、互动汇总（`engagement`）与窗口入库增长（`libraryGrowth`），同步升级 Web 数据页/浏览回顾与 Android 统计页（主页独立「库健康与互动」卡，分布详情聚焦类型/来源构成不重复呈现，返回静默刷新消除折线重建卡顿）；
+    3. Android 实机深度打磨：详情原图转场改为纯淡入并在 `ZoomImageView` 锁定未缩放居中消除偏移错位、万能筛选弹层紧凑一屏化（顺位并入排序标题行、标签模式并入标签标题行、工具栏收拢「显示隐藏」与「+ 添加」、统一 28dp 紧凑胶囊间距）。
+- **独立旁路 / 按需推进的非阻断事项**：
+  1. **双域内置层级标签 sidecar 受控植入（`NEXT_PHASE_TASKBOOK` §4.5）**：当前 PC 真库已完成 `0030 → 0031` 结构迁移（原有 25 视频标签保留，图集池为 0），待用户显式授权后再按冷备 → `import-tag-sidecar --dry-run` → `--apply` 流程植入内置 26 视频 + 77 图集层级标签。
+  2. **`OBS-2` Android 视频偶发卡顿/重缓冲**：2026-12-22 已整理只读取证报告 `docs/OBS-2-EVIDENCE-20261222.md`（暂存主工作区未提交），独立排期排查。
+  3. **Dependabot 开放 PR（6 条）**：含 `web/es-toolkit`（PR #103，对应 `security.yml` `npm-vulnerabilities (web)` 既有告警）与 `lucide-react`/`gopsutil`/`tauri`/`setup-gradle`；按约定由用户另行授权审阅合并，不在业务/UI 任务中顺手批量升级。
+  4. **播放器大文件、仓外项目与未来 NAS 验收**：`BiliPlayerView.kt` 与 `video-player.tsx` 暂不提前拆；仓外 `shiguang-bot` 按需处理；真实 FlClash 代理、蜂窝↔Wi-Fi 实网切网、离线 `restore-snapshot` 实机演练与未来购置 NAS 硬件后的部署/掉电/`0600`/`0700` 权限复验仍按需推进。
 - **主工作区未跟踪文件保护**：`inv2.json`、`server/.zcode-server.pid`、`server/console-buffer-20261207.txt` 及 `docs/OBS-2-EVIDENCE-20261222.md` 为本机现场未跟踪文件，提交时一律使用显式 `git add <files>`，**严禁 `git add -A` 或覆盖删除**。
 
 ## 1. 当前使用形态
@@ -25,20 +24,20 @@
 
 | 使用方式 | 入口与现行形态 |
 |---|---|
-| PC 日常服务端 | 根目录 `启动-浏览器.bat` / `启动-无头后端.bat`（支持忽略文件 `.env.local.cmd` 本机覆写）；默认 `8420`（遇占用或 `winnat` 保留段自动切换空闲端口并写 `qimeng-data/runtime-endpoint.json`），数据在 `qimeng-data/` |
-| Web / PWA | 由 PC 服务端托管 `web/dist`（统一窗口全屏、统一返回/LIFO 弹层栈、搜索与重复体检叠加保态/成对允许/并排对比、自动诊断包查阅） |
-| Android 纯客户端 | 轻量纯客户端 APK，支持局域网自动发现、最近 5 地址记忆、LAN ↔ Tailscale 主备自动切换、1:1 原图直出与自动诊断包上报（见 [android/README](../android/README.md)） |
-| 桌面连接壳 | Tauri 2 薄壳加载同源 Web UI（保存前匿名探活 `/api/v1/instance`、完整 origin 守卫、侧键/`Alt+←/→` 返回与 `--server-url` 端口跟随，见 [desktop/README](../desktop/README.md)） |
-| 外部 AI 工具平台 | 本机 CLI / stdio MCP（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，主干 `2026-12-21.2` / `W6` 分支 `2026-12-25.1`，19 工具 + 11 场景 `guide(scene)`）；凭据走独立 AI client token + scope 审计 |
+| PC 日常服务端 | 根目录 `启动-浏览器.bat` / `启动-无头后端.bat`（支持忽略文件 `.env.local.cmd` 本机覆写）；默认 `8420`（遇占用或 `winnat` 保留段自动切入备选端口池 `18420/28420/38420` 并写 `qimeng-data/runtime-endpoint.json`），数据在 `qimeng-data/` |
+| Web / PWA | 由 PC 服务端托管 `web/dist`（Obsidian Clean 清爽视觉、两行轻玻璃筛选、统一窗口全屏、统一返回/LIFO 弹层栈、全维度数据统计与自动诊断包查阅） |
+| Android 纯客户端 | 轻量纯客户端 APK（`versionCode=42`），支持同 `instanceId` 多端点自适应池、Wi-Fi UDP 自愈、1:1 原图直出、紧凑筛选弹层与自动诊断包上报（见 [android/README](../android/README.md)） |
+| 桌面连接壳 | Tauri 2 薄壳加载同源 Web UI（启动追端口与多端点回退、保存前匿名探活 `/api/v1/instance`、完整 origin 守卫与侧键/`Alt+←/→` 返回，见 [desktop/README](../desktop/README.md)） |
+| 外部 AI 工具平台 | 本机 CLI / stdio MCP（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)，`2026-12-25.1`，19 工具 + 11 场景 `guide(scene)`，支持双域标签树与备选端口探测）；凭据走独立 AI client token + scope 审计 |
 
 ## 2. 当前源码、运行包与验证边界
 
-| 端 / 分支 | 主干源码基线 / 已登记装机凭证 | 装机现状与未验边界 |
+| 端 / 范围 | 运行包来源与基线 | 装机现状与未验边界 |
 |---|---|---|
-| **PC 服务端 + Web（本机常驻装机）** | 主干源码 `master@87a77cca`（PR #100/#102 无 Go/Web 改动，PR #101 仅更新本机脚本与 Python 工具）；已登记装机包 `master@dbc84433`（`build-pc` [`50815198722`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815198722) ✓，schema `0030`） | 2026-12-21 已逐文件校验 `release-manifest.json` 123 项并备份旧版至 `build/prev-061ef641/`，只读校验 `qimeng.db`（`integrity_check = ok`，`schema_migrations = (30, 0)`）并常驻运行；离线 `restore-snapshot`、真实 FlClash 代理与日常 UI 回归待按需实测 |
-| **Android 真机（`NX721J`）** | 主干源码 `master@87a77cca`（`versionCode=41`，云端 `build-apk` Run `51069780197` ✓）；已登记 USB 装机台账 `master@dbc84433`（`versionCode=39`，Run [`50815208334`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815208334) ✓） | 2026-12-21 已通过 USB ADB 显式匹配真机 `NX721J` 保留数据覆盖安装 `v39`（未触碰 `emulator-5554`）；`v40`/`v41` 源码已合入并出包，真机实装回归与 `OBS-2` 排障按实际设备状态推进 |
-| **Tauri 2 桌面连接壳** | 主干源码与已装机 `master@061ef641`（`build-desktop` [`50617992649`](https://github.com/Surtr42u/qimeng-media/actions/runs/50617992649) ✓） | 薄壳自动加载服务端同源 Web UI；直接双击启动自动追端口将在下一阶段任务书 `T-08` 补齐 |
-| **依赖安全基线** | `master@dbc84433`（`security` [`50815166036`](https://github.com/Surtr42u/qimeng-media/actions/runs/50815166036) ✓） | `vite 8.4.4` 与 `web/package-lock.json` `minimatch 11.0.20` / `terser 5.51.4` 均已合入主干；后续每次 PR 独立核验依赖告警 |
+| **PC 服务端 + Web（本机装机）** | 云端 `build-pc` [`51912485307`](https://github.com/Surtr42u/qimeng-media/actions/runs/51912485307) ✓（`29a50b3e`，与终版合入的 Go/Web 源码完全一致，schema `0031`） | 2026-12-26 已冷备旧版 `dbc84433` 数据库与程序至 `build/prev-dbc84433-20261226.local/`，先在隔离副本演练 `0030 → 0031` 迁移通过，逐文件核验 `release-manifest.json` 124/124 项后完成装机，实测 `/readyz` `200` 与 `qimeng.db` `integrity_check = ok`、`schema_migrations = (31, 0)`；离线 `restore-snapshot` 与真实 FlClash 代理待按需实测 |
+| **Tauri 2 桌面连接壳（本机装机）** | 云端 `build-desktop` [`51912490981`](https://github.com/Surtr42u/qimeng-media/actions/runs/51912490981) ✓（`29a50b3e`，与终版合入的桌面源码一致） | 2026-12-26 已静默覆盖安装至本机用户程序目录并同步至 `desktop/src-tauri/target/release/`，包含 `T-08` 启动追端口与多端点回退 |
+| **Android 真机（`NX721J`）** | `versionCode=42`（`0.2.3`）；上一轮已装 `e39a9407`（`build-apk` [`51918022204`](https://github.com/Surtr42u/qimeng-media/actions/runs/51918022204) ✓），PR #105 合入 `master` 后随主干云端出包并 USB 覆盖安装终版 | USB 显式匹配真机 `NX721J` 保留数据覆盖安装（零触碰 `emulator-5554`）；筛选/统计/配色/详情居中已真机验证并完成收口微调，`OBS-2` 与实网切网按需推进 |
+| **依赖安全基线** | PR #105 云端 `security` 6/7 通过，唯一失败为 `master` 既有 `es-toolkit <1.53.1`（Dependabot PR #103） | 按选型约定不顺手批量升级 Dependabot PR；后续经用户单独审阅后处理 |
 | **未来 NAS 硬件** | `deploy/` amd64/arm64 Compose 与 `build-nas.yml` | 当前无 NAS 硬件，未来设备须重新部署与掉电/权限验收 |
 
 ## 3. 本地操作与安全约定

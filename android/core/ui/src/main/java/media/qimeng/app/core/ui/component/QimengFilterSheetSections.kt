@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -28,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import media.qimeng.app.core.model.AlbumPanelDraft
 import media.qimeng.app.core.model.AssetSort
@@ -36,31 +38,65 @@ import media.qimeng.app.core.model.PANEL_MIN_YEAR
 import media.qimeng.app.core.model.PanelCountRange
 import media.qimeng.app.core.model.PanelDateRange
 import media.qimeng.app.core.model.PanelSizeRange
-import media.qimeng.app.core.model.PanelTagMode
 import media.qimeng.app.core.model.SortOrder
 import media.qimeng.app.core.ui.R
 import media.qimeng.app.core.ui.theme.QimengDimens
 
-/**
- * 筛选面板「单选分区」区块（U10-3 自 QimengFilterSheet.kt 拆出使各文件回落 600 行警戒线内，
- * 同包 internal 协作、对外 API 不变、行为零变化）。
- */
+private val ORDER_SEGMENTED_WIDTH = 96.dp
 
 /**
- * 单选行选项：值=领域枚举（业务）、标签=文案（strings.xml），组件内不做任何映射。
+ * 筛选面板「单选分区」区块（同包 internal 协作，对外 API 不变）。
  */
 data class QimengRadioOption<T>(val value: T, val label: String)
 
 /**
- * 分区 = 标题 + 单选胶囊组（FlowRow 横向自动换行）。
- * U10-3 考古纠正：旧版单选组实为 ChipGroup+Chip Material 胶囊（旧仓库 MediaFilterSheet.kt:286-302
- * singleGroup：isSingleSelection + isSingleLine=false 多行换行），当年误读 uiautomator dump 的
- * class=RadioButton 而做成「圆圈行」；GUIDE_UI（旧仓库 docs L172）「与筛选药丸同一套胶囊语言：
- * 选中实底 primary/未选中软底 chipBg」。语义不变：selectable(role=RadioButton) 的无障碍语义与
- * 点选回调原样保留（任务 H1 口径），只换视觉容器。
- * 换行节距：横向 8dp（[QimengDimens.SpaceM]）/纵向 [FILTER_PILL_ROW_SPACING] 4dp——360dp 屏宽
- * 减面板左右 20dp 内容边距后，4 字档（76dp 胶囊+8dp 间距）一行约 4 个，与旧版实录密度一致。
+ * 排序方式 + 顺位合体区块：将「降序 | 升序」以行内紧凑滑动胶囊置入标题右侧，
+ * 省去单独占行的顺位分区并强化排序语义联动。
  */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SortOrderSection(
+    sort: AssetSort,
+    order: SortOrder,
+    onSortChange: (AssetSort) -> Unit,
+    onOrderChange: (SortOrder) -> Unit,
+) {
+    val orderLabels = listOf(
+        stringResource(R.string.ui_filter_order_desc),
+        stringResource(R.string.ui_filter_order_asc),
+    )
+    val orderValues = listOf(SortOrder.DESC, SortOrder.ASC)
+    SectionHeaderRow(
+        label = stringResource(R.string.ui_filter_sort_section),
+        isFirst = true,
+    ) {
+        QimengSegmentedPill(
+            options = orderLabels,
+            selectedIndex = orderValues.indexOf(order).coerceAtLeast(0),
+            onSelect = { index ->
+                orderValues.getOrNull(index)?.let(onOrderChange)
+            },
+            trackHeight = FILTER_INLINE_SEGMENT_HEIGHT,
+            fontSize = FILTER_INLINE_SEGMENT_FONT_SIZE,
+            modifier = Modifier.width(ORDER_SEGMENTED_WIDTH),
+        )
+    }
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(FILTER_PILL_COL_SPACING),
+        verticalArrangement = Arrangement.spacedBy(FILTER_PILL_ROW_SPACING),
+    ) {
+        sortOptions().forEach { option ->
+            FilterPill(
+                label = option.label,
+                selected = option.value == sort,
+                onClick = { onSortChange(option.value) },
+            )
+        }
+    }
+}
+
+/** 分区 = 标题 + 紧凑单选胶囊流（横向 6dp / 纵向 4dp） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun <T> FilterSection(
@@ -72,7 +108,7 @@ internal fun <T> FilterSection(
     SectionLabel(label)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceM),
+        horizontalArrangement = Arrangement.spacedBy(FILTER_PILL_COL_SPACING),
         verticalArrangement = Arrangement.spacedBy(FILTER_PILL_ROW_SPACING),
     ) {
         options.forEach { option ->
@@ -85,14 +121,7 @@ internal fun <T> FilterSection(
     }
 }
 
-/**
- * 单选胶囊本体，规格逐项对齐旧版 QimengTagChip（GUIDE_UI「标签胶囊 Chip」）：12sp Regular、
- * 高 30dp（[QimengDimens.ChipHeight] 既有 token 只读引用）、水平内边距 14dp
- * （[QimengDimens.ChipHorizontalPadding]）、圆角 100dp（[QimengDimens.PillCornerRadius]）；
- * 选中=实底 primary + onPrimary 字，未选中=软底 secondaryContainer + onSurfaceVariant 字
- * （旧 qmColorChipBg→secondaryContainer 槽映射见 Theme.kt）。标签流 [TagChip] 同一胶囊语言，
- * 区别仅在长按删除手势，故不合并为一个组件。
- */
+/** 面板单选胶囊：28dp 紧凑高度、9dp 水平内边距、12sp 字号，与 [TagChip] 同谱 */
 @Composable
 private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
@@ -102,12 +131,8 @@ private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
                 if (selected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.secondaryContainer,
             )
-            // role=RadioButton 语义保留（原整行 selectable 同款，任务 H1）；触区即胶囊本身，
-            // 无 48dp 最小触达（selectable 无该下限）——旧版 Chip 恰为 30dp 高紧凑触区
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .height(QimengDimens.ChipHeight)
-            // 水平内边距用面板局部常量（FILTER_PILL_HORIZONTAL_PADDING 10dp）：
-            // 三桶行一行化拍板（2026-09-17），不再引用页面药丸共享的 ChipHorizontalPadding 14dp
+            .height(FILTER_PILL_HEIGHT)
             .padding(horizontal = FILTER_PILL_HORIZONTAL_PADDING),
         contentAlignment = Alignment.Center,
     ) {
@@ -115,7 +140,7 @@ private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(
                 fontSize = FILTER_PILL_FONT_SIZE,
-                fontWeight = FontWeight.Normal,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             ),
             color = if (selected) {
                 MaterialTheme.colorScheme.onPrimary
@@ -137,7 +162,7 @@ internal fun DateRangeSection(
     SectionLabel(stringResource(R.string.ui_filter_date_section))
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(QimengDimens.SpaceM),
+        horizontalArrangement = Arrangement.spacedBy(FILTER_PILL_COL_SPACING),
         verticalArrangement = Arrangement.spacedBy(FILTER_PILL_ROW_SPACING),
     ) {
         dateRangeOptions().forEach { option ->
@@ -158,12 +183,6 @@ internal fun DateRangeSection(
     }
 }
 
-/**
- * 选「按年份」时初始化起止年（P2-3 修正的旧版缺省口径镜像：旧仓库 MediaFilterState 缺省
- * yearStart=2020、yearEnd=当前年，NumberPicker value 取该缺省——即初值 2020..当前年，
- * 非双当前年）；起止大小不做面板内强校验——最终 yearFrom<=yearTo 由 core/model toAssetQuery
- * 交叉归一（旧版 buildFooter start=min/end=max 同口径），组件保持无业务规则。
- */
 private fun onDateRangePicked(
     range: PanelDateRange,
     draft: AlbumPanelDraft,
@@ -183,7 +202,6 @@ private fun onDateRangePicked(
     }
 }
 
-/** 年份起止行（旧版 NumberPicker 起始年—结束年 的官方 API 最小实现：两个下拉+破折号；不新增依赖） */
 @Composable
 private fun YearRangeRow(
     yearFrom: Int?,
@@ -207,11 +225,6 @@ private fun YearRangeRow(
     }
 }
 
-/**
- * 单个年份下拉（1990..当前年，旧版 NumberPicker min/max 口径；值未初始化时显示占位空串）。
- * 任务 H1：锚点从手绘 clip+background+clickable 药丸换 M3 可点击 [Surface] 标准件
- * （形状/颜色 token 逐项不变），下拉菜单本体 DropdownMenu（已是标准件）不动。
- */
 @Composable
 private fun YearPicker(year: Int?, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
@@ -225,7 +238,7 @@ private fun YearPicker(year: Int?, onPick: (Int) -> Unit, modifier: Modifier = M
         ) {
             Text(
                 text = year?.toString().orEmpty(),
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(vertical = QimengDimens.SpaceS),
             )
@@ -245,21 +258,14 @@ private fun YearPicker(year: Int?, onPick: (Int) -> Unit, modifier: Modifier = M
     }
 }
 
-// ---------- 选项文案表（实录逐字；值→协议映射在 core/model / :core:data，此处只陈列） ----------
+// ---------- 选项文案表 ----------
 
-// 排序方式四档/顺位二档文案：默认/观看次数/文件大小/文件名（Phase 6.5 D-21 #2 补齐「文件名」自然序，与 Web 端同构）
 @Composable
 internal fun sortOptions(): List<QimengRadioOption<AssetSort>> = listOf(
     QimengRadioOption(AssetSort.DEFAULT, stringResource(R.string.ui_filter_sort_default)),
     QimengRadioOption(AssetSort.VIEW_COUNT, stringResource(R.string.ui_filter_sort_view_count)),
     QimengRadioOption(AssetSort.SIZE_BYTES, stringResource(R.string.ui_filter_sort_file_size)),
     QimengRadioOption(AssetSort.NAME, stringResource(R.string.ui_filter_sort_name)),
-)
-
-@Composable
-internal fun orderOptions(): List<QimengRadioOption<SortOrder>> = listOf(
-    QimengRadioOption(SortOrder.DESC, stringResource(R.string.ui_filter_order_desc)),
-    QimengRadioOption(SortOrder.ASC, stringResource(R.string.ui_filter_order_asc)),
 )
 
 @Composable
@@ -298,10 +304,4 @@ internal fun dateRangeOptions(): List<QimengRadioOption<PanelDateRange>> = listO
     QimengRadioOption(PanelDateRange.QUARTER, stringResource(R.string.ui_filter_date_quarter)),
     QimengRadioOption(PanelDateRange.YEAR, stringResource(R.string.ui_filter_date_year)),
     QimengRadioOption(PanelDateRange.YEAR_RANGE, stringResource(R.string.ui_filter_date_year_range)),
-)
-
-@Composable
-internal fun tagModeOptions(): List<QimengRadioOption<PanelTagMode>> = listOf(
-    QimengRadioOption(PanelTagMode.FUZZY, stringResource(R.string.ui_filter_tag_mode_fuzzy)),
-    QimengRadioOption(PanelTagMode.EXACT, stringResource(R.string.ui_filter_tag_mode_exact)),
 )
