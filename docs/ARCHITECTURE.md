@@ -233,7 +233,7 @@
 | [`.github/workflows/codegen.yml`](../.github/workflows/codegen.yml) | 推送 `codex/codegen/**` 分支或 `gh workflow run codegen.yml --ref <branch>` | 运行 `sqlc@v1.31.1 generate` 与 `make sdk`，产出 `generated-sources` artifact（7 天保留）；回收后仅将 `api/sdk.lock` 与 `server/internal/store/db/*.sql.go`/`models.go` 提交入库 |
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | `push` / `pull_request` | 7 个核心作业：`openapi`、`server`（Go 测试 + `-race` + lint/depguard + AST 纯函数/零事务门禁）、`server-windows-filing`、`web`、`sdk-chain`、`android`、`desktop` |
 | [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) | `push(master)` / `pull_request` | 全量 `tools/test_*.py`、`tools/check_migrations.py`、`tools/check_docs.py`、Windows 审计与隐私单测 |
-| [`.github/workflows/security.yml`](../.github/workflows/security.yml) | `push` / `pull_request` / 手动 | `privacy`、`go/npm/cargo-vulnerabilities`、`glib-regression`、`dependency-review` |
+| [`.github/workflows/security.yml`](../.github/workflows/security.yml) | `push` / `pull_request` / 手动 | `privacy`、`go/npm/cargo-vulnerabilities`、`dependency-review` |
 | [`.github/workflows/ai-api-pilot.yml`](../.github/workflows/ai-api-pilot.yml) | `pull_request` / 手动 | Go + stdio MCP 真实闭环集成测试与命名/研究回归 |
 | [`.github/workflows/build-pc.yml`](../.github/workflows/build-pc.yml) | `push` / 手动 | 输出 PC Windows `qimeng-server.exe` + `web-dist/` 与 `release-manifest.json`（`pc-windows-amd64`，7 天保留） |
 | [`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml) | 手动 `workflow_dispatch` | 输出纯客户端轻量签名 Release APK（`app-release-apk`），以单测 + `lintRelease` 为上传阻断门禁 |
@@ -248,7 +248,7 @@
   5. `sdk-chain`：`make sdk` 三端生成链可重建（生成物防漂移的结构性门禁，ADR-0009）
   6. `android`：复用 sdk-chain 生成的 android/sdk → temurin 21 + gradle wrapper 缓存 → assembleDebug + Debug 单测 + core:model:test + Debug/Release Lint；Release 出包同样以单测/Lint 成功作为候选包上传前提
   7. `desktop`：Tauri 2 壳 cargo test + build（windows runner + rust-cache，debug 链不出安装包；第四端门禁，ADR-0020，2026-10-03 补）
-- **安全与文档流水线**：安全行为用例仍随 server 的 go test 运行；`security.yml` 另做 govulncheck、Web/desktop npm audit、桌面/补丁测试 Cargo audit、glib 上游源码核验及 Linux release 原版/修复版迭代器回归，以及 PR dependency-review（high 起阻断），`docs.yml` 检查链接/ADR/归档/入口/Actions 固定与权限、PR 专题同步。配置已落地不等于本地/远端扫描全绿；当前结果见 HANDOVER。所有外部 Actions 固定完整 SHA，顶层 contents: read，checkout 不保留写凭据。
+- **安全与文档流水线**：安全行为用例仍随 server 的 go test 运行；`security.yml` 另做 govulncheck、Web/desktop npm audit、桌面 Cargo audit 及 PR dependency-review（high 起阻断），`docs.yml` 检查链接/ADR/归档/入口/Actions 固定与权限、PR 专题同步。配置已落地不等于本地/远端扫描全绿；当前结果见 HANDOVER。所有外部 Actions 固定完整 SHA，顶层 contents: read，checkout 不保留写凭据。
 - **手动多端云端出包流水线（仅按需触发，不增加日常 PR CI 耗时）**：
   - [`.github/workflows/build-pc.yml`](../.github/workflows/build-pc.yml)：Windows `amd64` 服务端（`qimeng-server.exe`）+ `web-dist/` + `release-manifest.json`（artifact `pc-windows-amd64`，7 天保留）。
   - [`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml)：手动 `workflow_dispatch` 输出纯客户端轻量 Release APK（`app-release-apk`），以 `testDebugUnitTest` + `:core:model:test` + `lintRelease` 为上传阻断门禁。
@@ -256,7 +256,7 @@
   - [`.github/workflows/build-desktop.yml`](../.github/workflows/build-desktop.yml)：手动 `workflow_dispatch`，在 `windows-latest` 先跑阻断门禁 `cargo test --locked`（`desktop/src-tauri`），再运行 `npm ci` + `npx tauri build --bundles nsis` 输出 Windows 桌面壳 NSIS 候选安装包 `desktop-windows-x64`（7 天保留，不含自动更新器，规避中文 `productName` 的 WiX `LGHT0311` 代码页问题）。
   - 以上流水线产物**仅为候选产物**，正式部署/使用前须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁，并在对应 PC/真机/Windows 桌面/目标 NAS 硬件完成实机验收。
 - **镜像构建**：`make docker-build` 构建 amd64 镜像（debian-slim + ffmpeg + 静态二进制 + SPA，deploy/Dockerfile），2026-09-22 fnOS 虚拟机彩排记录保留；`build-nas.yml` 已提供 `linux/amd64` 与 `linux/arm64` 候选静态包与部署清单导出，但当前无 NAS 硬件，未来设备须另行镜像构建与实机验收；基础镜像已固定清单 digest
-- **依赖更新**：按用户最新要求恢复 Dependabot 每周版本升级及自动安全升级 PR；每个更新配置（生态 + 目录）最多 1 个常规待处理 PR，只自动提出候选，人工审阅且当前 head 完整门禁通过后才合并，不启用自动合并。漏洞告警和安全 CI 保留，规则见 SECURITY。glib 最小上游补丁及退役边界见 ADR-0047；扫描配置与未修复漏洞不混记为验收通过。
+- **依赖更新**：按用户最新要求恢复 Dependabot 每周版本升级及自动安全升级 PR；每个更新配置（生态 + 目录）最多 1 个常规待处理 PR，只自动提出候选，人工审阅且当前 head 完整门禁通过后才合并，不启用自动合并。漏洞告警和安全 CI 保留，规则见 SECURITY（`ADR-0047` glib 临时补丁已随 `tauri 2.13.0` 升级至上游 `glib 0.22.11` 整件退役）。
 - **Makefile 一键命令**：`make docs-check / sdk / lint / server-run / server-test / web-dev / web-test / docker-build`（lint = redocly + golangci-lint + TS 三连）
 - **版本策略**：API `/api/v1` 前缀；镜像 tag 当前手动（qimeng-media:1.0），semver 规则随 CI 镜像 job 一并落定
 

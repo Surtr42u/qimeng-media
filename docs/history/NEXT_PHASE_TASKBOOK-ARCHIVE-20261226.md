@@ -1,9 +1,11 @@
+> **归档说明（2026-12-26 已结项）**：本任务书全部架构目标（`T-01`–`T-08`）及 §4.5 生产库 sidecar 受控植入（77 图集标签 + 37 视频标签）均已交付合入 `master` 并完成三端装机；本文保留原任务书正文供追溯，现行规范见 [`../HANDOVER.md`](../HANDOVER.md) 与 [`../adr/0060-双域内置层级标签与动态自适应推荐.md`](../adr/0060-双域内置层级标签与动态自适应推荐.md)。
+
 # 绮梦影库 · 新阶段总控任务书（内置双域层级标签 · 搜索与动态推荐 v2 · 体验与全场景连通）
 
 > **文档角色**：供新会话主代理（Coordinator）与 `/swarm` 多代理并行执行的**唯一现行总控任务书**。所有产品决策与技术口径均已于 **2026-12-25** 经用户逐项拍板确认，新会话可直接按本文拆卡派发，无需重头讨论已冻结裁决。
 >
 > - **起跑基线**：`master@87a77cca`（schema **`0030`**，历史迁移 `0001`–`0030` 严禁改动，下一可用编号 **`0031`**；Android `android-version-code.txt` 当前 **`41`**；最新 ADR 为 `ADR-0059`，下一可用编号 **`ADR-0060`**）。
-> - **权威边界**：协议以 [`api/openapi.yaml`](../api/openapi.yaml) 为准，红线与审查口径以 [`AGENTS.md`](../AGENTS.md) 为准，协作/模型分级/验证以 [`AI_README_FIRST.md`](../AI_README_FIRST.md) 为准，装机基线与现场状态以 [`HANDOVER.md`](HANDOVER.md) 为准。
+> - **权威边界**：协议以 [`api/openapi.yaml`](../../api/openapi.yaml) 为准，红线与审查口径以 [`AGENTS.md`](../../AGENTS.md) 为准，协作/模型分级/验证以 [`AI_README_FIRST.md`](../../AI_README_FIRST.md) 为准，装机基线与现场状态以 [`HANDOVER.md`](../HANDOVER.md) 为准。
 
 ---
 
@@ -89,7 +91,7 @@
 
 ### `T-04` · 外部 AI 平台（MCP）同步支持与 `ADR-0060`
 
-- **架构决策**：新增 [`docs/adr/0060-双域内置层级标签与动态自适应推荐.md`](adr/INDEX.md)（登记 `docs/adr/INDEX.md`），正式取代 [`ADR-0052`](adr/0052-外部AI维护需求修订.md) 中“取消 AI 写入标签 / 不扩展标签体系”的旧条款，确立**受控作用域打标边界**：AI 仅能经 Go API + `aiauth` scope 读取标签树与为资产写入合法 `scope` 的标签，**仍禁止跨池混挂、禁止无授权删除标签池**（删除/改树结构维持管理员会话独占或显式高危权限）。
+- **架构决策**：新增 [`docs/adr/0060-双域内置层级标签与动态自适应推荐.md`](../adr/INDEX.md)（登记 `docs/adr/INDEX.md`），正式取代 [`ADR-0052`](../adr/0052-外部AI维护需求修订.md) 中“取消 AI 写入标签 / 不扩展标签体系”的旧条款，确立**受控作用域打标边界**：AI 仅能经 Go API + `aiauth` scope 读取标签树与为资产写入合法 `scope` 的标签，**仍禁止跨池混挂、禁止无授权删除标签池**（删除/改树结构维持管理员会话独占或显式高危权限）。
 - **MCP 能力升级（`tools/ai_maintenance/`）**：
   - 复用既有工具面（不膨胀工具数量，保持 `tools/list` 紧凑体积 **≤ 4,500 tokens** 硬上限）：
     - 扩展查询工具支持按 `scope`（`video`/`image`）与 `includeHidden` 读取完整层级标签树（含 `id`/`scope`/`name`/`parentId`/`hidden`/`fileCount`）；
@@ -112,7 +114,7 @@
 
 ### `T-06` · 自适应动态智能推荐算法 v2 + 3 预设精简 + COS 严格隔离
 
-> 本裁决经用户明确授权升级原 `DOMAIN_RULES §1` 公式常量；实施时须同步覆写 [`docs/domain/recommendation.md`](domain/recommendation.md) 并纳入 `ADR-0060`（或独立 `ADR-0061`）。
+> 本裁决经用户明确授权升级原 `DOMAIN_RULES §1` 公式常量；实施时须同步覆写 [`docs/domain/recommendation.md`](../domain/recommendation.md) 并纳入 `ADR-0060`（或独立 `ADR-0061`）。
 
 - **硬红线 1 — COS 独立页物理隔离**：常规流（`cosOnly=false`）与 COS 独立浏览页（`cosOnly=true`）的候选集合、统计分位数、特征偏好画像、顺序快照缓存键（`cosOnly` 入键）**100% 物理隔离，严禁交叉污染**。
 - **硬红线 2 — 工程不变量延续**：`server/internal/recommend/` 保持**纯 Go 无 IO**；同 `(revision, day, seed, mediaType, cosOnly, mode)` **严格确定性可复现**（禁止真随机）；保留既有 60s 顺序快照、单飞、并发闸门、`X-Qimeng-Next-Offset`、视频/图片自然比例交错与每日展示递增惩罚（`-0.8 × shownToday`）。
@@ -140,29 +142,29 @@
     - `smart`（**智能推荐 · 默认**）：近期+长期兴趣动态均衡 + 经典回温 + 适度未看探索 + 防连刷打散；
     - `focused`（**精准对味**）：强化近期高回看/长停留对应的标签子集、角色、作者与作品亲和度；
     - `explore`（**探索发现**）：大幅降低已常看权重，优先挖掘未看冷门、久别老内容与最新入库，提高打散探索度。
-  - Web [`SettingsPage.tsx`](../web/src/pages/SettingsPage.tsx) 移除 9 个底层权重滑块，与 Android [`SettingsCards.kt`](../android/feature/settings/src/main/java/media/qimeng/app/feature/settings/SettingsCards.kt) 统一为 3 个清晰模式卡片。
+  - Web [`SettingsPage.tsx`](../../web/src/pages/SettingsPage.tsx) 移除 9 个底层权重滑块，与 Android [`SettingsCards.kt`](../../android/feature/settings/src/main/java/media/qimeng/app/feature/settings/SettingsCards.kt) 统一为 3 个清晰模式卡片。
 
 ### `T-07` · Web 详情切换与返回逻辑修复（补齐原 `BL-NAV-1` / `BL-DUP-2` 缺口）
 
-- **核心修复**：[`web/src/pages/AssetDetailPage.tsx`](../web/src/pages/AssetDetailPage.tsx) 中 `goNeighbor` 改为 **`navigate(assetDetailWithSearch(nav.ids[target], search), { state: nextState, replace: true })`**——无论在重复/相似体检页或任意列表中通过上一件/下一件/查看器左右切反复对比 `1 ↔ 2` 多少次，按一次返回（侧栏返回 / 鼠标侧键 / `Alt+←` / 浏览器后退 / `Esc`）**一步直接回到上级列表页**。
+- **核心修复**：[`web/src/pages/AssetDetailPage.tsx`](../../web/src/pages/AssetDetailPage.tsx) 中 `goNeighbor` 改为 **`navigate(assetDetailWithSearch(nav.ids[target], search), { state: nextState, replace: true })`**——无论在重复/相似体检页或任意列表中通过上一件/下一件/查看器左右切反复对比 `1 ↔ 2` 多少次，按一次返回（侧栏返回 / 鼠标侧键 / `Alt+←` / 浏览器后退 / `Esc`）**一步直接回到上级列表页**。
 - **两处关联收口**：
-  1. [`web/src/components/detail/UpNextList.tsx`](../web/src/components/detail/UpNextList.tsx)（「接下来播放」）跳详情保留逐步回溯语义，但在 [`web/src/lib/navigation-back.ts`](../web/src/lib/navigation-back.ts) 中对连续来回乒乓（如 `A → B → A`）做折叠保护或跳转替换，防止无限堆叠循环栈；
-  2. [`web/src/components/detail/FileOpsButton.tsx`](../web/src/components/detail/FileOpsButton.tsx) 资产移入回收站后走统一 `performAppBack`（而非裸 `navigate(-1)`），且当处于叠加详情列表上下文时正确退回上级列表或干净切出，不退回已删除条目。
+  1. [`web/src/components/detail/UpNextList.tsx`](../../web/src/components/detail/UpNextList.tsx)（「接下来播放」）跳详情保留逐步回溯语义，但在 [`web/src/lib/navigation-back.ts`](../../web/src/lib/navigation-back.ts) 中对连续来回乒乓（如 `A → B → A`）做折叠保护或跳转替换，防止无限堆叠循环栈；
+  2. [`web/src/components/detail/FileOpsButton.tsx`](../../web/src/components/detail/FileOpsButton.tsx) 资产移入回收站后走统一 `performAppBack`（而非裸 `navigate(-1)`），且当处于叠加详情列表上下文时正确退回上级列表或干净切出，不退回已删除条目。
 
 ### `T-08` · 全场景网络 / 多 Wi-Fi / 端口占用 / 未来穿透一步到位（补齐 `BL-PORT-1` & 修订 `D-07`）
 
 - **第 1 层 · Go 服务端（确定性端口池 + 穿透/反代友好）**：
-  - [`server/cmd/qimeng/listen_fallback.go`](../server/cmd/qimeng/listen_fallback.go)：监听回退策略从「`8420` → 直接随机 `:0`」改为 **「首选配置端口（默认 `8420`）→ 确定性短备选端口池（默认 `18420, 28420, 38420`，跨度大避开连续 100 端口 `winnat` 块，可通过 `QIMENG_FALLBACK_PORTS` 覆写）→ 全部被占才兜底 `:0`（避开 `18421`）」**；
+  - [`server/cmd/qimeng/listen_fallback.go`](../../server/cmd/qimeng/listen_fallback.go)：监听回退策略从「`8420` → 直接随机 `:0`」改为 **「首选配置端口（默认 `8420`）→ 确定性短备选端口池（默认 `18420, 28420, 38420`，跨度大避开连续 100 端口 `winnat` 块，可通过 `QIMENG_FALLBACK_PORTS` 覆写）→ 全部被占才兜底 `:0`（避开 `18421`）」**；
   - `runtime-endpoint.json` 新增 `instanceId` 字段（保持 `0600` 原子写入与 PID 退出清理），同步适配 `_server-common.cmd` 与 `tools/ai_maintenance/` 端点自动发现；
   - **穿透 / 反向代理就绪核查**：核对并补齐反向代理场景必需边界——确认全部媒体直链/缩略图 URL 使用站内相对路径（自动继承 HTTPS 穿透域名与端口）、SSE 响应头补 `X-Accel-Buffering: no`（防 Nginx/FRP 缓冲）、`Host`/Origin 校验与 CORS/Cookie 边界兼容 HTTPS 穿透域名（详见 `docs/SECURITY.md` 同步），并在 `deploy/README.md` 补充 Windows 可选 `netsh` 永久保留 `8420` 防 `winnat` 抢占与 FRP/Tailscale Serve/Cloudflare Tunnel 对接说明。
 - **第 2 层 · Android 端（同实例多端点自适应池 + Wi-Fi 局域网无感自愈）**：
-  - **数据模型升级**：[`DataStoreServerConfigDataSource.kt`](../android/core/network/src/main/java/media/qimeng/app/core/network/DataStoreServerConfigDataSource.kt) 从固定 `primary/fallback` 2 槽升级为 **同实例多端点列表 `saved_endpoints`**（每个端点含 `url`、`kind: lan|tailscale|tunnel|custom`、`label`、`lastVerifiedAt`；兼容无缝迁移既有 `primary_server_url`/`fallback_server_url`），设置页「服务器连接」升级为直观的**多端点管理列表**（支持新增多个：家主 Wi-Fi、其他 Wi-Fi、Tailscale、公网穿透 HTTPS 域名 + 一键局域网发现补入）。
+  - **数据模型升级**：[`DataStoreServerConfigDataSource.kt`](../../android/core/network/src/main/java/media/qimeng/app/core/network/DataStoreServerConfigDataSource.kt) 从固定 `primary/fallback` 2 槽升级为 **同实例多端点列表 `saved_endpoints`**（每个端点含 `url`、`kind: lan|tailscale|tunnel|custom`、`label`、`lastVerifiedAt`；兼容无缝迁移既有 `primary_server_url`/`fallback_server_url`），设置页「服务器连接」升级为直观的**多端点管理列表**（支持新增多个：家主 Wi-Fi、其他 Wi-Fi、Tailscale、公网穿透 HTTPS 域名 + 一键局域网发现补入）。
   - **修订 Phase 3 `D-07` 边界（零 Token 泄露前提下允许局域网同实例自愈）**：
-    - 在 **Wi-Fi/以太网** 下活跃端点不可达时，[`ServerFailoverCoordinator.kt`](../android/core/network/src/main/java/media/qimeng/app/core/network/ServerFailoverCoordinator.kt) 按序尝试：① 池内其他已存局域网端点 → ② 同局域网主机短备选端口（`8420/18420/28420/38420`）→ ③ **UDP `18421` 局域网广播发现**（获取 PC 换 IP 或换端口后的最新地址）→ ④ 若局域网全不可达则回退池内 Tailscale/穿透端点；
+    - 在 **Wi-Fi/以太网** 下活跃端点不可达时，[`ServerFailoverCoordinator.kt`](../../android/core/network/src/main/java/media/qimeng/app/core/network/ServerFailoverCoordinator.kt) 按序尝试：① 池内其他已存局域网端点 → ② 同局域网主机短备选端口（`8420/18420/28420/38420`）→ ③ **UDP `18421` 局域网广播发现**（获取 PC 换 IP 或换端口后的最新地址）→ ④ 若局域网全不可达则回退池内 Tailscale/穿透端点；
     - 在 **纯蜂窝 / 外部网络** 下直接跳过私网局域网端点，按优先级探活池内 Tailscale / 公网 HTTPS 穿透端点；切回 Wi-Fi 时自动探测并切回低延迟局域网端点；
     - **铁律不变**：任何候选地址切换前**必须先经独立 `@AnonymousProbeClient`（零 Auth、禁重定向）匿名 `GET /api/v1/instance` 严格校验 `instanceId == boundInstanceId`**，不匹配立即中止（零发送 Token）；校验一致后再 `POST /api/v1/auth/verify` 验证会话有效，方原子切换活跃地址并自动原地更新/记住该局域网端点（单飞 + 失败冷却防风暴，401/403 绝不触发切服）。
 - **第 3 层 · Tauri 桌面壳（直接启动自动追端口 + 多端点回退）**：
-  - [`desktop/src-tauri/src/server_config.rs`](../desktop/src-tauri/src/server_config.rs) 与 [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs)：
+  - [`desktop/src-tauri/src/server_config.rs`](../../desktop/src-tauri/src/server_config.rs) 与 [`desktop/src-tauri/src/main.rs`](../../desktop/src-tauri/src/main.rs)：
     - `server.json` 兼容扩展保存 `instanceId` 与可选 `fallbackUrls`（兼容老格式单 `serverUrl`）；
     - 当用户**直接双击桌面快捷方式**启动（未传 `--server-url`）且已保存主地址探活失败时：① 若为本机回环地址，自动按安全规则读取约定 `runtime-endpoint.json` 并探短备选端口（`8420/18420/28420/38420`）；② 若为局域网 IP，执行轻量 UDP `18421` 发现；③ 仍不可达时尝试已保存的穿透/备用地址；
     - 同样强制先匿名 `GET /api/v1/instance` 校验 `instanceId` 匹配后再导航加载，并确保导航守卫同步跟随实际生效 origin。

@@ -17,7 +17,7 @@
 
 | 编号（正文） | 决策 | 影响范围 | 状态 |
 |---|---|---|---|
-| [ADR-0060](0060-双域内置层级标签与动态自适应推荐.md) | 内置 `video`/`image` 双域 3 级层级标签池与隐标签（Migration `0031`、删父 3 策略、跨类 FTS）；受控 AI 作用域打标（部分取代 0052）；搜索补全 6 维与空态加权；动态自适应推荐 v2、3 模式（`smart`/`focused`/`explore`）与 COS 物理隔离 | 协议/migrations/store/mediawrite/recommend/多端/MCP | 已接受（Wave A 协议与迁移已落盘，Wave B 实施中） |
+| [ADR-0060](0060-双域内置层级标签与动态自适应推荐.md) | 内置 `video`/`image` 双域 3 级层级标签池与隐标签（Migration `0031`、删父 3 策略、跨类 FTS）；受控 AI 作用域打标（部分取代 0052）；搜索补全 6 维与空态加权；动态自适应推荐 v2、3 模式（`smart`/`focused`/`explore`）与 COS 物理隔离 | 协议/migrations/store/mediawrite/recommend/多端/MCP | 已接受（已合入主干、完成三端装机与生产库 sidecar 植入） |
 | [ADR-0059](0059-同指纹重复合并与浏览事件归并例外.md) | 授权人工同指纹合并事务为 `view_events` 归属改写唯一例外；同会话日 `open`/`play` 碰撞先清 `portable_event_identity` 再折叠并按事件重算 `asset_daily_stats`；强制同 `library.kind`、写 `asset_merges` 审计、副本入回收站 | mediawrite/store/eventstats/协议/安全 | 已接受（Phase 4 `P4-4` 实施） |
 | [ADR-0058](0058-外部AI执行器受控领取与客户端管理面.md) | 执行器租约 fencing、AI 客户端管理面、限流与设备权威回读 | maintenance/aiauth/device/Android | 部分退役：执行器租约/维护任务队列已于 Phase 5 `P5-3a`（`D-02`）及设备结果包于 Phase 1 退役（历史表保留）；AI 客户端管理面与限流继续有效（见 0057） |
 | [ADR-0057](0057-AI客户端凭据与细粒度权限模型.md) | 独立 AI 客户端凭据与可撤销 scope；低风险自动/高风险单独授权；服务端强制权限与审计；拒绝任意 SQL/文件/shell | 鉴权/权限、审计、NAS、AI 工具层 | 已接受；migration 0025/`aiauth`/scope 审计/限流/本地 CLI、管理员 HTTP 管理端点及 `clean-retired-scopes` 清理已落地（Web 管理 UI 未做） |
@@ -30,7 +30,7 @@
 | [ADR-0050](0050-退役旧项目v1备份导入.md) | 仅接收当前v2，删除v1聚合回放/批次锚；保留既有历史身份 | 便携备份/协议/客户端 | 已接受；部分取代0040的v1导入 |
 | [ADR-0049](0049-上传完成凭据与资源预算.md) | 上传完成凭据、源时间、资源预算与客户端恢复 | 上传/协议/Android/Web/CI | 已接受；已恢复云端验证，状态见 HANDOVER |
 | [ADR-0048](0048-SQLite提交持久性优先.md) | WAL/FULL 默认提交同步，替代 NORMAL 性能取舍 | store/可靠性/恢复 | 已接受；目标硬件掉电语义另验收 |
-| [ADR-0047](0047-glib安全补丁回移植.md) | glib 0.18 上游安全补丁回移植及来源/优化回归门禁 | desktop/vendor、Cargo、安全 CI | 已接受；兼容上游修复可用时整件退役 |
+| [ADR-0047](0047-glib安全补丁回移植.md) | glib 0.18 上游安全补丁回移植及来源/优化回归门禁 | desktop/vendor、Cargo、安全 CI | 已退役（2026-12-26 随 `tauri 2.13.0` 升级至上游 `glib 0.22.11` 整件移除） |
 | [ADR-0046](0046-推荐跨页顺序快照与Web缓存刷新.md) | 推荐跨页 ID 顺序快照、双端首屏预热及跨端缓存通知 | recommendfeed/httpapi/Web | 已接受；替代按页响应缓存 |
 | [ADR-0001](0001-技术栈与monorepo.md) | 技术栈、monorepo 与协议生成 | 全仓/协议 | 已接受；当前栈见 ARCHITECTURE |
 | [ADR-0002](0002-模块化单体与不做清单.md) | 模块化单体与不做清单 | 服务端/产品边界 | 已接受 |

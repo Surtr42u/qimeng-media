@@ -1,6 +1,6 @@
 # CAPABILITY_MAP - 能力与缺口
 
-> 新功能提案先查本表和相关 ADR。每域只维护能力状态/缺口，机制详情链接专题；装机来源、门禁与当前事项见 [HANDOVER](HANDOVER.md)，双域标签与推荐 v2 架构任务书见 [NEXT_PHASE_TASKBOOK](NEXT_PHASE_TASKBOOK.md)。维护日期：2026-12-26。
+> 新功能提案先查本表和相关 ADR。每域只维护能力状态/缺口，机制详情链接专题；装机来源、门禁与当前事项见 [HANDOVER](HANDOVER.md)，双域标签与推荐 v2 架构已结项归档见 [NEXT_PHASE_TASKBOOK-ARCHIVE-20261226](history/NEXT_PHASE_TASKBOOK-ARCHIVE-20261226.md)。维护日期：2026-12-26。
 
 ## 状态口径
 
@@ -24,7 +24,7 @@
 | 统计/推荐 | 事件流、物化趋势、周期排行榜、浏览回顾、全维度库健康（已看/未看/作者/标签/待整理）与互动/入库增长总览、常看标签按 `tagId`+`scope` 聚合；**动态自适应推荐算法 v2 + 3 模式（`smart`/`focused`/`explore`，去 9 滑块）+ COS 100% 物理隔离**（密度门控/分类型 P90 `log1p`/双层时间画像/分池 TF-IDF 多特征亲和/冷却回温/防连刷重排，[ADR-0060](adr/0060-双域内置层级标签与动态自适应推荐.md)）；[统计](domain/statistics.md)、[推荐](domain/recommendation.md) | 真实大库长期运行与未来 NAS 性能按需复测 | 已有（三端已装机） |
 | Android | 纯客户端浏览/播放/上传/整理、Obsidian Clean 中性配色与平滑转场、紧凑筛选弹层、统计主页独立库健康卡与静默返回刷新、离线事件队列、Media3 外挂字幕、角色消歧与双池盘缓存隔离（`image_cache_nas` ≤10GB + `image_cache_original_nas` OFF/512MB–4GB）、自适应四级抢占调度（`P0`–`P3`）、1:1 无遮挡原图直出与居中锁定、Startup Profile DEX 排布、后台相册分组 + Compose `LazyLayoutCacheWindow`、`ImageDecoder` 显存底图、单实例视频复用池与 `ScrubbingMode`/`DefaultPreloadManager`、搜索直焦（`BL-AND-1`）与自动诊断包上报（`BL-DIAG-1`）；[Android 说明](../android/README.md) | `versionCode=42` 已真机覆盖安装；`OBS-2` 视频卡顿取证报告 `docs/OBS-2-EVIDENCE-20261222.md` 独立排期；实网切网按需验证 | 已有（`v42` 已装机；`OBS-2` 待排查） |
 | 上传/本机入库/整理 | 直传、双端分片续传、SAF/归档上传、`POST /libraries/{id}/ingest-local(/batch)`（同盘按大小预检毫秒 `rename`、魔数拦截）、三通道 `duplicatePolicy` 与乐观锁无损替换；防写入中抢跑（`409 SOURCE_BUSY`）、纯 Go 容器完整性校验（`422 INCOMPLETE_MEDIA`）与 `ffprobe` 15s+短重试探测超时独立区分（`503 VIDEO_PROBE_TIMEOUT`，`BL-MCP-3`）；[文件 API](api/files.md)、[SECURITY](SECURITY.md) | 2026-12-21 已装机 PC；真实大文件/局域网挂载实测未做；原 `localsync` 轮询同步已随 Phase 1 退役 | 已有（已装机；挂载实测待验） |
-| 标签/收藏/点赞/时间轴 | **双域内置层级标签池（Migration `0031`）**：`video`/`image`（含动图）独立、`UNIQUE(scope,name)`、3 级树、隐标签、写补祖/删父联删子孙、删父 3 策略与 `409 TAG_HAS_CHILDREN`、独立受控 `import-tag-sidecar` CLI、双端筛选/详情/常看标签 3 触点（不新建顶层标签页）；候选池中文拼音 + 数字自然序；[行为规则](domain/engagement.md)、[交互规范](GUIDE_UI.md) | 生产库 sidecar 受控植入待用户另行授权执行；加密明确不做 | 已有（三端已装机；sidecar 植入待授权） |
+| 标签/收藏/点赞/时间轴 | **双域内置层级标签池（Migration `0031`）**：`video`/`image`（含动图）独立、`UNIQUE(scope,name)`、3 级树、隐标签、写补祖/删父联删子孙、删父 3 策略与 `409 TAG_HAS_CHILDREN`、独立受控 `import-tag-sidecar` CLI（已完成生产库 77 图集 + 37 视频标签植入）、双端筛选/详情/常看标签 3 触点（不新建顶层标签页）；候选池中文拼音 + 数字自然序；[行为规则](domain/engagement.md)、[交互规范](GUIDE_UI.md) | 加密明确不做 | 已有（三端装机且生产库 sidecar 已植入） |
 | 作者/词表 | TXT/COS 双体系、词表维护/并集合并、附属公开档案与候选审核、认证头像代理与离线头像缓存写入 `PUT .../profile/avatar`；[作者](domain/authors.md) | 真实身份资料审核与 AI 大规模清理现场验收；COS 作者由目录派生，不支持手工改名/删除 | 已有（已装机） |
 | 外挂字幕 | 服务端解析「`5  字幕`」sidecar（ass/ssa/srt/vtt 原样，sub/sbv/lrc/smi 转 WebVTT，编码自动归一 UTF-8，随包字体见 [FONTS](FONTS.md)）；Web/桌面 assjs + 常驻播控面板；Android Media3 挂轨与首帧隐藏防放大；[浏览 API](api/browse.md) | ASS 高级矢量/卡拉 OK 不完整；Android SSA 视图级字体限制；Big5/Shift-JIS 在 GB18030 后尽力探测；字幕增删不触发扫描；Android 首帧修复待真机复验 | 已有；Android 真机走查待做 |
 | 监控/探针 | 内置仪表盘、`/metrics`、`/readyz`、`hashBackfill`/`phashBackfill` 进度；`OBS-3` 客户端持久化日志留存（`POST/GET /api/v1/client-logs`）、`OBS-4` 服务端结构化 JSON 轮转落盘（`applog.RotatingStore`）+ `GET /api/v1/system/{logs,diagnostics}`（含 `localIngestReady`/`localIngestRootCount`）；`BL-DIAG-1` 独立磁盘轮转自动诊断包（`POST/GET /api/v1/diagnostics/bundles*`，`<DataDir>/diagnostics/bundles/`）+ Android 自动采集与 Web 维护页查阅/下载；[监控](OBSERVABILITY.md) | 2026-12-21 已随 `master@061ef641` 装机三端，日常使用回归待验；Grafana 长期曲线后置 | 已有（已装机；日常回归待验） |
@@ -41,7 +41,7 @@
 |---|---|---|
 | 扫描/恢复/灾备 | ADR-0039/0040 自动化通过；静态链接拒绝、`file_intents` 恢复、原子热备 `.sha256` 及 SQLite 主库/WAL/SHM、热备快照本体与 `.sha256`、离线恢复落盘库与 `pre-restore` 保护备份 `0600`（备份目录 `0700`）加固代码已合入（不支持 POSIX 权限的挂载卷/Windows 降级记 Warn） | 未来 NAS 卷权限（含 `0600`/`0700` 实机复验）/掉电与 `restore-snapshot` 实机恢复验收；外部换链属 SECURITY 接受边界；释放原件前须确认独立副本（[RESTORE](RESTORE.md)） |
 | 缩略图/预取与调度 | `v5` 单档 `1024px`、孤儿对账、Android 双池盘缓存与自适应调度/1:1 无遮挡原图直出/单实例视频复用池，及 PR #100/#102 `v41` 启动/网格/显存底图/预解复用均已合入 `master@87a77cca` | 真机 `NX721J` 日常回归待验；`OBS-2` 已有只读取证报告 `docs/OBS-2-EVIDENCE-20261222.md` 待独立排查修复；相同 `size/mtime` 外部改写属检测边界 |
-| 鉴权/供应链 | 多会话/单会话登出、Dependabot 与安全门禁已有；Go `1.27.5` / `x/net v0.64.0` / `serde_json 1.0.157`、`vite 8.4.4` 与 `web/package-lock.json` `minimatch 11.0.20` / `terser 5.51.4`（修复 Dependabot `#18`/`#19`/`#20`）安全升级均已跟进（见 [SECURITY](SECURITY.md#依赖与供应链)） | 远程吊销端点；每次新 PR 与出包独立核验漏洞告警 |
+| 鉴权/供应链 | 多会话/单会话登出、Dependabot 与安全门禁已有；2026-12-26 合批升级 `es-toolkit 1.54.0`、`lucide-react 1.94.0`、`gopsutil v4.26.11`、`@tauri-apps/cli 2.12.6`、`tauri 2.13.0`（上游 `glib 0.22.11` 退役 `ADR-0047`）与 `setup-gradle v6.4.1`，全部 Dependabot 开放告警与 PR 归零（见 [SECURITY](SECURITY.md#依赖与供应链)） | 远程吊销端点；每次新 PR 与出包独立核验漏洞告警 |
 | 服务端查询与算法性能 | 作者预聚合、列表先定页、热榜窗口聚合、推荐共享冷算/LRU、作品名联想按空格边界查表、排行堆选择（ADR-0042～0046） | 复杂筛选/深页在未来 NAS 与真实大库复测；历史优化任务与 R01–R07 候选见归档 [OPTIMIZATION_TASKBOOK_20261025](history/OPTIMIZATION_TASKBOOK_20261025.md) |
 
 ## 明确不做

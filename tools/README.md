@@ -10,7 +10,6 @@
 | `tools/check_docs.py` | 仓库文档门禁（链接/章节锚点/代码地图路径实盘核验/ADR 索引/`AGENTS.md` 路由/`CHANGELOG` 上限/核心文档体积软告警/Actions SHA/PR 文档影响） | `python -X utf8 tools/check_docs.py` |
 | `tools/check_privacy.py` | 隐私与密钥门禁（标准库敏感路径/邮箱/元数据 + 固定 Gitleaks 8.30.1） | [隐私与密钥门禁](#隐私与密钥门禁) |
 | `tools/check_migrations.py` | 数据库迁移只增不改门禁（ADR-0011） | `python -X utf8 tools/check_migrations.py [--base <sha>]` |
-| `tools/check_glib_patch.py` | 桌面端 `desktop/vendor/glib` 补丁来源与哈希校验 | 见 [desktop/vendor/README.md](../desktop/vendor/README.md) |
 | `tools/audit_library.py` | 历史数据与 SQLite 只读对账（`mode=ro`，支持可选旧 v2 备份对照） | [历史数据只读对账](#历史数据只读对账) |
 | `tools/import_creator_profiles.py` | 作者公开档案受控填充兼容入口（转发 `ai_maintenance/profile_import.py`） | [作者公开档案受控填充](#作者公开档案受控填充) |
 | `tools/ensure-listen-port.ps1` | Windows 启服前 `8420`/`winnat` 保留段预检与可选 `-AutoFallback` 空闲端口回退（必需 `pwsh` 7.1+） | 见 [server/README](../server/README.md#windows-启动端口预检) |
@@ -69,6 +68,6 @@ python -X utf8 tools/import_creator_profiles.py audit/authors-public-research.lo
 ## 文档、协议与云端门禁约定
 
 - **文档门禁**：`python -X utf8 tools/check_docs.py`（静态检查链接/锚点/ADR/AGENTS/CHANGELOG/Actions SHA）；PR CI 额外跑 `--base <sha> --event-path <json>` 依据 `IMPACT_RULES` 检查专题同步（仅改 CHANGELOG 不通过；确无语义影响在 PR 正文写 `文档影响：无；原因：...`）。
-- **协议与漏洞扫描工具**：Redocly CLI 固定 `REDOCLY_VERSION=2.71.0`；`security.yml` 固定 `govulncheck v1.9.0`、`cargo-audit 0.22.2`、`npm audit` high 阻断；`check_glib_patch.py` 与 Linux release 回归校验 `desktop/vendor/glib`。
+- **协议与漏洞扫描工具**：Redocly CLI 固定 `REDOCLY_VERSION=2.71.0`；`security.yml` 固定 `govulncheck v1.9.0`、`cargo-audit 0.22.2`、`npm audit` high 阻断。
 - **云端 CI 专项脚本**：`test_windows_launcher.ps1`（仅 GitHub Actions Windows runner 验证无头启动器）、`test_ensure_listen_port.ps1`、`test_release_gate.py`（检查 APK 模板门禁顺序，见 [deploy/README](../deploy/README.md#android-候选包与发布资格)）、Web Playwright 静态合成回归（见 [web/README](../web/README.md#开发依赖安全)）、服务端 FFmpeg 准备（见 [server/README](../server/README.md#构建身份)）。
 - **局域网发现调试**：`python -X utf8 tools/discover_lan.py --json [--prefer URL] [--broadcast IP]`（输出地址属本机隐私，仅放忽略目录，退出码 `0` 找到/`1` 未找到/`2` 错误）。

@@ -16,7 +16,6 @@
 | 任务 | 读取入口与范围 |
 |---|---|
 | 当前形态、进行中事项、接手未完任务 | `docs/HANDOVER.md`，无需先读里程碑 |
-| 下一阶段总控任务书（双域内置层级标签、搜索与动态推荐 v2、返回与全场景网络） | `docs/NEXT_PHASE_TASKBOOK.md`（已冻结架构裁决、蜂群任务卡与精确代码落点） |
 | 多代理协同、子代理派发/复用与模型分级 | `AI_README_FIRST.md`「多代理协同与子代理规范」（含编排选型、模型分级、Brief/回执与应急交接纪律） |
 | API/SDK | `api/openapi.yaml` 对应 path/schema + `docs/GUIDE_API.md` 对应专题 |
 | 算法、筛选、统计、作者、迁移、缩略图等业务 | `docs/DOMAIN_RULES.md` 目录 → 命中专题，禁止整本默认必读 |
