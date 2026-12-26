@@ -159,3 +159,63 @@ FROM dimensions
 WHERE (CAST(sqlc.arg(source_bucket) AS TEXT) = '' OR source_bucket = sqlc.arg(source_bucket))
 GROUP BY day, media_type, source_bucket
 ORDER BY day, media_type, source_bucket;
+
+-- SummarizeLibraryHealth: static inventory health and organization coverage over
+-- live assets. Uses existing indexes (idx_view_events_asset, asset_authors PK,
+-- asset_tags PK). ever_viewed_files_count + never_viewed_files_count == total_files.
+-- name: SummarizeLibraryHealth :one
+SELECT
+    CAST(COALESCE(SUM(CASE WHEN EXISTS (
+        SELECT 1 FROM view_events ve
+        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS ever_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
+        SELECT 1 FROM view_events ve
+        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS never_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN EXISTS (
+        SELECT 1 FROM asset_authors aa
+        WHERE aa.asset_id = a.asset_id
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS authored_files_count,
+    CAST(COALESCE(SUM(CASE WHEN EXISTS (
+        SELECT 1 FROM asset_tags atag
+        WHERE atag.asset_id = a.asset_id
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS tagged_files_count,
+    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
+        SELECT 1 FROM asset_authors aa
+        WHERE aa.asset_id = a.asset_id
+    ) AND NOT EXISTS (
+        SELECT 1 FROM asset_tags atag
+        WHERE atag.asset_id = a.asset_id
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS unorganized_files_count
+FROM assets a;
+
+-- SummarizeFavorites: live favorited asset total and window additions (UTC RFC3339; '' = all).
+-- name: SummarizeFavorites :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS favorite_files_count,
+    CAST(COALESCE(SUM(CASE WHEN CAST(sqlc.arg(from_ts) AS TEXT) = ''
+        OR f.created_at >= CAST(sqlc.arg(from_ts) AS TEXT)
+        THEN 1 ELSE 0 END), 0) AS INTEGER) AS window_favorites_count
+FROM favorites f
+JOIN assets a ON a.asset_id = f.asset_id;
+
+-- SummarizeLikes: live asset like totals and window additions (local YYYY-MM-DD day; '' = all).
+-- name: SummarizeLikes :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_likes_count,
+    CAST(COUNT(DISTINCT l.asset_id) AS INTEGER) AS liked_files_count,
+    CAST(COALESCE(SUM(CASE WHEN CAST(sqlc.arg(from_day) AS TEXT) = ''
+        OR (l.day >= CAST(sqlc.arg(from_day) AS TEXT) AND l.day <= CAST(sqlc.arg(to_day) AS TEXT))
+        THEN 1 ELSE 0 END), 0) AS INTEGER) AS window_likes_count
+FROM likes l
+JOIN assets a ON a.asset_id = l.asset_id;
+
+-- SummarizeLibraryGrowth: live assets ingested on or after from_ts (UTC RFC3339; '' = all).
+-- name: SummarizeLibraryGrowth :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS window_added_files_count,
+    CAST(COALESCE(SUM(a.size_bytes), 0) AS INTEGER) AS window_added_size_bytes
+FROM assets a
+WHERE CAST(sqlc.arg(from_ts) AS TEXT) = ''
+   OR a.created_at >= CAST(sqlc.arg(from_ts) AS TEXT);

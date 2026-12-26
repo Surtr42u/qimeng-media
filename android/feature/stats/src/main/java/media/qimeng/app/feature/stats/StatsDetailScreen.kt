@@ -408,6 +408,7 @@ private fun DetailTrendCard(
             series = activeDimensions.map { QimengTrendSeries(values = seriesValuesByKey[it.key].orEmpty()) },
             seriesColors = activeDimensions.map { it.color },
             xLabels = labels,
+            pointInnerColor = MaterialTheme.colorScheme.surface,
             marker = marker,
             markerController = CartesianMarkerController.Companion.rememberToggleOnTap(),
             modifier = Modifier

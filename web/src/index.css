@@ -61,7 +61,7 @@
 :root {
     --background: var(--qm-bg);
     --foreground: var(--qm-text);
-    --card: var(--qm-surface);
+    --card: var(--qm-panel);
     --card-foreground: var(--qm-text);
     --popover: var(--qm-surface-strong);
     --popover-foreground: var(--qm-text);
@@ -97,7 +97,7 @@
 .dark {
     --background: var(--qm-bg);
     --foreground: var(--qm-text);
-    --card: var(--qm-surface);
+    --card: var(--qm-panel);
     --card-foreground: var(--qm-text);
     --popover: var(--qm-surface-strong);
     --popover-foreground: var(--qm-text);

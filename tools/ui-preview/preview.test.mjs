@@ -83,3 +83,98 @@ test('趋势分类字段完整，分类计数与窗口汇总同源守恒', () =>
     }
   }
 })
+
+test('总览新字段、分类型/分来源大小、健康度/互动/增长与 top-tags 协议守恒', () => {
+  const api = createPreviewApi(now)
+  const overviews = Object.fromEntries(['7d', 'day', '90d', 'all'].map(range => [range, api('/api/v1/stats/overview', 'GET', new URLSearchParams({ range })).body]))
+
+  for (const [range, ov] of Object.entries(overviews)) {
+    assert.equal(ov.sourceNormalCount + ov.sourceCosCount, ov.totalFiles, `${range} source count conservation`)
+    assert.deepEqual(Object.keys(ov.per_type_size_bytes).sort(), ['animated_image', 'image', 'video'])
+    assert.equal(
+      ov.per_type_size_bytes.image + ov.per_type_size_bytes.video + ov.per_type_size_bytes.animated_image,
+      ov.totalSizeBytes,
+      `${range} per_type_size_bytes conservation`,
+    )
+    assert.deepEqual(Object.keys(ov.per_source_size_bytes).sort(), ['cos', 'normal'])
+    assert.equal(ov.per_source_size_bytes.normal + ov.per_source_size_bytes.cos, ov.totalSizeBytes, `${range} per_source_size_bytes conservation`)
+    assert.equal(
+      ov.libraryHealth.everViewedFilesCount + ov.libraryHealth.neverViewedFilesCount,
+      ov.totalFiles,
+      `${range} libraryHealth conservation`,
+    )
+    assert.deepEqual(ov.libraryHealth, overviews.all.libraryHealth, `${range} libraryHealth must remain static across ranges`)
+    for (const key of ['everViewedFilesCount', 'neverViewedFilesCount', 'authoredFilesCount', 'taggedFilesCount', 'unorganizedFilesCount']) {
+      assert.ok(Number.isInteger(ov.libraryHealth[key]) && ov.libraryHealth[key] >= 0)
+    }
+    for (const key of ['favoriteFilesCount', 'windowFavoritesCount', 'totalLikesCount', 'likedFilesCount', 'windowLikesCount']) {
+      assert.ok(Number.isInteger(ov.engagement[key]) && ov.engagement[key] >= 0)
+    }
+    for (const key of ['windowAddedFilesCount', 'windowAddedSizeBytes']) {
+      assert.ok(Number.isInteger(ov.libraryGrowth[key]) && ov.libraryGrowth[key] >= 0)
+    }
+  }
+
+  assert.ok(overviews['7d'].engagement.windowFavoritesCount < overviews.day.engagement.windowFavoritesCount)
+  assert.ok(overviews['7d'].engagement.windowLikesCount < overviews.day.engagement.windowLikesCount)
+  assert.ok(overviews['7d'].libraryGrowth.windowAddedFilesCount < overviews.day.libraryGrowth.windowAddedFilesCount)
+  assert.ok(overviews['7d'].libraryGrowth.windowAddedSizeBytes < overviews.day.libraryGrowth.windowAddedSizeBytes)
+  assert.equal(overviews.all.engagement.windowFavoritesCount, overviews.all.engagement.favoriteFilesCount)
+  assert.equal(overviews.all.engagement.windowLikesCount, overviews.all.engagement.totalLikesCount)
+  assert.equal(overviews.all.libraryGrowth.windowAddedFilesCount, overviews.all.totalFiles)
+  assert.equal(overviews.all.libraryGrowth.windowAddedSizeBytes, overviews.all.totalSizeBytes)
+
+  const topTags = api('/api/v1/stats/top-tags', 'GET', new URLSearchParams({ range: 'all' }))
+  assert.equal(topTags.status, 200)
+  assert.ok(topTags.body.length > 0)
+  for (const item of topTags.body) {
+    assert.ok(typeof item.tagId === 'string' && item.tagId.length > 0)
+    assert.ok(typeof item.tag === 'string' && item.tag.length > 0)
+    assert.ok(item.scope === 'video' || item.scope === 'image')
+    assert.ok(Number.isInteger(item.views) && item.views >= 0)
+  }
+  assert.ok(topTags.body.some(item => item.scope === 'video'))
+  assert.ok(topTags.body.some(item => item.scope === 'image'))
+})
+
+test('most-viewed 支持 views/seconds 指标、limit 钳制与目录守恒', () => {
+  const api = createPreviewApi(now)
+  const catalogIds = new Set(createCatalog(now).map(asset => asset.id))
+
+  const def = api('/api/v1/stats/most-viewed', 'GET', new URLSearchParams())
+  assert.equal(def.status, 200)
+  assert.equal(def.body.length, 20)
+
+  const clampedHigh = api('/api/v1/stats/most-viewed', 'GET', new URLSearchParams({ metric: 'views', limit: '99' }))
+  assert.equal(clampedHigh.status, 200)
+  assert.equal(clampedHigh.body.length, 50)
+
+  const clampedLow = api('/api/v1/stats/most-viewed', 'GET', new URLSearchParams({ metric: 'views', limit: '0' }))
+  assert.equal(clampedLow.status, 200)
+  assert.equal(clampedLow.body.length, 20)
+
+  const bySeconds = api('/api/v1/stats/most-viewed', 'GET', new URLSearchParams({ metric: 'seconds', limit: '10' }))
+  assert.equal(bySeconds.status, 200)
+  assert.equal(bySeconds.body.length, 10)
+
+  for (const list of [def.body, clampedHigh.body, bySeconds.body]) {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i]
+      assert.ok(catalogIds.has(item.assetId))
+      assert.ok(typeof item.fileName === 'string' && item.fileName.length > 0)
+      assert.ok(['image', 'video', 'animated_image'].includes(item.mediaType))
+      assert.ok(typeof item.thumbUrl === 'string' && item.thumbUrl.length > 0)
+      assert.ok(Number.isInteger(item.value) && item.value > 0)
+      if (i > 0) {
+        const prev = list[i - 1]
+        assert.ok(prev.value > item.value || (prev.value === item.value && prev.assetId.localeCompare(item.assetId) < 0))
+      }
+    }
+  }
+
+  assert.notDeepEqual(
+    def.body.slice(0, 10).map(item => item.value),
+    bySeconds.body.map(item => item.value),
+  )
+  assert.equal(api('/api/v1/stats/most-viewed', 'GET', new URLSearchParams({ metric: 'invalid' })).status, 400)
+})

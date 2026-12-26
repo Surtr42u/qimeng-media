@@ -20,35 +20,31 @@
          history.txt L6 头部首元素 ImageView desc=返回 逐字） -->
     <string name="ui_back_desc">返回</string>
 
-    <!-- ===== 万能筛选面板（M4-2A-B3 QimengFilterSheet；分区标题与选项逐字照旧版实录
-         filter_sheet.txt / filter_sheet_rest.txt；选项值大小写/全半角括号均照抄，勿「规范化」） ===== -->
+    <!-- ===== 万能筛选面板（QimengFilterSheet：紧凑参数排布，顺位/标签模式行内收拢） ===== -->
     <string name="ui_filter_title">筛选</string>
     <string name="ui_filter_icon_desc">筛选</string>
+    <string name="ui_filter_active_count">已选 %1$d 项</string>
 
-    <!-- 排序方式（4 单选：默认/观看次数/文件大小/文件名；Phase 6.5 D-21 #2 补齐「文件名」自然排序档位与 Web 端对齐） -->
+    <!-- 排序方式（4 单选：默认/观看次数/文件大小/文件名）+ 顺位行内分段切换（降序/升序） -->
     <string name="ui_filter_sort_section">排序方式</string>
     <string name="ui_filter_sort_default">默认</string>
     <string name="ui_filter_sort_view_count">观看次数</string>
     <string name="ui_filter_sort_file_size">文件大小</string>
     <string name="ui_filter_sort_name">文件名</string>
-
-    <!-- 顺位（2 单选；实录逐字：降序/升序） -->
-    <string name="ui_filter_order_section">顺位</string>
     <string name="ui_filter_order_desc">降序</string>
     <string name="ui_filter_order_asc">升序</string>
 
-    <!-- 观看次数 / 点击次数（各 5 单选；两档共用区间文案） -->
+    <!-- 观看次数 / 播放次数（各 5 单选；与 Web 口径对齐区分详情打开与视频播放） -->
     <string name="ui_filter_view_section">观看次数</string>
-    <string name="ui_filter_play_section">点击次数</string>
+    <string name="ui_filter_play_section">播放次数</string>
     <string name="ui_filter_range_all">全部</string>
     <string name="ui_filter_range_none_viewed">未观看</string>
-    <string name="ui_filter_range_none_played">未点击</string>
+    <string name="ui_filter_range_none_played">未播放</string>
     <string name="ui_filter_range_low">1-5次</string>
     <string name="ui_filter_range_mid">5-20次</string>
     <string name="ui_filter_range_high">&gt;20次</string>
 
-    <!-- 文件大小（5 单选；分区标题「文件大小」以旧仓库 MediaFilterSheet.kt 实际字符串为准
-         ——实录 filter_sheet_rest.txt 该标题被滚动截断） -->
+    <!-- 文件大小（5 单选） -->
     <string name="ui_filter_size_section">文件大小</string>
     <string name="ui_filter_size_lt_1m">&lt;1MB</string>
     <string name="ui_filter_size_m1_10">1-10MB</string>
@@ -65,14 +61,13 @@
     <string name="ui_filter_date_year_range">按年份</string>
     <string name="ui_filter_year_dash">—</string>
 
-    <!-- 标签模式（2 单选；全角括号照实录） -->
-    <string name="ui_filter_tag_mode_section">标签模式</string>
-    <string name="ui_filter_tag_mode_fuzzy">模糊（含任一）</string>
-    <string name="ui_filter_tag_mode_exact">精确（含全部）</string>
+    <!-- 标签匹配模式（行内分段切换：含任一 / 含全部） -->
+    <string name="ui_filter_tag_mode_fuzzy">含任一</string>
+    <string name="ui_filter_tag_mode_exact">含全部</string>
 
-    <!-- 标签流（多选/长按删除/添加对话框） -->
+    <!-- 标签流（多选/长按删除/工具栏紧凑添加） -->
     <string name="ui_filter_tags_section">标签</string>
-    <string name="ui_filter_add_tag">+ 添加标签</string>
+    <string name="ui_filter_add_tag">+ 添加</string>
     <string name="ui_filter_add_tag_dialog_title">添加标签</string>
     <string name="ui_filter_add_tag_input_hint">标签名称</string>
     <string name="ui_filter_add_tag_confirm">添加</string>

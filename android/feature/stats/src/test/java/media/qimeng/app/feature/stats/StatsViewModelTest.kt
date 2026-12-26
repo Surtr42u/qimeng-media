@@ -114,4 +114,46 @@ class StatsViewModelTest {
         assertEquals(listOf(null, TagScope.VIDEO, TagScope.IMAGE), mixed.map { it.scope })
         assertEquals("标签", mixed[1].query)
     }
+
+    @Test fun `统计主页保留新维度对象供健康与互动卡渲染`() = runTest {
+        val health = StatsLibraryHealthValues(everViewedFilesCount = 6, neverViewedFilesCount = 4)
+        val engagement = StatsEngagementValues(favoriteFilesCount = 5, windowFavoritesCount = 1, totalLikesCount = 20L, likedFilesCount = 4, windowLikesCount = 3)
+        val growth = StatsLibraryGrowthValues(windowAddedFilesCount = 2, windowAddedSizeBytes = 256L)
+        val repository = StatsTestRepository().apply {
+            overviewProvider = {
+                statsOverview().copy(libraryHealth = health, engagement = engagement, libraryGrowth = growth)
+            }
+        }
+        val vm = StatsViewModel(repository)
+        advanceUntilIdle()
+        assertEquals(health, vm.uiState.value.overview?.libraryHealth)
+        assertEquals(engagement, vm.uiState.value.overview?.engagement)
+        assertEquals(growth, vm.uiState.value.overview?.libraryGrowth)
+    }
+
+    @Test fun `子页返回再次可见时静默刷新不置loading不清空趋势`() = runTest {
+        val gate = CompletableDeferred<List<TrendPoint>>()
+        var calls = 0
+        val repository = StatsTestRepository().apply {
+            trendsProvider = {
+                calls += 1
+                if (calls == 1) {
+                    listOf(TrendPoint("首日", 10, 2, 60))
+                } else {
+                    gate.await()
+                }
+            }
+        }
+        val vm = StatsViewModel(repository)
+        advanceUntilIdle()
+        vm.onVisible() // 首次可见仅标记，不重拉
+        vm.onVisible() // 二次可见（子页返回）走静默刷新
+        assertFalse(vm.uiState.value.trendsLoading)
+        assertFalse(vm.uiState.value.overviewLoading)
+        assertEquals(listOf(TrendPoint("首日", 10, 2, 60)), vm.uiState.value.trends)
+        gate.complete(listOf(TrendPoint("首日", 12, 3, 90)))
+        advanceUntilIdle()
+        assertEquals(12, vm.uiState.value.trends.single().viewCount)
+        assertFalse(vm.uiState.value.loadFailed)
+    }
 }

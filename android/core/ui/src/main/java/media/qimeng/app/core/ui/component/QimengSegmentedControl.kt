@@ -1,18 +1,27 @@
 package media.qimeng.app.core.ui.component
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,22 +40,8 @@ private val SEG_TRACK_INNER_PADDING = 3.dp
 private val SEG_LABEL_SP = 13.sp
 
 /**
- * 连体分段选择控件（2026-09-13 用户终裁对齐旧版数字统计页：时间范围三档不再是三枚独立
- * 胶囊，而是「一条软底轨道 + 等宽分段 + 选中段主色浮丸」的合体形态，旧版截图同款）。
- *
- * 视觉 token 逐项对照旧版 fragment_data_stats.xml + bg_capsule_soft/bg_capsule_primary：
- * - 轨道 = 全圆角软底（surfaceVariant ≈ 旧 qmColorChipBg），高 [SEG_TRACK_HEIGHT]，
- *   内边距 [SEG_TRACK_INNER_PADDING]；
- * - 选中段 = 主色全圆角实底（primary ≈ 旧 qmColorPrimary）+ onPrimary 字；
- *   未选段 = 透明底 + onSurfaceVariant 字（旧 qmColorTextSecondary 档）；
- * - 文字 [SEG_LABEL_SP]，选中 SemiBold（纯视觉层组件，不承载业务规则——ADR-0008）。
- *
- * 与 [QimengSegPill]（单枚胶囊，首页三胶囊/设置档位等场景继续使用）的分工：本组件只服务
- * 「互斥单选的连体分段」语义（数据统计页时段档），不替代散排胶囊族。
- *
- * @param options 分段文案（下标即分段序）
- * @param selectedIndex 当前选中下标（调用方状态单源）
- * @param onSelect 点选回调（携带分段下标）
+ * 连体滑动分段选择控件（统计页时间范围三档 7天 / 30天 / 全部）：
+ * 保持 36dp 轨道高度与旧版比例，采用弹簧滑动胶囊指示块替代生硬瞬切，零新依赖。
  */
 @Composable
 fun QimengSegmentedControl(
@@ -55,6 +50,8 @@ fun QimengSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (options.isEmpty()) return
+    val safeSelected = selectedIndex.coerceIn(0, options.lastIndex)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -63,28 +60,52 @@ fun QimengSegmentedControl(
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(SEG_TRACK_INNER_PADDING),
     ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            options.forEachIndexed { index, label ->
-                val selected = index == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                        .clickable(onClick = { onSelect(index) }),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = SEG_LABEL_SP,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val segmentWidth = maxWidth / options.size
+            val indicatorOffset by animateDpAsState(
+                targetValue = segmentWidth * safeSelected,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "statsSegmentedOffset",
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                options.forEachIndexed { index, label ->
+                    val selected = index == safeSelected
+                    val interaction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(Color.Transparent)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelect(index) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = SEG_LABEL_SP,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
             }
         }

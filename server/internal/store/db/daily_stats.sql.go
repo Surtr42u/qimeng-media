@@ -310,6 +310,133 @@ func (q *Queries) SummarizeAssets(ctx context.Context) (SummarizeAssetsRow, erro
 	return i, err
 }
 
+const summarizeFavorites = `-- name: SummarizeFavorites :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS favorite_files_count,
+    CAST(COALESCE(SUM(CASE WHEN CAST(?1 AS TEXT) = ''
+        OR f.created_at >= CAST(?1 AS TEXT)
+        THEN 1 ELSE 0 END), 0) AS INTEGER) AS window_favorites_count
+FROM favorites f
+JOIN assets a ON a.asset_id = f.asset_id
+`
+
+type SummarizeFavoritesRow struct {
+	FavoriteFilesCount   int64
+	WindowFavoritesCount int64
+}
+
+// SummarizeFavorites: live favorited asset total and window additions (UTC RFC3339; ” = all).
+func (q *Queries) SummarizeFavorites(ctx context.Context, fromTs string) (SummarizeFavoritesRow, error) {
+	row := q.db.QueryRowContext(ctx, summarizeFavorites, fromTs)
+	var i SummarizeFavoritesRow
+	err := row.Scan(&i.FavoriteFilesCount, &i.WindowFavoritesCount)
+	return i, err
+}
+
+const summarizeLibraryGrowth = `-- name: SummarizeLibraryGrowth :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS window_added_files_count,
+    CAST(COALESCE(SUM(a.size_bytes), 0) AS INTEGER) AS window_added_size_bytes
+FROM assets a
+WHERE CAST(?1 AS TEXT) = ''
+   OR a.created_at >= CAST(?1 AS TEXT)
+`
+
+type SummarizeLibraryGrowthRow struct {
+	WindowAddedFilesCount int64
+	WindowAddedSizeBytes  int64
+}
+
+// SummarizeLibraryGrowth: live assets ingested on or after from_ts (UTC RFC3339; ” = all).
+func (q *Queries) SummarizeLibraryGrowth(ctx context.Context, fromTs string) (SummarizeLibraryGrowthRow, error) {
+	row := q.db.QueryRowContext(ctx, summarizeLibraryGrowth, fromTs)
+	var i SummarizeLibraryGrowthRow
+	err := row.Scan(&i.WindowAddedFilesCount, &i.WindowAddedSizeBytes)
+	return i, err
+}
+
+const summarizeLibraryHealth = `-- name: SummarizeLibraryHealth :one
+SELECT
+    CAST(COALESCE(SUM(CASE WHEN EXISTS (
+        SELECT 1 FROM view_events ve
+        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS ever_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
+        SELECT 1 FROM view_events ve
+        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS never_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN EXISTS (
+        SELECT 1 FROM asset_authors aa
+        WHERE aa.asset_id = a.asset_id
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS authored_files_count,
+    CAST(COALESCE(SUM(CASE WHEN EXISTS (
+        SELECT 1 FROM asset_tags atag
+        WHERE atag.asset_id = a.asset_id
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS tagged_files_count,
+    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
+        SELECT 1 FROM asset_authors aa
+        WHERE aa.asset_id = a.asset_id
+    ) AND NOT EXISTS (
+        SELECT 1 FROM asset_tags atag
+        WHERE atag.asset_id = a.asset_id
+    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS unorganized_files_count
+FROM assets a
+`
+
+type SummarizeLibraryHealthRow struct {
+	EverViewedFilesCount  int64
+	NeverViewedFilesCount int64
+	AuthoredFilesCount    int64
+	TaggedFilesCount      int64
+	UnorganizedFilesCount int64
+}
+
+// SummarizeLibraryHealth: static inventory health and organization coverage over
+// live assets. Uses existing indexes (idx_view_events_asset, asset_authors PK,
+// asset_tags PK). ever_viewed_files_count + never_viewed_files_count == total_files.
+func (q *Queries) SummarizeLibraryHealth(ctx context.Context) (SummarizeLibraryHealthRow, error) {
+	row := q.db.QueryRowContext(ctx, summarizeLibraryHealth)
+	var i SummarizeLibraryHealthRow
+	err := row.Scan(
+		&i.EverViewedFilesCount,
+		&i.NeverViewedFilesCount,
+		&i.AuthoredFilesCount,
+		&i.TaggedFilesCount,
+		&i.UnorganizedFilesCount,
+	)
+	return i, err
+}
+
+const summarizeLikes = `-- name: SummarizeLikes :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_likes_count,
+    CAST(COUNT(DISTINCT l.asset_id) AS INTEGER) AS liked_files_count,
+    CAST(COALESCE(SUM(CASE WHEN CAST(?1 AS TEXT) = ''
+        OR (l.day >= CAST(?1 AS TEXT) AND l.day <= CAST(?2 AS TEXT))
+        THEN 1 ELSE 0 END), 0) AS INTEGER) AS window_likes_count
+FROM likes l
+JOIN assets a ON a.asset_id = l.asset_id
+`
+
+type SummarizeLikesParams struct {
+	FromDay string
+	ToDay   string
+}
+
+type SummarizeLikesRow struct {
+	TotalLikesCount  int64
+	LikedFilesCount  int64
+	WindowLikesCount int64
+}
+
+// SummarizeLikes: live asset like totals and window additions (local YYYY-MM-DD day; ” = all).
+func (q *Queries) SummarizeLikes(ctx context.Context, arg SummarizeLikesParams) (SummarizeLikesRow, error) {
+	row := q.db.QueryRowContext(ctx, summarizeLikes, arg.FromDay, arg.ToDay)
+	var i SummarizeLikesRow
+	err := row.Scan(&i.TotalLikesCount, &i.LikedFilesCount, &i.WindowLikesCount)
+	return i, err
+}
+
 const summarizeSourceSizes = `-- name: SummarizeSourceSizes :one
 
 SELECT

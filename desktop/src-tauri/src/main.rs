@@ -14,6 +14,7 @@ mod endpoint_resolve;
 mod probe;
 mod server_config;
 
+use endpoint_resolve::DiscoveredServer;
 use server_config::{
     load_config, navigation_allowed, normalize_fallback_urls, normalize_server_url, save_config,
     ServerConfig,
@@ -30,9 +31,9 @@ const APP_TITLE: &str = "绮梦影库";
 const SETUP_PAGE: &str = "setup.html";
 const SETUP_WINDOW_LABEL: &str = "setup";
 const MAIN_WINDOW_LABEL: &str = "main";
-/// 设置窗尺寸（含可选备用地址输入框）
-const SETUP_WINDOW_WIDTH: f64 = 420.0;
-const SETUP_WINDOW_HEIGHT: f64 = 450.0;
+/// 设置窗尺寸（含局域网自动发现与可选备用地址输入框）
+const SETUP_WINDOW_WIDTH: f64 = 460.0;
+const SETUP_WINDOW_HEIGHT: f64 = 580.0;
 /// 主窗口尺寸（产品需求 1200×800，最小 900×600）
 const MAIN_WINDOW_WIDTH: f64 = 1200.0;
 const MAIN_WINDOW_HEIGHT: f64 = 800.0;
@@ -269,6 +270,12 @@ fn get_server_config(app: AppHandle) -> Option<ServerConfig> {
     load_config(&dir)
 }
 
+/// 设置窗「局域网自动发现」：复用本机端点与 UDP 18421 无凭据发现，经匿名 `/api/v1/instance` 探活验证后返回有界去重列表。
+#[tauri::command]
+async fn discover_lan_servers() -> Vec<DiscoveredServer> {
+    endpoint_resolve::discover_lan_servers_live().await
+}
+
 /// 设置窗「保存并连接」：规范化 → Rust 侧匿名探活 `/api/v1/instance` → 落盘 → 更新受管状态 → 关闭旧子窗 → 开/跳主窗口 → 关设置窗。
 /// 探活失败直接返回错误，绝不覆盖已有 `server.json` 与 `ServerState`；先开主窗再关设置窗，避免出现"全部窗口已销毁"的中间态。
 #[tauri::command]
@@ -356,6 +363,7 @@ fn main() {
             get_server_url,
             get_server_config,
             save_server_url,
+            discover_lan_servers,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {

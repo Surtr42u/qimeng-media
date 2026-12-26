@@ -8,9 +8,10 @@
  */
 
 import { useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Eye, EyeOff } from 'lucide-react'
+import { ChevronDown, ChevronRight, Eye, EyeOff, Lock } from 'lucide-react'
 import type { Tag, TagScope } from '@/api/generated'
 import { Pill } from '@/components/ui/pill'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { buildTagTree, type TagTreeNode } from '@/lib/tag-tree'
 
 const TAG_NAME_MAX_LENGTH = 12
@@ -170,26 +171,40 @@ export function PanelTagTree({
     })
   }
 
+  const scopeOptions = useMemo(
+    () => [
+      {
+        value: 'video' as const,
+        label: '视频标签',
+        disabled: scopeLocked && tagScope !== 'video',
+        title: scopeLocked && tagScope !== 'video' ? '已随当前媒体类型锁定为图集标签' : undefined,
+        icon: scopeLocked && tagScope !== 'video' ? <Lock className="seg-ctrl__lock" aria-hidden="true" /> : undefined,
+      },
+      {
+        value: 'image' as const,
+        label: '图集标签',
+        disabled: scopeLocked && tagScope !== 'image',
+        title: scopeLocked && tagScope !== 'image' ? '已随当前媒体类型锁定为视频标签' : undefined,
+        icon: scopeLocked && tagScope !== 'image' ? <Lock className="seg-ctrl__lock" aria-hidden="true" /> : undefined,
+      },
+    ],
+    [scopeLocked, tagScope],
+  )
+
   return (
     <div className="f-row f-row--tags">
       <span className="f-label">标签</span>
       <div className="tag-tree-panel">
         <div className="tag-tree-toolbar">
-          <div className="tag-scope-tabs" role="group" aria-label="标签作用域">
-            <Pill
-              active={tagScope === 'video'}
-              disabled={scopeLocked && tagScope !== 'video'}
-              onClick={() => onChangeScope('video')}
-            >
-              视频标签
-            </Pill>
-            <Pill
-              active={tagScope === 'image'}
-              disabled={scopeLocked && tagScope !== 'image'}
-              onClick={() => onChangeScope('image')}
-            >
-              图集标签
-            </Pill>
+          <div className="tag-scope-tabs">
+            <SegmentedControl
+              size="sm"
+              role="group"
+              ariaLabel="标签作用域"
+              options={scopeOptions}
+              value={tagScope}
+              onChange={onChangeScope}
+            />
             {scopeLocked ? <span className="tag-scope-lock">已随媒体类型联动</span> : null}
           </div>
           <div className="tag-tree-toolbar-right">

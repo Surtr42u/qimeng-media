@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
-import { ChevronLeft, ChevronRight, Pencil, Star, ThumbsUp } from 'lucide-react'
+import { ChevronLeft, ChevronRight, PanelRightClose, PanelRightOpen, Pencil, Star, ThumbsUp } from 'lucide-react'
 import {
   useAssetDetail,
   useNeighborAssetPreload,
@@ -180,6 +180,8 @@ export default function AssetDetailPage() {
   // D-20 #5 统一窗口全屏浏览态（2026-12-06 用户拍板方案 A）：跨越图片/动图与视频，
   // 切换资产时保持全屏意图；图片走 ImageViewer，视频走播放器网页全屏（双向同步）。
   const [viewerOpen, setViewerOpen] = useState(false)
+  // 宽屏沉浸切换：仅在桌面双栏生效，默认保持双栏顶底严格对齐
+  const [sideCollapsed, setSideCollapsed] = useState(false)
 
   const onPrevNeighbor = useMemo(
     () => (nav && nav.index > 0 ? () => goNeighbor(-1) : undefined),
@@ -217,7 +219,18 @@ export default function AssetDetailPage() {
 
   return (
     <div ref={overlayRef} className="page asset-overlay" id="page-asset">
-      <div className={`detail-layout${isVideo ? ' detail-layout--video' : ''}`}>
+      <div className="detail-toolbar">
+        <button
+          type="button"
+          className="detail-side-toggle"
+          aria-pressed={sideCollapsed}
+          onClick={() => setSideCollapsed((v) => !v)}
+        >
+          {sideCollapsed ? <PanelRightOpen size={15} aria-hidden="true" /> : <PanelRightClose size={15} aria-hidden="true" />}
+          <span>{sideCollapsed ? '展开侧栏' : '收起侧栏'}</span>
+        </button>
+      </div>
+      <div className={`detail-layout${isVideo ? ' detail-layout--video' : ''}${sideCollapsed ? ' detail-layout--wide' : ''}`}>
         <div className="detail-main">
           <div className="asset-stage">
             {isVideo ? (
@@ -325,19 +338,21 @@ export default function AssetDetailPage() {
               <Star />
               <b>{d.isFavorite ? '已收藏' : '收藏'}</b>
             </button>
-            {/* 资产编辑入口（2026-09-25 协议批）：作者关联/来源区编辑收敛到
-                独立子页（上传挂靠已退役），跳转路由走 assetEdit 常量 */}
-            <button
-              className="detail-act"
-              onClick={() => navigate(assetEdit(d.id ?? assetId ?? ''))}
-              title="编辑关联作者与来源"
-            >
-              <Pencil />
-              <b>编辑</b>
-            </button>
-            {/* B-1 文件管理操作化：整理（移动/重命名）+ 移入回收站。
-                挂详情页的原因与待拍板口径见 FileOpsButton 头注释 */}
-            <FileOpsButton asset={d} />
+            <div className="detail-actions-secondary">
+              {/* 资产编辑入口（2026-09-25 协议批）：作者关联/来源区编辑收敛到
+                  独立子页（上传挂靠已退役），跳转路由走 assetEdit 常量 */}
+              <button
+                className="detail-act detail-act--quiet"
+                onClick={() => navigate(assetEdit(d.id ?? assetId ?? ''))}
+                title="编辑关联作者与来源"
+              >
+                <Pencil />
+                <b>编辑</b>
+              </button>
+              {/* B-1 文件管理操作化：整理（移动/重命名）+ 移入回收站。
+                  挂详情页的原因与待拍板口径见 FileOpsButton 头注释 */}
+              <FileOpsButton asset={d} />
+            </div>
           </div>
           <AssetTagRow assetId={assetId!} mediaType={d.mediaType} tags={d.tags ?? []} />
         </div>

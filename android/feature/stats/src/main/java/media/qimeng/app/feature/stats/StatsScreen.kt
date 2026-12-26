@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import media.qimeng.app.core.ui.theme.isQimengDarkTheme
@@ -106,6 +107,14 @@ fun StatsScreen(
             DistributionEntryCard(
                 onOpen = { onOpenDetail(StatsDetailMode.DISTRIBUTION, state.selectedRange) },
             )
+        }
+        state.overview?.takeIf { it.hasLibraryInsightData() }?.let { overview ->
+            item {
+                LibraryHealthEngagementCard(
+                    overview = overview,
+                    range = state.selectedRange,
+                )
+            }
         }
         item {
             BrowsingReviewEntry(onOpen = { onOpenDetail(StatsDetailMode.REVIEW, state.selectedRange) })
@@ -258,16 +267,26 @@ private fun TrendCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                else -> QimengTrendLineChart(
-                    series = listOf(QimengTrendSeries(values = points.map { it.viewCount })),
-                    seriesColors = listOf(MaterialTheme.colorScheme.primary),
-                    xLabels = points.map { it.label },
-                    marker = marker,
-                    markerController = CartesianMarkerController.Companion.rememberToggleOnTap(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(TREND_CHART_HEIGHT_DP.dp),
-                )
+                else -> {
+                    val lineColor = MaterialTheme.colorScheme.primary
+                    val cardSurface = statsCardColor()
+                    val chartSeries = remember(points) {
+                        listOf(QimengTrendSeries(values = points.map { it.viewCount }))
+                    }
+                    val chartColors = remember(lineColor) { listOf(lineColor) }
+                    val chartLabels = remember(points) { points.map { it.label } }
+                    QimengTrendLineChart(
+                        series = chartSeries,
+                        seriesColors = chartColors,
+                        xLabels = chartLabels,
+                        pointInnerColor = cardSurface,
+                        marker = marker,
+                        markerController = CartesianMarkerController.Companion.rememberToggleOnTap(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(TREND_CHART_HEIGHT_DP.dp),
+                    )
+                }
             }
         }
     }
@@ -433,7 +452,7 @@ private const val TREND_EMPTY_TEXT = "暂无趋势数据"
  * 统计卡圆角（2026-09-13 用户终裁对齐旧版截图：旧版全部统计卡走 bg_stat_card
  * drawable，corners=20dp 纯色填充；此前用主题默认 shape 圆角偏小）
  */
-private val STAT_CARD_CORNER_RADIUS = 20.dp
+internal val STAT_CARD_CORNER_RADIUS = 20.dp
 
 /** 趋势图固定高度（一屏内不挤压列表；纯展示尺寸） */
 private const val TREND_CHART_HEIGHT_DP = 200
@@ -455,7 +474,7 @@ private const val TOP_EMPTY_TEXT = "暂无数据"
 
 /** 日间统计与柔白背景保持同色材质；深色保留原软表面。 */
 @Composable
-private fun statsCardColor() = if (isQimengDarkTheme()) {
+internal fun statsCardColor() = if (isQimengDarkTheme()) {
     MaterialTheme.colorScheme.surfaceVariant
 } else {
     MaterialTheme.colorScheme.surfaceContainerLow

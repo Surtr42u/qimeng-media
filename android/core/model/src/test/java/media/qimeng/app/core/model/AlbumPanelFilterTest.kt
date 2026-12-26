@@ -293,4 +293,22 @@ class AlbumPanelFilterTest {
         )
         assertFalse(state.hasActiveFilters())
     }
+
+    @Test
+    fun `草稿激活计数 - 与点亮口径一致且标签模式不计入`() {
+        assertEquals(0, AlbumPanelDraft().activeFilterCount())
+        assertEquals(0, AlbumPanelDraft(tagMode = PanelTagMode.EXACT).activeFilterCount())
+        assertEquals(
+            4,
+            AlbumPanelDraft(
+                sort = AssetSort.NAME,
+                order = SortOrder.ASC,
+                dateRange = PanelDateRange.YEAR_RANGE,
+                yearFrom = 2022,
+                yearTo = 2026,
+                tagIds = listOf("t1", "t2"),
+                tagMode = PanelTagMode.EXACT,
+            ).activeFilterCount(),
+        )
+    }
 }

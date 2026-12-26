@@ -532,6 +532,11 @@ class ZoomImageView @JvmOverloads constructor(
     fun resetZoom() {
         configureBaseMatrix()
         applyDrawMatrix()
+        if (isAttachedToWindow) {
+            getLocationOnScreen(windowLocation)
+            lastWindowX = windowLocation[0]
+            lastWindowY = windowLocation[1]
+        }
         // 收束点（换图/容器自愈/双击回位共用）：scale 已归 1，放大态在此解除——chrome 恢复
         emitZoomImmersive(settled = true)
         log("resetZoom: scaleType=$scaleType drawable=${lastDrawableWidth}x${lastDrawableHeight} view=${width}x${height}")
@@ -556,11 +561,16 @@ class ZoomImageView @JvmOverloads constructor(
 
     private fun preserveScreenPosition(previousX: Int, previousY: Int) {
         getLocationOnScreen(windowLocation)
-        if ((drawable != null || tiledController != null) && previousX != Int.MIN_VALUE && previousY != Int.MIN_VALUE) {
+        if ((drawable != null || tiledController != null) &&
+            previousX != Int.MIN_VALUE &&
+            previousY != Int.MIN_VALUE &&
+            shouldPreserveScreenPosition(normalizedScale = normalizedScale, isGestureActive = isGestureActive)
+        ) {
             val dx = previousX - windowLocation[0]
             val dy = previousY - windowLocation[1]
             if (dx != 0 || dy != 0) {
                 drawMatrix.postTranslate(dx.toFloat(), dy.toFloat())
+                clampTranslation()
                 applyDrawMatrix()
             }
         }
@@ -767,6 +777,14 @@ internal fun isHorizontalDominantDrag(accumX: Float, accumY: Float, requestThres
  */
 internal fun shouldRecenterOnResize(isGestureActive: Boolean, normalizedScale: Float): Boolean =
     !isGestureActive && normalizedScale == 1f
+
+/**
+ * 窗口位置变化时是否补偿位移（纯函数，单测锁定）：
+ * 仅在用户主动放大且非手势期补偿屏幕位置；未放大基态（`normalizedScale <= 1.05f`）必须始终
+ * 保持居中，杜绝页面转场或系统栏动画中间帧的瞬态屏幕坐标将原图平推错位。
+ */
+internal fun shouldPreserveScreenPosition(normalizedScale: Float, isGestureActive: Boolean): Boolean =
+    !isGestureActive && isZoomImmersive(normalizedScale)
 
 /**
  * 缩放沉浸阈值判定（2026-09-13 缩放沉浸例外增补，纯函数无 Android 依赖，行为由

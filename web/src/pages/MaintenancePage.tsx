@@ -27,7 +27,15 @@ export default function MaintenancePage() {
         <span>{monitor.data ? '监控更新失败，以下保留上次成功读数。' : '暂时无法读取监控状态，维护工具仍可使用。'}</span>
         <Pill onClick={() => { void monitor.refetch() }} disabled={monitor.isFetching}>重试监控</Pill>
       </div>}
-      <MaintenanceOverview monitor={monitor} trashLabel={trashLabel} logsLabel={logsLabel} />
+      <MaintenanceOverview
+        monitor={monitor}
+        trashLabel={trashLabel}
+        logsLabel={logsLabel}
+        trashCount={!trash.isError && trash.data ? trash.data.length : 0}
+        trashError={trash.isError}
+        logsCount={!logs.isError && logs.data ? clientLogs.length : 0}
+        logsError={logs.isError}
+      />
     </div>
   )
 }

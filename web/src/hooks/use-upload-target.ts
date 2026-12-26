@@ -1,17 +1,28 @@
 /** 上传表单单一目标草稿；库失效时停止新入队，不修改已经冻结的队列目标。 */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { DuplicatePolicy, Library } from '@/api/generated'
 import type { AuthorAttachValue } from '@/components/manage/AuthorSuggestField'
+import { readLastLibraryId, writeLastLibraryId } from '@/lib/manage-library-memory'
 import { LEGACY_UNLIMITED_UPLOAD_MB, mergeClientConfig, useConfig } from './use-config'
 
 export function useUploadTarget(libraries: Library[], targetsReady: boolean) {
-  const [libId, setLibId] = useState('')
+  const [pickedLibId, setPickedLibId] = useState<string | null>(null)
+  const rememberedLibId = useMemo(() => readLastLibraryId(), [])
   const [dir, setDir] = useState('')
   const [batchAuthor, setBatchAuthor] = useState<AuthorAttachValue | null>(null)
   const [batchSources, setBatchSources] = useState<string[]>([])
   const [duplicatePolicy, setDuplicatePolicy] = useState<DuplicatePolicy>('skip')
   const config = useConfig()
   const upload = config.data ? mergeClientConfig(config.data).upload : null
+  // 与浏览整理页共享 sessionStorage 最近选中库记忆（仅在列表就绪且该库启用时自动恢复）
+  const libId =
+    pickedLibId !== null
+      ? pickedLibId
+      : targetsReady &&
+          rememberedLibId &&
+          libraries.some((item) => item.id === rememberedLibId && item.enabled !== false)
+        ? rememberedLibId
+        : ''
   const library = libraries.find(item => item.id === libId)
   const canAttach = library?.capabilities?.authorAttach === true
   const enabled = targetsReady && library !== undefined && library.enabled !== false
@@ -31,7 +42,9 @@ export function useUploadTarget(libraries: Library[], targetsReady: boolean) {
     retryConfig: config.refetch,
     configError: config.isError,
     onLibChange(next: string) {
-      setLibId(next); setDir('')
+      setPickedLibId(next)
+      writeLastLibraryId(next)
+      setDir('')
       if (libraries.find(item => item.id === next)?.capabilities?.authorAttach !== true) { setBatchAuthor(null); setBatchSources([]) }
     },
     onAuthorChange(next: AuthorAttachValue | null) {

@@ -3821,6 +3821,39 @@ components:
         avgViewsPerFile: { type: [number, "null"], format: double, description: '平均浏览次数 = 窗口内现存资产 open 事件总数 ÷ 窗口内至少一次 open 的不同现存文件数；窗口由本端点 range 参数决定（缺省 all=全时段）；分母 0 → null' }
         per_type_size_bytes: { $ref: "#/components/schemas/StatsSizeByType" }
         per_source_size_bytes: { $ref: "#/components/schemas/StatsSizeBySource" }
+        libraryHealth: { $ref: "#/components/schemas/StatsLibraryHealth" }
+        engagement: { $ref: "#/components/schemas/StatsEngagementSummary" }
+        libraryGrowth: { $ref: "#/components/schemas/StatsLibraryGrowth" }
+
+    StatsLibraryHealth:
+      type: object
+      description: '当前现存媒体库健康度与整理覆盖率（静态库存口径，不随时间窗口变化；everViewedFilesCount + neverViewedFilesCount = totalFiles）'
+      required: [everViewedFilesCount, neverViewedFilesCount, authoredFilesCount, taggedFilesCount, unorganizedFilesCount]
+      properties:
+        everViewedFilesCount:  { type: integer, description: 现存资产中历史至少一次 open 的文件数 }
+        neverViewedFilesCount: { type: integer, description: 现存资产中历史从未被浏览（0 次 open）的未看库存数 }
+        authoredFilesCount:    { type: integer, description: 现存资产中至少关联 1 位作者（常规或 COS）的文件数 }
+        taggedFilesCount:      { type: integer, description: 现存资产中至少打有 1 个标签的文件数 }
+        unorganizedFilesCount: { type: integer, description: 现存资产中既无作者关联也无标签的待整理文件数 }
+
+    StatsEngagementSummary:
+      type: object
+      description: '现存资产收藏与点赞互动汇总（兼含当前全量与选定时间窗口增量；all 窗口增量等于全量）'
+      required: [favoriteFilesCount, windowFavoritesCount, totalLikesCount, likedFilesCount, windowLikesCount]
+      properties:
+        favoriteFilesCount:   { type: integer, description: 当前已收藏的现存资产总数 }
+        windowFavoritesCount: { type: integer, description: 选定窗口内新增收藏的现存资产数 }
+        totalLikesCount:      { type: integer, format: int64, description: 现存资产历史累计点赞总数 }
+        likedFilesCount:      { type: integer, description: 现存资产中至少获赞 1 次的不同文件数 }
+        windowLikesCount:     { type: integer, description: 选定窗口内现存资产新增点赞总数 }
+
+    StatsLibraryGrowth:
+      type: object
+      description: '选定时间窗口内新入库现存资产增量（按 assets.created_at 判定；all 窗口等于总文件数与总容量）'
+      required: [windowAddedFilesCount, windowAddedSizeBytes]
+      properties:
+        windowAddedFilesCount: { type: integer, description: 选定窗口内新入库的现存资产数 }
+        windowAddedSizeBytes:  { type: integer, format: int64, description: 选定窗口内新入库现存资产字节数合计 }
 
     StatsSizeByType:
       type: object

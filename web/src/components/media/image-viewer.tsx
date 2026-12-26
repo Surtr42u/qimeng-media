@@ -6,10 +6,7 @@
  *
  * 坐标纪律（W-3 进度条归一同款）：一切坐标换算只用 clientX/Y 与
  * getBoundingClientRect() 的纯视觉坐标，禁止 clientX÷clientWidth 类跨参照系
- * 混算。配套的根节点 zoom 反向补偿见 prototype.css .img-viewer（1/1.1，与
- * radix popper wrapper 同公式）——补偿后本子树 1 CSS px == 1 视觉 px，事件
- * 坐标 / 元素 rect / CSS transform 长度三方同参照系，全局 html{zoom:1.1} 下
- * 指针位移与画面位移 1:1 不偏。
+ * 混算（已移除历史 html zoom=1.1 与 --zoom-inverse 补偿，1 CSS px == 1 视觉 px）。
  *
  * 层级位：createPortal 挂 body——留在 .asset-overlay（z-index 10 自成层叠
  * 上下文）内部的话，子元素 z 值再高也压不过顶栏搜索弹层；z-index 35 高于

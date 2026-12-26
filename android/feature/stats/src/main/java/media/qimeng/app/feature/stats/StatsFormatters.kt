@@ -1,7 +1,10 @@
 package media.qimeng.app.feature.stats
 
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import media.qimeng.app.core.model.ReviewHourValues
+import media.qimeng.app.core.model.StatsOverviewValues
 
 /**
  * 统计页数值展示辅助（纯函数，JVM 单测锁定；Locale 显式 US 保证分组符稳定不随设备语言漂移，
@@ -65,11 +68,13 @@ internal fun trimTrailingZero(value: Double): String {
  * 与 [formatCountCompact]（数字卡 k/M 口径）分档不同——旧版详情页就是 万/k，勿合并。
  * 注意不去尾零（旧版 String.format("%.1f") 原样输出，1000 →「1.0k」）。
  */
-internal fun formatCountDetail(value: Int): String = when {
+internal fun formatCountDetail(value: Long): String = when {
     value >= DETAIL_COMPACT_WAN -> String.format(Locale.US, "%.1f万", value / DETAIL_WAN_DIVISOR)
     value >= DETAIL_COMPACT_KILO -> String.format(Locale.US, "%.1fk", value / DETAIL_KILO_DIVISOR)
     else -> value.toString()
 }
+
+internal fun formatCountDetail(value: Int): String = formatCountDetail(value.toLong())
 
 /** 详情页大小四档（旧版 StatsFormatHelper.formatSize 同款：GB/MB/KB/B，1 位小数不去尾零） */
 internal fun formatSizeDetail(bytes: Long): String = when {
@@ -110,6 +115,57 @@ internal fun rankProgressPercent(value: Long, maxValue: Long): Int =
 /** Int 转发（浏览次数/库存数量等 Int 域值） */
 internal fun rankProgressPercent(value: Int, maxValue: Int): Int =
     rankProgressPercent(value.toLong(), maxValue.toLong())
+
+/** 覆盖率四舍五入百分比；分母 ≤ 0 返回 null，避免除零或伪造 0%。 */
+internal fun coveragePercent(part: Long, total: Long): Int? {
+    if (total <= 0L) return null
+    return ((part.coerceAtLeast(0L).toDouble() / total.toDouble()) * PERCENT_SCALE)
+        .roundToInt()
+        .coerceIn(0, PERCENT_SCALE)
+}
+
+internal fun coveragePercent(part: Int, total: Int): Int? =
+    coveragePercent(part.toLong(), total.toLong())
+
+/** 是否包含任一 Round 2 扩展维度（旧服务端全部为 null 时不渲染空壳卡）。 */
+internal fun StatsOverviewValues.hasLibraryInsightData(): Boolean =
+    libraryHealth != null || engagement != null || libraryGrowth != null
+
+/** 浏览回顾环比百分比（上期 ≤ 0 返回 null，不展示无意义比例）。 */
+internal fun reviewDeltaPercent(current: Long, previous: Long): Int? {
+    if (previous <= 0L) return null
+    return (((current - previous).toDouble() / previous.toDouble()) * PERCENT_SCALE).roundToInt()
+}
+
+internal fun formatReviewDeltaBadge(deltaPercent: Int): String =
+    if (deltaPercent > 0) "+${deltaPercent}%" else "${deltaPercent}%"
+
+internal data class ExplorationSplit(val firstPercent: Int, val repeatPercent: Int)
+
+/** 首次探索 / 回访重温百分比拆分（两者之和恒为 100；总数为 0 返回 null）。 */
+internal fun explorationSplitPercents(firstViews: Long, repeatViews: Long): ExplorationSplit? {
+    val safeFirst = firstViews.coerceAtLeast(0L)
+    val safeRepeat = repeatViews.coerceAtLeast(0L)
+    val total = safeFirst + safeRepeat
+    if (total <= 0L) return null
+    val firstPercent = ((safeFirst.toDouble() / total.toDouble()) * PERCENT_SCALE)
+        .roundToInt()
+        .coerceIn(0, PERCENT_SCALE)
+    return ExplorationSplit(
+        firstPercent = firstPercent,
+        repeatPercent = (PERCENT_SCALE - firstPercent).coerceIn(0, PERCENT_SCALE),
+    )
+}
+
+/** 选出最活跃小时：按停留秒数优先、浏览次数次之、较早时段兜底；无任何活跃时返回 null。 */
+internal fun peakActiveHour(hours: List<ReviewHourValues>): ReviewHourValues? =
+    hours
+        .filter { it.seconds > 0L || it.views > 0L }
+        .maxWithOrNull(
+            compareBy<ReviewHourValues> { it.seconds }
+                .thenBy { it.views }
+                .thenByDescending { it.hour },
+        )
 
 private const val MINUTE_SECONDS = 60L
 private const val HOUR_SECONDS = 3600L

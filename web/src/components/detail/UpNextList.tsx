@@ -42,10 +42,18 @@ export function UpNextList({
     cosOnly: !!cosWork,
     seed,
   })
-  // 新批次到达后再归位；instant也取消键盘End尚未结束的平滑滚动。
-  // CSS overflow-anchor 禁止浏览器按复用行恢复旧位置（见glass.css）。
+  // 换批/换资产时立即中止键盘 End/Home 在途平滑滚动，并在新批次渲染及下一帧双保险归顶；
+  // 避免拉取中列表暂缩为空导致 isFetching=false 时 scrollTo(0) 成为 0→0 no-op、随后被
+  // Chromium 合成线程残余平滑滚动帧覆盖回底端。
   useLayoutEffect(() => {
-    if (!isFetching) listRef.current?.scrollTo({ top: 0, behavior: 'instant' })
+    const el = listRef.current
+    if (!el) return
+    el.scrollTo({ top: 0, behavior: 'instant' })
+    if (isFetching) return
+    const raf = window.requestAnimationFrame(() => {
+      listRef.current?.scrollTo({ top: 0, behavior: 'instant' })
+    })
+    return () => window.cancelAnimationFrame(raf)
   }, [assetId, seed, data, isFetching])
   // 类型谓词收窄 id：协议 AssetSummary.id 可空，但本列表行必须有 id 才可跳详情
   const items = (data ?? []).filter((a): a is AssetSummary & { id: string } => !!a.id && a.id !== assetId)
@@ -58,13 +66,20 @@ export function UpNextList({
     <div className="rank-card upnext-card">
       <div className="upnext-head">
         <h3>接下来播放</h3>
-        <button className="shuffle-btn" onClick={() => setSeed(Date.now())} disabled={isFetching}>
+        <button
+          className="shuffle-btn"
+          onClick={() => {
+            listRef.current?.scrollTo({ top: 0, behavior: 'instant' })
+            setSeed(Date.now())
+          }}
+          disabled={isFetching}
+        >
           <Shuffle size={13} className={isFetching ? 'spin' : undefined} />
           换一批
         </button>
       </div>
       {isError && <QueryNotice message="推荐读取失败" retained={items.length > 0} busy={isFetching} onRetry={() => { void refetch() }} />}
-      <div className="upnext-list" ref={listRef} tabIndex={0} role="region" aria-label="接下来播放列表" aria-busy={isFetching}>
+      <div key={`${assetId}:${seed}`} className="upnext-list" ref={listRef} tabIndex={0} role="region" aria-label="接下来播放列表" aria-busy={isFetching}>
         {items.map((a, i) => {
           const targetTo = assetDetailWithSearch(a.id, search)
           const linkState: OverlayDetailState = { ids: navIds, index: i, ...(backdrop ? { backdrop } : {}) }

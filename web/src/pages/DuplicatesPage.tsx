@@ -6,7 +6,7 @@
  * - 「已允许（忽略列表）」：查阅当前生效成对记录并一键撤销恢复命中；
  * - 三标签页与 URL ?tab=exact|similar|ignored 同步（保留 from=service 来源参数）。
  */
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { CopyCheck, Image as ImageIcon, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
@@ -27,6 +27,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { LoadingHint } from '@/components/ui/loading-hint'
 import { Pill } from '@/components/ui/pill'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import {
   useCreateDuplicateIgnores,
   useDeleteDuplicateIgnore,
@@ -72,16 +73,30 @@ interface CompareDialogState {
   fetchDetail: boolean
 }
 
-const DUPLICATES_TABS = [
-  { key: DUPLICATES_TAB_EXACT, label: '同指纹重复（SHA-256）', Icon: CopyCheck },
-  { key: DUPLICATES_TAB_SIMILAR, label: '相似图候选（dHash/pHash）', Icon: ImageIcon },
-  { key: DUPLICATES_TAB_IGNORED, label: '已允许（忽略列表）', Icon: ShieldCheck },
+const DUPLICATES_TAB_OPTIONS = [
+  {
+    value: DUPLICATES_TAB_EXACT,
+    label: '同指纹重复（SHA-256）',
+    ariaControls: 'dup-panel-exact',
+    icon: <CopyCheck aria-hidden="true" />,
+  },
+  {
+    value: DUPLICATES_TAB_SIMILAR,
+    label: '相似图候选（dHash/pHash）',
+    ariaControls: 'dup-panel-similar',
+    icon: <ImageIcon aria-hidden="true" />,
+  },
+  {
+    value: DUPLICATES_TAB_IGNORED,
+    label: '已允许（忽略列表）',
+    ariaControls: 'dup-panel-ignored',
+    icon: <ShieldCheck aria-hidden="true" />,
+  },
 ] as const
 
 export default function DuplicatesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab: DuplicatesTab = parseDuplicatesTab(searchParams.get('tab'))
-  const tabButtons = useRef<Array<HTMLButtonElement | null>>([])
 
   const [kindFilter, setKindFilter] = useState<DuplicateKindFilter>('all')
   const [ignoreScopeFilter, setIgnoreScopeFilter] = useState<DuplicateIgnoreScopeFilter>('all')
@@ -127,23 +142,6 @@ export default function DuplicatesPage() {
   const handleTabChange = (nextTab: DuplicatesTab): void => {
     if (mergeMutation.isPending || nextTab === activeTab) return
     setSearchParams((prev) => writeDuplicatesTabParam(prev, nextTab), { replace: true })
-  }
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
-    const nextIndex =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? DUPLICATES_TABS.length - 1
-          : event.key === 'ArrowRight'
-            ? (index + 1) % DUPLICATES_TABS.length
-            : event.key === 'ArrowLeft'
-              ? (index - 1 + DUPLICATES_TABS.length) % DUPLICATES_TABS.length
-              : null
-    if (nextIndex === null) return
-    event.preventDefault()
-    handleTabChange(DUPLICATES_TABS[nextIndex].key)
-    tabButtons.current[nextIndex]?.focus()
   }
 
   const handleAllowGroup = (scope: DuplicateIgnoreScope, assetIds: string[]): void => {
@@ -265,27 +263,16 @@ export default function DuplicatesPage() {
         }
       />
 
-      <div className="dup-tabs" role="tablist" aria-label="重复文件体检模式">
-        {DUPLICATES_TABS.map(({ key, label, Icon }, index) => (
-          <button
-            key={key}
-            ref={(el) => { tabButtons.current[index] = el }}
-            id={`dup-tab-${key}`}
-            type="button"
-            role="tab"
-            className={activeTab === key ? 'active' : ''}
-            aria-selected={activeTab === key}
-            aria-controls={`dup-panel-${key}`}
-            tabIndex={activeTab === key ? 0 : -1}
-            disabled={mergeMutation.isPending}
-            onClick={() => handleTabChange(key)}
-            onKeyDown={(event) => handleTabKeyDown(event, index)}
-          >
-            <Icon aria-hidden="true" />
-            {label}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        role="tablist"
+        ariaLabel="重复文件体检模式"
+        idPrefix="dup-tab"
+        className="dup-seg-tabs"
+        value={activeTab}
+        disabled={mergeMutation.isPending}
+        onChange={handleTabChange}
+        options={DUPLICATES_TAB_OPTIONS}
+      />
 
       {activeTab === DUPLICATES_TAB_EXACT ? (
         <div className="dup-tab-panel" role="tabpanel" id="dup-panel-exact" aria-labelledby="dup-tab-exact">

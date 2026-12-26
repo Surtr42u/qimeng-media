@@ -153,25 +153,25 @@ object QimengDimens {
     /** 24dp：矢量图标默认边长（Material 图标标准档；QimengIcons 全部自持矢量共用，M4-2A-B2 收编） */
     val IconDefaultSize: Dp = 24.dp
 
-    // ---------- 筛选面板（M4-2A-B3；来源=旧仓库 MediaFilterSheet.kt 布局代码，无旧 dimens.xml） ----------
+    // ---------- 筛选面板（紧凑一屏化间距：兼顾 360dp 窄屏单行容纳与层级标签树阅读空间） ----------
 
-    /** 0.62：滚动区最大高度占屏比（旧版 show()：scroll 高 = heightPixels * 0.62f；无量纲系数） */
-    const val FilterSheetHeightFraction: Float = 0.62f
+    /** 0.78：滚动区最大高度占屏比（对齐 GUIDE_UI 弹层 ≤80% 上限口径，为双域层级标签树展开留足阅读空间） */
+    const val FilterSheetHeightFraction: Float = 0.78f
 
-    /** 20dp：面板内容左右内边距（旧版 content setPadding(20,12,20,12) 横段） */
-    val FilterSheetPaddingHorizontal: Dp = 20.dp
+    /** 16dp：面板内容左右内边距（收紧自 20dp，给 5 档数值行与 7 档时间行留出单行宽裕空间） */
+    val FilterSheetPaddingHorizontal: Dp = 16.dp
 
-    /** 10dp：面板标题「筛选」下内边距（旧版 headerLabel setPadding(0,4,0,10) 下段；上段=SpaceXS） */
-    val FilterTitleBottomPadding: Dp = 10.dp
+    /** 4dp：面板顶栏下内边距 */
+    val FilterTitleBottomPadding: Dp = 4.dp
 
-    /** 14dp：分区标题上距（旧版 section setPadding(0,14,0,4) 上段；下段=SpaceXS） */
-    val FilterSectionTopSpacing: Dp = 14.dp
+    /** 10dp：分区标题上距（紧凑层级节律） */
+    val FilterSectionTopSpacing: Dp = 10.dp
 
-    /** 24dp：底部按钮栏下内边距（旧版 footer setPadding(20,12,20,24) 下段；上段=SpaceL） */
-    val FilterFooterBottomPadding: Dp = 24.dp
+    /** 12dp：底部按钮栏下内边距（ModalBottomSheet 已自动附加系统导航栏 inset） */
+    val FilterFooterBottomPadding: Dp = 12.dp
 
-    /** 48dp：底部「重置/应用筛选」按钮高度（旧版 footer 按钮 LayoutParams height 48dp） */
-    val FilterButtonHeight: Dp = 48.dp
+    /** 42dp：底部「重置/应用筛选」按钮高度（紧凑平衡触区） */
+    val FilterButtonHeight: Dp = 42.dp
 
     // ---------- 详情弹层（U10-2：详情页标签弹层排版对齐旧版；来源=旧仓库 MediaDetailFragment.kt） ----------
 

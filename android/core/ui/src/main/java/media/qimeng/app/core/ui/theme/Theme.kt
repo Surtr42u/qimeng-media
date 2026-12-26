@@ -79,10 +79,9 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = QimengBrandColors.TextPrimaryDark,
     surfaceVariant = QimengBrandColors.SurfaceSoftDark,
     onSurfaceVariant = QimengBrandColors.TextSecondaryDark,
-    // 夜间「略抬起」方向与 M3 tonal elevation 一致，surfaceTint 取夜色主色浅灰（旧版默认行为即 primary）
-    surfaceTint = QimengBrandColors.PrimaryDark,
-    // 夜间灰阶从暗到亮只有 1A/24/2E/38 四档，以下槽位按亮度依次落档，
-    // surfaceContainerHigh 与 surfaceContainer 同档合并（旧版夜间胶囊底即 2E2E2E，无独立档）
+    // 暗炭平面层级：surfaceTint 与 surface 同色，防止 tonalElevation 给卡片叠出多余蓝紫偏色
+    surfaceTint = QimengBrandColors.SurfaceDark,
+    // 夜间阶梯从暗到亮依次落档：#111216 / #181A20 / #20232B / #232730 / #2A2E39
     surfaceBright = QimengBrandColors.DividerDark,
     surfaceDim = QimengBrandColors.BgDark,
     surfaceContainerLowest = QimengBrandColors.BgDark,

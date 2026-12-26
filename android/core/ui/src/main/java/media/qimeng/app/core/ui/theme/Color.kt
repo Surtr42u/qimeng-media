@@ -3,106 +3,100 @@ package media.qimeng.app.core.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * 主题色板（基础沿用旧仓库 QimengMedia `app/src/main/res/values/colors.xml`（浅色）+
- * `values-night/colors.xml`（深色），2026-09-06 用户拍板（M4-2A-B1）——
- * 从 Web 品牌蓝系换装为旧版 App 的中性极简灰系，深浅两套同源）。
+ * 主题色板（「Obsidian Clean · 净澈底幕 + 中性墨灰主色」）。
  *
- * 基础色沿用旧版；日间背景/表面和次级文字按现行可读性调整。其余颜色注释标注旧版 colors.xml 来源行（如「= values/colors.xml L4 qm_bg」）；
- * 旧版 values 与 values-night 两文件 token 名与行号逐行对应，浅色/深色成对出现。
- * M3 语义角色里旧版没有直接对应的（如 primaryContainer），用旧版透明 token 的实际
- * 合成色近似，注释标明「无旧版不透明 token，近似值」及推导依据。
- *
- * 带 alpha 的 soft 色（primary_soft/accent_soft）不是 M3 色板的槽位（M3 槽位须不透明），
- * 但旧版底栏选中指示器（styles.xml Widget.Qimeng.BottomNavigationView.ActiveIndicator）、
- * 选中态胶囊浸润底都靠它，故登记为具名常量供组件批取用。
+ * - 表面层级沿用 Obsidian Clean：日间清爽冷灰白（`#F7F8FA` / `#FFFFFF`），夜间净澈暗炭
+ *   （`#111216` / `#181A20`）与 `DarkGlass` 悬浮坞无缝融合；
+ * - 主色回归 Android 原生护眼的中性深墨/柔珍珠灰（`#2B2E38` / `#DCE0EC`），彻底避免
+ *   高饱和蓝紫在 100+ 处图标、数字、筛选胶囊与文本按钮上造成视觉疲劳；
+ * - 柔和天蓝（[ActivityBlue] `#53A4E8`）、暖黄（[ActivityVideo]）与柔绿（[ActivityAnimated]）
+ *   仅保留给图表与占比条等数据可视化场景。
  */
 object QimengBrandColors {
-    /** 浏览回顾小时分布专用蓝色，双端同色；不改变全局中性主题。 */
+    /** 数据图表与浏览回顾专用柔和三色（双端同源），不污染全局文字与图标。 */
     val ActivityBlue: Color = Color(0xFF53A4E8)
     val ActivityVideo: Color = Color(0xFFF5C95C)
     val ActivityAnimated: Color = Color(0xFF68CD9E)
 
-    // ---------- 页面背景 / 表面（colors.xml「中性极简：微灰白背景 + 纯白卡片」组） ----------
+    // ---------- 页面背景 / 表面（Obsidian Clean 画廊底色与卡片层次） ----------
 
-    /** 日间柔和灰底，与白色内容卡形成清楚层次。 */
-    val BgLight: Color = Color(0xFFF1F2F4)
+    /** 浅色页面底色（清爽冷灰白画廊底） */
+    val BgLight: Color = Color(0xFFF7F8FA)
 
-    /** 深色页面底色 = values-night/colors.xml L4 qm_bg（夜：深灰而非纯黑） */
-    val BgDark: Color = Color(0xFF141414)
+    /** 深色页面底色（净澈暗炭底，与 DarkGlass 无缝融合） */
+    val BgDark: Color = Color(0xFF111216)
 
-    /** 浅色卡片面 = values/colors.xml L5 qm_surface（纯白卡片/navigationBar 底色） */
+    /** 浅色卡片面（纯白） */
     val SurfaceLight: Color = Color(0xFFFFFFFF)
 
-    /** 深色卡片面 = values-night/colors.xml L5 qm_surface（略抬起避免压迫感） */
-    val SurfaceDark: Color = Color(0xFF242424)
+    /** 深色卡片面（微抬暗炭面） */
+    val SurfaceDark: Color = Color(0xFF181A20)
 
-    /** 日间软表面：输入/辅助区使用的中性灰，与白色内容卡分开。 */
-    val SurfaceSoftLight: Color = Color(0xFFEAEBEF)
+    /** 浅色软表面（输入/辅助区） */
+    val SurfaceSoftLight: Color = Color(0xFFEFF1F5)
 
-    /** 深色软表面 = values-night/colors.xml L6 qm_surface_soft */
-    val SurfaceSoftDark: Color = Color(0xFF2E2E2E)
+    /** 深色软表面（输入/辅助区） */
+    val SurfaceSoftDark: Color = Color(0xFF20232B)
 
-    // ---------- 主色（colors.xml「主色中性深灰，不引入暖色」组） ----------
+    // ---------- 主色（护眼沉稳中性墨灰 / 柔珍珠灰） ----------
 
-    /** 浅色主色 = values/colors.xml L8 qm_primary（themes.xml colorPrimary） */
-    val PrimaryLight: Color = Color(0xFF3A3A3A)
+    /** 浅色主色（白底对比 13.6:1，无刺眼蓝紫偏色） */
+    val PrimaryLight: Color = Color(0xFF2B2E38)
 
-    /** 深色主色 = values-night/colors.xml L8 qm_primary（夜：浅灰主色） */
-    val PrimaryDark: Color = Color(0xFFC8C8C8)
+    /** 深色主色（#111216 底对比 14.2:1，无刺眼霓虹眩光） */
+    val PrimaryDark: Color = Color(0xFFDCE0EC)
 
-    /** 浅色主色浸润底 = values/colors.xml L9 qm_primary_soft（#3A3A3A @ α0x12≈7%，底栏选中指示器底色） */
-    val PrimarySoftLight: Color = Color(0x123A3A3A)
+    /** 浅色主色浸润底（#2B2E38 @ α≈8%，ClassicBottomBar 选中指示器） */
+    val PrimarySoftLight: Color = Color(0x142B2E38)
 
-    /** 深色主色浸润底 = values-night/colors.xml L9 qm_primary_soft（#C8C8C8 @ α0x1A≈10%） */
-    val PrimarySoftDark: Color = Color(0x1AC8C8C8)
+    /** 深色主色浸润底（#DCE0EC @ α≈12%，ClassicBottomBar 选中指示器） */
+    val PrimarySoftDark: Color = Color(0x1FDCE0EC)
 
-    /** 浅色主色容器 = 无旧版不透明 token，近似值：qm_primary_soft(#123A3A3A，α≈7%) 叠在
-     *  qm_bg(#FAFAFA) 上的实际合成色 ≈ #ECECEC（旧版选中态浸润底的视觉等效不透明色） */
-    val PrimaryContainerLight: Color = Color(0xFFECECEC)
+    /** 浅色主色容器 */
+    val PrimaryContainerLight: Color = Color(0xFFE9ECF2)
 
-    /** 深色主色容器 = 无旧版不透明 token，近似值：夜间 qm_primary_soft(#1AC8C8C8，α≈10%) 叠在
-     *  夜间 qm_bg(#1A1A1A) 上的实际合成色 ≈ #2C2C2C */
-    val PrimaryContainerDark: Color = Color(0xFF2C2C2C)
+    /** 深色主色容器 */
+    val PrimaryContainerDark: Color = Color(0xFF262A35)
 
-    // ---------- 强调色（colors.xml「强调色中灰，用于进度条/选中高亮/关键数字」组） ----------
+    // ---------- 强调色（克制中性灰阶，图标/选中态零刺眼感） ----------
 
-    /** 浅色强调色 = values/colors.xml L11 qm_accent */
-    val AccentLight: Color = Color(0xFF6A6A6A)
+    /** 浅色强调色 */
+    val AccentLight: Color = Color(0xFF5A6070)
 
-    /** 深色强调色 = values-night/colors.xml L11 qm_accent */
-    val AccentDark: Color = Color(0xFFA8A8A8)
+    /** 深色强调色 */
+    val AccentDark: Color = Color(0xFF9EA4B5)
 
-    /** 浅色强调浸润底 = values/colors.xml L12 qm_accent_soft（#6A6A6A @ α0x1A≈10%） */
-    val AccentSoftLight: Color = Color(0x1A6A6A6A)
+    /** 浅色强调浸润底 */
+    val AccentSoftLight: Color = Color(0x1A5A6070)
 
-    /** 深色强调浸润底 = values-night/colors.xml L12 qm_accent_soft（#A8A8A8 @ α0x1A≈10%） */
-    val AccentSoftDark: Color = Color(0x1AA8A8A8)
+    /** 深色强调浸润底 */
+    val AccentSoftDark: Color = Color(0x1F9EA4B5)
 
-    // ---------- 文字（colors.xml「文字色中性灰，不用纯黑避免刺眼」组） ----------
+    // ---------- 文字（柔和墨灰，避免纯黑/纯白眩光） ----------
 
-    /** 浅色文字主色 = values/colors.xml L14 qm_text_primary（themes.xml colorOnSurface） */
-    val TextPrimaryLight: Color = Color(0xFF3A3A3A)
+    /** 浅色文字主色（白底对比 15.2:1） */
+    val TextPrimaryLight: Color = Color(0xFF22252D)
 
-    /** 深色文字主色 = values-night/colors.xml L14 qm_text_primary */
-    val TextPrimaryDark: Color = Color(0xFFC8C8C8)
+    /** 深色文字主色（#181A20 卡面对比 14.3:1） */
+    val TextPrimaryDark: Color = Color(0xFFE8EBF2)
 
-    /** 浅色次级文字：可读性档，白底对比约 5.7:1（2026-10-20 UI 第一批）。 */
-    val TextSecondaryLight: Color = Color(0xFF666666)
+    /** 浅色次级文字（白底对比 6.1:1） */
+    val TextSecondaryLight: Color = Color(0xFF5E6372)
 
-    /** 深色次级文字：可读性档，#242424 卡面上对比约 6.1:1。 */
-    val TextSecondaryDark: Color = Color(0xFFA3A3A3)
+    /** 深色次级文字（#181A20 卡面对比 7.4:1） */
+    val TextSecondaryDark: Color = Color(0xFFA6ACBC)
 
-    // ---------- 胶囊 / 分割线（colors.xml「胶囊和分割线浅灰」组） ----------
+    // ---------- 胶囊 / 分割线 ----------
 
-    /** 日间胶囊软底：中性浅灰，保持选项与白色卡面的对比。 */
-    val ChipBgLight: Color = Color(0xFFF0F0F0)
+    /** 浅色胶囊软底 */
+    val ChipBgLight: Color = Color(0xFFEBEEF4)
 
-    /** 深色胶囊底 = values-night/colors.xml L17 qm_chip_bg */
-    val ChipBgDark: Color = Color(0xFF2E2E2E)
+    /** 深色胶囊底 */
+    val ChipBgDark: Color = Color(0xFF232730)
 
-    /** 日间分割线：弱边界，不使用偏紫色投影代替层级。 */
-    val DividerLight: Color = Color(0xFFE6E6E6)
+    /** 浅色分割线 */
+    val DividerLight: Color = Color(0xFFE4E7EE)
 
-    /** 深色分割线 = values-night/colors.xml L18 qm_divider */
-    val DividerDark: Color = Color(0xFF383838)
+    /** 深色分割线 */
+    val DividerDark: Color = Color(0xFF2A2E39)
 }

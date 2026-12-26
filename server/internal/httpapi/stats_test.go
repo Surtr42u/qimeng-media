@@ -13,6 +13,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -67,19 +68,49 @@ func getTrends(t *testing.T, env *testEnv, query string) []gen.TrendBucket {
 	return buckets
 }
 
-// getOverview 请求总览端点并解码。
-func getOverview(t *testing.T, env *testEnv) gen.StatsOverview {
+// getOverviewQuery 请求总览端点（可选 query，如 "?range=7d"）并解码。
+func getOverviewQuery(t *testing.T, env *testEnv, query string) gen.StatsOverview {
 	t.Helper()
-	resp := env.do(t, http.MethodGet, "/api/v1/stats/overview", "")
+	resp := env.do(t, http.MethodGet, "/api/v1/stats/overview"+query, "")
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("总览期望 200，得到 %d", resp.StatusCode)
+		t.Fatalf("总览期望 200，得到 %d（%s）", resp.StatusCode, query)
 	}
 	var o gen.StatsOverview
 	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
 		t.Fatalf("解析总览失败: %v", err)
 	}
 	return o
+}
+
+// getOverview 请求总览端点并解码。
+func getOverview(t *testing.T, env *testEnv) gen.StatsOverview {
+	t.Helper()
+	return getOverviewQuery(t, env, "")
+}
+
+// newEmptyAuthTestEnv 创建无资产但已完成初始化鉴权的隔离测试环境。
+func newEmptyAuthTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	env := newTestEnvRaw(t)
+	body := fmt.Sprintf(`{"password":"%s"}`, testPasswordMain)
+	resp, err := http.Post(env.ts.URL+"/api/v1/auth/setup", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("setup 请求失败: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup 期望 201，得到 %d", resp.StatusCode)
+	}
+	var tok gen.AuthToken
+	if err := decodeBody(resp, &tok); err != nil {
+		t.Fatalf("解析 setup 响应失败: %v", err)
+	}
+	if tok.Token == nil || *tok.Token == "" {
+		t.Fatal("setup 未返回 token")
+	}
+	env.token = *tok.Token
+	return env
 }
 
 // TestStatsOverviewCounts：库形态来自 assets 聚合、浏览计数来自事件流。
@@ -371,5 +402,251 @@ func TestStatsTrendsMediaTypeFilter(t *testing.T) {
 	buckets := getTrends(t, env, "?range=day&mediaType=video")
 	if len(buckets) == 0 || *buckets[len(buckets)-1].ViewCount != 5 {
 		t.Fatalf("mediaType=video 期望今天的桶 view=5，得到 %v", buckets)
+	}
+}
+
+// TestStatsOverviewEmptyLibraryHealthEngagementGrowth：空库经 HTTP 总览端点返回精确 0（不缺键、不空指针）。
+func TestStatsOverviewEmptyLibraryHealthEngagementGrowth(t *testing.T) {
+	env := newEmptyAuthTestEnv(t)
+
+	for _, query := range []string{"", "?range=7d", "?range=day", "?range=all"} {
+		resp := env.do(t, http.MethodGet, "/api/v1/stats/overview"+query, "")
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			t.Fatalf("空库总览期望 200，得到 %d（%s）", resp.StatusCode, query)
+		}
+		var raw map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+			_ = resp.Body.Close()
+			t.Fatalf("解析空库总览 JSON 失败: %v", err)
+		}
+		_ = resp.Body.Close()
+
+		assertZeroObj := func(section string, keys []string) {
+			t.Helper()
+			obj, ok := raw[section].(map[string]any)
+			if !ok {
+				t.Fatalf("range=%q 缺失对象 %s", query, section)
+			}
+			for _, k := range keys {
+				v, exists := obj[k]
+				if !exists {
+					t.Fatalf("range=%q %s.%s 缺失", query, section, k)
+				}
+				if num, ok := v.(float64); !ok || num != 0 {
+					t.Fatalf("range=%q %s.%s 期望精确 0，得到 %v", query, section, k, v)
+				}
+			}
+		}
+		assertZeroObj("libraryHealth", []string{
+			"everViewedFilesCount", "neverViewedFilesCount",
+			"authoredFilesCount", "taggedFilesCount", "unorganizedFilesCount",
+		})
+		assertZeroObj("engagement", []string{
+			"favoriteFilesCount", "windowFavoritesCount",
+			"totalLikesCount", "likedFilesCount", "windowLikesCount",
+		})
+		assertZeroObj("libraryGrowth", []string{
+			"windowAddedFilesCount", "windowAddedSizeBytes",
+		})
+	}
+}
+
+// TestStatsOverviewLibraryHealth：验证健康度静态口径、everViewed+neverViewed==totalFiles、
+// 已删/孤儿资产事件不污染、常规与 COS 作者/标签/待整理精确计数，且不随 range 变化。
+func TestStatsOverviewLibraryHealth(t *testing.T) {
+	env := newEmptyAuthTestEnv(t)
+	ctx := context.Background()
+	now := store.FormatTimestamp(env.clock.Now())
+
+	// 1) 常规作者资产（已浏览）
+	regAuthored := seedAuthorFixture(t, env, "health-reg", "health-reg.jpg", false)
+	postViewEvent(t, env, regAuthored, gen.Open, "h-s1", env.clock.Now().Add(-15*24*time.Hour))
+
+	// 2) COS 作者资产（从未浏览）
+	_ = seedAuthorFixture(t, env, "health-cos", "health-cos.jpg", true)
+
+	// 3) 仅打标签资产（已浏览）
+	taggedOnly := uuid.NewString()
+	if _, err := env.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: taggedOnly, LibraryID: env.libID, RelPath: "tagged-only.jpg", FileName: "tagged-only.jpg",
+		MediaType: "image", SizeBytes: 100, Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("插入 taggedOnly 失败: %v", err)
+	}
+	tag, err := env.q.CreateTag(ctx, db.CreateTagParams{
+		ID: uuid.NewString(), Name: "health-tag", CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("创建标签失败: %v", err)
+	}
+	if err := env.q.AddAssetTag(ctx, db.AddAssetTagParams{
+		AssetID: taggedOnly, TagID: tag.ID, CreatedAt: now, Origin: store.OriginClient,
+	}); err != nil {
+		t.Fatalf("关联标签失败: %v", err)
+	}
+	postViewEvent(t, env, taggedOnly, gen.Open, "h-s2", env.clock.Now())
+
+	// 4) 既有常规作者又有标签的资产（从未浏览；应同时计入 authored 与 tagged，不计入 unorganized）
+	bothAsset := seedAuthorFixture(t, env, "health-both", "health-both.jpg", false)
+	if err := env.q.AddAssetTag(ctx, db.AddAssetTagParams{
+		AssetID: bothAsset, TagID: tag.ID, CreatedAt: now, Origin: store.OriginClient,
+	}); err != nil {
+		t.Fatalf("关联 bothAsset 标签失败: %v", err)
+	}
+
+	// 5) 既无作者也无标签的待整理资产（从未浏览；仅计入 unorganized）
+	unorgAsset := uuid.NewString()
+	if _, err := env.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: unorgAsset, LibraryID: env.libID, RelPath: "unorg.jpg", FileName: "unorg.jpg",
+		MediaType: "image", SizeBytes: 50, Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("插入 unorgAsset 失败: %v", err)
+	}
+
+	// 6) 已删资产曾经被浏览 + 孤儿事件（均不可污染现存库健康度）
+	deletedAsset := uuid.NewString()
+	if _, err := env.q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: deletedAsset, LibraryID: env.libID, RelPath: "deleted.jpg", FileName: "deleted.jpg",
+		MediaType: "image", SizeBytes: 80, Mtime: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("插入 deletedAsset 失败: %v", err)
+	}
+	postViewEvent(t, env, deletedAsset, gen.Open, "h-del", env.clock.Now())
+	if err := env.q.DeleteAsset(ctx, deletedAsset); err != nil {
+		t.Fatalf("删除 deletedAsset 失败: %v", err)
+	}
+	seedViewEvent(t, env, uuid.NewString(), "open", "h-orphan", env.clock.Now(), 0)
+
+	// 共 5 个现存资产：everViewed=2, neverViewed=3, authored=3(reg+cos+both), tagged=2(taggedOnly+both), unorganized=1
+	for _, query := range []string{"?range=7d", "?range=day", "?range=all"} {
+		o := getOverviewQuery(t, env, query)
+		if o.TotalFiles == nil || *o.TotalFiles != 5 {
+			t.Fatalf("%s totalFiles 期望 5，得到 %v", query, o.TotalFiles)
+		}
+		if o.LibraryHealth == nil {
+			t.Fatalf("%s libraryHealth 缺失", query)
+		}
+		h := *o.LibraryHealth
+		if h.EverViewedFilesCount+h.NeverViewedFilesCount != *o.TotalFiles {
+			t.Fatalf("%s everViewed(%d)+neverViewed(%d) != totalFiles(%d)",
+				query, h.EverViewedFilesCount, h.NeverViewedFilesCount, *o.TotalFiles)
+		}
+		if h.EverViewedFilesCount != 2 || h.NeverViewedFilesCount != 3 {
+			t.Fatalf("%s 浏览覆盖期望 ever=2 never=3，得到 %+v", query, h)
+		}
+		if h.AuthoredFilesCount != 3 || h.TaggedFilesCount != 2 || h.UnorganizedFilesCount != 1 {
+			t.Fatalf("%s 整理覆盖期望 authored=3 tagged=2 unorganized=1，得到 %+v", query, h)
+		}
+	}
+}
+
+// TestStatsOverviewEngagementAndGrowthWindows：收藏/点赞全量与窗口增量、入库增长增量在 7d/day/all 下的精确边界与已删资产隔离。
+func TestStatsOverviewEngagementAndGrowthWindows(t *testing.T) {
+	env := newEmptyAuthTestEnv(t)
+	ctx := context.Background()
+
+	seedAssetAt := func(rel string, size int64, createdAt time.Time) string {
+		t.Helper()
+		id := uuid.NewString()
+		ts := store.FormatTimestamp(createdAt)
+		if _, err := env.q.UpsertAsset(ctx, db.UpsertAssetParams{
+			AssetID: id, LibraryID: env.libID, RelPath: rel, FileName: rel,
+			MediaType: "image", SizeBytes: size, Mtime: ts, CreatedAt: ts, UpdatedAt: ts,
+		}); err != nil {
+			t.Fatalf("插入资产 %s 失败: %v", rel, err)
+		}
+		return id
+	}
+	seedFavAt := func(assetID string, at time.Time) {
+		t.Helper()
+		if _, err := env.q.AddFavorite(ctx, db.AddFavoriteParams{
+			AssetID: assetID, CreatedAt: store.FormatTimestamp(at),
+		}); err != nil {
+			t.Fatalf("插入收藏失败: %v", err)
+		}
+	}
+	seedLikeOn := func(assetID string, dayTime time.Time) {
+		t.Helper()
+		if _, err := env.q.AddLikeOnDayIdempotent(ctx, db.AddLikeOnDayIdempotentParams{
+			AssetID: assetID, Day: store.FormatDay(dayTime), CreatedAt: store.FormatTimestamp(dayTime),
+		}); err != nil {
+			t.Fatalf("插入点赞失败: %v", err)
+		}
+	}
+
+	// 窗口边界（相对 clock 本地日）：
+	// 7d  含 [today-6d 00:00, ∞)
+	// day 含 [today-29d 00:00, ∞)
+	tToday := localDayShift(env, 0, 10, 0, 0)
+	t7dEdge := localDayShift(env, -6, 0, 0, 0)       // 7d 精确含边界
+	tJustOut7d := localDayShift(env, -7, 23, 59, 59) // 7d 窗外 1 秒、day 窗内
+	tOutDay := localDayShift(env, -40, 12, 0, 0)     // 7d & day 窗外、all 窗内
+
+	a := seedAssetAt("a-today.jpg", 100, tToday)
+	b := seedAssetAt("b-7d-edge.jpg", 200, t7dEdge)
+	c := seedAssetAt("c-in-day.jpg", 400, tJustOut7d)
+	d := seedAssetAt("d-old.jpg", 800, tOutDay)
+
+	// 已删资产：入库/收藏/点赞后删除，不应计入任何现存统计
+	deleted := seedAssetAt("e-deleted.jpg", 999, tToday)
+	seedFavAt(deleted, tToday)
+	seedLikeOn(deleted, tToday)
+	if err := env.q.DeleteAsset(ctx, deleted); err != nil {
+		t.Fatalf("删除 e-deleted 失败: %v", err)
+	}
+
+	// 收藏：a(今天)、b(-6d 00:00)、c(-7d 23:59:59)、d(-40d) -> 总 4；7d=2, day=3, all=4
+	seedFavAt(a, tToday)
+	seedFavAt(b, t7dEdge)
+	seedFavAt(c, tJustOut7d)
+	seedFavAt(d, tOutDay)
+
+	// 点赞：a 在今天与 -10d 各赞一次（同一文件 2 次赞），b 在 -6d，c 在 -7d，d 在 -40d
+	// 总点赞 5、获赞不同文件 4；7d=2(a今天+b-6d)、day=4(a今天+a-10d+b-6d+c-7d)、all=5
+	seedLikeOn(a, tToday)
+	seedLikeOn(a, localDayShift(env, -10, 9, 0, 0))
+	seedLikeOn(b, t7dEdge)
+	seedLikeOn(c, tJustOut7d)
+	seedLikeOn(d, tOutDay)
+
+	cases := []struct {
+		query         string
+		wantWinFav    int
+		wantWinLikes  int
+		wantAddedCnt  int
+		wantAddedSize int64
+	}{
+		{"?range=7d", 2, 2, 2, 300},
+		{"?range=day", 3, 4, 3, 700},
+		{"?range=all", 4, 5, 4, 1500},
+	}
+
+	for _, tc := range cases {
+		o := getOverviewQuery(t, env, tc.query)
+		if o.Engagement == nil || o.LibraryGrowth == nil {
+			t.Fatalf("%s engagement 或 libraryGrowth 缺失", tc.query)
+		}
+		e := *o.Engagement
+		if e.FavoriteFilesCount != 4 || e.TotalLikesCount != 5 || e.LikedFilesCount != 4 {
+			t.Fatalf("%s 互动总量错误：%+v", tc.query, e)
+		}
+		if e.WindowFavoritesCount != tc.wantWinFav || e.WindowLikesCount != tc.wantWinLikes {
+			t.Fatalf("%s 互动窗口增量期望 fav=%d likes=%d，得到 %+v",
+				tc.query, tc.wantWinFav, tc.wantWinLikes, e)
+		}
+		g := *o.LibraryGrowth
+		if g.WindowAddedFilesCount != tc.wantAddedCnt || g.WindowAddedSizeBytes != tc.wantAddedSize {
+			t.Fatalf("%s 入库增长期望 files=%d bytes=%d，得到 %+v",
+				tc.query, tc.wantAddedCnt, tc.wantAddedSize, g)
+		}
+		if tc.query == "?range=all" {
+			if g.WindowAddedFilesCount != *o.TotalFiles || g.WindowAddedSizeBytes != *o.TotalSizeBytes {
+				t.Fatalf("all 窗口入库增长应等于总库 files=%d bytes=%d，得到 %+v", *o.TotalFiles, *o.TotalSizeBytes, g)
+			}
+			if e.WindowFavoritesCount != e.FavoriteFilesCount || int64(e.WindowLikesCount) != e.TotalLikesCount {
+				t.Fatalf("all 窗口互动增量应等于全量，得到 %+v", e)
+			}
+		}
 	}
 }
