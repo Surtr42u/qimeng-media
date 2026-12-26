@@ -119,44 +119,56 @@ class StatsViewModel @Inject constructor(
 
     private var hasBeenVisible = false
     fun onVisible() {
-        if (hasBeenVisible) retry() else hasBeenVisible = true
+        if (!hasBeenVisible) {
+            hasBeenVisible = true
+            return
+        }
+        val state = _uiState.value
+        val hasLoadedData = !state.loadFailed && !state.overviewLoading && !state.trendsLoading && state.overview != null
+        loadRange(state.selectedRange, silent = hasLoadedData)
     }
 
     fun selectRange(option: StatsRangeOption) {
         if (_uiState.value.selectedRange == option && !_uiState.value.loadFailed && !_uiState.value.trendsLoading) return
-        loadRange(option)
+        loadRange(option, silent = false)
     }
 
-    fun retry() = loadRange(_uiState.value.selectedRange)
+    fun retry() = loadRange(_uiState.value.selectedRange, silent = false)
 
-    private fun loadRange(option: StatsRangeOption) {
+    private fun loadRange(option: StatsRangeOption, silent: Boolean) {
         requestJob?.cancel()
         val requestId = ++windowRequestId
-        _uiState.update { it.copy(selectedRange = option, overviewLoading = true, trendsLoading = true,
-            avgViewsLoading = true, loadFailed = false, errorMessage = null) }
+        if (!silent) {
+            _uiState.update { it.copy(selectedRange = option, overviewLoading = true, trendsLoading = true,
+                avgViewsLoading = true, loadFailed = false, errorMessage = null) }
+        }
         requestJob = viewModelScope.launch {
             try {
                 val result = coroutineScope {
-                val overview = async { statsRepository.overview(option.apiRange) }
-                val trends = async { statsRepository.trends(option.apiRange) }
-                val authors = async { statsRepository.topAuthors(option.apiRange, TOP_CARD_LIMIT) }
-                val tags = async { statsRepository.topTags(option.apiRange, TOP_CARD_LIMIT) }
-                _uiState.value.copy(
-                    selectedRange = option, overview = overview.await(), trends = trends.await(),
-                    topAuthors = authors.await(), topTags = tags.await(),
-                    overviewLoading = false, trendsLoading = false, avgViewsLoading = false,
-                    avgViewsPerFile = overview.await().avgViewsPerFile,
-                )
+                    val overview = async { statsRepository.overview(option.apiRange) }
+                    val trends = async { statsRepository.trends(option.apiRange) }
+                    val authors = async { statsRepository.topAuthors(option.apiRange, TOP_CARD_LIMIT) }
+                    val tags = async { statsRepository.topTags(option.apiRange, TOP_CARD_LIMIT) }
+                    val loadedOverview = overview.await()
+                    _uiState.value.copy(
+                        selectedRange = option, overview = loadedOverview, trends = trends.await(),
+                        topAuthors = authors.await(), topTags = tags.await(),
+                        overviewLoading = false, trendsLoading = false, avgViewsLoading = false,
+                        avgViewsPerFile = loadedOverview.avgViewsPerFile,
+                    )
                 }
-                if (requestId == windowRequestId) _uiState.update { current -> current.copy(
-                    selectedRange = result.selectedRange, overview = result.overview, trends = result.trends,
-                    topAuthors = result.topAuthors, topTags = result.topTags,
-                    overviewLoading = false, trendsLoading = false, avgViewsLoading = false,
-                    avgViewsPerFile = result.avgViewsPerFile, loadFailed = false, errorMessage = null,
-                ) }
+                if (requestId == windowRequestId) _uiState.update { current ->
+                    val next = current.copy(
+                        selectedRange = result.selectedRange, overview = result.overview, trends = result.trends,
+                        topAuthors = result.topAuthors, topTags = result.topTags,
+                        overviewLoading = false, trendsLoading = false, avgViewsLoading = false,
+                        avgViewsPerFile = result.avgViewsPerFile, loadFailed = false, errorMessage = null,
+                    )
+                    if (next == current) current else next
+                }
             } catch (error: CancellationException) { throw error
             } catch (error: Exception) {
-                if (requestId == windowRequestId) _uiState.update { it.copy(
+                if (requestId == windowRequestId && !silent) _uiState.update { it.copy(
                     overviewLoading = false, trendsLoading = false, avgViewsLoading = false,
                     loadFailed = true, errorMessage = statsFailureMessage(error),
                 ) }

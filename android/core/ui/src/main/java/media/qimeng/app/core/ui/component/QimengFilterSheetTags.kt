@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -45,8 +46,8 @@ import media.qimeng.app.core.ui.R
 import media.qimeng.app.core.ui.theme.QimengDimens
 
 private const val HIDDEN_TAG_ALPHA = 0.65f
-private val SCOPE_PILL_HEIGHT = 28.dp
-private val SCOPE_SEGMENTED_WIDTH = 156.dp
+private val SCOPE_PILL_HEIGHT = QimengDimens.ChipHeight
+private val SCOPE_SEGMENTED_WIDTH = 168.dp
 
 /**
  * 筛选面板「双域层级标签」区块（ADR-0060）：
@@ -310,6 +311,7 @@ private fun TagChip(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
+                .fillMaxHeight()
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(
                     start = QimengDimens.ChipHorizontalPadding,
@@ -330,6 +332,7 @@ private fun TagChip(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .fillMaxHeight()
                     .clickable(onClick = onToggleExpand)
                     .padding(start = QimengDimens.SpaceXXS, end = QimengDimens.SpaceM),
             ) {

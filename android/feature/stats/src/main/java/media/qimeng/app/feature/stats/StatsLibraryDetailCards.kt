@@ -62,9 +62,9 @@ internal fun LibraryHealthDetailCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            HealthDetailRow("历史已看", "至少浏览 1 次", health.everViewedFilesCount, totalFiles, MaterialTheme.colorScheme.primary)
+            HealthDetailRow("历史已看", "至少浏览 1 次", health.everViewedFilesCount, totalFiles, QimengBrandColors.ActivityBlue)
             HealthDetailRow("未看库存", "历史 0 次浏览", health.neverViewedFilesCount, totalFiles, mutedFill)
-            HealthDetailRow("作者归属", "含常规与 COS 作者", health.authoredFilesCount, totalFiles, MaterialTheme.colorScheme.primary)
+            HealthDetailRow("作者归属", "含常规与 COS 作者", health.authoredFilesCount, totalFiles, QimengBrandColors.ActivityBlue)
             HealthDetailRow("标签覆盖", "至少打有 1 个标签", health.taggedFilesCount, totalFiles, QimengBrandColors.ActivityAnimated)
             HealthDetailRow("待整理", "无作者且无标签", health.unorganizedFilesCount, totalFiles, mutedFill)
         }

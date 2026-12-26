@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -110,15 +110,11 @@ fun QimengFilterSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                width = 36.dp,
-                height = 4.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        // 保持 U10-3 干净紧凑顶缘，不叠多余拖拽把手占用垂直空间（下滑手势仍正常关闭）
+        dragHandle = null,
     ) {
-        Column(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = modifier.fillMaxWidth().padding(top = QimengDimens.SpaceL)) {
             // 滚动区高度封顶=旧版 62% 屏高（show(): scroll LayoutParams heightPixels*0.62f），
             // 超出内部滚动、底部按钮栏恒定可见（实录两按钮在 ScrollView 之外）
             Column(
@@ -193,6 +189,7 @@ fun QimengFilterSheet(
                 )
             }
             PanelFeedbackLine(text = message)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             FilterFooter(onReset = onReset, onApply = onApply)
         }
     }

@@ -27,4 +27,16 @@ class ZoomResizePolicyTest {
         assertFalse(shouldRecenterOnResize(isGestureActive = true, normalizedScale = 1f))
         assertFalse(shouldRecenterOnResize(isGestureActive = true, normalizedScale = 1.8f))
     }
+
+    @Test
+    fun `未放大基态绝不随窗口位移偏离居中`() {
+        assertFalse(shouldPreserveScreenPosition(normalizedScale = 1f, isGestureActive = false))
+        assertFalse(shouldPreserveScreenPosition(normalizedScale = 1.05f, isGestureActive = false))
+    }
+
+    @Test
+    fun `仅放大态且非手势期保留屏幕位置`() {
+        assertTrue(shouldPreserveScreenPosition(normalizedScale = 1.8f, isGestureActive = false))
+        assertFalse(shouldPreserveScreenPosition(normalizedScale = 1.8f, isGestureActive = true))
+    }
 }

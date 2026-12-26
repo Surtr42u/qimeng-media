@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import media.qimeng.app.core.ui.theme.isQimengDarkTheme
@@ -267,16 +268,26 @@ private fun TrendCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                else -> QimengTrendLineChart(
-                    series = listOf(QimengTrendSeries(values = points.map { it.viewCount })),
-                    seriesColors = listOf(MaterialTheme.colorScheme.primary),
-                    xLabels = points.map { it.label },
-                    marker = marker,
-                    markerController = CartesianMarkerController.Companion.rememberToggleOnTap(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(TREND_CHART_HEIGHT_DP.dp),
-                )
+                else -> {
+                    val lineColor = MaterialTheme.colorScheme.primary
+                    val cardSurface = statsCardColor()
+                    val chartSeries = remember(points) {
+                        listOf(QimengTrendSeries(values = points.map { it.viewCount }))
+                    }
+                    val chartColors = remember(lineColor) { listOf(lineColor) }
+                    val chartLabels = remember(points) { points.map { it.label } }
+                    QimengTrendLineChart(
+                        series = chartSeries,
+                        seriesColors = chartColors,
+                        xLabels = chartLabels,
+                        pointInnerColor = cardSurface,
+                        marker = marker,
+                        markerController = CartesianMarkerController.Companion.rememberToggleOnTap(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(TREND_CHART_HEIGHT_DP.dp),
+                    )
+                }
             }
         }
     }

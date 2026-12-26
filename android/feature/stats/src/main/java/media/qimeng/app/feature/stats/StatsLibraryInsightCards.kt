@@ -147,7 +147,7 @@ private fun ViewedCoverageCell(
         )
         InsightProgressBar(
             percent = pct ?: 0,
-            fillColor = MaterialTheme.colorScheme.primary,
+            fillColor = QimengBrandColors.ActivityBlue,
         )
         Text(
             text = "已看 ${formatCountCompact(health.everViewedFilesCount)} · 未看 ${formatCountCompact(health.neverViewedFilesCount)}",
@@ -189,7 +189,7 @@ private fun OrganizationCoverageCell(
         LabeledCoverageBar(
             label = "作者",
             percent = authoredPct,
-            fillColor = MaterialTheme.colorScheme.primary,
+            fillColor = QimengBrandColors.ActivityBlue,
         )
         LabeledCoverageBar(
             label = "标签",

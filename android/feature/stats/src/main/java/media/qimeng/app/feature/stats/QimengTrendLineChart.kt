@@ -68,6 +68,7 @@ fun QimengTrendLineChart(
     seriesColors: List<Color>,
     xLabels: List<String>,
     modifier: Modifier = Modifier,
+    pointInnerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
     marker: CartesianMarker? = null,
     persistentMarkers: (CartesianChart.PersistentMarkerScope.(ExtraStore) -> Unit)? = null,
     markerController: CartesianMarkerController? = null,
@@ -82,10 +83,6 @@ fun QimengTrendLineChart(
             series.forEach { line -> add(LineCartesianLayerModel.partial { series(line.values) }) }
         }
     }
-    // 空心点内圈取色（旧版 pointFillPaint=背景色的主题槽位等价）：
-    // 图表恒铺在 surfaceVariant 统计卡上（StatsScreen/StatsDetailScreen 三个调用点同底），
-    // 内圈随卡底色才能呈现「镂空」观感
-    val pointInnerColor = MaterialTheme.colorScheme.surfaceVariant
     CartesianChartHost(
         chart = rememberCartesianChart(
             rememberLineCartesianLayer(

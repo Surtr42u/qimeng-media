@@ -7,8 +7,6 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 
@@ -68,21 +66,19 @@ object QimengMotion {
         targetOffsetX = { it },
     )
 
-    // ── 详情页（媒体消费沉浸面：轻缩放 + 淡入淡出）─────────────────────
+    // ── 详情页（媒体消费沉浸面：纯淡入淡出，避免对 AndroidView/SurfaceView 施加缩放变换）──
 
-    /** 详情进场：0.95 缩放 + 淡入（220ms 减速曲线） */
-    fun detailEnter(): EnterTransition = scaleIn(
+    /** 详情进场：纯淡入（160ms 减速曲线；零缩放变换，杜绝 ZoomImageView 坐标错位与视频面畸变） */
+    fun detailEnter(): EnterTransition = fadeIn(
         animationSpec = tween(DETAIL_ENTER_MS, easing = EmphasizedDecelerate),
-        initialScale = DETAIL_ENTER_SCALE,
-    ) + fadeIn(animationSpec = tween(DETAIL_ENTER_MS, easing = EmphasizedDecelerate))
+    )
 
-    /** 详情退场：缩回 0.96 + 淡出（180ms 加速曲线，退出比进入更克制） */
-    fun detailPopExit(): ExitTransition = scaleOut(
+    /** 详情退场：纯淡出（140ms 加速曲线，干脆回落列表） */
+    fun detailPopExit(): ExitTransition = fadeOut(
         animationSpec = tween(DETAIL_EXIT_MS, easing = EmphasizedAccelerate),
-        targetScale = DETAIL_EXIT_SCALE,
-    ) + fadeOut(animationSpec = tween(DETAIL_EXIT_MS, easing = EmphasizedAccelerate))
+    )
 
-    // ── 时长/缩放常量（具名单源，克制干脆 ≈200ms 档）────────────────────
+    // ── 时长常量（具名单源，克制干脆）──────────────────────────────────
 
     /** 覆盖页进场时长（ms） */
     private const val ENTER_MS = 220
@@ -91,14 +87,8 @@ object QimengMotion {
     private const val POP_EXIT_MS = 200
 
     /** 详情页进场时长（ms） */
-    private const val DETAIL_ENTER_MS = 220
+    private const val DETAIL_ENTER_MS = 160
 
     /** 详情页退场时长（ms） */
-    private const val DETAIL_EXIT_MS = 180
-
-    /** 详情页入场初始缩放 */
-    private const val DETAIL_ENTER_SCALE = 0.95f
-
-    /** 详情页退场目标缩放（比入场略大：退出比进入克制） */
-    private const val DETAIL_EXIT_SCALE = 0.96f
+    private const val DETAIL_EXIT_MS = 140
 }

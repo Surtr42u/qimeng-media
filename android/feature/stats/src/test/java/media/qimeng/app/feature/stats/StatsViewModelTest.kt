@@ -130,4 +130,30 @@ class StatsViewModelTest {
         assertEquals(engagement, vm.uiState.value.overview?.engagement)
         assertEquals(growth, vm.uiState.value.overview?.libraryGrowth)
     }
+
+    @Test fun `子页返回再次可见时静默刷新不置loading不清空趋势`() = runTest {
+        val gate = CompletableDeferred<List<TrendPoint>>()
+        var calls = 0
+        val repository = StatsTestRepository().apply {
+            trendsProvider = {
+                calls += 1
+                if (calls == 1) {
+                    listOf(TrendPoint("首日", 10, 2, 60))
+                } else {
+                    gate.await()
+                }
+            }
+        }
+        val vm = StatsViewModel(repository)
+        advanceUntilIdle()
+        vm.onVisible() // 首次可见仅标记，不重拉
+        vm.onVisible() // 二次可见（子页返回）走静默刷新
+        assertFalse(vm.uiState.value.trendsLoading)
+        assertFalse(vm.uiState.value.overviewLoading)
+        assertEquals(listOf(TrendPoint("首日", 10, 2, 60)), vm.uiState.value.trends)
+        gate.complete(listOf(TrendPoint("首日", 12, 3, 90)))
+        advanceUntilIdle()
+        assertEquals(12, vm.uiState.value.trends.single().viewCount)
+        assertFalse(vm.uiState.value.loadFailed)
+    }
 }

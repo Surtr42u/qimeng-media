@@ -3,17 +3,17 @@ package media.qimeng.app.core.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * 主题色板（「Obsidian Clean · 净澈暗炭 + 轻玻璃浮层」，三端统一视觉规范）。
+ * 主题色板（「Obsidian Clean · 净澈底幕 + 中性墨灰主色」）。
  *
- * 暗色以净澈暗炭底幕（`#111216`）与柔和深炭卡片（`#181A20`）搭配低饱和蓝紫主色（`#8B9BFF`），
- * 浅色以清爽画廊白灰（`#F7F8FA` / `#FFFFFF`）搭配沉稳靛蓝主色（`#4B5CE6`），彻底消除
- * 旧版中性灰底与偏紫玻璃之间的视觉割裂。
- *
- * 带 alpha 的 soft 色（primary_soft/accent_soft）用于 ClassicBottomBar 选中指示器等
- * 浸润底场景，按新主色同源推导。
+ * - 表面层级沿用 Obsidian Clean：日间清爽冷灰白（`#F7F8FA` / `#FFFFFF`），夜间净澈暗炭
+ *   （`#111216` / `#181A20`）与 `DarkGlass` 悬浮坞无缝融合；
+ * - 主色回归 Android 原生护眼的中性深墨/柔珍珠灰（`#2B2E38` / `#DCE0EC`），彻底避免
+ *   高饱和蓝紫在 100+ 处图标、数字、筛选胶囊与文本按钮上造成视觉疲劳；
+ * - 柔和天蓝（[ActivityBlue] `#53A4E8`）、暖黄（[ActivityVideo]）与柔绿（[ActivityAnimated]）
+ *   仅保留给图表与占比条等数据可视化场景。
  */
 object QimengBrandColors {
-    /** 浏览回顾小时分布专用蓝色，双端同色；不改变全局主题语义。 */
+    /** 数据图表与浏览回顾专用柔和三色（双端同源），不污染全局文字与图标。 */
     val ActivityBlue: Color = Color(0xFF53A4E8)
     val ActivityVideo: Color = Color(0xFFF5C95C)
     val ActivityAnimated: Color = Color(0xFF68CD9E)
@@ -38,53 +38,53 @@ object QimengBrandColors {
     /** 深色软表面（输入/辅助区） */
     val SurfaceSoftDark: Color = Color(0xFF20232B)
 
-    // ---------- 主色（Obsidian Clean 靛蓝 / 柔靛） ----------
+    // ---------- 主色（护眼沉稳中性墨灰 / 柔珍珠灰） ----------
 
-    /** 浅色主色（白底对比 5.29:1） */
-    val PrimaryLight: Color = Color(0xFF4B5CE6)
+    /** 浅色主色（白底对比 13.6:1，无刺眼蓝紫偏色） */
+    val PrimaryLight: Color = Color(0xFF2B2E38)
 
-    /** 深色主色（#111216 底对比 7.34:1） */
-    val PrimaryDark: Color = Color(0xFF8B9BFF)
+    /** 深色主色（#111216 底对比 14.2:1，无刺眼霓虹眩光） */
+    val PrimaryDark: Color = Color(0xFFDCE0EC)
 
-    /** 浅色主色浸润底（#4B5CE6 @ α≈10%，ClassicBottomBar 选中指示器） */
-    val PrimarySoftLight: Color = Color(0x1A4B5CE6)
+    /** 浅色主色浸润底（#2B2E38 @ α≈8%，ClassicBottomBar 选中指示器） */
+    val PrimarySoftLight: Color = Color(0x142B2E38)
 
-    /** 深色主色浸润底（#8B9BFF @ α≈12%，ClassicBottomBar 选中指示器） */
-    val PrimarySoftDark: Color = Color(0x1F8B9BFF)
+    /** 深色主色浸润底（#DCE0EC @ α≈12%，ClassicBottomBar 选中指示器） */
+    val PrimarySoftDark: Color = Color(0x1FDCE0EC)
 
     /** 浅色主色容器 */
-    val PrimaryContainerLight: Color = Color(0xFFE9ECFF)
+    val PrimaryContainerLight: Color = Color(0xFFE9ECF2)
 
     /** 深色主色容器 */
-    val PrimaryContainerDark: Color = Color(0xFF232842)
+    val PrimaryContainerDark: Color = Color(0xFF262A35)
 
-    // ---------- 强调色（与主色同源收口，保持界面干净克制） ----------
+    // ---------- 强调色（克制中性灰阶，图标/选中态零刺眼感） ----------
 
     /** 浅色强调色 */
-    val AccentLight: Color = Color(0xFF4B5CE6)
+    val AccentLight: Color = Color(0xFF5A6070)
 
     /** 深色强调色 */
-    val AccentDark: Color = Color(0xFF8B9BFF)
+    val AccentDark: Color = Color(0xFF9EA4B5)
 
-    /** 浅色强调浸润底（#4B5CE6 @ α≈10%） */
-    val AccentSoftLight: Color = Color(0x1A4B5CE6)
+    /** 浅色强调浸润底 */
+    val AccentSoftLight: Color = Color(0x1A5A6070)
 
-    /** 深色强调浸润底（#8B9BFF @ α≈12%） */
-    val AccentSoftDark: Color = Color(0x1F8B9BFF)
+    /** 深色强调浸润底 */
+    val AccentSoftDark: Color = Color(0x1F9EA4B5)
 
-    // ---------- 文字（高对比易读档） ----------
+    // ---------- 文字（柔和墨灰，避免纯黑/纯白眩光） ----------
 
-    /** 浅色文字主色（白底对比 17.53:1） */
-    val TextPrimaryLight: Color = Color(0xFF18191F)
+    /** 浅色文字主色（白底对比 15.2:1） */
+    val TextPrimaryLight: Color = Color(0xFF22252D)
 
-    /** 深色文字主色（#181A20 卡面对比 15.68:1） */
-    val TextPrimaryDark: Color = Color(0xFFF2F3F7)
+    /** 深色文字主色（#181A20 卡面对比 14.3:1） */
+    val TextPrimaryDark: Color = Color(0xFFE8EBF2)
 
-    /** 浅色次级文字（白底对比 7.32:1） */
-    val TextSecondaryLight: Color = Color(0xFF525663)
+    /** 浅色次级文字（白底对比 6.1:1） */
+    val TextSecondaryLight: Color = Color(0xFF5E6372)
 
-    /** 深色次级文字（#181A20 卡面对比 8.78:1） */
-    val TextSecondaryDark: Color = Color(0xFFB4B8C5)
+    /** 深色次级文字（#181A20 卡面对比 7.4:1） */
+    val TextSecondaryDark: Color = Color(0xFFA6ACBC)
 
     // ---------- 胶囊 / 分割线 ----------
 
