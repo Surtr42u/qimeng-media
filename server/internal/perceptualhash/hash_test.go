@@ -243,3 +243,46 @@ func TestInt64BitPatternRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+type genericImageWrapper struct {
+	image.Image
+}
+
+// TestComputeYCbCrMatchesGenericPath 锁定 *image.YCbCr 快路径（WebP/JPEG 缩略图主路径）
+// 与通用 img.At().RGBA() 路径输出 64 位 dHash/pHash 逐位一致，绝不引起 AlgoVersion 漂移。
+func TestComputeYCbCrMatchesGenericPath(t *testing.T) {
+	// 1. 有损 VP8 WebP（解码为 *image.YCbCr）。
+	lossyBytes, err := hex.DecodeString(sampleLossyWebPHex)
+	if err != nil {
+		t.Fatalf("解码测试十六进制失败: %v", err)
+	}
+	webpImg, err := DecodeThumbnail(bytes.NewReader(lossyBytes))
+	if err != nil {
+		t.Fatalf("解码有损 WebP 失败: %v", err)
+	}
+	if _, ok := webpImg.(*image.YCbCr); !ok {
+		t.Fatalf("期望有损 WebP 解码为 *image.YCbCr，实际 %T", webpImg)
+	}
+	fastD, fastP := Compute(webpImg)
+	genD, genP := Compute(genericImageWrapper{webpImg})
+	if fastD != genD || fastP != genP {
+		t.Fatalf("WebP YCbCr 快路径与通用路径输出不一致: fast=(%#016x,%#016x) generic=(%#016x,%#016x)",
+			fastD, fastP, genD, genP)
+	}
+
+	// 2. JPEG（解码为 *image.YCbCr）。
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, makeRichPatternImage(256, 192, 0, 1.0), &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	jpgImg, err := DecodeThumbnail(bytes.NewReader(jpgBuf.Bytes()))
+	if err != nil {
+		t.Fatalf("解码 JPEG 失败: %v", err)
+	}
+	fastD, fastP = Compute(jpgImg)
+	genD, genP = Compute(genericImageWrapper{jpgImg})
+	if fastD != genD || fastP != genP {
+		t.Fatalf("JPEG YCbCr 快路径与通用路径输出不一致: fast=(%#016x,%#016x) generic=(%#016x,%#016x)",
+			fastD, fastP, genD, genP)
+	}
+}

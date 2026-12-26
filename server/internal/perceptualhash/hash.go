@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/jpeg" // 注册 JPEG 解码器供 DecodeThumbnail 使用
 	_ "image/png"  // 注册 PNG 解码器供 DecodeThumbnail 使用
 	"io"
@@ -121,8 +122,7 @@ func Compute(img image.Image) (dhash64, phash64 uint64) {
 	if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
 		return 0, 0
 	}
-	gray9x8 := downsampleGray(img, dhashWidth, dhashHeight)
-	gray32x32 := downsampleGray(img, phashSize, phashSize)
+	gray9x8, gray32x32 := downsampleGrayDual(img)
 	return computeDHash(gray9x8), computePHash(gray32x32)
 }
 
@@ -206,22 +206,30 @@ func computePHash(gray []float64) uint64 {
 	return hash
 }
 
-// downsampleGray 将任意 image.Image 经可分离两阶段重采样至 dstW×dstH 灰度亮度图（[0, 255]）：
-// 缩小时采用面积盒式平均（抑制高频混叠），放大时采用双线性插值（覆盖极小测试图）。
-func downsampleGray(img image.Image, dstW, dstH int) []float64 {
+// downsampleGrayDual 单遍扫描原图亮度行并同时输出 9×8（dHash）与 32×32（pHash）
+// 灰度网格：与分别调用两次单尺度重采样逐位等价，消除第二遍逐像素亮度提取。
+func downsampleGrayDual(img image.Image) (gray9x8, gray32x32 []float64) {
 	bounds := img.Bounds()
 	srcW, srcH := bounds.Dx(), bounds.Dy()
 
-	// 阶段 1：逐行提取 Rec.601 亮度并水平重采样至 dstW。
+	// 阶段 1：逐行提取一次 Rec.601 亮度，同时水平重采样至 dhashWidth 与 phashSize。
 	rowBuf := make([]float64, srcW)
-	horiz := make([]float64, srcH*dstW)
+	horiz9 := make([]float64, srcH*dhashWidth)
+	horiz32 := make([]float64, srcH*phashSize)
 	for sy := 0; sy < srcH; sy++ {
 		extractLumaRow(img, bounds.Min.Y+sy, bounds.Min.X, srcW, rowBuf)
-		resample1D(rowBuf, horiz[sy*dstW:(sy+1)*dstW])
+		resample1D(rowBuf, horiz9[sy*dhashWidth:(sy+1)*dhashWidth])
+		resample1D(rowBuf, horiz32[sy*phashSize:(sy+1)*phashSize])
 	}
 
-	// 阶段 2：逐列垂直重采样至 dstH。
+	// 阶段 2：各自逐列垂直重采样。
 	colSrc := make([]float64, srcH)
+	gray9x8 = resampleVertical(horiz9, srcH, dhashWidth, dhashHeight, colSrc)
+	gray32x32 = resampleVertical(horiz32, srcH, phashSize, phashSize, colSrc)
+	return gray9x8, gray32x32
+}
+
+func resampleVertical(horiz []float64, srcH, dstW, dstH int, colSrc []float64) []float64 {
 	colDst := make([]float64, dstH)
 	out := make([]float64, dstW*dstH)
 	for dx := 0; dx < dstW; dx++ {
@@ -259,6 +267,17 @@ func extractLumaRow(img image.Image, y, minX, width int, dst []float64) {
 			dst[i] = (lumaWeightR*float64(src.Pix[p]) +
 				lumaWeightG*float64(src.Pix[p+1]) +
 				lumaWeightB*float64(src.Pix[p+2])) * a
+		}
+	case *image.YCbCr:
+		// 1024px WebP（有损 VP8）与 JPEG 缩略图解码后均为 *image.YCbCr；直调 YCbCrToRGB
+		// 避免每像素 img.At().RGBA() 接口装箱，且保持与 color.YCbCr.RGBA() 逐位一致的浮点运算。
+		yOff := src.YOffset(minX, y)
+		for i := 0; i < width; i++ {
+			ci := src.COffset(minX+i, y)
+			r, g, b := color.YCbCrToRGB(src.Y[yOff+i], src.Cb[ci], src.Cr[ci])
+			dst[i] = (lumaWeightR*float64(uint32(r)*0x101) +
+				lumaWeightG*float64(uint32(g)*0x101) +
+				lumaWeightB*float64(uint32(b)*0x101)) / 257.0
 		}
 	default:
 		for i := 0; i < width; i++ {

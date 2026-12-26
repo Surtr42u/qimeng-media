@@ -41,7 +41,10 @@ type Options struct {
 	// DisableDebounce 仅用于单测显式关闭变更防抖；生产默认保持 false，
 	// 使 ChangeDebounce 零值自动回落 defaultChangeDebounce（5s）。
 	DisableDebounce bool
-	Logger          *slog.Logger
+	// ProgressCacheTTL 控制 Progress 查询的内存短缓存 TTL；0 表示每次实时查询（默认与测试用）。
+	ProgressCacheTTL time.Duration
+	Now              func() time.Time
+	Logger           *slog.Logger
 }
 
 // Stats 汇总单轮补算的处理计数。
@@ -61,6 +64,11 @@ type Progress struct {
 	RateMBps        int
 }
 
+type cachedProgress struct {
+	value Progress
+	at    time.Time
+}
+
 // Worker 执行 P2 单并发限速 SHA-256 补算；经 New 构造，由组合根启动一次并在停机时 Wait 收敛。
 type Worker struct {
 	conn              *sql.DB
@@ -70,10 +78,14 @@ type Worker struct {
 	bootDelay         time.Duration
 	reconcileInterval time.Duration
 	changeDebounce    time.Duration
+	progressCacheTTL  time.Duration
+	now               func() time.Time
 	logger            *slog.Logger
 
 	running atomic.Bool
 	runMu   sync.Mutex
+	cacheMu sync.Mutex
+	cache   *cachedProgress
 	wake    chan struct{}
 	done    chan struct{}
 }
@@ -82,6 +94,9 @@ type Worker struct {
 func New(opts Options) *Worker {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
 	}
 	if opts.ReconcileInterval <= 0 {
 		opts.ReconcileInterval = defaultReconcileInterval
@@ -104,17 +119,20 @@ func New(opts Options) *Worker {
 		bootDelay:         opts.BootDelay,
 		reconcileInterval: opts.ReconcileInterval,
 		changeDebounce:    debounce,
+		progressCacheTTL:  opts.ProgressCacheTTL,
+		now:               opts.Now,
 		logger:            opts.Logger,
 		wake:              make(chan struct{}, 1),
 		done:              make(chan struct{}),
 	}
 }
 
-// Notify 唤醒补算循环处理新增或重置的缺哈希资产（非阻塞、合并突发）。
+// Notify 唤醒补算循环处理新增或重置的缺哈希资产（非阻塞、合并突发），并失效进度缓存。
 func (w *Worker) Notify() {
 	if w == nil {
 		return
 	}
+	w.invalidateProgressCache()
 	select {
 	case w.wake <- struct{}{}:
 	default:
@@ -197,9 +215,13 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 	w.runMu.Lock()
 	defer w.runMu.Unlock()
 	w.running.Store(true)
-	defer w.running.Store(false)
+	defer func() {
+		w.running.Store(false)
+		w.invalidateProgressCache()
+	}()
 
 	var stats Stats
+	var copyBuf []byte
 	afterID := ""
 	for {
 		if err := ctx.Err(); err != nil {
@@ -208,6 +230,10 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 		rows, err := store.ListAssetsMissingContentHashPage(ctx, w.conn, afterID, pageSize)
 		if err != nil {
 			return stats, err
+		}
+		if len(rows) > 0 && copyBuf == nil {
+			// 单并发循环内惰性分配并复用 256 KiB 拷贝缓冲，消除逐文件大块堆分配。
+			copyBuf = make([]byte, bgbudget.DefaultLimiterChunkBytes)
 		}
 		for _, row := range rows {
 			if err := ctx.Err(); err != nil {
@@ -219,7 +245,7 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 				}
 			}
 			stats.Scanned++
-			updated, err := w.processCandidate(ctx, row)
+			updated, err := w.processCandidate(ctx, row, copyBuf)
 			if err != nil {
 				if ctx.Err() != nil {
 					return stats, ctx.Err()
@@ -241,7 +267,7 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 	}
 }
 
-func (w *Worker) processCandidate(ctx context.Context, row store.ContentHashCandidate) (bool, error) {
+func (w *Worker) processCandidate(ctx context.Context, row store.ContentHashCandidate, copyBuf []byte) (bool, error) {
 	relOS := filepath.FromSlash(row.RelPath)
 	if !filing.PathWithinRoot(row.RootPath, filepath.Join(row.RootPath, relOS)) {
 		return false, filing.ErrPathEscape
@@ -252,7 +278,7 @@ func (w *Worker) processCandidate(ctx context.Context, row store.ContentHashCand
 	}
 	defer filing.CloseRoot(root)
 
-	digest, ok, err := w.hashRegularInRoot(ctx, root, relOS, row.SizeBytes, row.Mtime)
+	digest, ok, err := w.hashRegularInRoot(ctx, root, relOS, row.SizeBytes, row.Mtime, copyBuf)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -274,7 +300,7 @@ func (w *Worker) processCandidate(ctx context.Context, row store.ContentHashCand
 
 // hashRegularInRoot 在 os.Root 边界内校验普通文件（拒绝符号链接/目录等），
 // 按 P2 限速流式计算 SHA-256，并在返回前二次复核文件身份与 size+mtime 未变化。
-func (w *Worker) hashRegularInRoot(ctx context.Context, root *os.Root, relOS string, wantSize int64, wantMtime string) (string, bool, error) {
+func (w *Worker) hashRegularInRoot(ctx context.Context, root *os.Root, relOS string, wantSize int64, wantMtime string, copyBuf []byte) (string, bool, error) {
 	linfo, err := root.Lstat(relOS)
 	if err != nil {
 		return "", false, err
@@ -309,7 +335,10 @@ func (w *Worker) hashRegularInRoot(ctx context.Context, root *os.Root, relOS str
 	}
 	reader := bgbudget.NewRateLimitedReader(ctx, f, w.rateBytesPerSec, pauseCheck)
 	hasher := sha256.New()
-	buf := make([]byte, bgbudget.DefaultLimiterChunkBytes)
+	buf := copyBuf
+	if len(buf) == 0 {
+		buf = make([]byte, bgbudget.DefaultLimiterChunkBytes)
+	}
 	written, err := io.CopyBuffer(hasher, reader, buf)
 	if err != nil {
 		return "", false, err
@@ -347,7 +376,32 @@ func (w *Worker) Progress(ctx context.Context) (Progress, error) {
 	if w == nil || w.conn == nil {
 		return Progress{}, errors.New("hashbackfill: Worker 或数据库连接为空")
 	}
-	return QueryProgress(ctx, w.conn, w.rateMBps, w.running.Load())
+	if w.progressCacheTTL > 0 {
+		w.cacheMu.Lock()
+		if w.cache != nil && w.now().Sub(w.cache.at) < w.progressCacheTTL {
+			out := w.cache.value
+			w.cacheMu.Unlock()
+			out.Running = w.running.Load()
+			return out, nil
+		}
+		w.cacheMu.Unlock()
+	}
+	prog, err := QueryProgress(ctx, w.conn, w.rateMBps, w.running.Load())
+	if err != nil {
+		return Progress{}, err
+	}
+	if w.progressCacheTTL > 0 {
+		w.cacheMu.Lock()
+		w.cache = &cachedProgress{value: prog, at: w.now()}
+		w.cacheMu.Unlock()
+	}
+	return prog, nil
+}
+
+func (w *Worker) invalidateProgressCache() {
+	w.cacheMu.Lock()
+	w.cache = nil
+	w.cacheMu.Unlock()
 }
 
 // QueryProgress 直接查询启用媒体库内容指纹补算进度（供未装配 Worker 时的兜底与测试复用）。

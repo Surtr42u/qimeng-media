@@ -87,33 +87,33 @@ func FormatDay(t time.Time) string {
 //     失败模式；单用户场景写并发本就有限，排队代价可忽略。
 //   - foreign_keys(1)：SQLite 默认关闭外键约束，必须逐连接显式开启，
 //     否则 migration 里精心设计的 CASCADE 全部形同虚设。
-//   - cache_size(-32000)：页缓存 32MiB（负值=KiB）。SQLite 默认 ~2MiB，
-//     而单机库体量是十几 MiB 起步——默认值放不下整库，推荐流聚合这类
-//     「数百行 × 关联子查询」的访问形态每次 B 树下探都可能冷读闪存，
-//     手机上实测单个新 seed 冷算秒级（2026-09-29 用户反馈「刷新半天才
-//     加载新内容」的成因之一）。放整库进缓存后，热路径 seek 全走内存。
-//     database/sql 默认 MaxIdleConns=2，实际增量 ≤ 2×32MiB 且按需惰性
-//     分配，单机形态可接受。
+//   - cache_size(-16000)：页缓存 16MiB/连接（负值=KiB），仍为 SQLite 默认 ~2MiB
+//     的 8 倍，配合 OS 页缓存共享覆盖热点 B-tree seek，同时相对历史 32MiB 将单连接
+//     私有缓存减半（6 连接峰值 192MiB→96MiB，2 空闲连接稳态 64MiB→32MiB），更友好于
+//     低内存 NAS（N100/J4125/ARM）与桌面常驻。
+//   - journal_size_limit(67108864)：将 WAL checkpoint 后的静态磁盘上限收敛在 64MiB，
+//     防止大批量扫描/导入后 -wal 文件长期保持高水位膨胀；不影响 WAL/FULL 持久性契约。
 //
 // busyTimeoutMS SQLite busy_timeout（毫秒）：写锁被占时的等待上限，
 // 与上方 Open 注释「等待 15 秒」联动——调整须两处同步。
 const busyTimeoutMS = 15000
 
 // pageCacheKiB SQLite 页缓存上限（KiB，负值=KiB 口径），语义见 Open 注释
-// cache_size 条目。与库体量联动——库显著增长（>256MiB）时再评估加大或改
-// 页缓存淘汰策略。
-const pageCacheKiB = 32000
+// cache_size 条目。与库体量及 NAS 内存预算联动。
+const pageCacheKiB = 16000
 
-// 连接池上限（2026-10-17 加固）。为什么需要：DSN 的 cache_size(-32000) 是
-// **每连接** 32MiB 页缓存，而 database/sql 默认 MaxOpenConns 不限——facets
-// 六路并行聚合、推荐冷算、扫描富化等并发路径可能同时撑开多条连接，手机
-// 单机形态（ADR-0015）内存最紧时会与 App 争内存。上限 6 覆盖单用户并发读
-// + 写路径（超出时 database/sql 排队；SQLite 本身单写多读，排队不改变
-// 正确性，只增加等待）；MaxIdleConns=2 与 Open 注释里既有的「≤2×32MiB」
-// 稳态估算对齐。
+// journalSizeLimitBytes 限制 WAL 在 checkpoint 完成后的保留磁盘体积上限（64 MiB）。
+const journalSizeLimitBytes = 64 << 20
+
+// 连接池上限与空闲回收（2026-10-17 加固，2026-12 收敛空闲页缓存）。
+// 为什么需要：DSN 的 cache_size(-16000) 是**每连接**私有页缓存，高峰并发撑开的
+// 连接若不设空闲回收（ConnMaxIdleTime），会永久占用 2×16MiB 常驻内存；设置 2 分钟
+// 空闲回收后，活跃浏览期连接保持热态零重连开销，空闲期自动释放多余连接页缓存回 OS
+// （仅对落盘库生效，避免 :memory: 内存库因全部连接回收而丢失状态）。
 const (
-	maxOpenConns = 6
-	maxIdleConns = 2
+	maxOpenConns    = 6
+	maxIdleConns    = 2
+	connMaxIdleTime = 2 * time.Minute
 	// dbFileMode 是 SQLite 主库、-wal/-shm 伴生文件与热备快照文件的统一权限
 	// （仅服务端属主可读写，防止同机/NAS 多用户环境下库内容与凭据哈希暴露）。
 	dbFileMode fs.FileMode = 0o600
@@ -163,15 +163,18 @@ func tightenDBPermissions(path string) {
 }
 
 func Open(path string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=cache_size(-%d)&_txlock=immediate",
-		path, busyTimeoutMS, pageCacheKiB)
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=cache_size(-%d)&_pragma=journal_size_limit(%d)&_txlock=immediate",
+		path, busyTimeoutMS, pageCacheKiB, journalSizeLimitBytes)
 	db, err := sql.Open(driverName, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: 打开数据库 %s: %w", path, err)
 	}
-	// 连接池上限（见上方常量注释，2026-10-17 加固）。
+	// 连接池上限与空闲回收（见上方常量注释）。
 	db.SetMaxOpenConns(maxOpenConns)
 	db.SetMaxIdleConns(maxIdleConns)
+	if !isInMemoryDBPath(path) {
+		db.SetConnMaxIdleTime(connMaxIdleTime)
+	}
 	// sql.Open 是惰性的：立即 Ping 触发真实连接，把 DSN/路径错误暴露在此处
 	// 而不是推迟到第一次查询（那时定位困难）。
 	if err := db.Ping(); err != nil {

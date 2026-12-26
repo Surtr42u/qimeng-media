@@ -85,8 +85,58 @@ func loadItems(ctx context.Context, q *db.Queries, key Key) ([]recommend.Item, e
 	if err != nil {
 		return nil, err
 	}
+	var totalTagDetails, totalAuthors, totalDatedEvents int
+	for i := range input.Rows {
+		id := input.Rows[i].AssetID
+		totalTagDetails += len(input.TagDetailsByAsset[id])
+		totalAuthors += len(input.AuthorsByAsset[id])
+		totalDatedEvents += len(input.DatedEventsByAsset[id])
+	}
+	// 三类派生特征各自一次整块分配，避免按资产逐条分配数千个短生命周期小切片。
+	allTagDetails := make([]recommend.TagDetail, 0, totalTagDetails)
+	allAuthors := make([]recommend.AuthorRef, 0, totalAuthors)
+	allDatedEvents := make([]recommend.DatedEvent, 0, totalDatedEvents)
+
 	items := make([]recommend.Item, len(input.Rows))
 	for i, row := range input.Rows {
+		var tagDetails []recommend.TagDetail
+		if raw := input.TagDetailsByAsset[row.AssetID]; len(raw) > 0 {
+			start := len(allTagDetails)
+			for _, td := range raw {
+				allTagDetails = append(allTagDetails, recommend.TagDetail{
+					TagID:    td.TagID,
+					Scope:    td.Scope,
+					Name:     td.Name,
+					ParentID: td.ParentID,
+				})
+			}
+			tagDetails = allTagDetails[start:len(allTagDetails):len(allTagDetails)]
+		}
+		var authors []recommend.AuthorRef
+		if raw := input.AuthorsByAsset[row.AssetID]; len(raw) > 0 {
+			start := len(allAuthors)
+			for _, au := range raw {
+				allAuthors = append(allAuthors, recommend.AuthorRef{
+					AuthorID:   au.AuthorID,
+					AuthorType: au.AuthorType,
+					Followed:   au.Followed,
+				})
+			}
+			authors = allAuthors[start:len(allAuthors):len(allAuthors)]
+		}
+		var datedEvents []recommend.DatedEvent
+		if raw := input.DatedEventsByAsset[row.AssetID]; len(raw) > 0 {
+			start := len(allDatedEvents)
+			for _, ev := range raw {
+				allDatedEvents = append(allDatedEvents, recommend.DatedEvent{
+					Day:           ev.Day,
+					ViewCount:     ev.ViewCount,
+					PlayCount:     ev.PlayCount,
+					BrowseSeconds: ev.BrowseSeconds,
+				})
+			}
+			datedEvents = allDatedEvents[start:len(allDatedEvents):len(allDatedEvents)]
+		}
 		items[i] = recommend.Item{
 			AssetID:     row.AssetID,
 			FileName:    row.FileName,
@@ -97,10 +147,10 @@ func loadItems(ctx context.Context, q *db.Queries, key Key) ([]recommend.Item, e
 			Source:      nullStringValue(row.Source),
 			CosWork:     nullStringValue(row.CosWork),
 			Tags:        input.TagsByAsset[row.AssetID],
-			TagDetails:  toRecommendTagDetails(input.TagDetailsByAsset[row.AssetID]),
+			TagDetails:  tagDetails,
 			Characters:  input.CharactersByAsset[row.AssetID],
-			Authors:     toRecommendAuthors(input.AuthorsByAsset[row.AssetID]),
-			DatedEvents: toRecommendDatedEvents(input.DatedEventsByAsset[row.AssetID]),
+			Authors:     authors,
+			DatedEvents: datedEvents,
 			LikeCount:   int(row.LikeCount),
 			ShownToday:  number(row.ShownToday),
 			Stats: recommend.Stats{
@@ -112,53 +162,6 @@ func loadItems(ctx context.Context, q *db.Queries, key Key) ([]recommend.Item, e
 		}
 	}
 	return items, nil
-}
-
-func toRecommendTagDetails(raw []store.RecommendationTagDetail) []recommend.TagDetail {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]recommend.TagDetail, len(raw))
-	for i, td := range raw {
-		out[i] = recommend.TagDetail{
-			TagID:    td.TagID,
-			Scope:    td.Scope,
-			Name:     td.Name,
-			ParentID: td.ParentID,
-		}
-	}
-	return out
-}
-
-func toRecommendAuthors(raw []store.RecommendationAuthor) []recommend.AuthorRef {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]recommend.AuthorRef, len(raw))
-	for i, au := range raw {
-		out[i] = recommend.AuthorRef{
-			AuthorID:   au.AuthorID,
-			AuthorType: au.AuthorType,
-			Followed:   au.Followed,
-		}
-	}
-	return out
-}
-
-func toRecommendDatedEvents(raw []store.RecommendationDatedEvent) []recommend.DatedEvent {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]recommend.DatedEvent, len(raw))
-	for i, ev := range raw {
-		out[i] = recommend.DatedEvent{
-			Day:           ev.Day,
-			ViewCount:     ev.ViewCount,
-			PlayCount:     ev.PlayCount,
-			BrowseSeconds: ev.BrowseSeconds,
-		}
-	}
-	return out
 }
 
 func nullStringValue(ns sql.NullString) string {
@@ -173,12 +176,56 @@ func orderItems(items []recommend.Item, seed int, prefs *recommend.Weights, now 
 	return recommend.RecommendIDs(items, recommend.Params{Seed: seed, Prefs: prefs, Now: now})
 }
 
+// parseTime 解析全库统一的毫秒 UTC 时间戳（store.TimestampLayout）；
+// 命中标准 24 字节 "YYYY-MM-DDTHH:MM:SS.mmmZ" 走无分配快路径，其余格式回退 time.Parse。
 func parseTime(raw string) time.Time {
+	if len(raw) == 24 && raw[4] == '-' && raw[7] == '-' && raw[10] == 'T' &&
+		raw[13] == ':' && raw[16] == ':' && raw[19] == '.' && raw[23] == 'Z' {
+		year, okY := parseDigits4(raw[0:4])
+		month, okMo := parseDigits2(raw[5:7])
+		day, okD := parseDigits2(raw[8:10])
+		hour, okH := parseDigits2(raw[11:13])
+		minute, okMi := parseDigits2(raw[14:16])
+		sec, okS := parseDigits2(raw[17:19])
+		ms, okMs := parseDigits3(raw[20:23])
+		if okY && okMo && okD && okH && okMi && okS && okMs &&
+			month >= 1 && month <= 12 && day >= 1 && day <= 31 &&
+			hour <= 23 && minute <= 59 && sec <= 59 {
+			t := time.Date(year, time.Month(month), day, hour, minute, sec, ms*int(time.Millisecond), time.UTC)
+			if t.Year() == year && int(t.Month()) == month && t.Day() == day {
+				return t
+			}
+		}
+	}
 	t, err := time.Parse(store.TimestampLayout, raw)
 	if err != nil {
 		return time.Time{}
 	}
 	return t
+}
+
+func parseDigits2(s string) (int, bool) {
+	a, b := s[0]-'0', s[1]-'0'
+	if a > 9 || b > 9 {
+		return 0, false
+	}
+	return int(a)*10 + int(b), true
+}
+
+func parseDigits3(s string) (int, bool) {
+	a, b, c := s[0]-'0', s[1]-'0', s[2]-'0'
+	if a > 9 || b > 9 || c > 9 {
+		return 0, false
+	}
+	return int(a)*100 + int(b)*10 + int(c), true
+}
+
+func parseDigits4(s string) (int, bool) {
+	a, b, c, d := s[0]-'0', s[1]-'0', s[2]-'0', s[3]-'0'
+	if a > 9 || b > 9 || c > 9 || d > 9 {
+		return 0, false
+	}
+	return int(a)*1000 + int(b)*100 + int(c)*10 + int(d), true
 }
 
 func lastViewed(value any) *time.Time {

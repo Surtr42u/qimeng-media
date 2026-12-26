@@ -321,17 +321,19 @@ func main() {
 	}
 	txtService := authorimport.New(conn, queries, time.Now, logger)
 	// P2 存量 SHA-256 后台单并发限速补算（Phase 4 D-08 / Phase 5 P5-3）：先构造并注入 HTTP
-	// 以暴露实时进度，在信号上下文就绪后启动后台循环。
+	// 以暴露实时进度，在信号上下文就绪后启动后台循环；进度查询启用 15s 短缓存，与感知哈希同口径，
+	// 避免仪表盘 3s 轮询反复全表统计 assets。
+	const backfillProgressCacheTTL = 15 * time.Second
 	hashBackfill := hashbackfill.New(hashbackfill.Options{
-		Conn:      conn,
-		Budget:    ioBudget,
-		RateMBps:  cfg.HashBackfill.RateMBps,
-		BootDelay: cfg.Thumbnail.WarmupDelay,
-		Logger:    logger,
+		Conn:             conn,
+		Budget:           ioBudget,
+		RateMBps:         cfg.HashBackfill.RateMBps,
+		BootDelay:        cfg.Thumbnail.WarmupDelay,
+		ProgressCacheTTL: backfillProgressCacheTTL,
+		Logger:           logger,
 	})
 	// P2 感知哈希（dHash/pHash）后台单并发补算（Phase 6 D-13）：仅经 os.Root(dataDir/thumbs)
 	// 纯 Go 解码 1024px 缩略图，绝不重解码原件或启动 ffmpeg；进度查询启用 15s 短缓存降低轮询开销。
-	const phashProgressCacheTTL = 15 * time.Second
 	phashBackfill := phashbackfill.New(phashbackfill.Options{
 		Conn:             conn,
 		DataDir:          cfg.DataDir,
@@ -339,7 +341,7 @@ func main() {
 		Budget:           ioBudget,
 		RateMBps:         cfg.HashBackfill.RateMBps,
 		BootDelay:        cfg.Thumbnail.WarmupDelay,
-		ProgressCacheTTL: phashProgressCacheTTL,
+		ProgressCacheTTL: backfillProgressCacheTTL,
 		Logger:           logger,
 	})
 	creatorProfiles := creatorprofile.New(conn, queries, time.Now, logger)
