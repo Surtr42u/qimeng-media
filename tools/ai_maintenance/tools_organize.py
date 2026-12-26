@@ -143,4 +143,40 @@ def asset_organize(ctx: ToolContext, payload: dict) -> dict:
         status = "failed"
     else:
         status = "partial"
-    return {"status": status, **result}
+    out: dict = {"status": status, **result}
+    if not dry_run and status in ("applied", "partial"):
+        resp_items = result.get("items") if isinstance(result.get("items"), list) else []
+        has_warnings = bool(result.get("warnings")) or any(
+            isinstance(it, dict) and bool(it.get("warnings")) for it in resp_items
+        )
+        has_renamed = any(
+            isinstance(it, dict)
+            and it.get("status") != "failed"
+            and (
+                bool(it.get("renamed"))
+                or bool(it.get("newName"))
+                or (
+                    it.get("fromRelPath")
+                    and it.get("toRelPath")
+                    and it.get("fromRelPath") != it.get("toRelPath")
+                )
+                or (
+                    it.get("beforeName")
+                    and it.get("afterName")
+                    and it.get("beforeName") != it.get("afterName")
+                )
+                or it.get("action") in ("rename", "move", "renamed", "moved")
+            )
+            for it in resp_items
+        ) or (
+            applied > 0
+            and any(bool(it.get("newName") or it.get("namingPrefix")) for it in items)
+        )
+        hints: list[str] = []
+        if has_renamed:
+            hints.append("若修改了系列基名，请调 asset.update 显式回写 characters，避免推断器把系列名误作角色")
+        if has_warnings:
+            hints.append("检测到外挂字幕冲突 warnings，请人工核查且严禁静默覆盖既有字幕")
+        if hints:
+            out["nextAction"] = "；".join(hints) + "。"
+    return out

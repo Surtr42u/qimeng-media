@@ -527,7 +527,7 @@ def action_push(
         registry["updated_at"] = utc_now()
         atomic_json(reg_path, registry)
 
-    return {
+    out: dict = {
         "action": "push",
         "status": "dry_run" if dry_run else ("applied" if totals["failed"] == 0 else "partial"),
         "dryRun": dry_run,
@@ -538,3 +538,13 @@ def action_push(
         "totals": totals,
         "authors": authors_result,
     }
+    if not dry_run and totals["ingested"] > 0:
+        pushed_handles = [a["name"] for a in authors_result if a.get("ingested", 0) > 0]
+        handle_hint = "、".join(pushed_handles[:5]) if pushed_handles else "<handle>"
+        out["nextAction"] = (
+            f"推送完成：请调 author.query(type='cos', q='{handle_hint}') 核查博主 profile.xProfile；"
+            "若已设或更新非空 avatarUrl，须紧接调 "
+            "research.tool(action='avatar_fetch', urls=[<avatarUrl>], outDir='<授权写根>') → "
+            "author.avatar.update(..., verifyReadback=true) 写入离线头像缓存。"
+        )
+    return out

@@ -126,6 +126,7 @@ SCENE_CARDS: dict[str, dict] = {
             "一步直执行：普通写 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true；改/删标签池仅管理员会话。",
             "诊断与续读：health.check(includeDiagnostics/includeServerLogs/includeClientLogs) 排障；大结果/图片用 read_ref。",
             "安全红线：禁测试写 8420 真库，禁回显密钥或本机绝对路径。",
+            "纠偏沉淀：遇漏步先补业务，再按 tools/ai_maintenance/EVOLUTION_GUIDE.md 分级改进（轻模型只出提案卡，禁直改规则/源码）。",
         ],
     },
     "regular_ingest": {

@@ -449,6 +449,10 @@ class TwitterArchiveTests(unittest.TestCase):
         self.assertEqual("archived", ledger["media_records"]["500002:1"]["status"])
         self.assertTrue((self.formal_dir / twitter_engine.SOURCE).is_file())
         self.assertTrue((self.formal_dir / twitter_engine.DESCRIPTION).is_file())
+        self.assertIn("author.query(type='cos'", res["nextAction"])
+        self.assertIn("avatar_fetch", res["nextAction"])
+        self.assertIn("author.avatar.update", res["nextAction"])
+        self.assertIn("verifyReadback=true", res["nextAction"])
 
     def test_push_preserves_go_error_code_and_message_on_item_failure(self):
         author_stage = self.stage / "CoserAlpha"
@@ -481,6 +485,7 @@ class TwitterArchiveTests(unittest.TestCase):
         self.assertEqual("PATH_ESCAPE", failed_item["error"])
         self.assertEqual("不在允许目录根内", failed_item["message"])
         self.assertTrue(f1.exists())  # 失败项绝不删除暂存副本
+        self.assertNotIn("nextAction", res)
 
 
 if __name__ == "__main__":

@@ -65,7 +65,8 @@
         "动态查库/标签树：library.manage(action='list') 取实时库属性；library.manage(action='tags', scope='video'|'image', includeHidden=...) 查双域 3 级标签树。",
         "一步直执行：普通写 dryRun=true 预演后直跑；移回收站/合并重复/合并作者必须 confirm=true；改/删标签池结构仅管理员会话。",
         "只读诊断：health.check(includeEnv=true，按需 includeDiagnostics=true / includeServerLogs=true / includeClientLogs=true)；大结果/帧用 read_ref。",
-        "安全红线：禁测试写 8420 真库，禁泄 Token/Cookie/私人账号/绝对路径。"
+        "安全红线：禁测试写 8420 真库，禁泄 Token/Cookie/私人账号/绝对路径。",
+        "纠偏沉淀：遇漏步先补业务，再按 tools/ai_maintenance/EVOLUTION_GUIDE.md 分级改进（轻模型只出提案卡，禁直改规则/源码）。"
       ]
     },
     "regular_ingest": {

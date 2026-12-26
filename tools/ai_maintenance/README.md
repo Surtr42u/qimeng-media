@@ -2,7 +2,7 @@
 
 > 本目录是外部 AI 的**独立工具核心**（仅依赖 Python 3.13 标准库）：`rules.json` 规则源 + 19 个高内聚工具注册表 + 11 场景 `guide(scene)` 两层漏斗 + 统一 CLI / stdio MCP 适配器 + 原生 `twitter.archive` 引擎。
 >
-> - **权威关联**：协议以 [`api/openapi.yaml`](../../api/openapi.yaml) 为准，架构决策见 [`ADR-0056`](../../docs/adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](../../docs/adr/0057-AI客户端凭据与细粒度权限模型.md)，运维边界见 [`AI_PLATFORM_TASKBOOK.md`](../../docs/AI_PLATFORM_TASKBOOK.md)（含 §19–§21），分发见 [`AI_PLATFORM_DISTRIBUTION.md`](../../docs/AI_PLATFORM_DISTRIBUTION.md)，完整环境变量模板见 [`INSTALL_TEMPLATE.md`](INSTALL_TEMPLATE.md)。
+> - **权威关联**：协议以 [`api/openapi.yaml`](../../api/openapi.yaml) 为准，架构决策见 [`ADR-0056`](../../docs/adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](../../docs/adr/0057-AI客户端凭据与细粒度权限模型.md)，运维边界见 [`AI_PLATFORM_TASKBOOK.md`](../../docs/AI_PLATFORM_TASKBOOK.md)（含 §19–§21），分发见 [`AI_PLATFORM_DISTRIBUTION.md`](../../docs/AI_PLATFORM_DISTRIBUTION.md)，完整环境变量模板见 [`INSTALL_TEMPLATE.md`](INSTALL_TEMPLATE.md)，纠偏沉淀 SOP 见 [`EVOLUTION_GUIDE.md`](EVOLUTION_GUIDE.md)。
 > - **历史参考**：Phase 5 v4 精简重构前的旧工具面（56 工具，早期快照记为 54 工具）与已退役 `maintenance.*` 执行器说明已归档至 [`docs/history/AI_MAINTENANCE_README_PRE_V4.md`](../../docs/history/AI_MAINTENANCE_README_PRE_V4.md)。
 
 ## 1. 架构概览与 19 核心工具
