@@ -40,7 +40,7 @@ func TestCustomSourceGroupsEndpoints(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	// ① 初始无记录 = 空数组（内置 130 组检索表完整可用，非配置缺失）；
+	// ① 初始无记录 = 空数组（内置 133 组检索表完整可用，非配置缺失）；
 	// stopWords 恒返回（用户层空数组 = 无，内置冻结基线在引擎侧）。
 	if got := get(t); len(got.Groups) != 0 {
 		t.Fatalf("初始自定义出处组应为空数组，得到 %+v", got.Groups)

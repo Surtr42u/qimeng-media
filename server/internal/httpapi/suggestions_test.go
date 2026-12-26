@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -307,9 +308,9 @@ func TestSearchSuggestionsRecommendRandom(t *testing.T) {
 		if !legal[r.Type] {
 			t.Fatalf("空态推荐出现非法 type %q（%v）", r.Type, r)
 		}
-		key := r.Type + "|" + r.Name
+		key := strings.ToLower(r.Name)
 		if seen[key] {
-			t.Fatalf("空态推荐 (type,name) 应唯一，重复 %s（%v）", key, got)
+			t.Fatalf("空态推荐应跨维大小写不敏感去重，重复词 %s（%v）", r.Name, got)
 		}
 		seen[key] = true
 		if r.Name == "幽灵作者" {
@@ -317,29 +318,27 @@ func TestSearchSuggestionsRecommendRandom(t *testing.T) {
 		}
 	}
 
+	// seedSuggestionFixture 同时有 author|DVA 与 character|DVA，空态跨维去重后 DVA 仅保留 1 条（共 19 条唯一词）。
 	got = getSuggestions(t, env, "?q=&recommend=true&limit=50")
-	want := map[string]bool{
-		"source|AB":       true,
-		"character|XABCD": true, "character|天使": true, "character|DVA": true,
-		"cosAuthor|X酱": true,
-		"cosWork|作品W":  true,
-		"author|ZZAB":  true, "author|DVA": true,
+	wantNames := map[string]bool{
+		"ab": true, "xabcd": true, "天使": true, "dva": true,
+		"x酱": true, "作品w": true, "zzab": true,
 	}
 	for i := 1; i <= 12; i++ {
-		want["author|补全作者"+string([]byte{byte('0' + i/10), byte('0' + i%10)})] = true
+		wantNames["补全作者"+string([]byte{byte('0' + i/10), byte('0' + i%10)})] = true
 	}
-	if len(got) != len(want) {
-		t.Fatalf("limit=50 应返回全部 %d 条候选，得到 %d", len(want), len(got))
+	if len(got) != len(wantNames) {
+		t.Fatalf("limit=50 跨维去重后应返回 %d 条唯一候选，得到 %d（%v）", len(wantNames), len(got), got)
 	}
 	for _, r := range got {
-		key := r.Type + "|" + r.Name
-		if !want[key] {
-			t.Fatalf("空态推荐出现口径外候选 %s（%v）", key, got)
+		key := strings.ToLower(r.Name)
+		if !wantNames[key] {
+			t.Fatalf("空态推荐出现口径外或重复候选 %s（%v）", r.Name, got)
 		}
-		delete(want, key)
+		delete(wantNames, key)
 	}
-	if len(want) != 0 {
-		t.Fatalf("空态推荐遗漏候选: %v", want)
+	if len(wantNames) != 0 {
+		t.Fatalf("空态推荐遗漏候选: %v", wantNames)
 	}
 }
 
@@ -448,6 +447,123 @@ func TestSelectWeightedEmptySuggestionsTagQuotaAndBias(t *testing.T) {
 	}
 	if len(emptyGot) != 10 || tagSeen < 2 || tagSeen > 3 {
 		t.Fatalf("HTTP 空态推荐应返回 10 条且含 2–3 条标签，得到 len=%d tags=%d (%+v)", len(emptyGot), tagSeen, emptyGot)
+	}
+}
+
+// TestWeightedEmptySuggestionsMultiSignalAffinity：
+// 纯函数锁定多信号权重方向：近 30 天互动显著高于陈旧历史打开、收藏/点赞显式偏好显著加权、
+// 质量冷启动探索优先未看且有资产厚度（asset_count >= 2）的候选项而非 1 条孤立噪声。
+func TestWeightedEmptySuggestionsMultiSignalAffinity(t *testing.T) {
+	staleHot, _ := computeCandidateWeights(10, 20, 0, 0, 0)
+	recentHot, _ := computeCandidateWeights(10, 10, 10, 0, 0)
+	if recentHot <= staleHot {
+		t.Fatalf("近 30 天互动应显著高于陈旧历史打开: recentHot=%.3f staleHot=%.3f", recentHot, staleHot)
+	}
+
+	plainHot, _ := computeCandidateWeights(10, 5, 2, 0, 0)
+	favHot, _ := computeCandidateWeights(10, 5, 2, 3, 0)
+	likeHot, _ := computeCandidateWeights(10, 5, 2, 0, 5)
+	if favHot <= plainHot {
+		t.Fatalf("收藏显式信号应显著抬升 hotWeight: favHot=%.3f plainHot=%.3f", favHot, plainHot)
+	}
+	if likeHot <= plainHot {
+		t.Fatalf("点赞显式信号应显著抬升 hotWeight: likeHot=%.3f plainHot=%.3f", likeHot, plainHot)
+	}
+
+	_, oneOffCold := computeCandidateWeights(1, 0, 0, 0, 0)
+	_, richCold := computeCandidateWeights(8, 0, 0, 0, 0)
+	_, heavilyWatchedCold := computeCandidateWeights(8, 40, 20, 5, 10)
+	if richCold <= oneOffCold {
+		t.Fatalf("冷启动探索应优先有资产厚度的未看项而非 1 条孤立项: richCold=%.3f oneOffCold=%.3f", richCold, oneOffCold)
+	}
+	if richCold <= heavilyWatchedCold {
+		t.Fatalf("冷启动探索应抑制已常看/已收藏项: richCold=%.3f heavilyWatchedCold=%.3f", richCold, heavilyWatchedCold)
+	}
+}
+
+// TestSelectWeightedEmptySuggestionsCrossDimDedupFamilyCapAndLimit16：
+// 锁定空态推荐跨维大小写不敏感去重、标签同父家族至多 2 条上限、随机维度起始轮询与 limit=16 标签配额（4–5 条）。
+func TestSelectWeightedEmptySuggestionsCrossDimDedupFamilyCapAndLimit16(t *testing.T) {
+	nonTagPools := [][]weightedCandidate{
+		buildNonTagPool(gen.SearchSuggestionTypeSource, []db.ListWeightedSourceSuggestionPoolRow{
+			{Name: "原神", AssetCount: 40, OpenCount: 30, RecentOpenCount: 15, FavCount: 4, LikeCount: 8},
+			{Name: "守望先锋", AssetCount: 35, OpenCount: 25, RecentOpenCount: 10, FavCount: 2, LikeCount: 5},
+			{Name: "黑丝", AssetCount: 20, OpenCount: 40, RecentOpenCount: 20, FavCount: 5, LikeCount: 10}, // 与标签重名
+			{Name: "出处A", AssetCount: 6, OpenCount: 0},
+			{Name: "出处B", AssetCount: 5, OpenCount: 0},
+		}),
+		buildNonTagPool(gen.SearchSuggestionTypeCharacter, []db.ListWeightedCharacterSuggestionPoolRow{
+			{Name: "dva", AssetCount: 30, OpenCount: 50, RecentOpenCount: 25, FavCount: 6, LikeCount: 12}, // 与 author/tag 大小写重名
+			{Name: "天使", AssetCount: 25, OpenCount: 18, RecentOpenCount: 8, FavCount: 3, LikeCount: 4},
+			{Name: "角色A", AssetCount: 8, OpenCount: 1},
+			{Name: "角色B", AssetCount: 7, OpenCount: 0},
+		}),
+		buildNonTagPool(gen.SearchSuggestionTypeCosAuthor, []db.ListWeightedCosAuthorSuggestionPoolRow{
+			{Name: "CoserA", AssetCount: 12, OpenCount: 15, RecentOpenCount: 9, FavCount: 2, LikeCount: 3},
+			{Name: "CoserB", AssetCount: 6, OpenCount: 0},
+			{Name: "CoserC", AssetCount: 4, OpenCount: 0},
+		}),
+		buildNonTagPool(gen.SearchSuggestionTypeCosWork, []db.ListWeightedCosWorkSuggestionPoolRow{
+			{Name: "作品A", AssetCount: 10, OpenCount: 12, RecentOpenCount: 6, FavCount: 1, LikeCount: 2},
+			{Name: "作品B", AssetCount: 5, OpenCount: 0},
+			{Name: "作品C", AssetCount: 4, OpenCount: 0},
+		}),
+		buildNonTagPool(gen.SearchSuggestionTypeAuthor, []db.ListWeightedAuthorSuggestionPoolRow{
+			{Name: "DVA", AssetCount: 40, OpenCount: 60, RecentOpenCount: 30, FavCount: 8, LikeCount: 15}, // 与 character/tag 重名
+			{Name: "作者A", AssetCount: 18, OpenCount: 20, RecentOpenCount: 10, FavCount: 3, LikeCount: 6},
+			{Name: "作者B", AssetCount: 9, OpenCount: 0},
+			{Name: "作者C", AssetCount: 6, OpenCount: 0},
+		}),
+	}
+	tagPool := buildTagPool([]db.ListWeightedTagSuggestionPoolRow{
+		{Name: "丝袜", ParentName: "", AssetCount: 30, OpenCount: 50, RecentOpenCount: 30, FavCount: 5, LikeCount: 10, HasChildren: 1, Hidden: 0},
+		{Name: "黑丝", ParentName: "丝袜", AssetCount: 24, OpenCount: 60, RecentOpenCount: 35, FavCount: 7, LikeCount: 12, HasChildren: 0, Hidden: 0},
+		{Name: "白丝", ParentName: "丝袜", AssetCount: 20, OpenCount: 45, RecentOpenCount: 25, FavCount: 4, LikeCount: 8, HasChildren: 0, Hidden: 0},
+		{Name: "渔网袜", ParentName: "丝袜", AssetCount: 15, OpenCount: 30, RecentOpenCount: 20, FavCount: 3, LikeCount: 6, HasChildren: 0, Hidden: 0},
+		{Name: "过膝袜", ParentName: "丝袜", AssetCount: 12, OpenCount: 20, RecentOpenCount: 15, FavCount: 2, LikeCount: 4, HasChildren: 0, Hidden: 0},
+		{Name: "Dva", ParentName: "角色标签", AssetCount: 20, OpenCount: 40, RecentOpenCount: 25, FavCount: 5, LikeCount: 9, HasChildren: 0, Hidden: 0},
+		{Name: "兔女郎", ParentName: "服装", AssetCount: 16, OpenCount: 22, RecentOpenCount: 12, FavCount: 3, LikeCount: 5, HasChildren: 0, Hidden: 0},
+		{Name: "女仆", ParentName: "服装", AssetCount: 14, OpenCount: 18, RecentOpenCount: 9, FavCount: 2, LikeCount: 3, HasChildren: 0, Hidden: 0},
+		{Name: "和服", ParentName: "服饰", AssetCount: 10, OpenCount: 5, RecentOpenCount: 2, FavCount: 1, LikeCount: 1, HasChildren: 0, Hidden: 0},
+		{Name: "泳装", ParentName: "风格", AssetCount: 8, OpenCount: 0, RecentOpenCount: 0, FavCount: 0, LikeCount: 0, HasChildren: 0, Hidden: 0},
+	})
+
+	leadingTypes := make(map[gen.SearchSuggestionType]int)
+	for seed := int64(1); seed <= 200; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		got := selectWeightedEmptySuggestions(nonTagPools, tagPool, 16, rng)
+		if len(got) != 16 {
+			t.Fatalf("seed=%d limit=16 期望 16 条，得到 %d", seed, len(got))
+		}
+		leadingTypes[got[0].Type]++
+
+		seenNames := make(map[string]bool, len(got))
+		familyCounts := make(map[string]int)
+		tagCount := 0
+		for _, item := range got {
+			key := strings.ToLower(strings.TrimSpace(item.Name))
+			if seenNames[key] {
+				t.Fatalf("seed=%d 出现跨维重复词 %q（%+v）", seed, item.Name, got)
+			}
+			seenNames[key] = true
+			if item.Type == gen.SearchSuggestionTypeTag {
+				tagCount++
+				fam := key
+				if item.ParentName != nil && *item.ParentName != "" {
+					fam = strings.ToLower(strings.TrimSpace(*item.ParentName))
+				}
+				familyCounts[fam]++
+				if familyCounts[fam] > maxTagsPerParentFamily {
+					t.Fatalf("seed=%d 标签父家族 %q 超过上限 %d（%+v）", seed, fam, maxTagsPerParentFamily, got)
+				}
+			}
+		}
+		if tagCount < 4 || tagCount > 5 {
+			t.Fatalf("seed=%d limit=16 应混入 4–5 条标签，得到 %d（%+v）", seed, tagCount, got)
+		}
+	}
+	if len(leadingTypes) < 3 {
+		t.Fatalf("多次刷新首位维度应随机轮换而非固定单一维度，得到分布 %+v", leadingTypes)
 	}
 }
 

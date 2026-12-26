@@ -1,7 +1,7 @@
 # ARCHITECTURE - 架构总纲
 
 > 本文维护当前系统结构与模块边界。协议、安全、领域分别由各自规范负责；不以本文覆盖其语义。技术选型的"为什么"见 `docs/adr/`，业务规则见 `docs/DOMAIN_RULES.md`。
-> 维护日期：2026-12-25。变更经过见 CHANGELOG 与 git 历史。
+> 维护日期：2026-12-26。变更经过见 CHANGELOG 与 git 历史。
 
 ## 阅读范围
 
@@ -129,7 +129,7 @@
 | `ranking` | 只读排行榜热度键装载、调用 recommend 选页、按页装配元数据/累计计数；httpapi 仅适配协议 | 写入业务数据、HTTP 依赖、复制热度公式 |
 | `stats` | 统计聚合、趋势分桶、同轴维度补零与总量守恒 | **任何 IO** |
 | `statsread` | 统计总览/日维度/浏览回顾只读装载与共用窗口；精确全量数，客户端不反推 | HTTP/SDK 类型、写入、重复领域公式 |
-| `sourcematcher` | 出处/角色匹配引擎（130 组内置检索表 + 前缀匹配） | **任何 IO**（纯函数；内置表数据文件除外） |
+| `sourcematcher` | 出处/角色匹配引擎（133 组内置检索表 + 前缀匹配） | **任何 IO**（纯函数；内置表数据文件除外） |
 | `authoring` | 作者 TXT 三格式解析、作者-文件匹配规则、authorId 生成 | **任何 IO**（纯函数） |
 | `authorattach` | 作者挂靠编辑与本地镜像编排（上传挂靠参数已随 ADR-0024 退役；ADR-0023/0024，ADR-0019 首个新流程落地）：TXT 片段存取单一来源 + 挂靠写入与资产作者/来源编辑编排（编辑走 edit.go，在调用方事务内）+ 重导入保护元数据 + 本地总表镜像及合成主表（尽力而为原子写）；依赖 store/authoring/creatorprofile的已保存链接读取，被 httpapi、mediawrite、authoredit 调用 | 绕过调用方事务自行提交；片段本体之外的第二真相存储 |
 | `creatorprofile` | 独立公开档案、revision保护、待审候选、安全公开来源读取与有界维护；main装配并取消收齐，作者改名事务迁移，0021删除资料、0022推进独立版本墓碑，v2恢复关闭维护 | TXT/作者核心身份、HTTP/SDK依赖、按同名合并或自动覆盖人工资料 |
@@ -143,11 +143,14 @@
 | `auth` | token 签发/校验、签名直链 | — |
 | `aiauth` | 独立 AI 客户端凭据（仅存 token SHA-256）、method/path scope 校验、退役 scope 平滑兼容与存量清理（`clean-retired-scopes`）、`ai_audit` 只增写审计 | HTTP/路由感知（scope 映射留 `httpapi`）、明文 token 入库或与管理员会话互升 |
 | `applog` | 结构化 JSON 日志脱敏（`RedactString` 供服务端与 `clientlogs` 共用）、按日/10 MiB 轮转落盘（≤7 份）、内存 500 条环形缓冲与近期文件回读查询、15 分钟错误/慢请求窗口计数（OBS-3/OBS-4） | HTTP/DB/业务包反向依赖、暴露宿主机绝对路径或明文凭据 |
-| `sysmon` | 系统指标采集与只读运行内核采样（goroutine/heap/GC/DB-WAL 字节数，不暴露路径） | — |
+| `diagbundle` | 客户端自动诊断包独立磁盘轮转存储与只读检索（`<DataDir>/diagnostics/bundles/`，`os.Root` 锚定、白名单 `bundleId`、256 KiB/100 份/20 MiB 上限与双端脱敏，BL-DIAG-1） | 写入 `kv_settings`、HTTP/DB 反向依赖或暴露宿主机绝对路径 |
+| `sysmon` | 系统指标采集与只读运行内核采样（`runtime/metrics` 零 STW goroutine/heap/GC 与 DB-WAL 字节数，不暴露路径） | — |
 | `backup` | 库文件热备快照调度：VACUUM INTO 在线快照 + 定时调度 + 轮转保留 + 快照目录管理 | 碰媒体库文件与业务表（只管 DataDir/backups 快照） |
 | `libraryrevision` | 库内容修订号单调计数（kv_settings 持久化唯一真相源，ADR-0026） | 语义扩展到资产集合之外的变更面 |
 | `uploadsess` | 断点续传上传会话：内存注册表、会话数/字节预算（含孤儿）+ DataDir/uploads-tmp 分片暂存与过期清扫（ADR-0028/0049） | HTTP/协议语义与入库编排（在 mediawrite） |
 | `landiscovery` | 独立IPv4 UDP地址发现，main装配/关闭，不缓存网卡地址、不接触业务数据或认证；契约见server入口 | HTTP/SDK、store、凭据、业务数据 |
+| `buildinfo` | 发布版本（`version.txt`）与 Android `versionCode` 单源读取及 `-version` JSON 身份装配 | 读取配置/业务库或暴露路径 |
+| `safego` | 后台 goroutine panic 恢复与结构化任务名日志兜底 | 吞掉非 panic 业务错误或反向依赖业务包 |
 | `config` | 配置加载（env + yaml） | 任何硬编码路径 |
 
 依赖方向：`httpapi → 各业务模块 → store`；业务模块之间通过 `events` 解耦；`recommend`/`stats`/`sourcematcher`/`authoring` 不依赖任何其他业务模块（只依赖领域类型定义包）。scanner 在扫描入库时调用 sourcematcher/authoring 做出处/角色/作者富化（§4/§6「匹配发生在服务端扫描入库时」）。

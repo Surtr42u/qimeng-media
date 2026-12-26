@@ -12,7 +12,7 @@
 | AI 客户端凭据、scope、审计与本地执行根 | [独立 AI 客户端凭据](#独立-ai-客户端凭据scope-与审计adr-0057) | `server/internal/aiauth/`、`server/internal/httpapi/aiclient.go`、`tools/ai_maintenance/{pathguard,fileref,artifact_ref}.py` |
 | 上传、本机入库、移动改名、回收站、重复合并 | [文件安全与跨卷恢复](#文件访问与跨卷恢复一致性adr-0039--d-10) / [上传安全](#上传安全与客户端归档) / [本机直接入库](#本机直接入库ingest-local) / [同指纹合并与无损替换](#同指纹重复合并与原件无损替换安全边界) | `server/internal/filing/`、`server/internal/mediawrite/`、`server/internal/uploadsess/`、`android/core/data/src/main/java/media/qimeng/app/core/data/upload/` |
 | 出站访问（作者档案 / 研究代理） | [作者公开资料出站访问](#作者公开资料出站访问) / [研究 provider 网关](#研究-provider-网关出站与显式代理边界adr-0053) | `server/internal/creatorprofile/`、`server/internal/research/` |
-| Host 校验、桌面壳、热备、作者镜像、发现 | [Host、桌面壳与网络边界](#host-校验桌面壳与局域网发现) / [热备快照与作者镜像](#备份快照与作者总表镜像) | `server/internal/httpapi/middleware.go`、`desktop/src-tauri/src/{probe,server_config,main}.rs`、`server/internal/backup/`、`server/internal/landiscovery/` |
+| Host 校验、桌面壳、热备、作者镜像、发现 | [Host、桌面壳与网络边界](#host-校验桌面壳与局域网发现) / [热备快照与作者镜像](#备份快照与作者总表镜像) | `server/internal/httpapi/middleware.go`、`desktop/src-tauri/src/{probe,endpoint_resolve,server_config,main}.rs`、`server/internal/backup/`、`server/internal/landiscovery/` |
 | 依赖供应链、仓库卫生与已知风险接受 | [依赖与供应链](#依赖与供应链) / [仓库卫生](#仓库卫生密钥与隐私不入库) / [安全测试与已知边界](#安全测试与已知边界) | `.github/workflows/security.yml`、`.githooks/`、`tools/check_privacy.py` |
 
 ---

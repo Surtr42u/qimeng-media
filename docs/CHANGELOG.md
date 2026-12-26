@@ -1,3 +1,24 @@
+## feat(api,server,web,app,docs): 修复 Android 筛选分段胶囊居中、升级多信号智能推荐搜索并修正 OpenAPI 过时文案（2026-12-26 第七百七十五笔）
+
+执行 AI：Gemini Neon（高思考强度，蜂群主控、`w-search-api` 服务端/Web/OpenAPI、`tag-analyst` 只读标签树分析与 `verifier` 独立只读终审）+ Gemini Helium（极高思考强度，`w-android` Android 胶囊居中修复与推荐搜索升级）
+
+- **Android 筛选分段胶囊居中修复（`:core:ui`）**：根治 `ModalBottomSheet` 继承 `bodyLarge`（`lineHeight=24.sp`、`letterSpacing=0.5.sp`、`includeFontPadding=true`）导致 24dp/28dp 紧凑胶囊中文字垂偏与偏左的问题——`QimengSegmentedPill`（覆盖「含任一/含全部」「降序/升序」「视频标签/图集标签」）与 `QimengFilterSheetTags` 工具栏（「显示隐藏」「+ 添加」）显式设定紧贴行高、`letterSpacing = 0.sp`、`TextAlign.Center` 与 `LineHeightStyle(Center, Trim.Both)`，并将 `TAG_MODE_SEGMENTED_WIDTH` 放宽至 `120.dp` 兼顾放大字号。
+- **空态推荐搜索升级为 16 条多信号智能混排（Go + SQL + Web + Android）**：
+  - **服务端与 SQL（零新迁移）**：`suggestions.sql` 6 组加权查询升级为单次预聚合（全量 `open/play` + 近 30 天 `open/play` 与封顶 `dwell` 停留 + `favorites` 收藏 + `likes` 点赞）；`suggestions.go` 引入 70% 多信号个人偏好 + 30% 质量冷启动探索（优先 `asset_count >= 2` 未看/低频项）、跨维大小写不敏感去重、同父标签家族 `<= 2` 条上限、随机起始维轮询及 `limit=16` 下 4–5 条标签配额，补齐回归单测；
+  - **双端交互**：Web（`use-suggestions.ts`、`TopBar.tsx`、`glass.css`）与 Android（`SearchViewModel.kt`、`SearchScreen.kt`、`SearchViewModelTest.kt`）空态推荐上限由 10 提至 **16**（输入联想保持 10）、保留服务端加权排序（移除 Android 空态 `.sortedShortestFirst()`）并双端提供「换一批」刷新（含代际防乱序与禁用态反馈）。
+- **OpenAPI 过时文案对齐与云端代码生成回收**：修正 `api/openapi.yaml` 3 处过时描述（内置出处组 `130 → 133` 同步 `source_groups*.go` 注释、`cosOnly` `十维打分 → 动态自适应推荐算法 v2`），同步 `/api/v1/search/suggestions` 协议说明；经云端 `codegen.yml`（Run [`51964809488`](https://github.com/Surtr42u/qimeng-media/actions/runs/51964809488) ✓）回收 `api/sdk.lock` 与 `server/internal/store/db/suggestions.sql.go`。
+- **文档同步与验证**：同分支合入前序第七百七十四笔全仓文档现态对齐，并同步 `docs/domain/filtering.md`、`docs/GUIDE_UI.md` 与本记录；独立只读 `verifier` 终审结论 `PASS`（0 P0/P1/P2）；本地已跑 `tools/check_docs.py`、`tools/check_migrations.py`、`tools/check_privacy.py` 与 Python 内存 SQLite 31 迁移 + `EXPLAIN QUERY PLAN` 校验，全量编译/单测/lint 交由 GitHub Actions PR 工作流验证；零触碰 `8420` 真库写操作与 `emulator-5554`。
+
+## docs(repo): 巡查并对齐全仓现行文档至 master@21cb2d9e / schema 0031（2026-12-26 第七百七十四笔）
+
+执行 AI：Gemini Helium（极高思考强度，主代理巡查与跨文档现态对齐）
+
+- **过时描述修正与现态对齐**：
+  - **交接、能力与计划基线**：[`HANDOVER.md`](HANDOVER.md) 补齐 [PR #107](https://github.com/Surtr42u/qimeng-media/pull/107)（`master@21cb2d9e`）并区分已装机产物（PC/桌面 `29a50b3e`、Android `303e6b45`）与已合入源码待重装内容；[`CAPABILITY_MAP.md`](CAPABILITY_MAP.md) 清除多处停留在 `061ef641`/`dbc84433`/`87a77cca` 与「`OBS-2` 待排查」的旧描述；[`PROJECT_PLAN.md`](PROJECT_PLAN.md) 补记 PR #106/#107 收官状态。
+  - **架构与模块代码地图**：[`ARCHITECTURE.md`](ARCHITECTURE.md) 维护日期更新为 `2026-12-26`、`sourcematcher` 内置组数 `130 → 133`（核对 `source_groups_data.go` 实测 133 组），并补齐 `diagbundle`/`buildinfo`/`safego` 三包；[`server/README.md`](../server/README.md) 补齐 `internal/libraryrevision/`；[`desktop/README.md`](../desktop/README.md) 补齐 `diag.rs`；[`SECURITY.md`](SECURITY.md) 代码落点补齐 `endpoint_resolve.rs`。
+  - **API / 领域 / 外部 AI 文档与历史外观留档**：[`docs/api/browse.md`](api/browse.md) 内置组数 `130 → 133`；[`docs/api/files.md`](api/files.md) 将 `asset.ingest(mode='upload')` 由旧「单文件纯上传、静默忽略元数据」对齐至现行批量 ≤100 项 + 自动串联 `asset.update` 与 `status="partial"`；[`docs/domain/authors.md`](domain/authors.md) 将 COS 推荐流说明由旧「十维打分」对齐至动态自适应推荐算法 v2；[`docs/domain/migration.md`](domain/migration.md) 历史迁移范围 `0001–0029 → 0001–0031`；[`docs/ANDROID_UI_TASKBOOK.md`](ANDROID_UI_TASKBOOK.md) 现行日间底色 `#F1F2F4 → #F7F8FA`；[`AI_PLATFORM_API_GAPS.md`](AI_PLATFORM_API_GAPS.md) 对齐 `schema 0031` / `ADR-0060` 并将 `tag.write` 收窄描述为仅创建（`PATCH`/`DELETE` 管理员独占）；[`AI_PLATFORM_TASKBOOK.md`](AI_PLATFORM_TASKBOOK.md) 与 [`AI_PLATFORM_OPERATIONS.md`](AI_PLATFORM_OPERATIONS.md) 更新为已合入主干状态并清除过期任务书与旧 SHA 引用。
+- **范围边界与验证**：未改写任何历史档案、`docs/adr/` 或未跟踪本地文件，亦未修改 `api/openapi.yaml` 以避免无云端 `codegen.yml` 时破坏 `api/sdk.lock`（记录其 3 处描述词旧文案留待下次协议变更顺带更新）；已实跑 `python -X utf8 tools/check_docs.py` 与 `python -X utf8 tools/check_privacy.py`，未执行本地构建/业务测试、未触碰 `8420` 真库与 Android 设备。
+
 ## perf(app,server,docs): 落地 OBS-2 视频缓冲隔离与海报态限流、升级双端诊断抓包范围并收敛低算力 NAS 后端 CPU/内存占用（2026-12-26 第七百七十三笔）
 
 执行 AI：Gemini Neon（超高思考强度，蜂群主控、分支集成、终审修补与权威文档同步）+ Gemini Helium（极高思考强度，`w-android-obs2` Android 视频缓冲与诊断升级）+ Gemini Neon（高思考强度，`w-server-perf` 服务端慢请求遥测与 NAS CPU/内存审计优化；`obs2-verifier` 独立只读终审）

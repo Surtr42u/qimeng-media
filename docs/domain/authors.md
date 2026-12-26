@@ -16,7 +16,7 @@
 - **COS 目录与展示口径**：
   - 目录支持 `作者/文件`、`作者/作品/文件`、`作者/作品/子目录/文件`；第二段目录落库 `assets.cos_work`（`NULL`=无作品子目录）；卡片标题优先 `cosWork`，`NULL` 回退 `fileName`；
   - 命名约定：`{出处}  {角色}`（两半角空格），《死或生》统一写 `生或死`，双出处 `{出处A}+{出处B}  {角色A}&{角色B}`；
-  - **浏览隔离**：常规推荐流与 `/assets` 默认排除 COS；**收藏、历史、搜索与相册默认「全部 = 常规 ∪ COS」**（按需传 `includeCos=false` / `cosOnly=true`）；首页 COS tab = `GET /recommendations?cosOnly=true`（同一套十维打分跑 COS 子集）；
+  - **浏览隔离**：常规推荐流与 `/assets` 默认排除 COS；**收藏、历史、搜索与相册默认「全部 = 常规 ∪ COS」**（按需传 `includeCos=false` / `cosOnly=true`）；首页 COS tab = `GET /recommendations?cosOnly=true`（同一套动态自适应推荐算法 v2 独立跑 COS 候选子集，与常规流 100% 物理隔离，见 [推荐专题](recommendation.md)）；
   - **孤立清理与移动重算**：目录空后自动清理零关联孤立 COS 作者；目录改名或文件移出时按新目录首段重算 `cos_work` 与作者映射。
 
 ---

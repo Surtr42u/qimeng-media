@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -45,6 +47,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
 import media.qimeng.app.core.model.NameSuggestion
 import media.qimeng.app.core.model.badgeLabel
 import media.qimeng.app.core.model.MediaAsset
@@ -151,7 +155,9 @@ fun SearchScreen(
         when (state.phase) {
             SearchPhase.EMPTY -> EmptyPhase(
                 recommendWords = state.recommendWords,
+                isRefreshingRecommend = state.isRefreshingRecommend,
                 history = state.history,
+                onRefreshRecommend = viewModel::refreshRecommendWords,
                 onPickWord = viewModel::submit,
                 onClearHistory = viewModel::clearHistory,
             )
@@ -356,22 +362,61 @@ private fun Modifier.interceptResultFieldTap(
         }
     }
 
-/** 入口态：推荐搜索词丸流 + 搜索历史词丸流（有历史才显示，区头右侧清除 icon desc「清除历史」） */
+/** 入口态：推荐搜索词丸流（含「换一批」）+ 搜索历史词丸流（有历史才显示，区头右侧清除 icon desc「清除历史」） */
 @Composable
 private fun EmptyPhase(
     recommendWords: List<NameSuggestion>,
+    isRefreshingRecommend: Boolean,
     history: List<String>,
+    onRefreshRecommend: () -> Unit,
     onPickWord: (String) -> Unit,
     onClearHistory: () -> Unit,
 ) {
+    // 保留服务端智能加权与交错顺序，同时兜底按大小写不敏感去重，避免旧服务端跨维同名重复成两枚词丸
+    val recommendLabels = remember(recommendWords) {
+        recommendWords
+            .map { it.name.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = QimengDimens.ScreenPaddingHorizontal),
     ) {
         item {
-            SectionHeader(text = stringResource(R.string.search_section_recommend))
-            WordPills(words = recommendWords.map { it.name }, onPick = onPickWord)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SectionHeader(text = stringResource(R.string.search_section_recommend))
+                Spacer(modifier = Modifier.weight(1f))
+                if (recommendLabels.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.search_recommend_refresh),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 0.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                            alpha = if (isRefreshingRecommend) SEARCH_REFRESH_DISABLED_ALPHA else 1f,
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(QimengDimens.PillCornerRadius))
+                            .clickable(
+                                enabled = !isRefreshingRecommend,
+                                role = Role.Button,
+                                onClick = onRefreshRecommend,
+                            )
+                            .padding(
+                                horizontal = QimengDimens.SpaceM,
+                                vertical = QimengDimens.SpaceXS,
+                            ),
+                    )
+                }
+            }
+            WordPills(words = recommendLabels, onPick = onPickWord)
         }
         if (history.isNotEmpty()) {
             item {
@@ -586,6 +631,9 @@ private val SEARCH_CLEAR_BUTTON_SIZE = 32.dp
 
 /** 搜索框右侧清空 `×` 图标本体尺寸（18dp 在 32dp 热区内保持居中呼吸感） */
 private val SEARCH_CLEAR_ICON_SIZE = 18.dp
+
+/** 推荐搜索「换一批」刷新中弱化透明度 */
+private const val SEARCH_REFRESH_DISABLED_ALPHA = 0.45f
 
 /**
  * 搜索结果缩略图下的单行短文件名（2026-11-07 用户需求）：

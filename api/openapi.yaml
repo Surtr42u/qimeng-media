@@ -425,13 +425,16 @@ paths:
           ① 匹配等级（精确匹配 > 前缀匹配 > 子串匹配）→ ② 关联资产数（log1p 轻权重）→
           ③ 名称短优先 + 字典序；若精确或前缀命中带子集的父标签且结果未满 limit，自动按关联数
           补入 2–4 个高频子/孙标签（附 parentName）供一键收窄。
-        - 空态推荐（q 为空且 recommend=true）：采用 70% 个人偏好与资产热度加权抽样 +
-          30% 冷门探索抽样，并在默认 limit=10 条结果中动态混入 2–3 条高区分度标签/子集。
+        - 空态推荐（q 为空且 recommend=true）：采用 70% 多信号个人偏好加权抽样（近 30 天
+          open/play/dwell 近期互动加权 + 收藏/点赞显式偏好 + 历史热度与资产厚度）+
+          30% 质量冷启动探索抽样（优先未看/轻度看过且具有一定资产厚度的候选项）；
+          执行跨维大小写不敏感去重、标签同父家族至多 2 条多样性上限与随机起始维度轮询，
+          并按 limit 动态混入高区分度可见标签/子集（默认 limit=10 混入 2–3 条，limit=16 混入 4–5 条）。
         - q 为空且未开 recommend 时返回空列表；作者维仅返回有关联文件的作者。
       parameters:
         - { name: q,     in: query, required: true, schema: { type: string }, description: 补全关键词（子串匹配、大小写不敏感；空串返回空列表；recommend=true 时空串切换为加权推荐模式） }
         - { name: limit, in: query, schema: { type: integer, default: 10, maximum: 50 }, description: 返回条数上限 }
-        - { name: recommend, in: query, schema: { type: boolean, default: false }, description: "空态推荐搜索词模式：true 且 q 为空（trim 后）时按 70% 热度加权 + 30% 冷门探索抽样返回六维候选共 limit 条（默认混入 2–3 条标签/子集）；q 非空时忽略本参数，照常走三阶补全" }
+        - { name: recommend, in: query, schema: { type: boolean, default: false }, description: "空态推荐搜索词模式：true 且 q 为空（trim 后）时按 70% 多信号偏好（近期互动+收藏/点赞+历史热度）+ 30% 质量冷启动探索抽样返回六维候选共 limit 条（含跨维去重、标签同父家族至多 2 条与动态标签配额，默认 limit=10 混入 2–3 条、limit=16 混入 4–5 条）；q 非空时忽略本参数，照常走三阶补全" }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SearchSuggestions" } } } }
   /api/v1/assets/{assetId}:
@@ -542,7 +545,7 @@ paths:
       summary: 读取用户自定义出处组（检索词表维护，ADR-0033）
       description: |
         返回当前生效的用户自定义出处组（含角色别名检索表）与自定义停用词。
-        无记录 = 空数组（内置 130 组检索表完整可用，这与匹配引擎的"无自
+        无记录 = 空数组（内置 133 组检索表完整可用，这与匹配引擎的"无自
         定义出处组"等价，不是缺少配置）；stopWords 只含用户追加层（内置
         停用词基线不在返回内、恒生效）。
         与 /sources/custom（裸名名单，DOMAIN_RULES §4）语义隔离：本端点维护
@@ -1531,13 +1534,13 @@ paths:
   # ---------- 推荐 / 排行 / 统计 ----------
   /api/v1/recommendations:
     get:
-      summary: 推荐流（10 维算法见 DOMAIN_RULES §1；seed 控制同分桶打散）
+      summary: 推荐流（动态自适应推荐算法 v2 见 DOMAIN_RULES §1；seed 控制同分桶打散）
       parameters:
         - { name: seed,  in: query, schema: { type: integer, format: int64, default: 0 }, description: 0=稳定排序；>0=刷新打散 }
         - { name: limit, in: query, schema: { type: integer, default: 60, maximum: 200 } }
         - { name: offset, in: query, schema: { type: integer, default: 0, minimum: 0 }, description: '与 limit 组合返回 [offset, offset+limit) 切片（越界为空数组）。同修订号、日界、seed、媒体/COS 和权重共享最多 60 秒的顺序快照，分页窗口不参与顺序缓存键；只为实际返回项累计展示计数。过期、容量淘汰或结构变更后重新评分，客户端仍按 assetId 去重兜底；当前页重新校验资产资格，可能不足一页' }
         - { name: mediaType, in: query, schema: { $ref: "#/components/schemas/MediaType" } }
-        - { name: cosOnly, in: query, schema: { type: boolean, default: false }, description: 'COS 推荐模式（首页 cos tab，对齐旧版「COS 推荐模式」语义）：true=候选集限定 COS 关联资产，同一套十维打分/权重回收/每日惩罚照跑；false=常规流（缺省排除 COS，DOMAIN_RULES §6 隔离）' }
+        - { name: cosOnly, in: query, schema: { type: boolean, default: false }, description: 'COS 推荐模式（首页 cos tab，对齐旧版「COS 推荐模式」语义）：true=候选集限定 COS 关联资产，同一套动态自适应推荐算法 v2（独立 P90/亲和画像/防连刷重排/每日惩罚）照跑并与常规流 100% 物理隔离；false=常规流（缺省排除 COS，DOMAIN_RULES §6 隔离）' }
       responses:
         "200":
           description: OK
@@ -2928,7 +2931,7 @@ components:
 
     SearchSuggestions:
       type: object
-      description: GET /api/v1/search/suggestions 响应：六维合并去重排序后的补全候选（q 为空且未开 recommend 时 items 为空数组；recommend=true 且 q 为空时为 70% 热度加权 + 30% 探索抽样的六维候选，默认混入 2–3 条标签/子集）
+      description: GET /api/v1/search/suggestions 响应：六维合并去重排序后的补全候选（q 为空且未开 recommend 时 items 为空数组；recommend=true 且 q 为空时为 70% 多信号偏好加权 + 30% 质量冷启动探索抽样的六维候选，含跨维去重、标签同父家族至多 2 条与动态标签配额）
       required: [items]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/SearchSuggestion" } }
@@ -2967,7 +2970,7 @@ components:
       description: |
         用户自定义出处组（GET/PUT /api/v1/sources/custom-groups 载荷；持久化键
         kv_settings.custom_source_groups，ADR-0033）。与 CustomSources（§4 裸名
-        名单）语义隔离：本载荷是带角色检索表的出处组，与内置 130 组按 canonical
+        名单）语义隔离：本载荷是带角色检索表的出处组，与内置 133 组按 canonical
         合并（同名并入、新名追加）；stopWords 是兜底提取层的停用词追加层
         （持久化键 kv_settings.custom_stop_words，DOMAIN_RULES §4）。
       required: [groups]

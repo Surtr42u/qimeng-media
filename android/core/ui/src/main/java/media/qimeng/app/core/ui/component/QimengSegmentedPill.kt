@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -27,7 +28,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -39,6 +43,7 @@ private val SEG_PILL_TRACK_HEIGHT = 28.dp
 private val SEG_PILL_TRACK_PADDING = 2.dp
 private val SEG_PILL_BORDER_WIDTH = 1.dp
 private val SEG_PILL_FONT_SIZE = 11.5.sp
+private const val SEG_PILL_LINE_HEIGHT_FACTOR = 1.15f
 private const val SEG_PILL_LOCKED_ALPHA = 0.62f
 private const val SEG_PILL_BORDER_ALPHA = 0.7f
 
@@ -79,6 +84,26 @@ fun QimengSegmentedPill(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val segmentWidth = maxWidth / options.size
+            // 显式覆写紧凑 TextStyle：ModalBottomSheet 内 LocalTextStyle 默认继承 bodyLarge
+            // （lineHeight=24.sp、letterSpacing=0.5.sp），直接传入 fontSize 仍保留 24.sp 行高与
+            // 尾随字距，在 24dp/28dp 轨道（内高 20dp/24dp）下会导致 CJK 文案垂直偏移/底部裁切及
+            // 水平微偏左；关闭 includeFontPadding 并居中裁剪上下行距可保证各字号缩放下居中。
+            val resolvedLineHeight = if (fontSize.isSp) {
+                (fontSize.value * SEG_PILL_LINE_HEIGHT_FACTOR).sp
+            } else {
+                fontSize
+            }
+            val baseTextStyle = MaterialTheme.typography.labelMedium.copy(
+                fontSize = fontSize,
+                lineHeight = resolvedLineHeight,
+                letterSpacing = 0.sp,
+                textAlign = TextAlign.Center,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.Both,
+                ),
+            )
             val indicatorOffset by animateDpAsState(
                 targetValue = segmentWidth * safeSelected,
                 animationSpec = spring(
@@ -118,8 +143,9 @@ fun QimengSegmentedPill(
                     ) {
                         Text(
                             text = label,
-                            fontSize = fontSize,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            style = baseTextStyle.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
                             color = if (selected) {
                                 MaterialTheme.colorScheme.onPrimary
                             } else {
@@ -128,7 +154,9 @@ fun QimengSegmentedPill(
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = QimengDimens.SpaceXS),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = QimengDimens.SpaceXS),
                         )
                     }
                 }

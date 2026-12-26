@@ -129,7 +129,7 @@ HMAC 签名直链；
 
 ## 自定义出处组（检索词表维护，2026-10-03，ADR-0033）
 
-`GET/PUT /sources/custom-groups`——带角色检索表的词层（canonical+variants+characters），与内置 130 组及裸名层按 canonical **合并**（同名=并入扩变体/角色，新名=追加新组）。PUT 整体替换，服务端规范化（trim+去空+去重+重复 canonical 取首个+**canonical 自并入自身变体与别名**）后持久化 kv_settings `custom_source_groups`（存储形态=引擎输入形态）；
+`GET/PUT /sources/custom-groups`——带角色检索表的词层（canonical+variants+characters），与内置 133 组及裸名层按 canonical **合并**（同名=并入扩变体/角色，新名=追加新组）。PUT 整体替换，服务端规范化（trim+去空+去重+重复 canonical 取首个+**canonical 自并入自身变体与别名**）后持久化 kv_settings `custom_source_groups`（存储形态=引擎输入形态）；
 空数组=清空回退内置基线。生效与存量重算同「自定义出处」（引擎同步替换+后台全常规库重算+`library.changed`）。容量上限（组 256/变体 64/角色 128/别名 32/单串 100 rune）超限 400 INVALID_PARAM；
 **词条含乱码替换符（U+FFFD）同样 400**（2026-10-03 加固：非 UTF-8 载荷被 JSON 解码器静默替换后落库=永不命中的死词条）。设计给 AI/运维随时补词条（如新角色），无需改代码重编译。**stopWords 可选字段（2026-10-03 停用词层）**：兜底提取跳过的描述词（触手/白丝类，内置基线 触手/白丝/婚纱/多角色/多角色酒吧 恒生效），GET 返回用户追加层；
 PUT 缺省=保持现值、显式空数组=清空回基线（与 groups 整体替换语义不同，防忘带误清空）；

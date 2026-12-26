@@ -58,15 +58,15 @@ function saveHistory(list: string[]): void {
   localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(list.slice(0, HISTORY_MAX_ENTRIES)))
 }
 
-/** 推荐词去重：跨维同名（作者与角色同名等）在 chip 流里只保留一个词 */
+/** 推荐词去重：跨维同名（大小写不敏感）在 chip 流里只保留一个词 */
 function uniqueNames(items: SearchSuggestion[]): string[] {
   const seen = new Set<string>()
   const names: string[] = []
   for (const item of items) {
-    if (!seen.has(item.name)) {
-      seen.add(item.name)
-      names.push(item.name)
-    }
+    const key = item.name.trim().toLowerCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    names.push(item.name)
   }
   return names
 }
@@ -95,7 +95,11 @@ export function TopBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () => 
     data: suggestions,
     isPending: suggestionsPending,
   } = useSearchSuggestions(debouncedQuery, popOpen)
-  const { data: recoSuggestion } = useRecommendSearchWords(popOpen && !suggestMode)
+  const {
+    data: recoSuggestion,
+    refetch: refetchRecommend,
+    isFetching: recoFetching,
+  } = useRecommendSearchWords(popOpen && !suggestMode)
   const recoWords = uniqueNames(recoSuggestion?.items ?? [])
 
   const homeTabOptions = useMemo(
@@ -265,7 +269,23 @@ export function TopBar({ onOpenCommandPalette }: { onOpenCommandPalette?: () => 
                       </div>
                     ) : null}
                     <div className="pop-block">
-                      <h3 className="pop-title">推荐搜索</h3>
+                      <div className="pop-head">
+                        <h3 className="pop-title">推荐搜索</h3>
+                        {recoWords.length > 0 ? (
+                          <button
+                            className="pop-clear"
+                            type="button"
+                            disabled={recoFetching}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void refetchRecommend()
+                            }}
+                          >
+                            {recoFetching ? '刷新中…' : '换一批'}
+                          </button>
+                        ) : null}
+                      </div>
                       {recoWords.length > 0 ? (
                         <div className="pop-history">
                           {recoWords.map((word) => (

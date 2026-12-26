@@ -18,7 +18,7 @@
 | 后台让路与哈希补算 | `internal/bgbudget/`（P0/P1/P2 让路与限速）、`internal/hashbackfill/`（SHA-256 补算）、`internal/perceptualhash/` & `internal/phashbackfill/`（Phase 6 dHash/pHash；`perceptualhash` 受 AST 纯度白名单约束） |
 | 推荐/排行/统计装载 | `internal/recommendfeed/`（含每日展示计数批量事务）、`internal/ranking/`、`internal/statsread/`、`internal/eventstats/`（单条浏览事件写入编排与日统计重建）、`internal/discovery/` |
 | 作者体系与公开档案 | `internal/authorattach/`（TXT 片段/镜像）、`internal/authoredit/`（六用例单事务）、`internal/authorimport/`（TXT 导入重建）、`internal/creatorprofile/`（公开档案/离线头像） |
-| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/applog/`（脱敏+轮转落盘+查询）、`internal/diagbundle/`（自动诊断包 `os.Root` 磁盘轮转存储）、`internal/sysmon/`、`internal/events/`、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
+| 热备、研究、监控与发现 | `internal/backup/`、`internal/research/`、`internal/applog/`（脱敏+轮转落盘+查询）、`internal/diagbundle/`（自动诊断包 `os.Root` 磁盘轮转存储）、`internal/sysmon/`、`internal/events/`、`internal/libraryrevision/`（库内容修订号单调计数，ADR-0026）、`internal/landiscovery/`、`internal/buildinfo/`、`internal/config/` |
 
 ---
 

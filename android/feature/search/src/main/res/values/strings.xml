@@ -11,6 +11,7 @@
 
     <!-- 入口态两区（实录：推荐搜索 / 搜索历史 + 右侧清除 icon desc「清除历史」） -->
     <string name="search_section_recommend">推荐搜索</string>
+    <string name="search_recommend_refresh">换一批</string>
     <string name="search_section_history">搜索历史</string>
     <string name="search_clear_history_desc">清除历史</string>
 

@@ -1,7 +1,7 @@
 # 独立 AI 平台：部署、升级与运行边界
 
 > [!NOTE]
-> **现状对齐说明（2026-12-25）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-25.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，已支持双域层级标签树查询 `library.manage(action='tags')` 与受控作用域打标 `asset.update`/`asset.ingest`、`PATCH`/`DELETE /tags/{id}` 管理员独占，以及 `runtime-endpoint.json` `instanceId` 与确定性备选端口池匿名探测），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [HANDOVER](HANDOVER.md)。
+> **现状对齐说明（2026-12-26）**：Phase 1–5 已退役 Android 内嵌 Go 服务、`deviceapply`、`portablebackup`、`localsync`/`syncchannel` 与重型 `maintenance` 异步队列（历史迁移 `0023`/`0024`/`0026` 保留）；当前工具包为 `platformVersion 3.0.0`、`toolContractVersion 4.0.0`、`rulepackVersion 2026-12-25.1`（**19 个高内聚工具** + **11 场景 `guide(scene)`**，已支持双域层级标签树查询 `library.manage(action='tags')` 与受控作用域打标 `asset.update`/`asset.ingest`、`PATCH`/`DELETE /tags/{id}` 管理员独占，以及 `runtime-endpoint.json` `instanceId` 与确定性备选端口池匿名探测），详见 [tools/ai_maintenance/README.md](../tools/ai_maintenance/README.md)、[AI_PLATFORM_API_GAPS](AI_PLATFORM_API_GAPS.md) 与 [HANDOVER](HANDOVER.md)。
 
 > 本文说明独立 AI 工具平台的进程边界、配置、版本兼容与运行安全；协议以 [api/openapi.yaml](../api/openapi.yaml) 为准，决策见 [ADR-0056](adr/0056-独立AI接入平台架构.md) / [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)，边界与任务族约定见 [AI_PLATFORM_TASKBOOK](AI_PLATFORM_TASKBOOK.md)。
 
@@ -79,4 +79,4 @@
 - 远程 Streamable HTTP MCP、OAuth、常驻守护进程、容器编排、Web AI 客户端管理 UI、动作级确认 token 与多实例共享限流均未实现。
 - 真实 NAS 硬件验收、网络文件系统/跨卷复制/多用户权限下的 `fileRef` 验收尚未完成；stateless cursor 在扫描上限处仅提示收窄。
 - `ffprobe`/`ffmpeg` 外部子进程读取本地媒体时仍存在检查后换链窗口（TOCTOU 理论边界）。
-- 主干已推进至 `master@87a77cca`（含 PR #89/#90/#92、Wave 1–3/Phase 2b 与 PR #100–#102），各端装机凭证、下一阶段任务书与未验边界统一见 [HANDOVER](HANDOVER.md)。
+- 主干已推进至 `master@21cb2d9e`（含 PR #104–#107；原下一阶段总控任务书已结项归档至 [NEXT_PHASE_TASKBOOK-ARCHIVE-20261226](history/NEXT_PHASE_TASKBOOK-ARCHIVE-20261226.md)），各端装机凭证与未验边界统一见 [HANDOVER](HANDOVER.md)。
