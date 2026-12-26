@@ -136,6 +136,7 @@ SCENE_CARDS: dict[str, dict] = {
             "files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local'，≤100，Go 需 library.write) 传元数据。",
             "硬门禁与自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置。",
             "localIngestReady=false 或跨机兜底 mode='upload'（≤100 串联 asset.update，Go 需 asset.upload）；未识别作者关联「其他搁置」。",
+            "图集打标纪律：先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选具体 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。",
         ],
     },
     "cos_pack_ingest": {
@@ -146,6 +147,7 @@ SCENE_CARDS: dict[str, dict] = {
             "快路径：asset.ingest(mode='local', folder=..., storageId=..., directory='作者/作品') 自动展开媒体文件。",
             "红线：COS 库 authorAttach=false，禁止传 authorIds/newAuthorNames/source/characters。",
             "查询 COS 资产时 asset.query 须传 cosOnly=true 或 includeCos=true。",
+            "图集打标：如需打标，先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选 L2/L3 子/孙标签（Go 自动补齐祖先），禁造扁平根标签。",
         ],
     },
     "x_cos_archive": {
@@ -203,6 +205,7 @@ SCENE_CARDS: dict[str, dict] = {
             "先 asset.sequence_gaps(libraryId, source/character/directory) 拿权威 existing/gaps/next。",
             "用 asset.organize 批量改名/移动（≤100项），支持 namingPrefix + fillGaps 自动补号与字幕随迁。",
             "建议先 dryRun=true 核对目标路径、冲突与白名单建议，再直执行。",
+            "图集补标纪律：改标先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。",
         ],
     },
     "duplicates": {

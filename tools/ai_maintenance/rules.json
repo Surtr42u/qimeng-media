@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "rulesVersion": "2026-12-25.1",
-  "rulepackVersion": "2026-12-25.1",
+  "rulesVersion": "2026-12-26.1",
+  "rulepackVersion": "2026-12-26.1",
   "platform": {
     "platformVersion": "3.0.0",
     "toolContractVersion": "4.0.0",
@@ -84,7 +84,8 @@
         "查库/标签：先 library.manage(list) 核 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号；打标先 library.manage(tags, scope='video'|'image')，image/animated_image 归 image 池且禁跨池。",
         "命名：{出处}  {角色} {编号}.ext（组图加 ({页})）；系列 {出处}  {系列} {序}.ext（改基名回写 characters）；多版加 ({版})。",
         "入库：files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local', ≤100, library.write)；跨机/无读根兜底 upload(asset.upload, 串联 asset.update)。",
-        "自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置；未识别作者关联「其他搁置」。"
+        "自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置；未识别作者关联「其他搁置」。",
+        "图集打标纪律：先 library.manage(action='tags', scope='image') 查现有 13 根层级树；优先选具体 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。"
       ]
     },
     "cos_pack_ingest": {
@@ -103,7 +104,8 @@
         "快路径：asset.ingest(mode='local', folder=<目录>, storageId=<根>, directory='作者/作品') 直接展开媒体文件并本机入库（≤100项/批），严禁绕 HTTP upload。",
         "COS 红线：authorAttach=false，禁止传 authorIds/newAuthorNames/source/characters/characterEntries；不套用常规作品编号规则。",
         "支持 dryRun=true 预检展开列表与截断提示；超过 100 张按子批或 paths 分批入库。",
-        "入库后查 COS 资产时 asset.query 必须传 cosOnly=true 或 includeCos=true，否则默认不返回 COS 资产。"
+        "入库后查 COS 资产时 asset.query 必须传 cosOnly=true 或 includeCos=true，否则默认不返回 COS 资产。",
+        "图集打标：如需打标，先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选 L2/L3 子/孙标签（Go 自动补齐祖先），禁造扁平根标签。"
       ]
     },
     "x_cos_archive": {
@@ -216,7 +218,8 @@
         "系列作品统一命名：`{出处}  {系列名} {序号}.ext`（如 最终幻想  蜂巢旅馆潜入 1/2/3）；各部角色不同时逐部写 characters（explicit），不把角色写进文件名；同一作品多版本用同编号加 ` ({版本序号})`；改系列基名后必须回写 characters，否则会被推断成系列名。",
         "一步批量整理：调 asset.organize（底层 Go batch-organize，≤100项），支持 namingPrefix + fillGaps=true 自动顺延补号、跨库迁移与外挂字幕原子随迁。",
         "先 dryRun=true 核对目标路径、冲突与目标库白名单，确认后再直执行；遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 修正目标库。",
-        "改名后若需覆盖推断的出处/角色或补充作者，再调 asset.update 写显式元数据。"
+        "改名后若需覆盖推断的出处/角色或补充作者，再调 asset.update 写显式元数据。",
+        "图集补标纪律：改标先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。"
       ]
     },
     "duplicates": {
@@ -456,8 +459,8 @@
     }
   },
   "tags": {
-    "policy": "双域内置层级标签（ADR-0060）：video 与 image（含 animated_image）两池独立、UNIQUE(scope,name)、最大深度 3 级（根/子/孙）；隐标签（hidden=true）默认不占选择器版面但全文搜索与推荐照常命中；资产写子/孙标签时事务内自动补齐祖先、删父联删子孙；保持明文/FTS/无加密（沿用 ADR-0052）。",
-    "aiBoundary": "外部 AI 可经 library.manage(action='tags') 读取标签树，并经 asset.update（tagIds/tags）/ asset.ingest 按资产 mediaType 所属 scope 受控打标（跨池 ID 直接拦截返回 INVALID_INPUT；按名新建标签需 Go tag.write）。PATCH / DELETE /api/v1/tags/{tagId}（改名/调父/隐标签/删父 3 策略）维持管理员会话独占，AI 凭据一律 403 FORBIDDEN_SCOPE。"
+    "policy": "双域内置层级标签（ADR-0060）：video 与 image（含 animated_image）两池独立、UNIQUE(scope,name)、最大深度 3 级（根/子/孙）；隐标签（hidden=true）默认不占选择器版面但全文搜索与推荐照常命中；资产写子/孙标签时事务内自动补齐祖先、删父联删子孙；图集（scope='image'）顶层分类收敛为 13 根，打标须先查树并优先选 L2/L3 子/孙标签，严禁另造扁平根标签割裂分类；保持明文/FTS/无加密（沿用 ADR-0052）。",
+    "aiBoundary": "外部 AI 打标前须先经 library.manage(action='tags', scope='image'|'video') 查现有层级树，并经 asset.update（tagIds/tags）/ asset.ingest 按资产 mediaType 所属 scope 受控打标（跨池 ID 直接拦截返回 INVALID_INPUT；按名新建标签需 Go tag.write，图集禁新建扁平根标签）。PATCH / DELETE /api/v1/tags/{tagId}（改名/调父/隐标签/删父 3 策略）维持管理员会话独占，AI 凭据一律 403 FORBIDDEN_SCOPE。"
   },
   "backup": {
     "policy": "便携 JSON v2 导入导出已随 Phase 1 退役；灾备与跨机迁移统一走在线 SQLite 热备快照（VACUUM INTO + .sha256）与独立管理员 CLI `qimeng-server restore-snapshot`（不向 AI 开放）。"
