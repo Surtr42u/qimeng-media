@@ -17,7 +17,7 @@ func TestCollectRuntimeStats(t *testing.T) {
 	}
 
 	got := CollectRuntimeStats(dbPath)
-	if got.Goroutines <= 0 || got.HeapSysBytes <= 0 {
+	if got.Goroutines <= 0 || got.HeapAllocBytes <= 0 || got.HeapSysBytes < got.HeapAllocBytes || got.NumGC < 0 {
 		t.Errorf("运行时采样异常: %+v", got)
 	}
 	if got.DBBytes != 1234 || got.WALBytes != 567 {

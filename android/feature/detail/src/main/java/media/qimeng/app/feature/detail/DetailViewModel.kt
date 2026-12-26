@@ -493,6 +493,7 @@ class DetailViewModel @Inject constructor(
                 memoryPressure = snapshot.memoryPressure,
                 estimatedTransferSeconds = schedulingSignals::estimatedTransferSeconds,
                 diskCacheEnabled = originalDiskCacheEnabled,
+                isCurrentVideo = _uiState.value.asset?.mediaType == MediaKind.VIDEO,
             ),
         )
     }

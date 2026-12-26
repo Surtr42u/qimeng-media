@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import media.qimeng.app.core.data.prefetch.SchedulingSignals
 
 /**
  * 自动诊断包采集、限流、落盘与自动上传管理器（`BL-DIAG-1`）：
@@ -37,6 +38,7 @@ class DiagnosticBundleManager internal constructor(
     private val clockMs: () -> Long,
     private val monotonicClockMs: () -> Long = clockMs,
     private val uuidProvider: () -> String,
+    private val schedulingSignals: SchedulingSignals? = null,
 ) {
     @Inject
     constructor(
@@ -45,6 +47,7 @@ class DiagnosticBundleManager internal constructor(
         timelineBuffer: DiagnosticTimelineBuffer,
         deviceContext: DiagnosticDeviceContext,
         memoryInfoProvider: DiagnosticMemoryInfoProvider,
+        schedulingSignals: SchedulingSignals,
     ) : this(
         sender = sender,
         store = store,
@@ -55,6 +58,7 @@ class DiagnosticBundleManager internal constructor(
         clockMs = System::currentTimeMillis,
         monotonicClockMs = SystemClock::elapsedRealtime,
         uuidProvider = { UUID.randomUUID().toString() },
+        schedulingSignals = schedulingSignals,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + scopeCoroutineContext)
@@ -217,7 +221,7 @@ class DiagnosticBundleManager internal constructor(
         val cleanSummary = ClientLogRedactor.redact(summary.trim())
             .take(SUMMARY_MAX_CHARS)
             .ifEmpty { trigger.wire }
-        val snapshotEvents = timelineBuffer.snapshot().ifEmpty {
+        val baseEvents = timelineBuffer.snapshot().ifEmpty {
             listOf(
                 DiagnosticTimelineBuffer.sanitizeTimelineEvent(
                     TimelineEvent(
@@ -234,6 +238,27 @@ class DiagnosticBundleManager internal constructor(
                     ),
                 ),
             )
+        }
+        val telemetryEvent = runCatching { schedulingSignals?.currentSnapshot() }
+            .getOrNull()
+            ?.let { snap ->
+                val ewmaKbps = (snap.ewmaBytesPerSec.coerceAtLeast(0L) * 8L) / 1_000L
+                DiagnosticTimelineBuffer.sanitizeTimelineEvent(
+                    TimelineEvent(
+                        tsMs = nowWall,
+                        kind = DiagnosticTimelineBuffer.KIND_NETWORK,
+                        name = "runtime_telemetry",
+                        level = DiagnosticTimelineBuffer.LEVEL_INFO,
+                        detail = "bw=${snap.bandwidthTier} ewmaKbps=$ewmaKbps " +
+                            "samples=${snap.sampleCount} mem=${snap.memoryPressure} ui=${snap.interactionState}",
+                        page = cleanPage,
+                    ),
+                )
+            }
+        val snapshotEvents = if (telemetryEvent != null) {
+            baseEvents + telemetryEvent
+        } else {
+            baseEvents
         }
         val bundleId = generateBundleId(trigger, nowWall, uuidProvider())
         return PendingDiagnosticBundle(

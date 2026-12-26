@@ -123,3 +123,26 @@ func TestLoadItemsPopulatesV2FieldsAndIsolatesCos(t *testing.T) {
 		t.Fatalf("COS 分页泄露常规资产: %+v", cosPage)
 	}
 }
+
+func TestParseTimeFastPathMatchesStdlib(t *testing.T) {
+	cases := []string{
+		"2026-12-26T09:45:44.123Z",
+		"2026-01-01T00:00:00.000Z",
+		"2024-02-29T23:59:59.999Z",
+		"2026-12-26T09:45:44.123+08:00",
+		"2026-02-30T10:00:00.000Z",
+		"2026-13-01T10:00:00.000Z",
+		"invalid",
+		"",
+	}
+	for _, raw := range cases {
+		got := parseTime(raw)
+		want, err := time.Parse(store.TimestampLayout, raw)
+		if err != nil {
+			want = time.Time{}
+		}
+		if !got.Equal(want) {
+			t.Errorf("parseTime(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}

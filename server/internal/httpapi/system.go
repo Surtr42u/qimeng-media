@@ -229,17 +229,39 @@ func (s *Server) resolveDBPath() string {
 	return ""
 }
 
+// slowRequestRangeMaxRunes 限制慢请求日志中 Range 头的保留长度，防止异常长头撑大日志。
+const slowRequestRangeMaxRunes = 64
+
+func sanitizeSlowRequestRange(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	redacted := applog.RedactString(raw)
+	runes := []rune(redacted)
+	if len(runes) > slowRequestRangeMaxRunes {
+		return string(runes[:slowRequestRangeMaxRunes])
+	}
+	return redacted
+}
+
 // onSlowRequest 记录耗时达到慢请求门槛（≥1s）的请求计数与脱敏日志（不含 query 秘密）。
-func (s *Server) onSlowRequest(r *http.Request, endpoint string, status int, dur time.Duration) {
+func (s *Server) onSlowRequest(r *http.Request, endpoint string, status int, dur time.Duration, writtenBytes int64) {
 	s.logStore.RecordSlowRequest(s.now())
-	s.logger.Warn("HTTP 慢请求",
+	attrs := make([]any, 0, 18)
+	attrs = append(attrs,
 		"requestId", aiRequestID(r),
 		"method", r.Method,
 		"path", applog.RedactString(r.URL.Path),
 		"endpoint", endpoint,
 		"status", status,
 		"durationMs", dur.Milliseconds(),
+		"bytes", writtenBytes,
+		"clientCanceled", r.Context().Err() != nil,
 	)
+	if rangeVal := sanitizeSlowRequestRange(r.Header.Get("Range")); rangeVal != "" {
+		attrs = append(attrs, "range", rangeVal)
+	}
+	s.logger.Warn("HTTP 慢请求", attrs...)
 }
 
 // GetApiV1SystemHashBackfill 返回存量 SHA-256 补算实时进度（只读，AI read scope 可访问）。

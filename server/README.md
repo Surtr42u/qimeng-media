@@ -26,13 +26,13 @@
 
 命令见仓库根 `Makefile`（`make server-run`/`server-test`/`make lint`），自动构建与全量单测走云端 CI（见 [协作规范](../AI_README_FIRST.md#验证与交付)）。**禁止向 `8420` 真库写测试数据**；协议/SQL 修改后推送分支触发云端 `codegen.yml` 回收 `api/sdk.lock` 与 `store/db/`，禁止手改生成物（保留 `httpapi/gen/dependencies.go` runtime 根包声明供 `go mod tidy`）。
 
-- **错误处理与持久性**：区分正常结束的 `ErrTxDone` 与真实回滚失败；响应已开始后的写失败只记日志不重响应；关闭错误与主错误保在同一错误链。业务库 `store.Open` 固定 WAL/FULL（ADR-0048）。
+- **错误处理、持久性与 SQLite 内存收敛**：区分正常结束的 `ErrTxDone` 与真实回滚失败；响应已开始后的写失败只记日志不重响应；关闭错误与主错误保在同一错误链。业务库 `store.Open` 固定 `WAL`/`synchronous(FULL)`（ADR-0048）+ `busy_timeout(15000)` + `_txlock=immediate` + `foreign_keys(1)`，单连接 `cache_size(-16000)`（16 MiB）、`journal_size_limit(64 MiB)` 并对落盘库设置 `SetConnMaxIdleTime(2m)`，在零持久性降级前提下收敛低内存 NAS 稳态/峰值页缓存占用。
 - **作者与查询要点**：AI 作者检索走 `GET /api/v1/authors/query`（keyset 分页，默认 20 / 上限 100）；`creatorprofile` 复用 `kv_settings` + 独立版本墓碑（`0021`/`0022`），HTML 解析用官方 `golang.org/x/net/html` tokenizer，离线头像仅在 `GET /profile/avatar` 返回（见 [作者 API](../docs/api/authors.md#作者公开档案与维护)、[SECURITY](../docs/SECURITY.md#作者公开资料出站访问)、[迁移专题](../docs/domain/migration.md#作者公开档案)）；列表/推荐/热榜查询策略见 [筛选专题](../docs/domain/filtering.md#查询执行策略与性能边界)、[推荐专题](../docs/domain/recommendation.md#16-输入装载策略与性能边界) 与 [统计专题](../docs/domain/statistics.md#热榜查询策略与性能边界)。
 - **推荐共享计算与流控**：推荐共享冷算最多接纳 `min(2, GOMAXPROCS)` 个不同键，完成后移出登记再发完成信号（失败/超预算不缓存，见 [推荐后处理](../docs/domain/recommendation.md#14-排序后处理与隔离不变量)），关服前 `CloseRecommendCache` 收齐。
 - **库文件指标刷新与流量计数**：`mediawrite` 单 worker 在变更后 1 秒合并刷新库指标（3 秒超时、无变更不轮询，关服收齐）；HTTP 入口单 `Server` 原子累计正文 `appRxBytes/appTxBytes`（见 [监控](../docs/OBSERVABILITY.md#影库服务流量范围)）。
 - **优雅关服顺序**：`signal.NotifyContext` 前移并统一挂接富化自愈重算与全部后台任务；收到退出信号后先调用 `ShutdownSSE()` 立即释放活跃 SSE 长连接并拒绝新接入（503 `EVENTS_SHUTDOWN`），再限时执行 `http.Server.Shutdown`（`10s` 超时则记 Warn 并强制断开剩余连接），随后 `CloseRecommendCache()`，再将作者公开资料维护、媒体库扫描调度、富化自愈重算、缩略图及图片尺寸回填、存量 SHA-256 补算与感知哈希补算 6 项后台任务并发共享同一个新鲜 `10s` 超时上下文收敛（逐项超时记 Warn 不死等，最坏总关服 ≤`20s`，留出容器 `30s` 强杀余量），最后关闭缩略图工作池、在途上传会话、事件总线、库指标并按 PID 属主清理 `runtime-endpoint.json`，最终关数据库与结构化日志。
 - **纯函数与包边界门禁（D-14）**：`recommend`/`stats`/`sourcematcher`/`authoring` 严守零 IO 纯算法边界，`perceptualhash` 仅允许纯内存/图像标准库与 `golang.org/x/image/webp`，由 `internal/architecture/purity_test.go`、`author_tx_boundaries_test.go`（`httpapi` 全包零事务）及 `server/.golangci.yml` `depguard` 强制；包整理按维护收益务实收口，不作无意义大搬移。
-- **缩略图、内网直出与后台让路（D-22）**：`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测、256 预算、缺失尺寸补算与 `os.Root` 孤儿对账详规见 [缩略图专题](../docs/domain/thumbnails.md#回填与并发) 与 [图片尺寸后台准备](../docs/domain/thumbnails.md#图片尺寸后台准备)；`httpapi/media.go` 对 ≤ `8 MiB` 常规缩略图单次读盘算强 ETag（保留 `ADR-0040` 原件 `os.Stat` 二次版本复核），`origURL` 在 `contentVersion > 0` 时附 `&v=content_version`（**严守 `ADR-0027` `private, max-age=<ttl>`，禁改 1 年 `immutable`**）；`bgbudget` 协调 P0 前台、P1 缩略图预热（5s 活跃窗降并发 1）与 P2 SHA-256 / 感知哈希单并发限速补算（10s 活跃窗让路），并支持 `scanner` 在 5s 前台活跃窗内温和步进让路；Linux/NAS 宿主机 `tcp_slow_start_after_idle = 0` 调优见 [deploy/README](../deploy/README.md)。
+- **缩略图、内网直出与后台让路（D-22）**：`v5` 单档 `1024px` WebP 85 + 4 KiB 魔数探测、256 预算、缺失尺寸补算与 `os.Root` 孤儿对账详规见 [缩略图专题](../docs/domain/thumbnails.md#回填与并发) 与 [图片尺寸后台准备](../docs/domain/thumbnails.md#图片尺寸后台准备)；全 5 处 `ffmpeg` 抽帧/缩放/采样调用显式传 `-threads` 随 `GOMAXPROCS` 收敛（≤2 核→1、≥3 核→2），并发闸 `genSlots` 按核数收敛至 `1–4`（4 核→3），保护低算力 NAS 播流与解码内存上限。`httpapi/media.go` 对 ≤ `8 MiB` 常规缩略图单次读盘算强 ETag（保留 `ADR-0040` 原件 `os.Stat` 二次版本复核），`origURL` 在 `contentVersion > 0` 时附 `&v=content_version`（**严守 `ADR-0027` `private, max-age=<ttl>`，禁改 1 年 `immutable`**）；`bgbudget` 协调 P0 前台、P1 缩略图预热（5s 活跃窗降并发 1）与 P2 SHA-256（进度 15s 短缓存 + `256 KiB` 复用缓冲）/ 感知哈希（单遍 `YCbCr` 快路径）单并发限速补算（10s 活跃窗让路），并支持 `scanner` 在 5s 前台活跃窗内温和步进让路；Linux/NAS 宿主机 `tcp_slow_start_after_idle = 0` 与 `GOMEMLIMIT` 调优见 [deploy/README](../deploy/README.md)。
 
 ### 关键配置速查
 
@@ -52,7 +52,7 @@
 ## 媒体库后台扫描
 
 - 后台主管每 30 秒核查启用库列表，管理监听注册/重挂（同根失败至多每 5 分钟重试）；删库或停用时经 `CancelLibraryScan(libraryID)` 非阻塞取消在途全量扫描与监听。
-- 写事件单路径查 `size/mtime`；新增/删除/改名/移入合批整库对账（300ms 静默、最长 30s 合并，防抖回归用 `testing/synctest`）；整轮快照仅装载 `asset_id/rel_path/size_bytes/mtime/updated_at` 5 列并在短提交锁内回读实时行。并行轮询单库经 `safego.Run` 隔离 panic。
+- 写事件单路径查 `size/mtime`；新增/删除/改名/移入合批整库对账（300ms 静默、最长 30s 合并，防抖回归用 `testing/synctest`）；整轮快照仅装载 `asset_id/rel_path/size_bytes/mtime/updated_at` 5 列并在短提交锁内回读实时行；`WalkDir` 对所有目录及新增/变更入库前文件仍全量走 `filing.PathWithinRoot`，对已通过父目录校验且未变更的常规文件跳过逐文件全祖先 `Lstat+Readlink` 以削减兜底空扫系统调用。并行轮询单库经 `safego.Run` 隔离 panic。
 - **自动与手动并发**：`scan.workers=0` 自动按 `min(GOMAXPROCS/2, availMem/512MiB)` 收敛至 `1–8` 库（读失败回退 1）；手动 `1–32` 库，手动/轮询/监听共用可取消闸门。
 
 ---

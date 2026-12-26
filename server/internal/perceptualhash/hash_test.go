@@ -243,3 +243,65 @@ func TestInt64BitPatternRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+type genericImageWrapper struct {
+	image.Image
+}
+
+// TestComputeYCbCrMatchesGenericPath 锁定 *image.YCbCr 快路径（WebP/JPEG 缩略图主路径）
+// 与通用 img.At().RGBA() 路径输出 64 位 dHash/pHash 逐位一致，绝不引起 AlgoVersion 漂移。
+func TestComputeYCbCrMatchesGenericPath(t *testing.T) {
+	// 1. 有损 VP8 WebP（解码为 *image.YCbCr）。
+	lossyBytes, err := hex.DecodeString(sampleLossyWebPHex)
+	if err != nil {
+		t.Fatalf("解码测试十六进制失败: %v", err)
+	}
+	webpImg, err := DecodeThumbnail(bytes.NewReader(lossyBytes))
+	if err != nil {
+		t.Fatalf("解码有损 WebP 失败: %v", err)
+	}
+	if _, ok := webpImg.(*image.YCbCr); !ok {
+		t.Fatalf("期望有损 WebP 解码为 *image.YCbCr，实际 %T", webpImg)
+	}
+	fastD, fastP := Compute(webpImg)
+	genD, genP := Compute(genericImageWrapper{webpImg})
+	if fastD != genD || fastP != genP {
+		t.Fatalf("WebP YCbCr 快路径与通用路径输出不一致: fast=(%#016x,%#016x) generic=(%#016x,%#016x)",
+			fastD, fastP, genD, genP)
+	}
+
+	// 2. JPEG（解码为 *image.YCbCr）。
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, makeRichPatternImage(256, 192, 0, 1.0), &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	jpgImg, err := DecodeThumbnail(bytes.NewReader(jpgBuf.Bytes()))
+	if err != nil {
+		t.Fatalf("解码 JPEG 失败: %v", err)
+	}
+	fastD, fastP = Compute(jpgImg)
+	genD, genP = Compute(genericImageWrapper{jpgImg})
+	if fastD != genD || fastP != genP {
+		t.Fatalf("JPEG YCbCr 快路径与通用路径输出不一致: fast=(%#016x,%#016x) generic=(%#016x,%#016x)",
+			fastD, fastP, genD, genP)
+	}
+
+	// 3. 逐像素断言 extractLumaRow 在非灰 Cb/Cr != 0x80 样本上与通用路径零误差（含 0x7f,0x7f,0x7f 经典差异点）。
+	sample := image.NewYCbCr(image.Rect(0, 0, 8, 2), image.YCbCrSubsampleRatio444)
+	cases := [][3]uint8{
+		{0x7f, 0x7f, 0x7f}, {0x00, 0x00, 0xff}, {0xff, 0xff, 0x00}, {0x42, 0x99, 0x63},
+		{0xc8, 0x37, 0xb1}, {0x10, 0x80, 0x80}, {0x91, 0x20, 0xe0}, {0xfe, 0x7f, 0x81},
+	}
+	for i, c := range cases {
+		sample.Y[i], sample.Cb[i], sample.Cr[i] = c[0], c[1], c[2]
+	}
+	fastRow := make([]float64, 8)
+	genRow := make([]float64, 8)
+	extractLumaRow(sample, 0, 0, 8, fastRow)
+	extractLumaRow(genericImageWrapper{sample}, 0, 0, 8, genRow)
+	for i := range fastRow {
+		if fastRow[i] != genRow[i] {
+			t.Fatalf("extractLumaRow[%d] 与通用路径存在精度漂移: fast=%v generic=%v", i, fastRow[i], genRow[i])
+		}
+	}
+}

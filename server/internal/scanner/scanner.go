@@ -313,13 +313,10 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 		if err := ctx.Err(); err != nil {
 			return err // WalkDir 不感知 ctx，在此主动检查（大库可取消）
 		}
-		if !filing.PathWithinRoot(lib.RootPath, p) {
-			if d.IsDir() {
+		if d.IsDir() {
+			if !filing.PathWithinRoot(lib.RootPath, p) {
 				return filepath.SkipDir
 			}
-			return nil
-		}
-		if d.IsDir() {
 			if p != lib.RootPath && SkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
@@ -346,6 +343,9 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 			partialErr = errors.Join(partialErr, err)
 			return nil
 		}
+		if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil // 非普通文件/符号链接绝不入库，也不计入 seen。
+		}
 
 		rel, ok := relWithin(lib.RootPath, p)
 		if !ok {
@@ -356,17 +356,24 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 		res.Scanned++
 		seen[rel] = struct{}{} // 看到路径与成功刷新元数据是两件事。
 		// 变更检测（adr/0004）：size+mtime 都一致 → 完全跳过（连 ffprobe
-		// 都不跑）。mtime 用同一函数格式化后比较，杜绝精度/时区差异误判。
+		// 都不跑）。父目录已通过 PathWithinRoot 校验且未变更路径不打开原件，
+		// 跳过逐文件全祖先 Lstat/Readlink 以大幅降低 5 分钟兜底轮询的系统调用开销。
 		if index, hit := known[rel]; hit &&
 			existing[index].SizeBytes == info.Size() &&
 			existing[index].Mtime == store.FormatTimestamp(info.ModTime()) {
-			seen[rel] = struct{}{}
 			walkCount++
 			if walkCount%scanWalkYieldBatch == 0 {
 				if err := s.yieldForForeground(ctx, &yieldStreak); err != nil {
 					return err
 				}
 			}
+			return nil
+		}
+
+		// 新增或变更文件实际读取/探测前复核完整路径边界与祖先链接校验。
+		if !filing.PathWithinRoot(lib.RootPath, p) {
+			delete(seen, rel)
+			res.Scanned--
 			return nil
 		}
 

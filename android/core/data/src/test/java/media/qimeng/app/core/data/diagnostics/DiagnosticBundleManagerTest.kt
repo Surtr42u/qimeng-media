@@ -11,6 +11,8 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import media.qimeng.app.core.data.prefetch.InteractionState
+import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.data.repository.BusinessApiFactory
 import media.qimeng.app.core.network.ServerConfigDataSource
 import media.qimeng.sdk.models.DiagnosticBundleTrigger
@@ -439,6 +441,55 @@ class DiagnosticBundleManagerTest {
         assertTrue(triggers.contains(DiagnosticTrigger.SLOW_IMAGE))
         assertTrue(triggers.contains(DiagnosticTrigger.WATCHDOG))
         assertNotNull(timeline.snapshot().firstOrNull { it.name == "slow_image" && it.durationMs == 2_000L })
+    }
+
+    @Test
+    fun `bundle appends sanitized runtime_telemetry event when SchedulingSignals is injected`() = runTest {
+        val nowMs = 1_765_700_123_000L
+        val store = InMemoryDiagnosticBundleStore()
+        val sender = FakeBundleSender(DiagnosticBundleSendResult.SUCCESS)
+        val timeline = DiagnosticTimelineBuffer(clockMs = { nowMs }, maxEvents = DiagnosticTimelineBuffer.MAX_EVENTS)
+        // 预先填满 200 条事件，验证追加 runtime_telemetry 后仍守住 <= 200 硬顶且保留在末尾
+        repeat(DiagnosticTimelineBuffer.MAX_EVENTS) { idx ->
+            timeline.record(
+                kind = DiagnosticTimelineBuffer.KIND_FRAME,
+                name = "ev_$idx",
+                durationMs = 16L,
+            )
+        }
+        val signals = SchedulingSignals(
+            clockMs = { nowMs },
+            heapUsedRatioProvider = { 0.25f },
+        ).apply {
+            recordTransfer(bytes = 20L * 1024L * 1024L, durationMs = 1_000L)
+            beginInteraction("detail:v1", InteractionState.VIDEO_PLAYING)
+        }
+        val manager = DiagnosticBundleManager(
+            sender = sender,
+            store = store,
+            timelineBuffer = timeline,
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            memoryInfoProvider = DiagnosticMemoryInfoProvider.EMPTY,
+            scopeCoroutineContext = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { nowMs },
+            monotonicClockMs = { nowMs },
+            uuidProvider = { "telemetry-1" },
+            schedulingSignals = signals,
+        )
+
+        assertTrue(manager.triggerBundle(DiagnosticTrigger.PLAYER_STALL, "stall", "fp-tel"))
+        val sent = sender.sent.single()
+        assertEquals(DiagnosticTimelineBuffer.MAX_EVENTS, sent.events.size)
+        val telemetry = sent.events.last()
+        assertEquals(DiagnosticTimelineBuffer.KIND_NETWORK, telemetry.kind)
+        assertEquals("runtime_telemetry", telemetry.name)
+        assertEquals(DiagnosticTimelineBuffer.LEVEL_INFO, telemetry.level)
+        val detail = telemetry.detail.orEmpty()
+        assertTrue(detail.contains("bw=FAST"))
+        assertTrue(detail.contains("ewmaKbps="))
+        assertTrue(detail.contains("samples=1"))
+        assertTrue(detail.contains("mem=NORMAL"))
+        assertTrue(detail.contains("ui=VIDEO_PLAYING"))
     }
 
     private fun sampleBundle(

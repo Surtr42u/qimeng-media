@@ -357,6 +357,7 @@ class VideoPlayerPool @Inject constructor(
     private class PreloadRuntime(
         val builder: DefaultPreloadManager.Builder,
         val preloadManager: DefaultPreloadManager,
+        val loadControl: AdaptiveVideoLoadControl,
     )
 
     private val appContext: Context = context.applicationContext
@@ -528,6 +529,7 @@ class VideoPlayerPool @Inject constructor(
             getMediaSource = { item -> preloadRuntime?.preloadManager?.getMediaSource(item) },
             onDiscardUnrelated = { preloadRuntime?.preloadManager?.reset() },
         )
+        preloadRuntime?.loadControl?.setPreloadOwnedByActivePlayback(preloadedSource != null)
         if (preloadedSource != null) {
             player.setMediaSource(preloadedSource, startPositionMs)
         } else {
@@ -587,7 +589,11 @@ class VideoPlayerPool @Inject constructor(
         val manager = builder.build().apply {
             setCurrentPlayingIndex(0)
         }
-        return PreloadRuntime(builder = builder, preloadManager = manager).also {
+        return PreloadRuntime(
+            builder = builder,
+            preloadManager = manager,
+            loadControl = loadControl,
+        ).also {
             preloadRuntime = it
         }
     }
@@ -625,6 +631,7 @@ class VideoPlayerPool @Inject constructor(
         cancelPreloadOnlyIdleReleaseOnMain()
         val runtime = preloadRuntime
         preloadRuntime = null
+        runtime?.loadControl?.setPreloadOwnedByActivePlayback(false)
         posterPreloadTracker.clearAll { runtime?.preloadManager?.reset() }
         runtime?.preloadManager?.release()
     }
@@ -666,6 +673,7 @@ class VideoPlayerPool @Inject constructor(
         defaultTrackSelectionParameters?.let { defaults ->
             player.trackSelectionParameters = defaults
         }
+        preloadRuntime?.loadControl?.setPreloadOwnedByActivePlayback(false)
         posterPreloadTracker.clearAll {
             preloadRuntime?.preloadManager?.reset()
         }
@@ -683,24 +691,26 @@ class VideoPlayerPool @Inject constructor(
                 bufferPolicy.onRebuffer()
             }
             val posMs = player.currentPosition
+            val telemetry = buildPlaybackTelemetry(player)
             playerBreadcrumbs.onPlaybackStateChanged(
                 state = stateName,
                 positionMs = posMs,
                 playWhenReady = player.playWhenReady,
                 isPlaying = player.isPlaying,
+                telemetry = telemetry,
             )
             if (rebuffered) {
-                playerBreadcrumbs.onRebuffer(posMs)
+                playerBreadcrumbs.onRebuffer(posMs, telemetry = telemetry)
                 val now = System.currentTimeMillis()
                 if (now - lastRebufferReportAtMs >= REBUFFER_REPORT_COOLDOWN_MS) {
                     lastRebufferReportAtMs = now
                     val trail = playerBreadcrumbs.recentBreadcrumbsSummary()
                     clientLogRecorder.record(
                         level = ClientLogLevel.WARN,
-                        message = if (trail.isEmpty()) {
-                            "Video rebuffer pos=${posMs}ms"
-                        } else {
-                            "Video rebuffer pos=${posMs}ms | trail=$trail"
+                        message = buildString {
+                            append("Video rebuffer pos=").append(posMs).append("ms")
+                            append(" | ").append(telemetry)
+                            if (trail.isNotEmpty()) append(" | trail=").append(trail)
                         },
                         page = PAGE_VIDEO,
                         category = ClientLogRecorder.CATEGORY_PLAYER,
@@ -708,6 +718,14 @@ class VideoPlayerPool @Inject constructor(
                     )
                 }
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            playerBreadcrumbs.onPlayWhenReadyChanged(
+                playWhenReady = playWhenReady,
+                positionMs = player.currentPosition,
+                telemetry = buildPlaybackTelemetry(player),
+            )
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -720,13 +738,15 @@ class VideoPlayerPool @Inject constructor(
 
         override fun onPlayerError(error: PlaybackException) {
             val posMs = player.currentPosition
-            playerBreadcrumbs.onPlayerError(error.errorCodeName, posMs)
+            val telemetry = buildPlaybackTelemetry(player)
+            playerBreadcrumbs.onPlayerError(error.errorCodeName, posMs, telemetry = telemetry)
             val trail = playerBreadcrumbs.recentBreadcrumbsSummary()
             clientLogRecorder.record(
                 level = ClientLogLevel.ERROR,
                 message = buildString {
                     append("PlaybackException code=").append(error.errorCodeName)
                     error.message?.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+                    append(" | ").append(telemetry)
                     if (trail.isNotEmpty()) append(" | trail=").append(trail)
                 },
                 stack = error.stackTraceToString(),
@@ -745,8 +765,29 @@ class VideoPlayerPool @Inject constructor(
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
                 rebufferDetector.onSeekDiscontinuity()
+                playerBreadcrumbs.onSeek(
+                    fromPositionMs = oldPosition.positionMs,
+                    toPositionMs = newPosition.positionMs,
+                    reason = if (reason == Player.DISCONTINUITY_REASON_SEEK) "seek" else "seek_adj",
+                )
             }
         }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun buildPlaybackTelemetry(player: ExoPlayer): String {
+        val profile = bufferPolicy.currentProfile()
+        val bufferedAheadMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
+        val allocatedBytes = preloadRuntime?.loadControl?.activePlaybackAllocatedBytes() ?: 0
+        val snap = schedulingSignals.currentSnapshot()
+        return formatPlaybackTelemetry(
+            tier = profile.tier,
+            bufferedAheadMs = bufferedAheadMs,
+            allocatedBytes = allocatedBytes,
+            targetBufferBytes = profile.targetBufferBytes,
+            bandwidthTier = snap.bandwidthTier,
+            ewmaBytesPerSec = snap.ewmaBytesPerSec,
+        )
     }
 
     private fun sanitizeOwnerTag(ownerId: String): String =
@@ -757,6 +798,23 @@ class VideoPlayerPool @Inject constructor(
         const val OWNER_TAG_MAX_CHARS = 24
         const val REBUFFER_REPORT_COOLDOWN_MS = 15_000L
     }
+}
+
+/** 纯函数：格式化播放器运行时脱敏遥测摘要（不含 URL/路径/凭据）。 */
+internal fun formatPlaybackTelemetry(
+    tier: VideoBufferTier,
+    bufferedAheadMs: Long,
+    allocatedBytes: Int,
+    targetBufferBytes: Int,
+    bandwidthTier: BandwidthTier,
+    ewmaBytesPerSec: Long,
+): String {
+    val safeBufferedMs = bufferedAheadMs.coerceAtLeast(0L)
+    val bytesPerMiB = 1024 * 1024
+    val allocMb = allocatedBytes.coerceAtLeast(0) / bytesPerMiB
+    val capMb = targetBufferBytes.coerceAtLeast(0) / bytesPerMiB
+    val ewmaKbps = (ewmaBytesPerSec.coerceAtLeast(0L) * 8L) / 1_000L
+    return "tier=$tier buf=${safeBufferedMs}ms alloc=${allocMb}/${capMb}MB bw=$bandwidthTier(${ewmaKbps}kbps)"
 }
 
 /** Player.STATE_* → 日志名（仅日志用途，不参与业务分支） */

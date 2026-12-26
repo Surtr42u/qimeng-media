@@ -298,7 +298,16 @@ class DiagnosticsAndWatchdogTest {
     }
 
     @Test
-    fun `device context helpers format model without duplicates and classify network types`() {
+    fun `device context helpers format app version and model without duplicates and classify network types`() {
+        assertEquals("0.2.3 (42)", formatDiagnosticAppVersion("0.2.3", 42L))
+        assertEquals("0.2.3", formatDiagnosticAppVersion("0.2.3", null))
+        assertEquals("0.2.3", formatDiagnosticAppVersion("0.2.3", 0L))
+        assertEquals("0.2.3", formatDiagnosticAppVersion("0.2.3", -5L))
+        assertNull(formatDiagnosticAppVersion(null, 42L))
+        assertNull(formatDiagnosticAppVersion("   ", 42L))
+        val truncatedVersion = formatDiagnosticAppVersion("1.2.3-very-long-version-name-string", 12345L)!!
+        assertEquals(ClientLogRecorder.APP_VERSION_MAX_CHARS, truncatedVersion.length)
+
         assertEquals("Google Pixel 9", formatDiagnosticDeviceModel("Google", "Pixel 9"))
         assertEquals("Google Pixel 9", formatDiagnosticDeviceModel("Google", "Google Pixel 9"))
         assertEquals("Pixel 9", formatDiagnosticDeviceModel(null, "Pixel 9"))

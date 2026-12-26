@@ -176,12 +176,16 @@ func (g *Generator) pickFrameTime(ctx context.Context, videoPath string) (*Frame
 //     字节数据可直接与阈值比较。
 func (g *Generator) lumaSamplesAt(ctx context.Context, videoPath string, at time.Duration) ([]byte, error) {
 	grid := fmt.Sprintf("%d:%d", lumaSampleGrid, lumaSampleGrid)
+	threadArgs := ffmpegThreadArgs()
 	var out bytes.Buffer
-	args := []string{"-ss", formatSeconds(at)}
+	args := make([]string, 0, 18)
+	args = append(args, threadArgs...) // 解码侧线程收敛，须在 -i 前
+	args = append(args, "-ss", formatSeconds(at))
 	args = append(args, inputProtocolArgs()...)        // 输入侧协议白名单，须在 -i 前
 	args = append(args, inputFormatArgs(videoPath)...) // 容器魔数与扩展名错配时显式指定 demuxer
+	args = append(args, "-i", videoPath)
+	args = append(args, threadArgs...) // 滤镜/输出侧线程收敛
 	args = append(args,
-		"-i", videoPath,
 		"-vf", "scale="+grid+":out_range=full,format=gray",
 		"-frames:v", "1",
 		"-f", "rawvideo",

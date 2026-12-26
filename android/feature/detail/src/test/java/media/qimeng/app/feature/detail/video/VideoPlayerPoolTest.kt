@@ -440,4 +440,27 @@ class VideoPlayerPoolTest {
         )
         assertEquals(listOf("scrub:false", "seek:EXACT"), events)
     }
+
+    @Test
+    fun `formatPlaybackTelemetry 输出脱敏格式并将负值钳制为零`() {
+        val summary = formatPlaybackTelemetry(
+            tier = VideoBufferTier.MEDIUM,
+            bufferedAheadMs = 12_345L,
+            allocatedBytes = 18 * 1024 * 1024,
+            targetBufferBytes = 36 * 1024 * 1024,
+            bandwidthTier = BandwidthTier.FAST,
+            ewmaBytesPerSec = 2_500_000L,
+        )
+        assertEquals("tier=MEDIUM buf=12345ms alloc=18/36MB bw=FAST(20000kbps)", summary)
+
+        val clamped = formatPlaybackTelemetry(
+            tier = VideoBufferTier.FAST,
+            bufferedAheadMs = -500L,
+            allocatedBytes = -10,
+            targetBufferBytes = 24 * 1024 * 1024,
+            bandwidthTier = BandwidthTier.SLOW,
+            ewmaBytesPerSec = -100L,
+        )
+        assertEquals("tier=FAST buf=0ms alloc=0/24MB bw=SLOW(0kbps)", clamped)
+    }
 }

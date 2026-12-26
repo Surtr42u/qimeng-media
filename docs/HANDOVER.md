@@ -11,12 +11,14 @@
     1. 三端统一 `Obsidian Clean` 清爽底幕（Web `#F7F8FA`/`#FFFFFF` + `#111216`/`#181A20`，Android 中性墨灰主色 `#2B2E38`/`#DCE0EC` 配柔蓝图表点缀 `#53A4E8`）、滑动小胶囊分段导航、Web 顶部紧凑两行轻玻璃筛选栏与 `Ctrl+K` 命令面板、维护页保留顶部实时监控卡并收拢 5 大高频运维入口、统一子页 `← 上级页` 返回头；
     2. 全栈扩展 `StatsOverview` 静态库健康（`libraryHealth`）、互动汇总（`engagement`）与窗口入库增长（`libraryGrowth`），同步升级 Web 数据页/浏览回顾与 Android 统计页（主页独立「库健康与互动」卡，分布详情聚焦类型/来源构成不重复呈现，返回静默刷新消除折线重建卡顿）；
     3. Android 实机深度打磨：详情原图转场改为纯淡入并在 `ZoomImageView` 锁定未缩放居中消除偏移错位、万能筛选弹层紧凑一屏化（顺位并入排序标题行、标签模式并入标签标题行、工具栏收拢「显示隐藏」与「+ 添加」、统一 28dp 紧凑胶囊间距）。
-  - **2026-12-26 生产库 sidecar 标签植入、全部 Dependabot 依赖升级与 `ADR-0047` 退役**：
+  - **2026-12-26 生产库 sidecar 标签植入、全部 Dependabot 依赖升级与 `ADR-0047` 退役（[PR #106](https://github.com/Surtr42u/qimeng-media/pull/106)，已合入 `master@5594406c`）**：
     1. **双域标签 sidecar 植入完成**：写前自动生成 `0600` 在线热备快照至 `build/pre-sidecar-20261226.local/qimeng-pre-sidecar.db`（含 `.sha256`），单事务幂等植入图集 **77 标签（24 条层级边、4,923 条绑定覆盖 713 资产，含 `后入→后入式`、`束缚→拘束` 归一）** 与视频 **12 子标签（总计 37 视频标签、12 条层级边、含 `连体丝袜`）**，只读校验 `PRAGMA integrity_check = ok` 且跨类全文检索（`丝袜`/`黑丝`/`过膝靴`/`全裸`）即时生效；
     2. **全部 6 项 Dependabot 依赖合批升级并退役本地 `vendor/glib`**：升级 `web/es-toolkit 1.54.0`（修复最后 1 条 Dependabot 安全告警）、`web/lucide-react 1.94.0`、`server/gopsutil v4.26.11`、`desktop/@tauri-apps/cli 2.12.6`、`desktop/tauri 2.13.0`（原生升级至安全上游 `glib 0.22.11`，按 `ADR-0047` 退役条件整件移除 `desktop/vendor/glib/`、`[patch.crates-io]`、`tools/check_glib_patch.py` 与 `security.yml` `glib-regression`）与 `.github/workflows` `setup-gradle v6.4.1`；原 `docs/NEXT_PHASE_TASKBOOK.md` 已移入 `docs/history/` 归档。
+  - **2026-12-26 `OBS-2` 视频缓冲/邻位限流、双端诊断抓包升级与低算力 NAS 后端 CPU/内存优化**：
+    1. **Android `OBS-2` 定向修补与诊断升级**：视频缓冲硬顶放宽至 `24/36/48 MiB` 并按 `PlayerId` 隔离分配记账（防预载挤占活跃播放），视频海报态跳过 `>16 MiB`/`>4096px` 邻位原图且并发封顶 `1`；客户端日志/诊断包携带精确 `versionCode` 与 `runtime_telemetry`，`PlayerBreadcrumbTracker` 补 3s 实时缓冲定时触发、60s/2 次连续重缓冲升级、`player_seek` 与实时缓冲/带宽遥测；
+    2. **Go 服务端慢请求遥测与低算力/紧内存 NAS 优化**：慢请求日志补齐 `bytes`（保持 `sendfile` 零拷贝）、`clientCanceled` 与条件 `range`；全 5 处 `ffmpeg` 限制 `-threads`（≤2 核→1、≥3 核→2）且 `genSlots` 封顶 `4`（4 核→3）；SQLite 收敛单连接 `cache_size(-16000)` + `journal_size_limit(64 MiB)` + 落盘库 `ConnMaxIdleTime(2m)`（不降级 WAL/FULL）；`CollectRuntimeStats` 改零 STW `runtime/metrics`、`sysStatusAdapter` 2s 短缓存 + `singleflight`、`hashbackfill` 15s 进度缓存 + `256 KiB` 复用缓冲；`WalkDir` 跳过未变更普通文件冗余全祖先 `Lstat+Readlink`、`perceptualhash` 合并单遍 `YCbCr` 快路径、`recommend_inputs`/`recommendfeed` 减少堆分配。
 - **独立旁路 / 硬件外置事项**：
-  1. **`OBS-2` Android 视频偶发卡顿/重缓冲**：2026-12-22 只读取证报告 `docs/OBS-2-EVIDENCE-20261222.md`（暂存主工作区未提交），已完成基于现场证据与源码的根因研判（暂无法实机复刻，按需排期定向修复）。
-  2. **播放器大文件、仓外项目与未来 NAS 验收**：`BiliPlayerView.kt` 与 `video-player.tsx` 暂不提前拆；仓外 `shiguang-bot` 按需处理；真实 FlClash 代理、蜂窝↔Wi-Fi 实网切网、离线 `restore-snapshot` 实机演练与未来购置 NAS 硬件后的部署/掉电/`0600`/`0700` 权限复验仍按需推进。
+  1. **播放器大文件、仓外项目与未来 NAS 验收**：`BiliPlayerView.kt` 与 `video-player.tsx` 暂不提前拆；仓外 `shiguang-bot` 按需处理；真实 FlClash 代理、蜂窝↔Wi-Fi 实网切网、离线 `restore-snapshot` 实机演练与未来购置 NAS 硬件后的部署/掉电/`0600`/`0700` 权限复验仍按需推进；推荐冷算 SQL 覆盖索引（`view_events` 双次全表扫）待后续独立 migration 演进。
 - **主工作区未跟踪文件保护**：`inv2.json`、`server/.zcode-server.pid`、`server/console-buffer-20261207.txt` 及 `docs/OBS-2-EVIDENCE-20261222.md` 为本机现场未跟踪文件，提交时一律使用显式 `git add <files>`，**严禁 `git add -A` 或覆盖删除**。
 
 ## 1. 当前使用形态

@@ -151,9 +151,39 @@ func loadRecommendationTagDetails(ctx context.Context, q *db.Queries, sparse boo
 	return tagsByAsset, tagDetailsByAsset, nil
 }
 
+func recommendGroupCap(rowsLen int, allowed map[string]struct{}) int {
+	if allowed != nil && len(allowed) < rowsLen {
+		return len(allowed)
+	}
+	return rowsLen
+}
+
 func groupRecommendationTagDetails[T db.ListAllAssetTagDetailsRow | db.ListAssetTagDetailsForAssetsRow](rows []T, allowed map[string]struct{}) (map[string][]string, map[string][]RecommendationTagDetail) {
-	namesByAsset := make(map[string][]string, len(rows))
-	detailsByAsset := make(map[string][]RecommendationTagDetail, len(rows))
+	if len(rows) == 0 {
+		return map[string][]string{}, map[string][]RecommendationTagDetail{}
+	}
+	capHint := recommendGroupCap(len(rows), allowed)
+	namesByAsset := make(map[string][]string, capHint)
+	detailsByAsset := make(map[string][]RecommendationTagDetail, capHint)
+	allNames := make([]string, 0, len(rows))
+	allDetails := make([]RecommendationTagDetail, 0, len(rows))
+	var curID string
+	var start int
+	flush := func() {
+		if start == len(allDetails) {
+			return
+		}
+		namesRun := allNames[start:len(allNames):len(allNames)]
+		detailsRun := allDetails[start:len(allDetails):len(allDetails)]
+		if prev, ok := namesByAsset[curID]; ok {
+			namesByAsset[curID] = append(prev, namesRun...)
+			detailsByAsset[curID] = append(detailsByAsset[curID], detailsRun...)
+		} else {
+			namesByAsset[curID] = namesRun
+			detailsByAsset[curID] = detailsRun
+		}
+		start = len(allDetails)
+	}
 	for _, value := range rows {
 		row := db.ListAssetTagDetailsForAssetsRow(value)
 		if allowed != nil {
@@ -161,18 +191,23 @@ func groupRecommendationTagDetails[T db.ListAllAssetTagDetailsRow | db.ListAsset
 				continue
 			}
 		}
+		if row.AssetID != curID {
+			flush()
+			curID = row.AssetID
+		}
 		parentID := ""
 		if row.ParentID.Valid {
 			parentID = row.ParentID.String
 		}
-		namesByAsset[row.AssetID] = append(namesByAsset[row.AssetID], row.Name)
-		detailsByAsset[row.AssetID] = append(detailsByAsset[row.AssetID], RecommendationTagDetail{
+		allNames = append(allNames, row.Name)
+		allDetails = append(allDetails, RecommendationTagDetail{
 			TagID:    row.TagID,
 			Scope:    row.Scope,
 			Name:     row.Name,
 			ParentID: parentID,
 		})
 	}
+	flush()
 	return namesByAsset, detailsByAsset
 }
 
@@ -192,7 +227,25 @@ func loadRecommendationCharacters(ctx context.Context, q *db.Queries, sparse boo
 }
 
 func groupRecommendationCharacters[T db.ListAllAssetCharactersForRecommendRow | db.ListAssetCharactersForRecommendRow](rows []T, allowed map[string]struct{}) map[string][]string {
-	byAsset := make(map[string][]string, len(rows))
+	if len(rows) == 0 {
+		return map[string][]string{}
+	}
+	byAsset := make(map[string][]string, recommendGroupCap(len(rows), allowed))
+	allChars := make([]string, 0, len(rows))
+	var curID string
+	var start int
+	flush := func() {
+		if start == len(allChars) {
+			return
+		}
+		run := allChars[start:len(allChars):len(allChars)]
+		if prev, ok := byAsset[curID]; ok {
+			byAsset[curID] = append(prev, run...)
+		} else {
+			byAsset[curID] = run
+		}
+		start = len(allChars)
+	}
 	for _, value := range rows {
 		row := db.ListAssetCharactersForRecommendRow(value)
 		if allowed != nil {
@@ -200,8 +253,13 @@ func groupRecommendationCharacters[T db.ListAllAssetCharactersForRecommendRow | 
 				continue
 			}
 		}
-		byAsset[row.AssetID] = append(byAsset[row.AssetID], row.CharacterName)
+		if row.AssetID != curID {
+			flush()
+			curID = row.AssetID
+		}
+		allChars = append(allChars, row.CharacterName)
 	}
+	flush()
 	return byAsset
 }
 
@@ -221,7 +279,25 @@ func loadRecommendationAuthors(ctx context.Context, q *db.Queries, sparse bool, 
 }
 
 func groupRecommendationAuthors[T db.ListAllAssetAuthorsForRecommendRow | db.ListAssetAuthorsForRecommendRow](rows []T, allowed map[string]struct{}) map[string][]RecommendationAuthor {
-	byAsset := make(map[string][]RecommendationAuthor, len(rows))
+	if len(rows) == 0 {
+		return map[string][]RecommendationAuthor{}
+	}
+	byAsset := make(map[string][]RecommendationAuthor, recommendGroupCap(len(rows), allowed))
+	allAuthors := make([]RecommendationAuthor, 0, len(rows))
+	var curID string
+	var start int
+	flush := func() {
+		if start == len(allAuthors) {
+			return
+		}
+		run := allAuthors[start:len(allAuthors):len(allAuthors)]
+		if prev, ok := byAsset[curID]; ok {
+			byAsset[curID] = append(prev, run...)
+		} else {
+			byAsset[curID] = run
+		}
+		start = len(allAuthors)
+	}
 	for _, value := range rows {
 		row := db.ListAssetAuthorsForRecommendRow(value)
 		if allowed != nil {
@@ -229,12 +305,17 @@ func groupRecommendationAuthors[T db.ListAllAssetAuthorsForRecommendRow | db.Lis
 				continue
 			}
 		}
-		byAsset[row.AssetID] = append(byAsset[row.AssetID], RecommendationAuthor{
+		if row.AssetID != curID {
+			flush()
+			curID = row.AssetID
+		}
+		allAuthors = append(allAuthors, RecommendationAuthor{
 			AuthorID:   row.AuthorID,
 			AuthorType: row.AuthorType,
 			Followed:   row.Followed != 0,
 		})
 	}
+	flush()
 	return byAsset
 }
 
@@ -254,7 +335,25 @@ func loadRecommendationDatedEvents(ctx context.Context, q *db.Queries, sparse bo
 }
 
 func groupRecommendationDatedEvents[T db.ListDatedViewEventsForRecommendRow | db.ListDatedViewEventsForAssetsRow](rows []T, allowed map[string]struct{}) map[string][]RecommendationDatedEvent {
-	byAsset := make(map[string][]RecommendationDatedEvent, len(rows))
+	if len(rows) == 0 {
+		return map[string][]RecommendationDatedEvent{}
+	}
+	byAsset := make(map[string][]RecommendationDatedEvent, recommendGroupCap(len(rows), allowed))
+	allEvents := make([]RecommendationDatedEvent, 0, len(rows))
+	var curID string
+	var start int
+	flush := func() {
+		if start == len(allEvents) {
+			return
+		}
+		run := allEvents[start:len(allEvents):len(allEvents)]
+		if prev, ok := byAsset[curID]; ok {
+			byAsset[curID] = append(prev, run...)
+		} else {
+			byAsset[curID] = run
+		}
+		start = len(allEvents)
+	}
 	for _, value := range rows {
 		row := db.ListDatedViewEventsForAssetsRow(value)
 		if allowed != nil {
@@ -262,12 +361,17 @@ func groupRecommendationDatedEvents[T db.ListDatedViewEventsForRecommendRow | db
 				continue
 			}
 		}
-		byAsset[row.AssetID] = append(byAsset[row.AssetID], RecommendationDatedEvent{
+		if row.AssetID != curID {
+			flush()
+			curID = row.AssetID
+		}
+		allEvents = append(allEvents, RecommendationDatedEvent{
 			Day:           row.Day,
 			ViewCount:     int(row.ViewCount),
 			PlayCount:     int(row.PlayCount),
 			BrowseSeconds: row.BrowseSeconds,
 		})
 	}
+	flush()
 	return byAsset
 }
