@@ -313,7 +313,7 @@ private fun WindowGrowthCell(
 }
 
 @Composable
-private fun DeltaPillBadge(text: String, highlight: Boolean) {
+internal fun DeltaPillBadge(text: String, highlight: Boolean) {
     Surface(
         shape = RoundedCornerShape(INSIGHT_BADGE_CORNER),
         color = if (highlight) {
