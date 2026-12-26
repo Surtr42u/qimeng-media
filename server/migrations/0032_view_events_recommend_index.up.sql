@@ -1,0 +1,27 @@
+-- 0032：view_events 补推荐/联想冷算覆盖索引 (asset_id, day, kind, seconds, started_at)（ADR-0011）。
+--
+-- 背景：推荐 v2 冷算（recommend.sql：ListAssetsRecommendInput /
+-- ListAssetsRecommendCandidateInput / ListDatedViewEventsForRecommend /
+-- ListDatedViewEventsForAssets）与空态加权联想池（suggestions.sql：
+-- ListWeighted*SuggestionPool）均需按 asset_id 或 (asset_id, day) 聚合
+-- view_events 的 (kind, seconds, started_at) 列。既有索引中
+-- idx_view_events_asset(asset_id, kind) 与 0015 的
+-- idx_view_events_asset_kind_started(asset_id, kind, started_at) 均缺少
+-- day 与 seconds 列，导致上述查询不得不每行回表，且两支 dated-event 查询
+-- 因 (asset_id, day) 序不匹配还额外产生 USE TEMP B-TREE FOR GROUP BY。
+--
+-- 设计：列序采用 (asset_id, day, kind, seconds, started_at)：
+--   1. 前缀 (asset_id, day) 直接满足 ListDatedViewEventsForRecommend /
+--      ListDatedViewEventsForAssets 的 WHERE day IS NOT NULL + GROUP BY /
+--      ORDER BY asset_id, day，消除回表与临时 B-tree，并在稀疏查询中直接
+--      以 (asset_id=? AND day>?) 跳过 day IS NULL 历史行；
+--   2. 前导 asset_id 配合全覆盖列 (kind, seconds, started_at) 使
+--      ListAssetsRecommendInput / ListAssetsRecommendCandidateInput 与六支
+--      ListWeighted*SuggestionPool 的 asset_events CTE 全部走 COVERING INDEX，
+--      零回表且免 GROUP BY 临时树；
+--   3. 既有 0015 索引 idx_view_events_asset_kind_started(asset_id, kind, started_at)
+--      与 0013 索引 idx_view_events_kind_started(kind, started_at) 保留不变，
+--      继续服务观看历史、facets history=1、统计窗口与 review 小时分布查询，
+--      EXPLAIN 计划零回归（由 history_plan_test.go 与 recommend_plan_test.go 锁定）。
+CREATE INDEX idx_view_events_recommend_cover
+    ON view_events (asset_id, day, kind, seconds, started_at);

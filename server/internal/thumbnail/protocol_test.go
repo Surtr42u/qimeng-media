@@ -25,8 +25,9 @@ func TestInputProtocolArgs(t *testing.T) {
 	}
 }
 
-// TestFFmpegThreadsConvergence 锁定 ffmpeg 单子进程线程数收敛策略：
-// ≤2 核收敛为 1 线程，≥3 核封顶 2 线程，避免低算力 NAS 播流卡顿与高核主机解码缓冲暴涨。
+// TestFFmpegThreadsConvergence 锁定 ffmpeg 单子进程线程数分档自适应策略：
+// ≤2 核→1、3–4 核→2、5–8 核→3（DXP4800 Plus 6T 等中端 NAS）、≥9 核→4（PC/高核宿主机），
+// 在发挥多核解码吞吐的同时避免不设上限引发解码帧缓冲暴涨。
 func TestFFmpegThreadsConvergence(t *testing.T) {
 	cases := []struct {
 		cpus int
@@ -37,7 +38,11 @@ func TestFFmpegThreadsConvergence(t *testing.T) {
 		{2, 1},
 		{3, 2},
 		{4, 2},
-		{16, 2},
+		{5, 3},
+		{6, 3},
+		{8, 3},
+		{9, 4},
+		{16, 4},
 	}
 	for _, tc := range cases {
 		if got := ffmpegThreadsForCPUs(tc.cpus); got != tc.want {
