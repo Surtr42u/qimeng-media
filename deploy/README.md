@@ -91,6 +91,7 @@ docker pull docker.m.daocloud.io/library/debian:bookworm-slim
 | `QIMENG_TRASH_SWEEP_INTERVAL` | 回收站到期巡检间隔（默认 1h） |
 | `QIMENG_TRUSTED_HOSTS` | 允许的 Host 域名白名单（默认只放行 IP 直连与 localhost；用域名/魔法 DNS 访问时配置） |
 | `QIMENG_BACKUP_ENABLED` / `QIMENG_BACKUP_INTERVAL` / `QIMENG_BACKUP_RETENTION` | 备份调度（compose 注释亦引用此族）：库文件热备快照 开关（默认 true）/ 间隔（默认 24h）/ 轮转保留份数（默认 7 份）。通过 `PUT /api/v1/backups/schedule` 保存过调度参数后（kv 覆盖），这三键即不再生效（优先级 kv>env>yaml>默认，热生效免重启；Web 调度卡已撤下，详见 [备份专题](../docs/api/backup.md)） |
+| `GOMEMLIMIT` | Go 运行时内存软上限（可选，不在程序内硬编码）：低内存 NAS 建议按宿主机余量显式配置（如 1 GiB 内存设 `256MiB`、4 GiB N100 设 `512MiB`），与服务端内置 SQLite 16 MiB 页缓存 + 2m 空闲连接回收协同控稳 RSS |
 
 ### Linux / NAS 内核网络调优（推荐，防空闲后慢启动）
 

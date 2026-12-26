@@ -1,3 +1,19 @@
+## perf(app,server,docs): 落地 OBS-2 视频缓冲隔离与海报态限流、升级双端诊断抓包范围并收敛低算力 NAS 后端 CPU/内存占用（2026-12-26 第七百七十三笔）
+
+执行 AI：Gemini Neon（超高思考强度，蜂群主控、分支集成与权威文档同步）+ Gemini Helium（极高思考强度，`w-android-obs2` Android 视频缓冲与诊断升级）+ Gemini Neon（高思考强度，`w-server-perf` 服务端慢请求遥测与 NAS CPU/内存审计优化）+ Claude Opus 5.5（高思考强度，跨模型独立只读 `@verifier` 终审）
+
+- **前序主干合入补录（不改写历史正文）**：[PR #106](https://github.com/Surtr42u/qimeng-media/pull/106) 取得全部 **16/16** 云端门禁通过（`ci` [`51928323396`](https://github.com/Surtr42u/qimeng-media/actions/runs/51928323396) **7/7 ✓**、`security` [`51928323410`](https://github.com/Surtr42u/qimeng-media/actions/runs/51928323410) **6/6 ✓**、`docs` [`51928323451`](https://github.com/Surtr42u/qimeng-media/actions/runs/51928323451) **2/2 ✓**、`ai-api-pilot` [`51928323580`](https://github.com/Surtr42u/qimeng-media/actions/runs/51928323580) **1/1 ✓**），合入 **`master@5594406c`** 并清空全部 6 个 Dependabot PR 与远端残留分支。
+- **Android `OBS-2` 低风险定向修补与全量诊断抓包升级（零 OpenAPI 变更）**：
+  - `AdaptiveVideoLoadControl` 三档硬顶缓冲放宽至 `24 / 36 / 48 MiB`（维持 `prioritizeTimeOverSizeThresholds = false`），新增 `PlayerScopedAllocator` 按 `PlayerId` 隔离分配记账避免 `PlayerId.PRELOAD` 挤占活跃播放预算，并暴露只读分配观测方法；
+  - `DetailPreloadPolicy.eligibleTargets` 新增 `isCurrentVideo` 参数跳过视频海报态下 `>16 MiB` 或 `>4096px` 邻位原图（保留普通图与视频海报），`DetailScreen` 视频海报态将邻位预载并发封顶为 `1`；
+  - `DiagnosticDeviceContext` 将精确 `versionCode` 拼入 `appVersion`（如 `0.2.3 (42)`）；`DiagnosticBundleManager` 注入 `SchedulingSignals` 在诊断包末尾追加脱敏 `runtime_telemetry`（仍守 ≤200 条硬顶）；`PlayerBreadcrumbTracker` 新增 3s 实时 `BUFFERING` 协程停顿定时触发、60s 内 ≥2 次连续重缓冲升级（`player_rebuffer_burst`）、`onSeek`（`player_seek`）与遥测透传；`VideoPlayerPool` 接通 `buildPlaybackTelemetry` 与 `onSeek` 并补齐 6 组 JVM 单测。
+- **Go 服务端慢请求诊断遥测与面向低算力/紧内存 NAS 的 CPU/内存优化（零 OpenAPI / SQL 迁移变更）**：
+  - **慢请求诊断遥测**：`httpapi/metrics_middleware.go` 在 `statusRecorder` 新增 `writtenBytes` 与 `Unwrap()`（严格保留 `io.ReaderFrom` `sendfile` 零拷贝），`httpapi/system.go` `onSlowRequest` 补齐 `bytes`、`clientCanceled` 与条件脱敏 `range`（≤64 字符）；
+  - **FFmpeg 线程与并发闸收敛**：`thumbnail/{ffmpeg,blackframe}.go` 全 5 处调用显式传 `-threads`（按 `GOMAXPROCS` 收敛：≤2 核→1、≥3 核→2），`thumbnail/semaphore.go` 将 `genSlots` 封顶为 `1–4`（4 核→3），消除低核 NAS 播流争抢与多核帧缓冲峰值；
+  - **SQLite 稳态/峰值内存收敛**：`store/store.go` 严守 `WAL` + `synchronous(FULL)`（ADR-0048）+ `busy_timeout(15000)` + `_txlock=immediate` + `foreign_keys(1)`，单连接 `cache_size` 调至 `-16000`（16 MiB，6 连接峰值 192→96 MiB）、新增 `journal_size_limit(64 MiB)` 并对落盘库设置 `SetConnMaxIdleTime(2m)` 释放空闲连接页缓存；
+  - **消除 STW 轮询与后台/热路径减负**：`sysmon/runtime.go` 用零 STW 的 `runtime/metrics.Read` 替代 `runtime.ReadMemStats`；`cmd/qimeng/wire.go` 为 `sysStatusAdapter` 增加 `2s` 短缓存 + `singleflight`；`hashbackfill/worker.go` 补 `15s` 进度缓存与 `256 KiB` 复用拷贝缓冲；`scanner/scanner.go` 对已过父目录校验的未变更普通文件跳过全祖先 `Lstat+Readlink`（目录与新/变文件仍全量 `PathWithinRoot`）；`perceptualhash/hash.go` 合并单遍灰度降采样并增加 `*image.YCbCr` 逐位一致快路径；`store/recommend_inputs.go` 与 `recommendfeed/page.go` 优化切片平铺分配与零分配时间戳快路径（不改任何 SQL 或推荐公式常量），同步补齐各包单测。
+- **文档与验证**：同步更新 `android/README.md`、`server/README.md`、`deploy/README.md`、`docs/OBSERVABILITY.md`、`docs/HANDOVER.md` 与本记录；本地已执行 `gofmt`、`tools/check_docs.py` 与 `tools/check_privacy.py`，全量编译、单测、lint 与安全扫描由云端 PR 工作流验证，零触碰 `8420` 真库与 `emulator-5554`。
+
 ## chore(deps,desktop,docs): 合批升级全部 6 项 Dependabot 依赖、随 Tauri 2.13.0 退役 ADR-0047 本地 glib 补丁并登记生产库 sidecar 标签植入结项（2026-12-26 第七百七十二笔）
 
 执行 AI：Gemini Neon（超高思考强度，受控 sidecar 标签植入与核验、6 项 Dependabot 依赖升级审阅、ADR-0047 退役与任务书归档）
