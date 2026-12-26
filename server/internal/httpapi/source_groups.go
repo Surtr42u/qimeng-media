@@ -34,7 +34,7 @@ const (
 )
 
 // GetApiV1SourcesCustomGroups 读取生效中的用户自定义出处组（ADR-0033）。
-// 无记录 = 空数组：内置 130 组检索表完整可用，非配置缺失。stopWords 恒
+// 无记录 = 空数组：内置 133 组检索表完整可用，非配置缺失。stopWords 恒
 // 返回（用户层，空数组 = 用户层为空；内置冻结基线在引擎侧恒生效不在此层）。
 func (s *Server) GetApiV1SourcesCustomGroups(w http.ResponseWriter, r *http.Request) {
 	words := s.stopWordsFromSettings(r.Context())

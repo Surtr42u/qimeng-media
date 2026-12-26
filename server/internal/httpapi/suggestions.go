@@ -5,8 +5,9 @@
 //     标签跨 video/image 同名合并去重且含隐标签）经三阶相关度排序（精确 > 前缀 > 子串 →
 //     log1p(assetCount) 热度 → 名称短优先 + 字典序）；若精确/前缀命中带子集的父标签则
 //     按资产数补入 2–4 个高频子集（附 parentName）；仍未满 limit 再走内置别名表补齐。
-//   - 空态推荐（q 为空且 recommend=true）：从 6 维加权候选池按「70% 偏好与热度加权 +
-//     30% 冷门探索」抽样，并在默认 10 条中稳定混入 2–3 条高区分度可见标签/子集。
+//   - 空态推荐（q 为空且 recommend=true）：从 6 维加权候选池按「70% 多信号个人偏好
+//     （近 30 天互动 + 收藏/点赞 + 历史热度与资产厚度）+ 30% 质量冷启动探索」抽样，
+//     跨维大小写不敏感去重、标签同父家族至多 2 条、随机起始维度轮询，并动态控比可见标签/子集。
 package httpapi
 
 import (
@@ -23,6 +24,7 @@ import (
 
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/sourcematcher"
+	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
 )
 
@@ -36,18 +38,30 @@ const (
 	maxChildTagExpansion      = 4
 	maxTailChildTagReserve    = 2
 	minLimitForTailReserve    = 3
+	recentSuggestionWindowDay = 30
 	emptyHotSampleRatio       = 0.70
-	emptyTagQuotaRatio        = 0.25
+	emptyTagQuotaRatio        = 0.27
 	emptyTagQuotaMinDefault   = 2
 	emptyTagQuotaMaxDefault   = 3
+	emptyTagQuotaMinLarge     = 4
+	emptyTagQuotaMaxLarge     = 5
+	maxTagsPerParentFamily    = 2
 	genericRootAssetRatio     = 0.50
 	genericRootHotPenalty     = 0.25
 	genericRootColdPenalty    = 0.30
 	childTagHotBoost          = 1.45
 	parentWithChildTagBoost   = 1.20
-	nonTagOpenWeightFactor    = 2.0
-	nonTagColdAssetFactor     = 0.35
-	tagColdAssetFactor        = 0.50
+	allTimeOpenWeightFactor   = 1.20
+	recentEngageWeightFactor  = 3.20
+	favoriteAffinityFactor    = 3.00
+	likeAffinityFactor        = 2.20
+	assetRichnessWeightFactor = 1.00
+	coldRecentPenaltyFactor   = 1.50
+	coldExplicitPenaltyFactor = 0.80
+	coldZeroAssetQuality      = 0.55
+	coldSingleAssetQuality    = 0.85
+	coldRichAssetFactor       = 0.45
+	coldQualityAssetCap       = 25.0
 	minMaxAssetsForGenericPen = 4
 )
 
@@ -352,27 +366,29 @@ func (s *Server) writeWeightedEmptySuggestions(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) fetchWeightedSuggestionPools(ctx context.Context) ([][]weightedCandidate, []weightedCandidate, error) {
-	sources, err := s.q.ListWeightedSourceSuggestionPool(ctx)
+	recentSince := store.FormatTimestamp(s.now().AddDate(0, 0, -recentSuggestionWindowDay))
+
+	sources, err := s.q.ListWeightedSourceSuggestionPool(ctx, recentSince)
 	if err != nil {
 		return nil, nil, err
 	}
-	characters, err := s.q.ListWeightedCharacterSuggestionPool(ctx)
+	characters, err := s.q.ListWeightedCharacterSuggestionPool(ctx, recentSince)
 	if err != nil {
 		return nil, nil, err
 	}
-	cosAuthors, err := s.q.ListWeightedCosAuthorSuggestionPool(ctx)
+	cosAuthors, err := s.q.ListWeightedCosAuthorSuggestionPool(ctx, recentSince)
 	if err != nil {
 		return nil, nil, err
 	}
-	cosWorks, err := s.q.ListWeightedCosWorkSuggestionPool(ctx)
+	cosWorks, err := s.q.ListWeightedCosWorkSuggestionPool(ctx, recentSince)
 	if err != nil {
 		return nil, nil, err
 	}
-	authors, err := s.q.ListWeightedAuthorSuggestionPool(ctx)
+	authors, err := s.q.ListWeightedAuthorSuggestionPool(ctx, recentSince)
 	if err != nil {
 		return nil, nil, err
 	}
-	tags, err := s.q.ListWeightedTagSuggestionPool(ctx)
+	tags, err := s.q.ListWeightedTagSuggestionPool(ctx, recentSince)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -388,6 +404,39 @@ func (s *Server) fetchWeightedSuggestionPools(ctx context.Context) ([][]weighted
 	return nonTagPools, tagPool, nil
 }
 
+func computeCandidateWeights(assetCount, openCount, recentOpenCount, favCount, likeCount int64) (hot, cold float64) {
+	assets := float64(max(int64(0), assetCount))
+	opens := float64(max(int64(0), openCount))
+	recent := float64(max(int64(0), recentOpenCount))
+	favs := float64(max(int64(0), favCount))
+	likes := float64(max(int64(0), likeCount))
+
+	hot = 1.0 +
+		allTimeOpenWeightFactor*math.Log1p(opens) +
+		recentEngageWeightFactor*math.Log1p(recent) +
+		favoriteAffinityFactor*math.Log1p(favs) +
+		likeAffinityFactor*math.Log1p(likes) +
+		assetRichnessWeightFactor*math.Log1p(assets)
+
+	familiarity := math.Log1p(opens) +
+		coldRecentPenaltyFactor*math.Log1p(recent) +
+		coldExplicitPenaltyFactor*math.Log1p(favs+likes)
+	novelty := 1.0 / (1.0 + familiarity)
+
+	var quality float64
+	switch {
+	case assetCount <= 0:
+		quality = coldZeroAssetQuality
+	case assetCount == 1:
+		quality = coldSingleAssetQuality
+	default:
+		capped := min(assets, coldQualityAssetCap)
+		quality = 1.0 + coldRichAssetFactor*math.Log1p(capped)
+	}
+	cold = novelty * quality
+	return hot, cold
+}
+
 func buildNonTagPool[T db.ListWeightedSourceSuggestionPoolRow |
 	db.ListWeightedCharacterSuggestionPoolRow |
 	db.ListWeightedCosAuthorSuggestionPoolRow |
@@ -399,10 +448,7 @@ func buildNonTagPool[T db.ListWeightedSourceSuggestionPoolRow |
 		if r.Name == "" {
 			continue
 		}
-		opens := float64(max(int64(0), r.OpenCount))
-		assets := float64(max(int64(0), r.AssetCount))
-		hot := 1.0 + nonTagOpenWeightFactor*math.Log1p(opens) + math.Log1p(assets)
-		cold := 1.0 / (1.0 + math.Log1p(opens) + nonTagColdAssetFactor*math.Log1p(assets))
+		hot, cold := computeCandidateWeights(r.AssetCount, r.OpenCount, r.RecentOpenCount, r.FavCount, r.LikeCount)
 		out = append(out, weightedCandidate{
 			suggestionType: dim,
 			name:           r.Name,
@@ -426,10 +472,7 @@ func buildTagPool(rows []db.ListWeightedTagSuggestionPoolRow) []weightedCandidat
 		if r.Name == "" {
 			continue
 		}
-		opens := float64(max(int64(0), r.OpenCount))
-		assets := float64(max(int64(0), r.AssetCount))
-		hot := 1.0 + nonTagOpenWeightFactor*math.Log1p(opens) + math.Log1p(assets)
-		cold := 1.0 / (1.0 + math.Log1p(opens) + tagColdAssetFactor*math.Log1p(assets))
+		hot, cold := computeCandidateWeights(r.AssetCount, r.OpenCount, r.RecentOpenCount, r.FavCount, r.LikeCount)
 
 		hasChildren := r.HasChildren != 0
 		isChild := r.ParentName != ""
@@ -458,15 +501,12 @@ func buildTagPool(rows []db.ListWeightedTagSuggestionPoolRow) []weightedCandidat
 	return out
 }
 
-// selectWeightedEmptySuggestions 纯函数：执行空态 70% 偏好/热度加权 + 30% 冷门探索抽样，
-// 并按 limit 动态控比标签/子集（默认 10 条混入 2–3 条，优先非隐标签）。
+// selectWeightedEmptySuggestions 纯函数：执行空态 70% 多信号偏好加权 + 30% 质量冷启动探索抽样，
+// 执行跨维大小写不敏感去重、标签同父家族至多 2 条多样性上限与随机维度起始轮询，
+// 并按 limit 动态控比可见标签/子集（默认 10 条混入 2–3 条，16 条混入 4–5 条）。
 func selectWeightedEmptySuggestions(nonTagPools [][]weightedCandidate, tagPool []weightedCandidate, limit int, rng *rand.Rand) []gen.SearchSuggestion {
 	if limit <= 0 {
 		return []gen.SearchSuggestion{}
-	}
-	nonTagTotal := 0
-	for _, p := range nonTagPools {
-		nonTagTotal += len(p)
 	}
 
 	visibleTags := make([]weightedCandidate, 0, len(tagPool))
@@ -479,27 +519,26 @@ func selectWeightedEmptySuggestions(nonTagPools [][]weightedCandidate, tagPool [
 		}
 	}
 
+	usedNames := make(map[string]bool, limit)
+	familyCounts := make(map[string]int, limit)
+
 	tagTarget := computeEmptyTagQuota(limit)
-	// 先按可见标签配额；仅当总候选不足 limit 时才允许可见标签/隐标签顺延补齐。
-	tagCount := min(tagTarget, len(visibleTags))
-	nonTagCount := min(limit-tagCount, nonTagTotal)
-	// 若非标签池不够，先由剩余可见标签补，再由隐标签补。
-	if rem := limit - tagCount - nonTagCount; rem > 0 {
-		extraVis := min(rem, len(visibleTags)-tagCount)
-		tagCount += extraVis
+	chosenTags, remainingVisible := sampleTagPoolHotCold(visibleTags, tagTarget, usedNames, familyCounts, rng)
+
+	nonTagWant := limit - len(chosenTags)
+	chosenNonTags := sampleMultiPoolsHotCold(nonTagPools, nonTagWant, usedNames, rng)
+
+	// 若非标签池不足以填满 limit，先由剩余可见标签补齐，再由隐标签补齐（仍守跨维去重与家族上限）。
+	if rem := limit - len(chosenTags) - len(chosenNonTags); rem > 0 && len(remainingVisible) > 0 {
+		extraVis, _ := sampleTagPoolHotCold(remainingVisible, rem, usedNames, familyCounts, rng)
+		chosenTags = append(chosenTags, extraVis...)
 	}
-	hiddenCount := 0
-	if rem := limit - tagCount - nonTagCount; rem > 0 && len(hiddenTags) > 0 {
-		hiddenCount = min(rem, len(hiddenTags))
+	if rem := limit - len(chosenTags) - len(chosenNonTags); rem > 0 && len(hiddenTags) > 0 {
+		extraHidden, _ := sampleTagPoolHotCold(hiddenTags, rem, usedNames, familyCounts, rng)
+		chosenTags = append(chosenTags, extraHidden...)
 	}
 
-	chosenTags := samplePoolHotCold(visibleTags, tagCount, rng)
-	if hiddenCount > 0 {
-		chosenTags = append(chosenTags, samplePoolHotCold(hiddenTags, hiddenCount, rng)...)
-	}
-	chosenNonTags := sampleMultiPoolsHotCold(nonTagPools, nonTagCount, rng)
-
-	return interleaveTagsAndNonTags(chosenNonTags, chosenTags)
+	return interleaveTagsAndNonTags(chosenNonTags, chosenTags, rng)
 }
 
 func computeEmptyTagQuota(limit int) int {
@@ -511,38 +550,78 @@ func computeEmptyTagQuota(limit int) int {
 	case limit >= 8 && limit <= 12:
 		q := int(math.Round(float64(limit) * emptyTagQuotaRatio))
 		return max(emptyTagQuotaMinDefault, min(emptyTagQuotaMaxDefault, q))
+	case limit >= 14 && limit <= 18:
+		q := int(math.Round(float64(limit) * emptyTagQuotaRatio))
+		return max(emptyTagQuotaMinLarge, min(emptyTagQuotaMaxLarge, q))
 	default:
 		return max(1, int(math.Round(float64(limit)*emptyTagQuotaRatio)))
 	}
 }
 
-func samplePoolHotCold(pool []weightedCandidate, want int, rng *rand.Rand) []weightedCandidate {
-	if want <= 0 || len(pool) == 0 {
-		return nil
+func normalizeSuggestionName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+func tagFamilyKey(c weightedCandidate) string {
+	if c.parentName != "" {
+		return normalizeSuggestionName(c.parentName)
 	}
-	if want > len(pool) {
-		want = len(pool)
+	return normalizeSuggestionName(c.name)
+}
+
+func sampleTagPoolHotCold(
+	pool []weightedCandidate,
+	want int,
+	usedNames map[string]bool,
+	familyCounts map[string]int,
+	rng *rand.Rand,
+) ([]weightedCandidate, []weightedCandidate) {
+	if want <= 0 || len(pool) == 0 {
+		return nil, pool
 	}
 	remaining := slices.Clone(pool)
 	hotWant := int(math.Round(float64(want) * emptyHotSampleRatio))
-	coldWant := want - hotWant
+	out := make([]weightedCandidate, 0, min(want, len(remaining)))
 
-	out := make([]weightedCandidate, 0, want)
-	for i := 0; i < hotWant && len(remaining) > 0; i++ {
-		idx := weightedDrawIndex(remaining, true, rng)
-		out = append(out, remaining[idx])
+	drawEligible := func(useHot bool) bool {
+		eligible := make([]int, 0, len(remaining))
+		for i := range remaining {
+			c := remaining[i]
+			if usedNames[normalizeSuggestionName(c.name)] {
+				continue
+			}
+			if familyCounts[tagFamilyKey(c)] >= maxTagsPerParentFamily {
+				continue
+			}
+			eligible = append(eligible, i)
+		}
+		if len(eligible) == 0 {
+			return false
+		}
+		idx := weightedDrawFilteredIndex(remaining, eligible, useHot, rng)
+		picked := remaining[idx]
+		usedNames[normalizeSuggestionName(picked.name)] = true
+		familyCounts[tagFamilyKey(picked)]++
+		out = append(out, picked)
 		remaining = removeSwapUnordered(remaining, idx)
+		return true
 	}
-	for i := 0; i < coldWant && len(remaining) > 0; i++ {
-		idx := weightedDrawIndex(remaining, false, rng)
-		out = append(out, remaining[idx])
-		remaining = removeSwapUnordered(remaining, idx)
+
+	for len(out) < hotWant {
+		if !drawEligible(true) {
+			break
+		}
 	}
-	return out
+	for len(out) < want {
+		if !drawEligible(false) {
+			break
+		}
+	}
+	return out, remaining
 }
 
-func sampleMultiPoolsHotCold(pools [][]weightedCandidate, want int, rng *rand.Rand) []weightedCandidate {
-	if want <= 0 {
+func sampleMultiPoolsHotCold(pools [][]weightedCandidate, want int, usedNames map[string]bool, rng *rand.Rand) []weightedCandidate {
+	if want <= 0 || len(pools) == 0 {
 		return nil
 	}
 	working := make([][]weightedCandidate, len(pools))
@@ -550,21 +629,37 @@ func sampleMultiPoolsHotCold(pools [][]weightedCandidate, want int, rng *rand.Ra
 		working[i] = slices.Clone(pools[i])
 	}
 
+	// 随机打乱非标签维度顺序并随机选起始游标，避免每次「换一批」总由同一维度领衔。
+	dimOrder := rng.Perm(len(working))
+	cursor := rng.Intn(len(dimOrder))
+
 	hotWant := int(math.Round(float64(want) * emptyHotSampleRatio))
 	out := make([]weightedCandidate, 0, want)
-	cursor := 0
 	for len(out) < want {
 		picked := false
-		for step := 0; step < len(working); step++ {
-			dimIdx := (cursor + step) % len(working)
-			if len(working[dimIdx]) == 0 {
+		for step := 0; step < len(dimOrder); step++ {
+			dimIdx := dimOrder[(cursor+step)%len(dimOrder)]
+			pool := working[dimIdx]
+			if len(pool) == 0 {
+				continue
+			}
+			eligible := make([]int, 0, len(pool))
+			for i := range pool {
+				if !usedNames[normalizeSuggestionName(pool[i].name)] {
+					eligible = append(eligible, i)
+				}
+			}
+			if len(eligible) == 0 {
+				working[dimIdx] = nil
 				continue
 			}
 			useHot := len(out) < hotWant
-			idx := weightedDrawIndex(working[dimIdx], useHot, rng)
-			out = append(out, working[dimIdx][idx])
-			working[dimIdx] = removeSwapUnordered(working[dimIdx], idx)
-			cursor = (dimIdx + 1) % len(working)
+			idx := weightedDrawFilteredIndex(pool, eligible, useHot, rng)
+			cand := pool[idx]
+			usedNames[normalizeSuggestionName(cand.name)] = true
+			out = append(out, cand)
+			working[dimIdx] = removeSwapUnordered(pool, idx)
+			cursor = (cursor + step + 1) % len(dimOrder)
 			picked = true
 			break
 		}
@@ -575,35 +670,35 @@ func sampleMultiPoolsHotCold(pools [][]weightedCandidate, want int, rng *rand.Ra
 	return out
 }
 
-func weightedDrawIndex(items []weightedCandidate, useHot bool, rng *rand.Rand) int {
+func weightedDrawFilteredIndex(items []weightedCandidate, eligible []int, useHot bool, rng *rand.Rand) int {
 	total := 0.0
-	for i := range items {
-		w := items[i].coldWeight
+	for _, idx := range eligible {
+		w := items[idx].coldWeight
 		if useHot {
-			w = items[i].hotWeight
+			w = items[idx].hotWeight
 		}
 		if w > 0 {
 			total += w
 		}
 	}
 	if total <= 0 {
-		return rng.Intn(len(items))
+		return eligible[rng.Intn(len(eligible))]
 	}
 	target := rng.Float64() * total
 	acc := 0.0
-	for i := range items {
-		w := items[i].coldWeight
+	for _, idx := range eligible {
+		w := items[idx].coldWeight
 		if useHot {
-			w = items[i].hotWeight
+			w = items[idx].hotWeight
 		}
 		if w > 0 {
 			acc += w
 		}
 		if target < acc {
-			return i
+			return idx
 		}
 	}
-	return len(items) - 1
+	return eligible[len(eligible)-1]
 }
 
 func removeSwapUnordered(items []weightedCandidate, idx int) []weightedCandidate {
@@ -612,8 +707,8 @@ func removeSwapUnordered(items []weightedCandidate, idx int) []weightedCandidate
 	return items[:last]
 }
 
-// interleaveTagsAndNonTags 将抽出的标签/子集均匀穿插在其余维度推荐词之间。
-func interleaveTagsAndNonTags(nonTags, tags []weightedCandidate) []gen.SearchSuggestion {
+// interleaveTagsAndNonTags 将抽出的标签/子集均匀穿插在其余维度推荐词之间，并引入轻微随机相位。
+func interleaveTagsAndNonTags(nonTags, tags []weightedCandidate, rng *rand.Rand) []gen.SearchSuggestion {
 	total := len(nonTags) + len(tags)
 	out := make([]gen.SearchSuggestion, 0, total)
 	if len(tags) == 0 {
@@ -629,17 +724,15 @@ func interleaveTagsAndNonTags(nonTags, tags []weightedCandidate) []gen.SearchSug
 		return out
 	}
 
-	step := float64(total) / float64(len(tags)+1)
-	nextTagSlot := int(math.Round(step))
-	if nextTagSlot < 1 {
-		nextTagSlot = 1
-	}
+	step := float64(total) / float64(len(tags))
+	phase := rng.Float64() * step
+	nextTagSlot := int(math.Floor(phase))
 	ti, ni := 0, 0
 	for len(out) < total {
 		if ti < len(tags) && (ni >= len(nonTags) || len(out) >= nextTagSlot) {
 			out = append(out, toSearchSuggestion(&tags[ti]))
 			ti++
-			nextTagSlot = int(math.Round(step * float64(ti+1)))
+			nextTagSlot = int(math.Floor(phase + step*float64(ti)))
 		} else {
 			out = append(out, toSearchSuggestion(&nonTags[ni]))
 			ni++
