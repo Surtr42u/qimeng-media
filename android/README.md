@@ -56,8 +56,8 @@
   - 上传：`SdkUploadRepository` 负责入队，`UploadQueuePresenter` 映射 `WorkInfo` 显示态（仅存纯文件名 tag，禁存 URI/凭据）；
   - 作者 TXT：`core:data/authorimport` 读前检扩展名与大小、流上限 `1 MiB+1` 并复核实际 JSON 请求体 ≤ 1 MiB；作者管理会话头像缓存 256 条 / 16 MiB（2 并发、按服务/代次隔离）。
 - **持久上传、分片续传与归档清理**：
-  - 入队固化目标 `baseUrl`（不存 token，关重定向），切服拒发未发出请求；分片把手与取消状态存 DataStore，重启经 `GET` 权威 offset 续传，7 天完成凭据复用 `localId` 作 `uploadId`；首次上传以入队时间固定 `sourceMtime` 并透传至归档副本；
-  - 归档一键上传在 PC/NAS 确认入库后清理本地归档副本，清理前核对范围与 `size/mtime` 并拒链接，变化或清理失败保留并提示（见 [SECURITY](../docs/SECURITY.md)）；旧 SDK `maxBytesMb=2147483647` 视为无单文件上限，仍守服务端空间/类型/暂存总预算。
+  - 入队固化 `baseUrl`（不存 token，关重定向），切服拒发未发请求；分片把手与取消态存 DataStore，重启经 `GET` 权威 offset 续传，7 天凭据复用 `localId` 作 `uploadId`；首传固定 `sourceMtime` 并透传归档副本；
+  - 归档一键上传入库后清理本地副本，清理前核对范围与 `size/mtime` 并拒链接，异常保留并提示（见 [SECURITY](../docs/SECURITY.md)）；旧 SDK `maxBytesMb=2147483647` 视为无单文件上限，仍守服务端空间/类型/暂存总预算。
 - **SSE 与刷新（`OBS-1`）**：SSE 读空闲超时 60s（4 倍服务端 15s 心跳），`ServerEventConsumer` 解析 `library.changed` 的 `metadataOnly` 布尔键，`metadataOnly == true` 不触发首页/收藏列表失效；`onStreamOpened()` 区分首次/短时断线（<5m）重连与长时断线重连（≥5m 才补偿失效），5 分钟 TTL 仅在 SSE 断线/离线时作为兜底生效（SSE 在线时久看视频返回不误刷，跨端点赞/收藏/真实资产增删改照常立即刷新）。
 - **行为事件队列与孤儿任务清理**：`SdkDetailRepository.reportViewEvent` 先落 `qimeng_events.db` 防丢，再由 `EventSyncScheduler` 单协程 4s 防抖合并直连出网，离场/退后台 `flushNow()` 立即冲刷；WorkManager 仅在发送失败、冷启库内仍有积压或 15 分钟周期兜底时入队；`EventSyncBootstrapper.onAppCreate()` 一次性清理历史退役 `qm-device-apply*` 孤儿任务。
 - **搜索直焦输入（`BL-AND-1`）**：[`SearchScreen`](feature/search/src/main/java/media/qimeng/app/feature/search/SearchScreen.kt) 经 `shouldAutoFocusSearchEntry` 仅在无携词空白入口态首次进入（布局挂接后下一帧）自动聚焦并弹键盘，`rememberSaveable` 防详情返回重弹，携词深链不遮挡结果。

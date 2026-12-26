@@ -172,6 +172,60 @@ class PlayerBreadcrumbTracker internal constructor(
         }
     }
 
+    fun onPlayWhenReadyChanged(
+        playWhenReady: Boolean,
+        positionMs: Long,
+        telemetry: String? = null,
+    ) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        val cleanTelemetry = sanitizeTelemetry(telemetry)
+        val now = clockMs()
+        var stallDurationMs: Long? = null
+        var ownerSnapshot: String? = null
+        var telemetrySnapshot: String? = null
+        var jobToCancel: Job? = null
+        synchronized(lock) {
+            this.playWhenReady = playWhenReady
+            this.positionMs = safePos
+            if (cleanTelemetry != null) {
+                lastTelemetry = cleanTelemetry
+            }
+            ownerSnapshot = ownerTag
+            telemetrySnapshot = lastTelemetry
+            if (playbackState == STATE_BUFFERING && playWhenReady) {
+                if (bufferingStartedAtMs == null) {
+                    bufferingStartedAtMs = now
+                    stallReportedForCurrentBuffer = false
+                    jobToCancel = cancelStallTimerLocked()
+                    armStallTimerLocked(
+                        expectedGeneration = stallTimerGeneration,
+                        startedAtMs = now,
+                    )
+                }
+            } else if (!playWhenReady) {
+                jobToCancel = cancelStallTimerLocked()
+                stallDurationMs = consumeStallLocked(now)
+            }
+            pushLocked("pwr=$playWhenReady(${safePos}ms)")
+        }
+        jobToCancel?.cancel()
+        recordTimelineEvent(
+            name = "player_pwr",
+            detail = appendTelemetry(
+                "pwr=$playWhenReady state=$playbackState pos=${safePos}ms",
+                telemetrySnapshot,
+            ),
+        )
+        stallDurationMs?.let { duration ->
+            emitStallBundle(
+                durationMs = duration,
+                positionMs = safePos,
+                ownerTag = ownerSnapshot,
+                telemetry = telemetrySnapshot,
+            )
+        }
+    }
+
     fun onIsPlayingChanged(isPlaying: Boolean, positionMs: Long) {
         val safePos = positionMs.coerceAtLeast(0L)
         synchronized(lock) {

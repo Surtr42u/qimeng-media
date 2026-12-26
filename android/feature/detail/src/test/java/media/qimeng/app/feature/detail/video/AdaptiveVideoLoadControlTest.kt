@@ -344,4 +344,49 @@ class AdaptiveVideoLoadControlTest {
             sharedAllocator.trim()
         }
     }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test
+    fun `接管海报预加载源后继续在PRELOAD分配的字节计入活跃播放硬顶与遥测`() {
+        val segmentBytes = 1024 * 1024
+        val sharedAllocator = DefaultAllocator(true, segmentBytes)
+        val policy = AdaptiveVideoBufferPolicy { BandwidthTier.FAST }
+        val loadControl = AdaptiveVideoLoadControl(policy = policy, allocator = sharedAllocator)
+
+        val preloadId = PlayerId.PRELOAD
+        val activeId = PlayerId.UNSET
+        val preloadAllocator = loadControl.getAllocator(preloadId)
+        val mediaPeriodId = MediaPeriodId(Any())
+        val activeParams = LoadControl.Parameters(
+            activeId,
+            Timeline.EMPTY,
+            mediaPeriodId,
+            0L,
+            500_000L,
+            1f,
+            true,
+            false,
+            C.TIME_UNSET,
+            C.TIME_UNSET,
+        )
+
+        val blocks = ArrayList<Allocation>(24)
+        try {
+            // 模拟 PreloadMediaSource 被活跃 ExoPlayer 接管后持续通过 PRELOAD allocator 拉流到 24 MiB
+            loadControl.setPreloadOwnedByActivePlayback(true)
+            repeat(24) { blocks += preloadAllocator.allocate() }
+
+            assertEquals(24 * segmentBytes, loadControl.activePlaybackAllocatedBytes())
+            assertFalse(loadControl.shouldContinueLoading(activeParams))
+            assertTrue(loadControl.shouldStartPlayback(activeParams))
+
+            // 复位归还或切回非预加载源后恢复严格隔离
+            loadControl.setPreloadOwnedByActivePlayback(false)
+            assertEquals(0, loadControl.activePlaybackAllocatedBytes())
+            assertTrue(loadControl.shouldContinueLoading(activeParams))
+        } finally {
+            blocks.forEach { sharedAllocator.release(it) }
+            sharedAllocator.trim()
+        }
+    }
 }

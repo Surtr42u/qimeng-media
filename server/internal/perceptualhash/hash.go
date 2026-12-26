@@ -269,15 +269,14 @@ func extractLumaRow(img image.Image, y, minX, width int, dst []float64) {
 				lumaWeightB*float64(src.Pix[p+2])) * a
 		}
 	case *image.YCbCr:
-		// 1024px WebP（有损 VP8）与 JPEG 缩略图解码后均为 *image.YCbCr；直调 YCbCrToRGB
-		// 避免每像素 img.At().RGBA() 接口装箱，且保持与 color.YCbCr.RGBA() 逐位一致的浮点运算。
+		// 1024px WebP（有损 VP8）与 JPEG 缩略图解码后均为 *image.YCbCr；值类型直调
+		// color.YCbCr.RGBA() 避免每像素 img.At() 接口装箱，同时保留完整 16-bit 精度
+		// 与通用路径 100% 逐位一致（严禁改用 8-bit YCbCrToRGB 防止 AlgoVersion="v1" 漂移）。
 		yOff := src.YOffset(minX, y)
 		for i := 0; i < width; i++ {
 			ci := src.COffset(minX+i, y)
-			r, g, b := color.YCbCrToRGB(src.Y[yOff+i], src.Cb[ci], src.Cr[ci])
-			dst[i] = (lumaWeightR*float64(uint32(r)*0x101) +
-				lumaWeightG*float64(uint32(g)*0x101) +
-				lumaWeightB*float64(uint32(b)*0x101)) / 257.0
+			r, g, b, _ := color.YCbCr{Y: src.Y[yOff+i], Cb: src.Cb[ci], Cr: src.Cr[ci]}.RGBA()
+			dst[i] = (lumaWeightR*float64(r) + lumaWeightG*float64(g) + lumaWeightB*float64(b)) / 257.0
 		}
 	default:
 		for i := 0; i < width; i++ {

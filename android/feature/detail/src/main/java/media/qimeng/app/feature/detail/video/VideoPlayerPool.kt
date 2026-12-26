@@ -529,6 +529,7 @@ class VideoPlayerPool @Inject constructor(
             getMediaSource = { item -> preloadRuntime?.preloadManager?.getMediaSource(item) },
             onDiscardUnrelated = { preloadRuntime?.preloadManager?.reset() },
         )
+        preloadRuntime?.loadControl?.setPreloadOwnedByActivePlayback(preloadedSource != null)
         if (preloadedSource != null) {
             player.setMediaSource(preloadedSource, startPositionMs)
         } else {
@@ -630,6 +631,7 @@ class VideoPlayerPool @Inject constructor(
         cancelPreloadOnlyIdleReleaseOnMain()
         val runtime = preloadRuntime
         preloadRuntime = null
+        runtime?.loadControl?.setPreloadOwnedByActivePlayback(false)
         posterPreloadTracker.clearAll { runtime?.preloadManager?.reset() }
         runtime?.preloadManager?.release()
     }
@@ -671,6 +673,7 @@ class VideoPlayerPool @Inject constructor(
         defaultTrackSelectionParameters?.let { defaults ->
             player.trackSelectionParameters = defaults
         }
+        preloadRuntime?.loadControl?.setPreloadOwnedByActivePlayback(false)
         posterPreloadTracker.clearAll {
             preloadRuntime?.preloadManager?.reset()
         }
@@ -715,6 +718,14 @@ class VideoPlayerPool @Inject constructor(
                     )
                 }
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            playerBreadcrumbs.onPlayWhenReadyChanged(
+                playWhenReady = playWhenReady,
+                positionMs = player.currentPosition,
+                telemetry = buildPlaybackTelemetry(player),
+            )
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {

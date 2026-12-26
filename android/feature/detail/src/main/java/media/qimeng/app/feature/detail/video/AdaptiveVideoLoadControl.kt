@@ -287,18 +287,42 @@ internal class AdaptiveVideoLoadControl private constructor(
     private val loadingByPlayer = ConcurrentHashMap<PlayerId, Boolean>()
     private val allocatorsByPlayer = ConcurrentHashMap<PlayerId, PlayerScopedAllocator>()
 
+    @Volatile
+    private var preloadOwnedByActivePlayback = false
+
+    /**
+     * 标记当前活跃播放是否接管了 `DefaultPreloadManager` 预创建的 `PreloadMediaPeriod`：
+     * Media3 复用 `PreloadMediaPeriod` 时其内部 `SampleQueue` 会继续向 `PlayerId.PRELOAD` 的
+     * allocator 申请块，因此接管期间活跃播放的字节硬顶与遥测必须合并计入 `PlayerId.PRELOAD`。
+     */
+    fun setPreloadOwnedByActivePlayback(owned: Boolean) {
+        preloadOwnedByActivePlayback = owned
+    }
+
     /** 只读观测指定 [PlayerId] 的独立已分配字节数。 */
     fun allocatedBytesFor(playerId: PlayerId): Int =
         allocatorsByPlayer[playerId]?.getTotalBytesAllocated() ?: 0
 
-    /** 只读观测所有非 [PlayerId.PRELOAD] 播放实例合计已分配字节数。 */
-    fun activePlaybackAllocatedBytes(): Int =
-        allocatorsByPlayer.entries
+    /** 只读观测活跃播放的已分配字节数（若已接管海报预加载源则合并计入 `PlayerId.PRELOAD`）。 */
+    fun activePlaybackAllocatedBytes(): Int {
+        val includePreload = preloadOwnedByActivePlayback
+        return allocatorsByPlayer.entries
             .asSequence()
-            .filter { (id, _) -> id != PlayerId.PRELOAD }
+            .filter { (id, _) -> includePreload || id != PlayerId.PRELOAD }
             .sumOf { (_, scoped) -> scoped.getTotalBytesAllocated().toLong() }
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
+    }
+
+    private fun effectiveAllocatedBytesFor(playerId: PlayerId): Int {
+        val ownBytes = allocatedBytesFor(playerId)
+        if (playerId == PlayerId.PRELOAD || !preloadOwnedByActivePlayback) {
+            return ownBytes
+        }
+        return (ownBytes.toLong() + allocatedBytesFor(PlayerId.PRELOAD).toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+    }
 
     override fun getAllocator(playerId: PlayerId): Allocator = scopedAllocatorFor(playerId)
 
@@ -346,7 +370,7 @@ internal class AdaptiveVideoLoadControl private constructor(
         val prevLoading = loadingByPlayer[parameters.playerId] ?: false
         val nextLoading = AdaptiveVideoBufferPolicy.evaluateShouldContinueLoading(
             profile = profile,
-            allocatedBytes = allocatedBytesFor(parameters.playerId),
+            allocatedBytes = effectiveAllocatedBytesFor(parameters.playerId),
             bufferedDurationUs = parameters.bufferedDurationUs,
             playbackSpeed = parameters.playbackSpeed,
             previousLoading = prevLoading,
@@ -364,7 +388,7 @@ internal class AdaptiveVideoLoadControl private constructor(
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
         AdaptiveVideoBufferPolicy.evaluateShouldStartPlayback(
             profile = policy.currentProfile(),
-            allocatedBytes = allocatedBytesFor(parameters.playerId),
+            allocatedBytes = effectiveAllocatedBytesFor(parameters.playerId),
             bufferedDurationUs = parameters.bufferedDurationUs,
             playbackSpeed = parameters.playbackSpeed,
             rebuffering = parameters.rebuffering,

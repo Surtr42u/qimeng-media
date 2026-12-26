@@ -286,4 +286,54 @@ class PlayerBreadcrumbTrackerTest {
         assertEquals("player_state", afterReset.name)
         assertFalse(afterReset.detail.orEmpty().contains("alloc=8/24MB"))
     }
+
+    @Test
+    fun `onPlayWhenReadyChanged cancels stall timer on pause and arms timer on resume while buffering`() = runTest {
+        var nowMs = 50_000L
+        val timeline = DiagnosticTimelineBuffer(clockMs = { nowMs }, maxEvents = 50)
+        val sender = RecordingBundleSender()
+        val manager = DiagnosticBundleManager(
+            sender = sender,
+            store = InMemoryDiagnosticBundleStore(),
+            timelineBuffer = timeline,
+            deviceContext = DiagnosticDeviceContext.EMPTY,
+            memoryInfoProvider = DiagnosticMemoryInfoProvider.EMPTY,
+            scopeCoroutineContext = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { nowMs },
+            monotonicClockMs = { nowMs },
+            uuidProvider = { "pwr-$nowMs" },
+        )
+        val tracker = PlayerBreadcrumbTracker(
+            timelineBuffer = timeline,
+            bundleManager = manager,
+            clockMs = { nowMs },
+            stallTimerContext = StandardTestDispatcher(testScheduler),
+        )
+
+        // 1) BUFFERING && pwr=true 武装定时器后，1.5s 时经 onPlayWhenReadyChanged(false) 暂停，不应误发停顿包
+        tracker.onAcquire("vid-pwr")
+        tracker.onPlaybackStateChanged("BUFFERING", 1_000L, playWhenReady = true, isPlaying = false)
+        advanceTimeBy(1_500L)
+        nowMs += 1_500L
+        runCurrent()
+        tracker.onPlayWhenReadyChanged(playWhenReady = false, positionMs = 1_000L)
+        advanceTimeBy(5_000L)
+        nowMs += 5_000L
+        runCurrent()
+        assertTrue("pause while buffering must cancel stall timer", sender.sent.isEmpty())
+
+        // 2) 仍在 BUFFERING 态经 onPlayWhenReadyChanged(true) 起播后，持续 3s 应实时武装并触发 PLAYER_STALL
+        tracker.onPlayWhenReadyChanged(
+            playWhenReady = true,
+            positionMs = 1_000L,
+            telemetry = "tier=MEDIUM buf=0ms alloc=18/36MB",
+        )
+        advanceTimeBy(PlayerBreadcrumbTracker.STALL_TRIGGER_THRESHOLD_MS)
+        nowMs += PlayerBreadcrumbTracker.STALL_TRIGGER_THRESHOLD_MS
+        runCurrent()
+        assertEquals(1, sender.sent.size)
+        val stallBundle = sender.sent.single()
+        assertEquals(DiagnosticTrigger.PLAYER_STALL, stallBundle.trigger)
+        assertTrue(stallBundle.summary.contains("alloc=18/36MB"))
+    }
 }
