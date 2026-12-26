@@ -61,6 +61,8 @@ _RETRYABLE_STALE_ERRORS = (
     ConnectionResetError,
     BrokenPipeError,
     ConnectionAbortedError,
+    ssl.SSLEOFError,
+    ssl.SSLZeroReturnError,
 )
 
 LENS_CONTENT_TYPES = {
@@ -692,6 +694,19 @@ def _send_on_connection(
     if conn.sock is not None:
         conn.sock.settimeout(timeout)
     lower_keys = {k.lower() for k in headers}
+    is_stream = body is not None and not isinstance(body, (bytes, bytearray, memoryview))
+    expected_length: int | None = None
+    if is_stream:
+        for key, value in headers.items():
+            if key.lower() == "content-length":
+                try:
+                    expected_length = int(str(value).strip())
+                except ValueError as exc:
+                    raise ValueError("invalid Content-Length for streaming body") from exc
+                break
+        if expected_length is None or expected_length < 0:
+            raise ValueError("streaming body requires non-negative Content-Length")
+
     conn.putrequest(
         method,
         target,
@@ -700,14 +715,21 @@ def _send_on_connection(
     )
     for key, value in headers.items():
         conn.putheader(key, value)
-    if body is not None and not isinstance(body, (bytes, bytearray, memoryview)):
-        # 流式上传由调用方显式声明 Content-Length，避免误切到 chunked。
+    if is_stream:
+        # 流式上传严格按声明 Content-Length 发送并校验 EOF，防止并发增减破坏 Keep-Alive 帧边界。
+        assert expected_length is not None
         conn.endheaders()
-        while True:
-            chunk = body.read(STREAM_CHUNK_BYTES)
+        remaining = expected_length
+        while remaining > 0:
+            chunk = body.read(min(STREAM_CHUNK_BYTES, remaining))
             if not chunk:
-                break
+                raise http.client.HTTPException("upload stream shorter than declared Content-Length")
+            if len(chunk) > remaining:
+                raise http.client.HTTPException("upload stream longer than declared Content-Length")
             conn.send(chunk)
+            remaining -= len(chunk)
+        if body.read(1):
+            raise http.client.HTTPException("upload stream longer than declared Content-Length")
     else:
         raw_body = b"" if body is None else bytes(body)
         if raw_body and "content-length" not in lower_keys:
@@ -747,7 +769,7 @@ def _open_pooled_response(
             if reused and attempt == 0 and upper_method in _IDEMPOTENT_RETRY_METHODS:
                 continue
             raise
-        except Exception:
+        except BaseException:
             pool.discard(conn)
             raise
     raise NetworkError("network_error")

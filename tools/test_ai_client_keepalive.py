@@ -124,11 +124,14 @@ def _make_keepalive_handler(*, delay: float = 0.0, redirect_base: str = ""):
 
             if parsed.path == "/api/v1/upload":
                 payload = json.dumps({"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
                 return
 
             if parsed.path == "/api/v1/multipart":
@@ -617,6 +620,168 @@ class KeepAlivePoolTests(unittest.TestCase):
             self.assertIsInstance(ctx, ssl.SSLContext)
             self.assertEqual(ssl.CERT_REQUIRED, ctx.verify_mode)
             self.assertTrue(ctx.check_hostname)
+
+    def test_upload_stream_shorter_than_content_length_fails_fast_and_discards_conn(self):
+        handler, _state = _make_keepalive_handler()
+        server, base = _start_server(handler)
+        pool = http_client._ConnectionPool(max_idle_per_key=2, idle_ttl_seconds=30.0)
+        try:
+            with http_client.ApiClient(base, SYNTHETIC_TOKEN, timeout=5.0, pool=pool) as api:
+                started = time.monotonic()
+                with self.assertRaises(http_client.NetworkError) as caught:
+                    api.upload(
+                        "/api/v1/upload",
+                        io.BytesIO(b"abc"),
+                        length=10,
+                        query={"libraryId": "lib-1", "filename": "short.bin"},
+                    )
+                elapsed = time.monotonic() - started
+                self.assertEqual("network_error", caught.exception.kind)
+                self.assertLess(elapsed, 2.0)
+                self.assertEqual(0, pool.idle_count(api._pool_key))
+                self.assertEqual("/api/v1/after", api.get("/api/v1/after")["path"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_upload_stream_longer_than_content_length_never_desyncs_pool(self):
+        handler, state = _make_keepalive_handler()
+        server, base = _start_server(handler)
+        pool = http_client._ConnectionPool(max_idle_per_key=2, idle_ttl_seconds=30.0)
+        try:
+            with http_client.ApiClient(base, SYNTHETIC_TOKEN, timeout=5.0, pool=pool) as api:
+                self.assertEqual("/api/v1/prime", api.get("/api/v1/prime")["path"])
+                with self.assertRaises(http_client.NetworkError) as caught:
+                    api.upload(
+                        "/api/v1/upload",
+                        io.BytesIO(b"0123456789EXTRA"),
+                        length=10,
+                        query={"libraryId": "lib-1", "filename": "long.bin"},
+                    )
+                self.assertEqual("network_error", caught.exception.kind)
+                self.assertEqual(0, pool.idle_count(api._pool_key))
+                # Ensure a custom stream ignoring read(n) is also rejected before sending extra bytes.
+                class _GreedyStream:
+                    def __init__(self):
+                        self.done = False
+
+                    def read(self, _n=-1):
+                        if self.done:
+                            return b""
+                        self.done = True
+                        return b"0123456789EXTRA"
+
+                with self.assertRaises(http_client.NetworkError) as caught2:
+                    api.upload(
+                        "/api/v1/upload",
+                        _GreedyStream(),
+                        length=10,
+                        query={"libraryId": "lib-1", "filename": "greedy.bin"},
+                    )
+                self.assertEqual("network_error", caught2.exception.kind)
+                self.assertEqual(0, pool.idle_count(api._pool_key))
+                # Subsequent request must succeed cleanly without frame desync.
+                self.assertEqual("/api/v1/after", api.get("/api/v1/after")["path"])
+                # Verify no EXTRA bytes ever reached the server.
+                for _m, path, _a, body in state["requests"]:
+                    if path == "/api/v1/upload":
+                        self.assertNotIn(b"EXTRA", body)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_upload_stream_requires_valid_non_negative_content_length(self):
+        pool = http_client._ConnectionPool(max_idle_per_key=1, idle_ttl_seconds=30.0)
+        fake_conn = mock.Mock()
+        fake_conn.sock = None
+        for bad_headers in ({}, {"Content-Length": "-1"}, {"Content-Length": "abc"}):
+            with self.assertRaises(ValueError):
+                http_client._send_on_connection(
+                    fake_conn,
+                    method="POST",
+                    target="/api/v1/upload",
+                    headers=bad_headers,
+                    body=io.BytesIO(b"x"),
+                    timeout=1.0,
+                )
+        fake_conn.putrequest.assert_not_called()
+        self.assertEqual(0, pool.idle_count())
+
+    def test_https_stale_tls_errors_retry_get_once_and_never_retry_post(self):
+        for exc_cls in (ssl.SSLEOFError, ssl.SSLZeroReturnError):
+            with self.subTest(exc_cls=exc_cls.__name__):
+                # 1) GET on reused TLS socket retries exactly once with force_fresh=True
+                conn1, conn2 = mock.Mock(), mock.Mock()
+                fake_resp = mock.Mock(status=200)
+                discarded = []
+                checkouts = []
+
+                def _checkout(_key, *, timeout, force_fresh=False):
+                    checkouts.append(force_fresh)
+                    return (conn1, True) if len(checkouts) == 1 else (conn2, False)
+
+                pool = mock.Mock()
+                pool.checkout.side_effect = _checkout
+                pool.discard.side_effect = discarded.append
+
+                with mock.patch.object(
+                    http_client,
+                    "_send_on_connection",
+                    side_effect=[exc_cls("stale tls"), fake_resp],
+                ) as send_mock:
+                    out_conn, out_resp = http_client._open_pooled_response(
+                        pool,
+                        ("https", "example.invalid", 443),
+                        method="GET",
+                        target="/api/v1/healthz",
+                        headers={},
+                        body=None,
+                        timeout=5.0,
+                    )
+                self.assertIs(conn2, out_conn)
+                self.assertIs(fake_resp, out_resp)
+                self.assertEqual([False, True], checkouts)
+                self.assertEqual([conn1], discarded)
+                self.assertEqual(2, send_mock.call_count)
+
+                # 2) POST on reused TLS socket discards and performs ZERO retries
+                conn_post = mock.Mock()
+                pool_post = mock.Mock()
+                pool_post.checkout.return_value = (conn_post, True)
+                with mock.patch.object(
+                    http_client,
+                    "_send_on_connection",
+                    side_effect=exc_cls("stale tls during post"),
+                ) as send_post:
+                    with self.assertRaises(exc_cls):
+                        http_client._open_pooled_response(
+                            pool_post,
+                            ("https", "example.invalid", 443),
+                            method="POST",
+                            target="/api/v1/mutate",
+                            headers={},
+                            body=b"{}",
+                            timeout=5.0,
+                        )
+                self.assertEqual(1, send_post.call_count)
+                pool_post.discard.assert_called_once_with(conn_post)
+
+    def test_open_pooled_response_discards_conn_on_base_exception(self):
+        conn = mock.Mock()
+        pool = mock.Mock()
+        pool.checkout.return_value = (conn, True)
+        with mock.patch.object(http_client, "_send_on_connection", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                http_client._open_pooled_response(
+                    pool,
+                    ("http", "127.0.0.1", 8420),
+                    method="GET",
+                    target="/api/v1/healthz",
+                    headers={},
+                    body=None,
+                    timeout=5.0,
+                )
+        pool.discard.assert_called_once_with(conn)
 
 
 if __name__ == "__main__":
