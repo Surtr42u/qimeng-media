@@ -135,7 +135,7 @@ class StatsViewModel @Inject constructor(
 
     fun retry() = loadRange(_uiState.value.selectedRange, silent = false)
 
-    private fun loadRange(option: StatsRangeOption, silent: Boolean) {
+    private fun loadRange(option: StatsRangeOption, silent: Boolean = false) {
         requestJob?.cancel()
         val requestId = ++windowRequestId
         if (!silent) {

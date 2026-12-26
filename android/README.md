@@ -24,7 +24,7 @@
 
 - **技术栈**：Kotlin + Jetpack Compose (M3) + Hilt + Coroutine/Flow + Navigation Compose + Coil 3 + Media3/ExoPlayer + Room（客户端离线事件队列，非业务数据源）+ DataStore + WorkManager + 生成 SDK `media.qimeng.sdk`（`minSdk 26`，`namespace media.qimeng.app`）。
 - **纯客户端收口（Phase 1）**：Android 仅连 PC/NAS 服务端，不复算业务规则；原内嵌服务/跨端备份/充电扫描/词表同步均已退役。保留 `MANAGE_EXTERNAL_STORAGE` 专用于「上传归档文件夹」；媒体扫描完全由服务端执行（见 [服务端扫描说明](../server/README.md#媒体库后台扫描)）。
-- **外观、转场与键盘基线**：`Obsidian Clean` 底幕（日 `#F7F8FA`/`#FFFFFF`、夜 `#111216`/`#181A20`，暗炭玻璃 `#1A1D26` 融合 `FloatingTabDock`）配中性墨灰/珍珠灰主色（`#2B2E38`/`#DCE0EC`，`#53A4E8` 专供图表/占比条）；Compose BOM `2026.12.00` + M3 `1.5.0`（`backdrop 2.0.1`）；四 Tab 0ms 瞬切，pushed 覆盖页不透明底幕滑入滑出，详情纯淡入淡出防 `ZoomImageView` 错位；`MainActivity` `adjustResize` 接管 IME。
+- **外观、转场与键盘基线**：`Obsidian Clean` 底幕（日 `#F7F8FA`/`#FFFFFF`、夜 `#111216`/`#181A20`，暗炭玻璃 `#1A1D26`）配中性主色（`#2B2E38`/`#DCE0EC`，`#53A4E8` 供图表）；Compose BOM `2026.12.00` + M3 `1.5.0`（`backdrop 2.0.1`）；四 Tab 0ms 瞬切，pushed 覆盖页不透明底幕滑入，详情纯淡入防 `ZoomImageView` 错位；`MainActivity` `adjustResize`。
 - **视频外挂字幕**：`VideoPlayerState` 将 `AssetDetail.subtitles` 装配为 `MediaItem.SubtitleConfiguration`（ass/ssa→`TEXT_SSA`、srt→`APPLICATION_SUBRIP`、vtt→`TEXT_VTT`，直用签名 URL 与服务端 `label`/`isDefault`）；视频尺寸回调且离开 IDLE 前先 `INVISIBLE` 隐藏 `SubtitleView` 防首帧字号放大 3~4 倍；`SubtitleFonts.kt` 经 `Typeface.CustomFallbackBuilder`（API 29+）配置拉丁→Liberation、汉字→Noto 备用链（见 [FONTS](../docs/FONTS.md)）。
 - **角色消歧（D-12）**：`SdkMappers.toFacetOption` 透传 `sourceName`，`FourDimPills` 与 `AlbumFilter.resolvedSourceParam` 统一驱动相册/收藏/历史/作者集合四页的 `角色 (出处)` 消歧与查询联动。
 
