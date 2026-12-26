@@ -219,4 +219,60 @@ class DetailPreloadPolicyTest {
             planned.map { it.assetId to it.mode },
         )
     }
+
+    @Test
+    fun `视频态跳过超16MiB或超4096px邻位大图并保留普通图与邻位视频海报`() {
+        val normalImg = target("normal", size = 4L * 1024 * 1024, dims = ImageDims(2048, 2048))
+        val boundaryImg = target(
+            "boundary",
+            size = DetailPreloadPolicy.MAX_ORIGINAL_PREFETCH_BYTES,
+            dims = ImageDims(4096, 4096),
+        )
+        val overSizeImg = target(
+            "overSize",
+            size = DetailPreloadPolicy.MAX_ORIGINAL_PREFETCH_BYTES + 1L,
+            dims = ImageDims(3000, 3000),
+        )
+        val overDimsImg = target("overDims", size = 8L * 1024 * 1024, dims = ImageDims(4097, 2000))
+        val videoPoster = target("poster", size = 80L * 1024 * 1024, dims = ImageDims(7680, 4320), video = true)
+        val candidates = listOf(normalImg, boundaryImg, overSizeImg, overDimsImg, videoPoster)
+
+        // 当前为视频态：跳过 >16 MiB 与 >4096px 邻位图片（即便开启原图盘缓存），保留普通/边界图与邻位视频海报
+        val videoPlanned = DetailPreloadPolicy.eligibleTargets(
+            targets = candidates,
+            heapUsedRatio = 0.2f,
+            memoryPressure = MemoryPressure.NORMAL,
+            estimatedTransferSeconds = { 0.5 },
+            diskCacheEnabled = true,
+            isCurrentVideo = true,
+        )
+        assertEquals(
+            listOf(
+                "normal" to PreloadMode.MEMORY_AND_DISK,
+                "boundary" to PreloadMode.MEMORY_AND_DISK,
+                "poster" to PreloadMode.MEMORY_AND_DISK,
+            ),
+            videoPlanned.map { it.assetId to it.mode },
+        )
+
+        // 非视频态（默认）：大图仍按既有分级进入 DISK_ONLY / BASE_AND_DISK
+        val imagePlanned = DetailPreloadPolicy.eligibleTargets(
+            targets = candidates,
+            heapUsedRatio = 0.2f,
+            memoryPressure = MemoryPressure.NORMAL,
+            estimatedTransferSeconds = { 0.5 },
+            diskCacheEnabled = true,
+            isCurrentVideo = false,
+        )
+        assertEquals(
+            listOf(
+                "normal" to PreloadMode.MEMORY_AND_DISK,
+                "boundary" to PreloadMode.MEMORY_AND_DISK,
+                "overSize" to PreloadMode.DISK_ONLY,
+                "overDims" to PreloadMode.BASE_AND_DISK,
+                "poster" to PreloadMode.MEMORY_AND_DISK,
+            ),
+            imagePlanned.map { it.assetId to it.mode },
+        )
+    }
 }

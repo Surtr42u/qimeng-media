@@ -9,14 +9,16 @@ import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocation
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.roundToLong
 import media.qimeng.app.core.data.prefetch.BandwidthTier
 
-/** 自适应视频缓冲档位（按序递增：速率越弱或重缓冲后，抬高缓冲时长但仍受 32 MiB 硬顶限制）。 */
+/** 自适应视频缓冲档位（按序递增：速率越弱或重缓冲后，抬高缓冲时长但仍受 48 MiB 硬顶限制）。 */
 internal enum class VideoBufferTier {
     FAST,
     MEDIUM,
@@ -30,8 +32,8 @@ internal enum class VideoBufferTier {
 }
 
 /**
- * 不可变视频缓冲配置快照（P6.5-4c / 根因 #11）：
- * `prioritizeTimeOverSizeThresholds` 强制为 `false`，确保 `targetBufferBytes`（24~32 MiB）
+ * 不可变视频缓冲配置快照（P6.5-4c / 根因 #11 / OBS-2）：
+ * `prioritizeTimeOverSizeThresholds` 强制为 `false`，确保 `targetBufferBytes`（24~48 MiB）
  * 作为绝对硬顶截断超额预拉，防止 5 GHz 下狂拉数 GB 数据与百兆 LOS 堆垃圾。
  */
 internal data class VideoBufferProfile(
@@ -45,7 +47,7 @@ internal data class VideoBufferProfile(
 ) {
     init {
         require(targetBufferBytes in MIN_TARGET_BUFFER_BYTES..MAX_TARGET_BUFFER_BYTES) {
-            "targetBufferBytes ($targetBufferBytes) must stay within 24..32 MiB"
+            "targetBufferBytes ($targetBufferBytes) must stay within 24..48 MiB"
         }
         require(!prioritizeTimeOverSizeThresholds) {
             "prioritizeTimeOverSizeThresholds must be false so byte cap stays hard"
@@ -57,15 +59,15 @@ internal data class VideoBufferProfile(
 
     companion object {
         const val MIN_TARGET_BUFFER_BYTES = 24 * 1024 * 1024
-        const val MAX_TARGET_BUFFER_BYTES = 32 * 1024 * 1024
+        const val MAX_TARGET_BUFFER_BYTES = 48 * 1024 * 1024
     }
 }
 
 /**
  * 纯逻辑自适应缓冲策略（无 Android 依赖，JVM 单测直测）：
  * - `FAST`（5 GHz）：`10s / 15s`、`1s / 2s`、`24 MiB`；
- * - `MEDIUM`（2.4 GHz）：`12s / 20s`、`1.5s / 2.5s`、`28 MiB`；
- * - `SLOW`（弱网或连续重缓冲升档）：`15s / 30s`、`2s / 4s`、`32 MiB` 硬顶。
+ * - `MEDIUM`（2.4 GHz）：`12s / 20s`、`1.5s / 2.5s`、`36 MiB`；
+ * - `SLOW`（弱网或连续重缓冲升档）：`15s / 30s`、`2s / 4s`、`48 MiB` 硬顶。
  */
 internal class AdaptiveVideoBufferPolicy(
     private val bandwidthTierProvider: () -> BandwidthTier,
@@ -118,7 +120,7 @@ internal class AdaptiveVideoBufferPolicy(
             maxBufferMs = 20_000,
             bufferForPlaybackMs = 1_500,
             bufferForPlaybackAfterRebufferMs = 2_500,
-            targetBufferBytes = 28 * 1024 * 1024,
+            targetBufferBytes = 36 * 1024 * 1024,
             prioritizeTimeOverSizeThresholds = false,
         )
 
@@ -128,7 +130,7 @@ internal class AdaptiveVideoBufferPolicy(
             maxBufferMs = 30_000,
             bufferForPlaybackMs = 2_000,
             bufferForPlaybackAfterRebufferMs = 4_000,
-            targetBufferBytes = 32 * 1024 * 1024,
+            targetBufferBytes = 48 * 1024 * 1024,
             prioritizeTimeOverSizeThresholds = false,
         )
 
@@ -250,10 +252,11 @@ internal class RebufferDetector(
 }
 
 /**
- * 字节封顶自适应 Media3 [LoadControl]（P6.5-4c / 根因 #11）：
+ * 字节封顶自适应 Media3 [LoadControl]（P6.5-4c / 根因 #11 / OBS-2）：
  * 显式转发 [LoadControl] 全部非废弃接口方法至 [DefaultLoadControl]（禁止使用 Kotlin `: LoadControl by delegate`，
  * 否则 Java 接口 `default` 方法不会被委托并直接回落抛出 `IllegalStateException`），
- * 并在每次加载/起播裁决时实时读取 [AdaptiveVideoBufferPolicy] 的当前档位配置（硬顶 `24~32 MiB` 且字节上限优先）。
+ * 通过 [PlayerScopedAllocator] 委托共享 [DefaultAllocator] 按 [PlayerId] 隔离记账（不破坏内存池复用），
+ * 并在每次加载/起播裁决时实时读取 [AdaptiveVideoBufferPolicy] 的当前档位配置（硬顶 `24~48 MiB` 且字节上限优先）。
  */
 @UnstableApi
 internal class AdaptiveVideoLoadControl private constructor(
@@ -282,8 +285,22 @@ internal class AdaptiveVideoLoadControl private constructor(
     )
 
     private val loadingByPlayer = ConcurrentHashMap<PlayerId, Boolean>()
+    private val allocatorsByPlayer = ConcurrentHashMap<PlayerId, PlayerScopedAllocator>()
 
-    override fun getAllocator(playerId: PlayerId): Allocator = delegate.getAllocator(playerId)
+    /** 只读观测指定 [PlayerId] 的独立已分配字节数。 */
+    fun allocatedBytesFor(playerId: PlayerId): Int =
+        allocatorsByPlayer[playerId]?.getTotalBytesAllocated() ?: 0
+
+    /** 只读观测所有非 [PlayerId.PRELOAD] 播放实例合计已分配字节数。 */
+    fun activePlaybackAllocatedBytes(): Int =
+        allocatorsByPlayer.entries
+            .asSequence()
+            .filter { (id, _) -> id != PlayerId.PRELOAD }
+            .sumOf { (_, scoped) -> scoped.getTotalBytesAllocated().toLong() }
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+
+    override fun getAllocator(playerId: PlayerId): Allocator = scopedAllocatorFor(playerId)
 
     override fun onPrepared(playerId: PlayerId) {
         delegate.onPrepared(playerId)
@@ -304,6 +321,7 @@ internal class AdaptiveVideoLoadControl private constructor(
 
     override fun onReleased(playerId: PlayerId) {
         loadingByPlayer.remove(playerId)
+        allocatorsByPlayer.remove(playerId)
         delegate.onReleased(playerId)
     }
 
@@ -328,13 +346,16 @@ internal class AdaptiveVideoLoadControl private constructor(
         val prevLoading = loadingByPlayer[parameters.playerId] ?: false
         val nextLoading = AdaptiveVideoBufferPolicy.evaluateShouldContinueLoading(
             profile = profile,
-            allocatedBytes = allocator.totalBytesAllocated,
+            allocatedBytes = allocatedBytesFor(parameters.playerId),
             bufferedDurationUs = parameters.bufferedDurationUs,
             playbackSpeed = parameters.playbackSpeed,
             previousLoading = prevLoading,
         )
-        if (loadingByPlayer.size > MAX_TRACKED_PLAYERS) {
-            loadingByPlayer.clear()
+        if (loadingByPlayer.size >= MAX_TRACKED_PLAYERS && !loadingByPlayer.containsKey(parameters.playerId)) {
+            val evictKey = loadingByPlayer.keys.firstOrNull {
+                it != PlayerId.PRELOAD && loadingByPlayer[it] != true
+            } ?: loadingByPlayer.keys.firstOrNull { it != parameters.playerId }
+            evictKey?.let(loadingByPlayer::remove)
         }
         loadingByPlayer[parameters.playerId] = nextLoading
         return nextLoading
@@ -343,11 +364,86 @@ internal class AdaptiveVideoLoadControl private constructor(
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
         AdaptiveVideoBufferPolicy.evaluateShouldStartPlayback(
             profile = policy.currentProfile(),
-            allocatedBytes = allocator.totalBytesAllocated,
+            allocatedBytes = allocatedBytesFor(parameters.playerId),
             bufferedDurationUs = parameters.bufferedDurationUs,
             playbackSpeed = parameters.playbackSpeed,
             rebuffering = parameters.rebuffering,
         )
+
+    private fun scopedAllocatorFor(playerId: PlayerId): PlayerScopedAllocator {
+        allocatorsByPlayer[playerId]?.let { return it }
+        if (allocatorsByPlayer.size >= MAX_TRACKED_PLAYERS) {
+            val evictKey = allocatorsByPlayer.entries
+                .firstOrNull { (id, scoped) ->
+                    id != PlayerId.PRELOAD && loadingByPlayer[id] != true && scoped.getTotalBytesAllocated() == 0
+                }?.key
+                ?: allocatorsByPlayer.keys.firstOrNull { it != PlayerId.PRELOAD && loadingByPlayer[it] != true }
+                ?: allocatorsByPlayer.keys.firstOrNull { it != playerId }
+            evictKey?.let(allocatorsByPlayer::remove)
+        }
+        return allocatorsByPlayer.computeIfAbsent(playerId) { PlayerScopedAllocator(allocator) }
+    }
+
+    /**
+     * 按 [PlayerId] 独立记账的 [Allocator] 包装器：
+     * 实际内存块仍由共享 [DefaultAllocator] 分配与回收复用，避免多池碎片；
+     * 仅隔离净分配字节计数（下限 clamp 到 0），防止 `PlayerId.PRELOAD` 占用挤占活跃播放预算。
+     */
+    private class PlayerScopedAllocator(
+        private val delegate: DefaultAllocator,
+    ) : Allocator {
+        private val allocatedBytes = AtomicInteger(0)
+
+        override fun allocate(): Allocation {
+            val allocation = delegate.allocate()
+            incrementBytes(delegate.individualAllocationLength)
+            return allocation
+        }
+
+        override fun release(allocation: Allocation) {
+            delegate.release(allocation)
+            decrementBytes(delegate.individualAllocationLength.toLong())
+        }
+
+        override fun release(allocationNode: Allocator.AllocationNode) {
+            var nodeCount = 0
+            var cursor: Allocator.AllocationNode? = allocationNode
+            while (cursor != null) {
+                nodeCount++
+                cursor = cursor.next()
+            }
+            delegate.release(allocationNode)
+            if (nodeCount > 0) {
+                decrementBytes(nodeCount.toLong() * delegate.individualAllocationLength.toLong())
+            }
+        }
+
+        override fun trim() {
+            delegate.trim()
+        }
+
+        override fun getTotalBytesAllocated(): Int = allocatedBytes.get()
+
+        override fun getIndividualAllocationLength(): Int = delegate.individualAllocationLength
+
+        private fun incrementBytes(bytes: Int) {
+            if (bytes <= 0) return
+            while (true) {
+                val current = allocatedBytes.get()
+                val next = (current.toLong() + bytes.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                if (allocatedBytes.compareAndSet(current, next)) return
+            }
+        }
+
+        private fun decrementBytes(bytes: Long) {
+            if (bytes <= 0L) return
+            while (true) {
+                val current = allocatedBytes.get()
+                val next = (current.toLong() - bytes).coerceAtLeast(0L).toInt()
+                if (allocatedBytes.compareAndSet(current, next)) return
+            }
+        }
+    }
 
     private companion object {
         const val MAX_TRACKED_PLAYERS = 8

@@ -148,19 +148,32 @@ object DetailPreloadPolicy {
         }
     }
 
-    /** 详情到齐后按内存水位、实测带宽预估耗时与原图盘开关统一裁决实际预热清单与模式。 */
+    /**
+     * 详情到齐后按内存水位、实测带宽预估耗时与原图盘开关统一裁决实际预热清单与模式。
+     *
+     * 当 [isCurrentVideo] 为 true 时，跳过体积超过 [MAX_ORIGINAL_PREFETCH_BYTES] 或长边超过
+     * [HUGE_IMAGE_LONG_SIDE] 的邻位图片目标，避免视频海报态预拉超大原图抢占起播带宽；
+     * 普通邻位图片与邻位视频海报照常保留。
+     */
     fun eligibleTargets(
         targets: List<DetailPreloadTarget>,
         heapUsedRatio: Float,
         memoryPressure: MemoryPressure = MemoryPressure.NORMAL,
         estimatedTransferSeconds: (Long) -> Double? = { null },
         diskCacheEnabled: Boolean = false,
+        isCurrentVideo: Boolean = false,
     ): List<DetailPreloadTarget> {
         var uncertainMemoryCount = 0
         var hugeBaseCount = 0
         var diskOnlyCount = 0
         val result = ArrayList<DetailPreloadTarget>(targets.size)
         for (target in targets) {
+            if (isCurrentVideo && !target.isVideo) {
+                val dims = target.dims?.takeIf { it.width > 0 && it.height > 0 }
+                val isHugeByDims = dims != null && maxOf(dims.width, dims.height) > HUGE_IMAGE_LONG_SIDE
+                val isHugeByBytes = target.sizeBytes != null && target.sizeBytes > MAX_ORIGINAL_PREFETCH_BYTES
+                if (isHugeByDims || isHugeByBytes) continue
+            }
             val estSec = target.sizeBytes?.let(estimatedTransferSeconds)
             var mode = decidePreloadMode(
                 target = target,

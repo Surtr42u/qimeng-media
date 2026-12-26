@@ -394,12 +394,14 @@ fun DetailScreen(
         }
     }
     // 在组合阶段读取就绪/生命周期状态，状态变化才会触发队列更新；不能只在SideEffect里读取。
-    val preloadEnabled = isResumed && !playerActive && (imageReady || state.asset?.mediaType == MediaKind.VIDEO)
+    val isCurrentVideo = state.asset?.mediaType == MediaKind.VIDEO
+    val preloadEnabled = isResumed && !playerActive && (imageReady || isCurrentVideo)
+    val preloadMaxConcurrency = if (isCurrentVideo) 1 else state.preloadConcurrency
     SideEffect {
         preloadQueue.update(
             state.preloadTargets,
             enabled = preloadEnabled,
-            maxConcurrency = state.preloadConcurrency,
+            maxConcurrency = preloadMaxConcurrency,
         )
     }
     DisposableEffect(preloadQueue, lifecycleOwner) {

@@ -29,6 +29,20 @@ interface DiagnosticDeviceContext {
     }
 }
 
+/** 纯函数应用版本规范化：同时存在 `versionName` 与正数 `versionCode` 时格式化为 `name (code)`，并钳制到 32 字符。 */
+internal fun formatDiagnosticAppVersion(
+    versionName: String?,
+    versionCode: Long?,
+): String? {
+    val cleanName = versionName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val combined = if (versionCode != null && versionCode > 0L) {
+        "$cleanName ($versionCode)"
+    } else {
+        cleanName
+    }
+    return combined.take(ClientLogRecorder.APP_VERSION_MAX_CHARS)
+}
+
 /** 纯函数设备型号规范化：仅使用 manufacturer/model，避免重复前缀并钳制到协议长度上限。 */
 internal fun formatDiagnosticDeviceModel(
     manufacturer: String?,
@@ -101,8 +115,13 @@ class AndroidDiagnosticDeviceContext @Inject constructor(
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(context.packageName, 0)
         }
-        info.versionName?.trim()?.takeIf { it.isNotEmpty() }
-            ?.take(ClientLogRecorder.APP_VERSION_MAX_CHARS)
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+        formatDiagnosticAppVersion(info.versionName, versionCode)
     }.getOrNull()
 
     private fun resolveBuildRevision(context: Context): String? = runCatching {
