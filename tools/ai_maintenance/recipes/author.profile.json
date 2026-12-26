@@ -12,7 +12,7 @@
     "properties": {
       "authorId": {"type": "string", "description": "作者 ID"},
       "profile": {"type": "object", "description": "待写入的公开档案字段"},
-      "avatarPath": {"type": "string", "description": "可选：本地已校验头像文件路径（§21.4 离线缓存写入）"}
+      "avatarPath": {"type": "string", "description": "本地已下载校验的头像文件路径（profile 含非空 avatarUrl 时必闭环：先调 research.tool(action='avatar_fetch') 下载，再供 author.avatar.update 写入离线缓存，§21.4）"}
     },
     "required": ["authorId", "profile"]
   },
@@ -43,7 +43,7 @@
     {
       "id": "avatarUpdate",
       "tool": "author.avatar.update",
-      "note": "可选：写入离线头像缓存并回读验证",
+      "note": "含非空 avatarUrl 时必闭环：先 research.tool(action='avatar_fetch') 本地下载，再写入离线头像缓存并 verifyReadback=true 校验",
       "when": {"notEmpty": "$inputs.avatarPath"},
       "input": {"authorId": "$inputs.authorId", "avatarPath": "$inputs.avatarPath", "verifyReadback": true}
     },

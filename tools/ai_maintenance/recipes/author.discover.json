@@ -15,7 +15,7 @@
       "mediaPath": {"type": "string", "description": "可选：作品媒体绝对路径"},
       "existingAuthorId": {"type": "string", "description": "可选：已有作者 ID"},
       "assetId": {"type": "string", "description": "可选：待关联资产 ID"},
-      "avatarPath": {"type": "string", "description": "可选：本地已校验头像文件路径（供 author.avatar.update 写入离线缓存）"}
+      "avatarPath": {"type": "string", "description": "本地已下载校验的头像文件路径（profileChanges 含非空 avatarUrl 时必填闭环：先调 research.tool(action='avatar_fetch') 下载，再供 author.avatar.update 写入离线缓存）"}
     },
     "required": ["nameHint", "profileChanges"]
   },
@@ -66,7 +66,7 @@
     {
       "id": "avatarUpdate",
       "tool": "author.avatar.update",
-      "note": "可选：写入作者离线头像缓存并回读校验（§21.4）",
+      "note": "含非空 avatarUrl 时必闭环：先 research.tool(action='avatar_fetch') 本地下载，再写入离线头像缓存并 verifyReadback=true 校验（§21.4）",
       "when": {"notEmpty": "$inputs.avatarPath"},
       "input": {"authorId": "$steps.resolveAuthor.output.value", "avatarPath": "$inputs.avatarPath", "verifyReadback": true}
     },

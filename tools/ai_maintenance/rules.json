@@ -85,7 +85,8 @@
         "命名：{出处}  {角色} {编号}.ext（组图加 ({页})）；系列 {出处}  {系列} {序}.ext（改基名回写 characters）；多版加 ({版})。",
         "入库：files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local', ≤100, library.write)；跨机/无读根兜底 upload(asset.upload, 串联 asset.update)。",
         "自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置；未识别作者关联「其他搁置」。",
-        "图集打标纪律：先 library.manage(action='tags', scope='image') 查现有 13 根层级树；优先选具体 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。"
+        "图集打标纪律：先 library.manage(action='tags', scope='image') 查现有 13 根层级树；优先选具体 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。",
+        "新建作者闭环：author.upsert(create→profile) 若设 avatarUrl，必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true) 缓存离线头像。"
       ]
     },
     "cos_pack_ingest": {
@@ -126,7 +127,7 @@
         "全原生自包含流程：status（脱敏自检环境/依赖/断点）→ fetch（增量抓暂存）→ review（查看待审/本地删图）→ reject（固化拒收防复活）→ push（仅推电脑 COS 库）。",
         "断点与防呆：推文 ID+图序键（v2）、置顶乱序不提前 break、SHA-256 去重复用、目标别名匹配、[撤回珍藏] 永久保护禁删禁拒收。",
         "push 固定经 Go POST /api/v1/libraries/{id}/ingest-local/batch 仅入电脑 COS 库（支持 dryRun=true），彻底移除老式 ADB 同步手机。",
-        "查博主用 author.query(type='cos', q=handle)，读 X 链接看 profile.xProfile，绝不调用常规 /sources；离线补头像用 author.avatar.update。",
+        "查博主用 author.query(type='cos', q=handle)，读 X 链接看 profile.xProfile，绝不调用常规 /sources；设 avatarUrl 后必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true) 落盘头像缓存。",
         "遇 401/403/429 立即中止抓取且不推进断点；Cookie 与注册表路径仅读环境变量，绝不写入仓库或日志。"
       ]
     },
@@ -247,7 +248,7 @@
         "COS 隔离：COS 作者由目录扫描派生，读 X 链接只看 profile.xProfile，绝不调用 /sources，不支持建档/改名/合并/资产作者关联。",
         "一步建档/维护：author.upsert 支持 create/profile/sources/rename（均支持 dryRun=true）；merge 不可撤销，必须 confirm=true。",
         "新建常规作者后须补齐公开档案（nickname/biography/homepageUrl/avatarUrl/evidenceUrls/xProfile），不得留空档案。",
-        "离线头像缓存（§21.4）：fake-IP/代理环境或离线补头像时，调 author.avatar.update 写入服务端缓存（本地校 PNG/JPEG/GIF/WebP 魔数与 ≤2MiB，支持 dryRun 与 verifyReadback=true 离线回读），已彻底替代退役的 v2 便携备份导入。"
+        "头像必闭环（§21.4）：凡设置/更新非空 avatarUrl，必须紧接 research.tool(action='avatar_fetch', urls=[...], outDir=...) 本地下载，再调 author.avatar.update(..., verifyReadback=true) 落盘离线缓存（校验 PNG/JPEG/GIF/WebP ≤2MiB），勿只存外链 URL。"
       ]
     }
   },
@@ -415,7 +416,7 @@
         "otherLinks"
       ],
       "rules": [
-        "普通 GET /profile 绝不返回头像二进制正文；离线头像缓存经 PUT /api/v1/authors/{authorId}/profile/avatar（工具 author.avatar.update）受控写入。",
+        "普通 GET /profile 绝不返回头像二进制正文；凡写入非空 avatarUrl，须紧接着调 research.tool(action='avatar_fetch') 本地拉取并经 author.avatar.update(..., verifyReadback=true) 写入离线头像缓存。",
         "人工已填字段受保护；自动填充默认 status=candidate，只有用户明确复核后才升为 verified。",
         "COS 作者只读 profile.xProfile，不调用 /sources。"
       ]
@@ -435,7 +436,7 @@
     "avatarUpdate": {
       "implementationStatus": "implemented",
       "endpoint": "PUT /api/v1/authors/{authorId}/profile/avatar",
-      "summary": "经 author.avatar.update 写入离线头像缓存（校验 PNG/JPEG/GIF/WebP 魔数与 ≤2MiB，支持 dryRun 与 verifyReadback 离线回读），彻底替代已退役的 v2 便携备份导入路径（§21.4）。"
+      "summary": "凡设置非空 avatarUrl 后必须闭环执行：research.tool(action='avatar_fetch') 本地下载 → author.avatar.update 写入离线头像缓存（校验 PNG/JPEG/GIF/WebP 魔数与 ≤2MiB，verifyReadback=true 回读校验，§21.4）。"
     },
     "sources": {
       "implementationStatus": "implemented",

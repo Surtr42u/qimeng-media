@@ -381,6 +381,19 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
                 self.assertIn("L2/L3", joined)
                 self.assertIn("扁平根标签", joined)
 
+    def test_avatar_cache_closure_guidance_in_author_ingest_and_x_cos_guides(self):
+        rules = rulepack.load_rules(RULES)
+        for scene in ("author", "regular_ingest", "x_cos_archive"):
+            for source_rules in (rules, {}):
+                card = guides.render_guide(scene, rules=source_rules)
+                raw = json.dumps(card, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B")
+                self.assertFalse(card.get("truncated", False), f"{scene} truncated")
+                joined = "\n".join(card["rules"])
+                self.assertIn("avatar_fetch", joined, scene)
+                self.assertIn("author.avatar.update", joined, scene)
+                self.assertIn("verifyReadback=true", joined, scene)
+
 
 class EnvPathsRedactionTests(unittest.TestCase):
     SEVEN_VARS = (
@@ -786,6 +799,106 @@ class Section21AvatarUpdateTests(unittest.TestCase):
                     ctx, {"authorId": "au-2", "avatarPath": str(bad), "dryRun": True}
                 )
             self.assertEqual("INVALID_INPUT", caught.exception.code)
+
+    def test_author_upsert_create_and_profile_emit_avatar_cache_next_action(self):
+        avatar_url = "https://example.invalid/u.png"
+        base_profile = {
+            "authorId": "au-1",
+            "revision": 1,
+            "nickname": "Orig",
+            "biography": "",
+            "avatarUrl": "",
+            "homepageUrl": "",
+            "evidenceUrls": [],
+            "status": "empty",
+            "autoRefresh": False,
+            "feedUrl": "",
+            "trackUpdates": False,
+        }
+
+        # 1) create applied -> emits nextAction naming profile + avatar_fetch + author.avatar.update
+        client = _StubClient(
+            post_map={"/api/v1/authors": {"id": "au-new", "displayName": "NewAuthor"}},
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+        dry_create = tools_author_v2.author_upsert(ctx, {"action": "create", "displayName": "NewAuthor", "dryRun": True})
+        self.assertNotIn("nextAction", dry_create)
+        created = tools_author_v2.author_upsert(ctx, {"action": "create", "displayName": "NewAuthor"})
+        self.assertEqual("applied", created["status"])
+        self.assertIn("author.upsert(action='profile'", created["nextAction"])
+        self.assertIn("avatar_fetch", created["nextAction"])
+        self.assertIn("author.avatar.update", created["nextAction"])
+        self.assertIn("verifyReadback=true", created["nextAction"])
+        self.assertIn("au-new", created["nextAction"])
+
+        # 2) profile applied with changed non-empty avatarUrl -> avatarCacheRequired=True + nextAction
+        prof_with_url = dict(base_profile, avatarUrl=avatar_url, revision=2)
+        c2 = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(base_profile)},
+            put_map={"/api/v1/authors/au-1/profile": dict(prof_with_url)},
+        )
+        dry_prof = tools_author_v2.author_upsert(
+            ToolContext(client=c2, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}, "dryRun": True},
+        )
+        self.assertNotIn("nextAction", dry_prof)
+        self.assertNotIn("avatarCacheRequired", dry_prof)
+        applied_prof = tools_author_v2.author_upsert(
+            ToolContext(client=c2, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}},
+        )
+        self.assertTrue(applied_prof["avatarCacheRequired"])
+        self.assertIn("research.tool(action='avatar_fetch'", applied_prof["nextAction"])
+        self.assertIn(avatar_url, applied_prof["nextAction"])
+        self.assertIn("author.avatar.update", applied_prof["nextAction"])
+        self.assertIn("verifyReadback=true", applied_prof["nextAction"])
+
+        # 3) profile applied with empty avatarUrl -> NO nextAction / NO avatarCacheRequired
+        c_empty = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(base_profile)},
+            put_map={"/api/v1/authors/au-1/profile": dict(base_profile, biography="bio", revision=2)},
+        )
+        applied_empty = tools_author_v2.author_upsert(
+            ToolContext(client=c_empty, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"biography": "bio"}},
+        )
+        self.assertNotIn("nextAction", applied_empty)
+        self.assertNotIn("avatarCacheRequired", applied_empty)
+
+        # 4) profile unchanged with avatarCached=False -> emits nextAction; avatarCached=True -> silent
+        c_uncached = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, avatarCached=False)},
+        )
+        unchanged_uncached = tools_author_v2.author_upsert(
+            ToolContext(client=c_uncached, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}},
+        )
+        self.assertEqual("unchanged", unchanged_uncached["status"])
+        self.assertTrue(unchanged_uncached["avatarCacheRequired"])
+        self.assertIn("avatar_fetch", unchanged_uncached["nextAction"])
+
+        c_cached = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, avatarCached=True)},
+        )
+        unchanged_cached = tools_author_v2.author_upsert(
+            ToolContext(client=c_cached, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}},
+        )
+        self.assertEqual("unchanged", unchanged_cached["status"])
+        self.assertNotIn("nextAction", unchanged_cached)
+        self.assertNotIn("avatarCacheRequired", unchanged_cached)
+
+        # 5) profile applied modifying biography only while avatarCached=False -> emits nextAction
+        c_bio_uncached = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, avatarCached=False)},
+            put_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, biography="bio2", avatarCached=False, revision=3)},
+        )
+        bio_res = tools_author_v2.author_upsert(
+            ToolContext(client=c_bio_uncached, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"biography": "bio2"}},
+        )
+        self.assertTrue(bio_res["avatarCacheRequired"])
+        self.assertIn("author.avatar.update", bio_res["nextAction"])
 
 
 def _start_loopback_stub(handler_cls):

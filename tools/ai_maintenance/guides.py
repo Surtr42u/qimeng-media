@@ -137,6 +137,7 @@ SCENE_CARDS: dict[str, dict] = {
             "硬门禁与自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置。",
             "localIngestReady=false 或跨机兜底 mode='upload'（≤100 串联 asset.update，Go 需 asset.upload）；未识别作者关联「其他搁置」。",
             "图集打标纪律：先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选具体 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。",
+            "新建作者闭环：author.upsert(create→profile) 若设 avatarUrl，必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true) 缓存离线头像。",
         ],
     },
     "cos_pack_ingest": {
@@ -157,7 +158,7 @@ SCENE_CARDS: dict[str, dict] = {
             "凭据与目录只读环境变量：QIMENG_TWITTER_COOKIES_FILE / QIMENG_TWITTER_REGISTRY_FILE / QIMENG_TWITTER_STAGE_DIR。",
             "先 twitter.archive(action='status') 自检环境，再抓暂存→人工过目→批量本机入库。",
             "查博主用 author.query(type='cos', q=handle)，读档案看 profile.xProfile，禁调常规 sources。",
-            "离线补头像用 author.avatar.update（本地校验魔数与 ≤2MiB + 回读验证）。",
+            "设 avatarUrl 后必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true) 落盘离线头像缓存（魔数 ≤2MiB）。",
         ],
     },
     "av_library": {
@@ -226,7 +227,7 @@ SCENE_CARDS: dict[str, dict] = {
             "列表/检索：author.query(type='regular'|'cos', q=...) 匹配显示名/ID/别名/X handle。",
             "单作者详情：author.query(authorId=...)；COS 作者只读 profile.xProfile，绝不误调 sources。",
             "建档/改档案/改来源/改名用 author.upsert（支持 dryRun）；合并作者必须 confirm=true。",
-            "离线补头像用 author.avatar.update（本地校验 PNG/JPEG/GIF/WebP ≤2MiB，写入后可选回读校验）。",
+            "头像必闭环：凡设非空 avatarUrl，须紧接 research.tool(action='avatar_fetch', urls=[...], outDir=...) 本地下载，再调 author.avatar.update(..., verifyReadback=true) 落盘离线缓存（PNG/JPEG/GIF/WebP ≤2MiB），勿只存外链 URL。",
         ],
     },
 }
