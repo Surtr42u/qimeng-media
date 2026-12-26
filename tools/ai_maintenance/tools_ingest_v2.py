@@ -416,7 +416,32 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
         result["warning"] = (
             f"已自动跳过 {len(skipped_incomplete)} 个未完成或空文件，请勿强行入库或触发外部清理。"
         )
-    return errors.enrich_result_next_actions(result)
+    result = errors.enrich_result_next_actions(result)
+    if result.get("status") == "applied" and not result.get("nextAction"):
+        lib_kind = str(library.get("kind") or "").lower()
+        if lib_kind == "normal":
+            has_author = bool(
+                defaults.get("authorIds") or defaults.get("newAuthorNames")
+                or any(it.get("authorIds") or it.get("newAuthorNames") for it in batch_items)
+            )
+            has_tags = bool(
+                defaults.get("tags") or defaults.get("tagIds")
+                or any(it.get("tags") or it.get("tagIds") for it in batch_items)
+            )
+            if not has_author or not has_tags:
+                result["nextAction"] = (
+                    "入库已完成，请按需调 asset.update 补齐 source/characters/tags 与 authorIds"
+                    "（未确认作者先关联常规作者「其他搁置」，打标前先调 library.manage(action='tags') 复用 L2/L3 子/孙标签）；"
+                    "若来源于外部拾光 TG 待整理区，仅在确认真实 assetId 后再调 bot_archive_group / bot_purge_groups。"
+                )
+        elif lib_kind == "cos":
+            result["nextAction"] = (
+                "COS 入库已完成：回读查询须传 asset.query(cosOnly=true 或 includeCos=true)；"
+                "若出现新 COS 博主，请核查 profile.xProfile，设非空 avatarUrl 后必跑 "
+                "research.tool(action='avatar_fetch', urls=[<avatarUrl>], outDir='<授权写根>') → "
+                "author.avatar.update(..., verifyReadback=true) 写入离线头像缓存。"
+            )
+    return result
 
 
 def _extract_upload_metadata(effective_meta: dict) -> dict:

@@ -546,6 +546,14 @@ def _update_single_asset(
             "autoFilledAncestors": auto_filled,
             "finalTagIds": _current_tag_ids(readback),
         }
+        if tag_plan["created"]:
+            created_names = [str(t["name"]) for t in tag_plan["created"] if t.get("name")]
+            scope_hint = asset_scope or "image"
+            res_out["nextAction"] = (
+                f"新建了顶层扁平根标签（{'、'.join(created_names)}，AI tag.write 不可设 parentId）。"
+                f"后续打标请先调 library.manage(action='tags', scope='{scope_hint}') 优先复用 L2/L3 子/孙标签；"
+                "若新标签应归属现有父级，请提示用户在 Web/App 或管理员会话调整父级（AI 凭据调 PATCH /tags/{id} 会返 403）。"
+            )
     return res_out, next_tags_cache
 
 
@@ -670,7 +678,7 @@ def asset_update(ctx: ToolContext, payload: dict) -> dict:
     else:
         overall = "failed"
 
-    return errors.enrich_result_next_actions({
+    batch_out = errors.enrich_result_next_actions({
         "status": overall,
         "dryRun": dry_run,
         "counts": {
@@ -680,3 +688,24 @@ def asset_update(ctx: ToolContext, payload: dict) -> dict:
         },
         "items": results,
     })
+    if overall == "applied" and not batch_out.get("nextAction"):
+        created_names: list[str] = []
+        created_scopes: set[str] = set()
+        for item in results:
+            tv = item.get("tagVerification") if isinstance(item, dict) else None
+            if not isinstance(tv, dict):
+                continue
+            for tag in tv.get("createdTags") or []:
+                name = str(tag.get("name") or "").strip() if isinstance(tag, dict) else ""
+                if name and name not in created_names:
+                    created_names.append(name)
+            if tv.get("assetScope"):
+                created_scopes.add(str(tv["assetScope"]))
+        if created_names:
+            scope_hint = "/".join(sorted(created_scopes)) if created_scopes else "image"
+            batch_out["nextAction"] = (
+                f"本批新建了顶层扁平根标签（{'、'.join(created_names)}，AI tag.write 不可设 parentId）。"
+                f"后续打标请先调 library.manage(action='tags', scope='{scope_hint}') 优先复用 L2/L3 子/孙标签；"
+                "若新标签应归属现有父级，请提示用户在 Web/App 或管理员会话调整父级（AI 凭据调 PATCH /tags/{id} 会返 403）。"
+            )
+    return batch_out

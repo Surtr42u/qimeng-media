@@ -1,13 +1,13 @@
-# 绮梦影库 AI 工具平台（`3.0.0` / 契约 `4.0.0` / 规则包 `2026-12-25.1` / 19 工具）
+# 绮梦影库 AI 工具平台（`3.0.0` / 契约 `4.0.0` / 规则包 `2026-12-26.1` / 19 工具）
 
 > 本目录是外部 AI 的**独立工具核心**（仅依赖 Python 3.13 标准库）：`rules.json` 规则源 + 19 个高内聚工具注册表 + 11 场景 `guide(scene)` 两层漏斗 + 统一 CLI / stdio MCP 适配器 + 原生 `twitter.archive` 引擎。
 >
-> - **权威关联**：协议以 [`api/openapi.yaml`](../../api/openapi.yaml) 为准，架构决策见 [`ADR-0056`](../../docs/adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](../../docs/adr/0057-AI客户端凭据与细粒度权限模型.md)，运维边界见 [`AI_PLATFORM_TASKBOOK.md`](../../docs/AI_PLATFORM_TASKBOOK.md)（含 §19–§21），分发见 [`AI_PLATFORM_DISTRIBUTION.md`](../../docs/AI_PLATFORM_DISTRIBUTION.md)，完整环境变量模板见 [`INSTALL_TEMPLATE.md`](INSTALL_TEMPLATE.md)。
+> - **权威关联**：协议以 [`api/openapi.yaml`](../../api/openapi.yaml) 为准，架构决策见 [`ADR-0056`](../../docs/adr/0056-独立AI接入平台架构.md) / [`ADR-0057`](../../docs/adr/0057-AI客户端凭据与细粒度权限模型.md)，运维边界见 [`AI_PLATFORM_TASKBOOK.md`](../../docs/AI_PLATFORM_TASKBOOK.md)（含 §19–§21），分发见 [`AI_PLATFORM_DISTRIBUTION.md`](../../docs/AI_PLATFORM_DISTRIBUTION.md)，完整环境变量模板见 [`INSTALL_TEMPLATE.md`](INSTALL_TEMPLATE.md)，纠偏沉淀 SOP 见 [`EVOLUTION_GUIDE.md`](EVOLUTION_GUIDE.md)。
 > - **历史参考**：Phase 5 v4 精简重构前的旧工具面（56 工具，早期快照记为 54 工具）与已退役 `maintenance.*` 执行器说明已归档至 [`docs/history/AI_MAINTENANCE_README_PRE_V4.md`](../../docs/history/AI_MAINTENANCE_README_PRE_V4.md)。
 
 ## 1. 架构概览与 19 核心工具
 
-Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强制两段式壳，将工具面收口为 **19 个高内聚工具**（`2026-12-25.1` 新增双域层级标签支持并精炼描述后 `tools/list` 紧凑体积为 **`14,667 B / 4,191 tokens`**，距 `4,500 tokens` 硬上限留有 `309 tokens` 余量）。普通写工具**一步直执行**并支持 `dryRun=true`；仅三项高危操作（`asset.trash`、`duplicate.manage(merge)`、`author.upsert(merge)`）强制 `confirm=true`。
+Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强制两段式壳，将工具面收口为 **19 个高内聚工具**（`2026-12-26.1` 补齐图集 13 根层级标签打标纪律并升级 `client.py` 纯标准库 Keep-Alive 连接池，`tools/list` 紧凑体积维持 **`14,667 B / 4,191 tokens`**，距 `4,500 tokens` 硬上限留有 `309 tokens` 余量）。普通写工具**一步直执行**并支持 `dryRun=true`；仅三项高危操作（`asset.trash`、`duplicate.manage(merge)`、`author.upsert(merge)`）强制 `confirm=true`。
 
 | 领域 | 工具（19 个） | 职责摘要 |
 |---|---|---|
@@ -23,8 +23,8 @@ Phase 5（`P5-4`）彻底移除已退役的 7 个 `maintenance.*` 工具与强�
 
 | 模块组 | 文件 | 职责 |
 |---|---|---|
-| 规则与版本 | `rules.json`、`versions.py`、`rulepack.py`、`guides.py`、`env_paths.py` | 唯一手写规则源（`2026-12-25.1`）、分离版本常量、11 场景 `guide(scene)` 与 `QIMENG_*` 环境变量脱敏声明 |
-| 协议与执行 | `openapi.py`、`registry.py`、`execution.py`、`plans.py`、`client.py`、`validation.py` | OpenAPI 分块解析与逐工具能力核对、注册表/权限/确认/预算统一 dispatch、唯一安全 HTTP 客户端 |
+| 规则与版本 | `rules.json`、`versions.py`、`rulepack.py`、`guides.py`、`env_paths.py` | 唯一手写规则源（`2026-12-26.1`）、分离版本常量、11 场景 `guide(scene)` 与 `QIMENG_*` 环境变量脱敏声明 |
+| 协议与执行 | `openapi.py`、`registry.py`、`execution.py`、`plans.py`、`client.py`、`validation.py` | OpenAPI 分块解析与逐工具能力核对、注册表/权限/确认/预算统一 dispatch、唯一安全 HTTP 客户端（内置有界线程安全 Keep-Alive 连接池，保留自定义 `opener` 注入兼容） |
 | 业务处理器 | `tools_library.py`、`tools_ingest_v2.py`、`tools_organize.py`、`tools_duplicates.py`、`tools_author_v2.py`、`tools_query.py`、`tools_author.py`、`tools_asset.py`、`tools_files.py`、`tools_trash.py`、`tools_research.py`、`tools_research_work.py`、`research_work_urls.py`、`research_work_collector.py`、`twitter_engine.py`、`twitter_store.py`、`twitter_actions.py`、`tools_twitter.py`、`tools_media.py` | 19 个工具处理器、`research.work` URL 解析与采集器子模块、原生 `twitter.archive` 引擎与存储/动作子模块（零 ADB、仅入电脑 COS 库，抓取依赖惰性导入）及精简后的共享辅助模块 |
 | 媒体与安全原语 | `media_naming.py`、`media_naming_parser.py`、`media_naming_locks.py`、`media_scan.py`、`media_primitives.py`、`pathguard.py`、`safefile.py`、`fileref.py`、`artifact_ref.py` | 组图编号纯规划引擎（Facade + 解析/索引 + 并发锁子模块）、只读内容扫描/抽帧/拼图、读写根与链接/TOCTOU 防护、`fileRef`/`artifactRef` |
 | 入口与分发 | `cli.py`、`mcp_server.py`、`catalog.py`、`model_output.py`、`model_output_store.py`、`recipes.py`、`recipes_primitives.py`、`recipes_validate.py`、`task_admin.py`、`package.py`、`package_doctor.py`、`targets.py` | 统一 CLI（仓根 `qai`/`qai.cmd`）、stdio MCP 适配器、目录/上下文发现、有界结果脱敏与存储分页、配方编排（Facade + 原语 + 校验子模块）、可信端 `admin task` 恢复与可移植 bundle 打包/健康自检 |
@@ -112,7 +112,7 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 |---|---|---|
 | `platformVersion` (`3.0.0`) | 工具包发行版本 | 新增/修复工具；不单独使计划失效 |
 | `toolContractVersion` (`4.0.0`) | 工具 ID/Schema/错误契约 | 变化后旧计划拒绝（`PLAN_VERSION_MISMATCH`） |
-| `rulepackVersion` (`2026-12-25.1`) | `rules.json` 规则版本 | 规则变化后旧计划须重建 |
+| `rulepackVersion` (`2026-12-26.1`) | `rules.json` 规则版本 | 规则变化后旧计划须重建 |
 | `openapiSha256` | OpenAPI 字节指纹 | 仅来源追踪；工具按各自声明端点/字段独立核对兼容性 |
 
 - **Just-in-Time `nextAction` 自愈引导**：`errors.py`（`recovery_hint_for_code`）与 `execution.py`/`mcp_server.py`/`tools_ingest_v2.py` 统一为 `SOURCE_BUSY`、`INCOMPLETE_MEDIA`、`VIDEO_PROBE_TIMEOUT`（HTTP 503 探测超时可重试，勿误判截断或重下）、`LIBRARY_MEDIA_TYPE_DISALLOWED`、`DUPLICATE_ASSET`、`TARGET_EXISTS`、`CONFLICT`、`FILE_REF_STALE`、`FORBIDDEN_SCOPE` 注入可执行的中文 `nextAction`；`rules.json` 同步记录 `TAG_HAS_CHILDREN` 管理员处置提示。

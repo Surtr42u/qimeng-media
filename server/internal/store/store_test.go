@@ -301,6 +301,19 @@ func idForIndex(i int) string {
 // 第八步验证 0001 down（业务表全删）。
 func TestMigrateDownThenUp(t *testing.T) {
 	conn, _ := openTestDB(t) // 已 up
+	if !objExists(t, conn, "index", "idx_view_events_recommend_cover") {
+		t.Fatal("0032 索引 idx_view_events_recommend_cover 缺失")
+	}
+	// 先验证 0032 down 可逆且不影响 0031 列/索引与既有 0015 索引。
+	if err := MigrateDown(conn, 1); err != nil {
+		t.Fatalf("MigrateDown(0032) 失败: %v", err)
+	}
+	if objExists(t, conn, "index", "idx_view_events_recommend_cover") {
+		t.Fatal("0032 down 后索引 idx_view_events_recommend_cover 未回退")
+	}
+	if !objExists(t, conn, "index", "idx_view_events_asset_kind_started") {
+		t.Fatal("0032 down 误删了 0015 索引 idx_view_events_asset_kind_started")
+	}
 	if !columnExists(t, conn, "tags", "scope") || !columnExists(t, conn, "tags", "parent_id") || !columnExists(t, conn, "tags", "hidden") {
 		t.Fatal("0031 tags.scope/parent_id/hidden 列缺失")
 	}
@@ -703,6 +716,9 @@ func TestMigrateDownThenUp(t *testing.T) {
 		!objExists(t, conn, "index", "idx_duplicate_ignores_scope") ||
 		!objExists(t, conn, "index", "idx_duplicate_ignores_b") {
 		t.Error("二次迁移后缺少 0030 表/索引")
+	}
+	if !objExists(t, conn, "index", "idx_view_events_recommend_cover") {
+		t.Error("二次迁移后缺少 0032 索引 idx_view_events_recommend_cover")
 	}
 }
 
@@ -1162,10 +1178,18 @@ func TestIsInMemoryDBPath(t *testing.T) {
 	}
 }
 
-// TestOpenAppliesConnectionPragmas 锁定落盘库连接级 PRAGMA 契约：
-// 持久性/外键/忙等待红线不削弱，同时生效内存友好的页缓存与 WAL 上限。
+// TestOpenAppliesConnectionPragmas 锁定落盘库连接级 PRAGMA 与连接池契约：
+// 持久性/外键/忙等待红线不削弱，同时生效面向 8GiB+ NAS/PC 的页缓存、连接池与 WAL 上限。
 func TestOpenAppliesConnectionPragmas(t *testing.T) {
 	conn, _ := openTestDB(t)
+
+	if got := conn.Stats().MaxOpenConnections; got != maxOpenConns {
+		t.Errorf("MaxOpenConnections = %d, want %d", got, maxOpenConns)
+	}
+	if pageCacheKiB != 32000 || maxOpenConns != 8 || maxIdleConns != 4 || connMaxIdleTime != 10*time.Minute {
+		t.Errorf("连接池/页缓存默认值偏离预期: cache=%dKiB open=%d idle=%d idleTime=%v",
+			pageCacheKiB, maxOpenConns, maxIdleConns, connMaxIdleTime)
+	}
 
 	var journalMode string
 	if err := conn.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {

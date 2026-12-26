@@ -1,7 +1,7 @@
 # Go 业务 API 缺口与 AI 客户端权限模型
 
 > [!NOTE]
-> **现状与退役说明（2026-12-26，对齐 schema `0031` / `ADR-0060`）**：Phase 1–5 已**退役移除** `deviceapply`、`portablebackup`、`localsync`、`syncchannel`、`maintenance` 异步队列/执行器及其对应的 5 个 scope（`device.apply`、`backup.restore`、`maintenance.read`、`maintenance.write`、`maintenance.execute`）；`server/internal/aiauth/scope.go` 加载存量凭据时平滑剥离并记 Warn，历史迁移 `0023`/`0024`/`0026` 保留。现行活跃 scope 共 **15 个**（`PATCH`/`DELETE /api/v1/tags/{tagId}` 已按 `ADR-0060` 收口为管理员会话独占，AI 凭据 403）。协议权威以 [api/openapi.yaml](../api/openapi.yaml) 为准，安全细节见 [SECURITY](SECURITY.md)，装机与现行边界见 [HANDOVER](HANDOVER.md)（已结项重构台账归档于 [重构归档](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)）。
+> **现状与退役说明（2026-12-26，对齐 schema `0032` / `ADR-0060`）**：Phase 1–5 已**退役移除** `deviceapply`、`portablebackup`、`localsync`、`syncchannel`、`maintenance` 异步队列/执行器及其对应的 5 个 scope（`device.apply`、`backup.restore`、`maintenance.read`、`maintenance.write`、`maintenance.execute`）；`server/internal/aiauth/scope.go` 加载存量凭据时平滑剥离并记 Warn，历史迁移 `0023`/`0024`/`0026` 保留。现行活跃 scope 共 **15 个**（`PATCH`/`DELETE /api/v1/tags/{tagId}` 已按 `ADR-0060` 收口为管理员会话独占，AI 凭据 403）。协议权威以 [api/openapi.yaml](../api/openapi.yaml) 为准，安全细节见 [SECURITY](SECURITY.md)，装机与现行边界见 [HANDOVER](HANDOVER.md)（已结项重构台账归档于 [重构归档](history/REFACTOR-RUNBOOK-ARCHIVE-20261221.md)）。
 
 > 决策记录见 [ADR-0057](adr/0057-AI客户端凭据与细粒度权限模型.md)。独立 AI 工具平台（[`tools/ai_maintenance/`](../tools/ai_maintenance/README.md)）仅做工具适配、规则导游与受控编排，不复制领域逻辑；权限最终由 Go 服务端强制。
 
@@ -106,7 +106,7 @@
 | P1 | `ai_clients` 凭据 + scope + `ai_audit` + CLI 管理 | **已交付**（2026-11-07） |
 | P2 | HTTP 管理、审计查询、限流与外部执行器通道 | **HTTP 管理/审计/限流已保留；外部执行器通道已于 Phase 1/5 退役**；动作级确认凭据仍待选型 |
 | P3 / Phase 5–PR #92 | `batch-organize`、`ingest-local/batch`、`clean-retired-scopes`、`localIngestReady`、`diagnostics/bundles`、`duplicates/ignores` 等按需能力 | **已合入 `master@061ef641` 并装机**（含 PR #89 / PR #92） |
-| PR #104–#107 | 双域层级标签作用域校验与 `PATCH`/`DELETE /tags/{tagId}` 管理员独占收口（schema `0031` / `ADR-0060`）、MCP `2026-12-25.1`、sidecar 植入、慢请求遥测与 `OBS-2` 诊断升级 | **已合入 `master@21cb2d9e`**（装机现状与待重装范围见 [HANDOVER](HANDOVER.md)） |
+| PR #104–#108 + 本批 | 双域层级标签作用域校验与管理员独占收口（schema `0031`→`0032` / `ADR-0060`）、sidecar 植入与 13 根图集标签树收拢、退役凭据 `clean-retired-scopes` 现网清理、MCP `2026-12-26.1`（Keep-Alive 连接池 + 防打散引导）与 `OBS-2`/NAS 后端性能调优 | **PR #104–#108 已合入 `master@32fb61ae` 并更新 PC 装机**（详见 [HANDOVER](HANDOVER.md)） |
 | 未来 | 作品/季/剧集模型（G7）、NAS 常驻执行器、管理 UI | 独立设计与硬件验收，不在当前范围 |
 
 ## 7. 非目标

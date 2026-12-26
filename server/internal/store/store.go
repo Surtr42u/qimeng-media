@@ -87,10 +87,10 @@ func FormatDay(t time.Time) string {
 //     失败模式；单用户场景写并发本就有限，排队代价可忽略。
 //   - foreign_keys(1)：SQLite 默认关闭外键约束，必须逐连接显式开启，
 //     否则 migration 里精心设计的 CASCADE 全部形同虚设。
-//   - cache_size(-16000)：页缓存 16MiB/连接（负值=KiB），仍为 SQLite 默认 ~2MiB
-//     的 8 倍，配合 OS 页缓存共享覆盖热点 B-tree seek，同时相对历史 32MiB 将单连接
-//     私有缓存减半（6 连接峰值 192MiB→96MiB，2 空闲连接稳态 64MiB→32MiB），更友好于
-//     低内存 NAS（N100/J4125/ARM）与桌面常驻。
+//   - cache_size(-32000)：页缓存 32MiB/连接（负值=KiB），面向主流 NAS（如
+//     UGREEN DXP4800 Plus ≥8GiB DDR5）与日常 PC，可覆盖更大比例的热点库页与
+//     B-tree seek（8 连接峰值 256MiB、4 空闲连接稳态 128MiB），在 8GiB+ 内存
+//     下占比仍低，显著降低推荐冷算/翻页回盘开销。
 //   - journal_size_limit(67108864)：将 WAL checkpoint 后的静态磁盘上限收敛在 64MiB，
 //     防止大批量扫描/导入后 -wal 文件长期保持高水位膨胀；不影响 WAL/FULL 持久性契约。
 //
@@ -99,21 +99,22 @@ func FormatDay(t time.Time) string {
 const busyTimeoutMS = 15000
 
 // pageCacheKiB SQLite 页缓存上限（KiB，负值=KiB 口径），语义见 Open 注释
-// cache_size 条目。与库体量及 NAS 内存预算联动。
-const pageCacheKiB = 16000
+// cache_size 条目。与库体量及 NAS/PC 内存预算联动。
+const pageCacheKiB = 32000
 
 // journalSizeLimitBytes 限制 WAL 在 checkpoint 完成后的保留磁盘体积上限（64 MiB）。
 const journalSizeLimitBytes = 64 << 20
 
-// 连接池上限与空闲回收（2026-10-17 加固，2026-12 收敛空闲页缓存）。
-// 为什么需要：DSN 的 cache_size(-16000) 是**每连接**私有页缓存，高峰并发撑开的
-// 连接若不设空闲回收（ConnMaxIdleTime），会永久占用 2×16MiB 常驻内存；设置 2 分钟
-// 空闲回收后，活跃浏览期连接保持热态零重连开销，空闲期自动释放多余连接页缓存回 OS
+// 连接池上限与空闲回收（2026-10-17 加固，2026-12 面向 ≥8GiB NAS/PC 回调）：
+// 为什么需要：DSN 的 cache_size(-32000) 是**每连接**私有页缓存，连接池设为
+// maxOpen=8 / maxIdle=4 可让 facets 六路只读查询满并发零排队并留出并发写入
+// 余量；ConnMaxIdleTime 放宽至 10 分钟，避免短暂停顿阅读期间把热态 SQLite
+// 页缓存过早驱逐，长时间完全空闲后再自动归还多余连接页缓存给 OS
 // （仅对落盘库生效，避免 :memory: 内存库因全部连接回收而丢失状态）。
 const (
-	maxOpenConns    = 6
-	maxIdleConns    = 2
-	connMaxIdleTime = 2 * time.Minute
+	maxOpenConns    = 8
+	maxIdleConns    = 4
+	connMaxIdleTime = 10 * time.Minute
 	// dbFileMode 是 SQLite 主库、-wal/-shm 伴生文件与热备快照文件的统一权限
 	// （仅服务端属主可读写，防止同机/NAS 多用户环境下库内容与凭据哈希暴露）。
 	dbFileMode fs.FileMode = 0o600

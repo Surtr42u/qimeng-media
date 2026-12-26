@@ -48,15 +48,24 @@ func inputProtocolArgs() []string {
 // maxFFmpegThreads 是单个缩略图/灰度采样 ffmpeg 子进程的默认线程上限：
 // 单帧抽取与缩放为短生命周期任务，不传 -threads 时 ffmpeg 默认拉满全部逻辑核
 // 并为每条解码线程持有完整帧缓冲（4K HEVC/AV1 单进程可达数百 MiB），多路并发
-// 下会把低算力 NAS（N100/J4125/ARM）CPU 打满并挤占前台播流；≤2 核设备进一步
-// 收敛为 1 线程，≥3 核设备封顶 2 线程，优先保住媒体直链与宿主机流畅。
-const maxFFmpegThreads = 2
+// 下可能挤占前台播流；按逻辑核数分档自适应：
+//   - ≤2 核 → 1 线程（极低算力入门设备）
+//   - 3–4 核 → 2 线程（N100/J4125 等 4 核轻量 NAS）
+//   - 5–8 核 → 3 线程（DXP4800 Plus 6T 等中端 NAS）
+//   - ≥9 核 → 4 线程（PC / 高核宿主机）
+const maxFFmpegThreads = 4
 
 func ffmpegThreadsForCPUs(cpus int) int {
-	if cpus <= 2 {
+	switch {
+	case cpus <= 2:
 		return 1
+	case cpus <= 4:
+		return 2
+	case cpus <= 8:
+		return 3
+	default:
+		return maxFFmpegThreads
 	}
-	return maxFFmpegThreads
 }
 
 // ffmpegThreadArgs 返回统一收敛后的 ffmpeg 线程数参数（按 GOMAXPROCS 感知容器配额）；

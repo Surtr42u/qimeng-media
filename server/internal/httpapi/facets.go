@@ -127,10 +127,10 @@ func newFacetFilters(params gen.GetApiV1AssetsFacetsParams) facetFilters {
 // 输入不依赖另一查询的结果；SQLite WAL 读并发天然支持。错误语义与原串行
 // 版一致：首个失败的 err 经 Wait 返回，阶段名随错误链传递（日志可定位），
 // 客户端拿到统一的 500（原先各函数自行写响应的文案本就同一模板）。
-// facetQueryConcurrency 是 facets 六个聚合查询的并发上限（2026-10-17 加固）：
-// SQLite 的 cache_size 为每连接私有页缓存（当前 16MiB），六路全并发会抬高连接池
-// 内存峰值；限 4 保留并行收益（相对原串行版仍是数倍加速），超出部分排队。
-const facetQueryConcurrency = 4
+// facetQueryConcurrency 是 facets 六个聚合查询的并发上限：
+// 与 store 连接池 maxOpenConns=8 配套，6 路独立只读聚合可全并发执行零排队，
+// 同时为并发浏览请求与写事务保留 2 条连接余量。
+const facetQueryConcurrency = 6
 
 func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, params gen.GetApiV1AssetsFacetsParams) {
 	s.touchForeground()

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 from pathlib import Path
 from urllib.parse import quote
 
@@ -53,6 +54,26 @@ def _author_id(payload: dict, key: str = "authorId") -> str:
     return value.strip()
 
 
+def _avatar_cache_next_action(author_id: str, profile_obj, *, avatar_url_changed: bool) -> str:
+    """当保存后存在非空 avatarUrl 且本次变更或明确未缓存时，返回强制闭环 nextAction。"""
+    if not isinstance(profile_obj, dict):
+        return ""
+    avatar_url = str(profile_obj.get("avatarUrl") or "").strip()
+    if not avatar_url:
+        return ""
+    avatar_cached = profile_obj.get("avatarCached")
+    if avatar_url_changed or avatar_cached is False:
+        encoded_url = json.dumps(avatar_url, ensure_ascii=False)
+        encoded_id = json.dumps(author_id, ensure_ascii=False)
+        return (
+            f"必须补齐离线头像缓存：立即调 research.tool(action='avatar_fetch', urls=[{encoded_url}], "
+            "outDir='<授权写根>') 下载到本地，再调 "
+            f"author.avatar.update(authorId={encoded_id}, avatarPath='<下载后的本地文件>', verifyReadback=true) "
+            "落盘并回读校验。"
+        )
+    return ""
+
+
 def _upsert_create(ctx: ToolContext, payload: dict) -> dict:
     display_name = payload.get("displayName")
     problems = validation.validate_author_name(display_name)
@@ -66,7 +87,23 @@ def _upsert_create(ctx: ToolContext, payload: dict) -> dict:
             "displayName": display_name,
         }
     created = ctx.client.post("/api/v1/authors", json_body={"displayName": display_name})
-    return {"action": "create", "status": "applied", "author": created}
+    created_id = (
+        created.get("id").strip()
+        if isinstance(created, dict) and isinstance(created.get("id"), str) and created.get("id").strip()
+        else "<authorId>"
+    )
+    return {
+        "action": "create",
+        "status": "applied",
+        "author": created,
+        "nextAction": (
+            f"请立即调 author.upsert(action='profile', authorId={json.dumps(created_id, ensure_ascii=False)}, "
+            "profile=...) 补齐公开档案；若含非空 avatarUrl，须紧接着调 "
+            "research.tool(action='avatar_fetch', urls=[<avatarUrl>], outDir='<授权写根>') 本地下载并调 "
+            f"author.avatar.update(authorId={json.dumps(created_id, ensure_ascii=False)}, "
+            "avatarPath='<下载后的本地文件>', verifyReadback=true) 写入离线头像缓存。"
+        ),
+    }
 
 
 def _upsert_profile(ctx: ToolContext, payload: dict) -> dict:
@@ -94,13 +131,18 @@ def _upsert_profile(ctx: ToolContext, payload: dict) -> dict:
             res["notices"] = notices
         return res
     if not diff:
-        return {
+        res = {
             "action": "profile",
             "status": "unchanged",
             "authorId": author_id,
             "revision": current.get("revision"),
             "profile": current_raw,
         }
+        next_action = _avatar_cache_next_action(author_id, current_raw, avatar_url_changed=False)
+        if next_action:
+            res["avatarCacheRequired"] = True
+            res["nextAction"] = next_action
+        return res
     submission = tools_author._submission(merged)
     updated = ctx.client.put(f"/api/v1/authors/{encoded}/profile", submission)
     res = {
@@ -112,6 +154,15 @@ def _upsert_profile(ctx: ToolContext, payload: dict) -> dict:
     }
     if notices:
         res["notices"] = notices
+    effective_profile = updated if isinstance(updated, dict) else merged
+    next_action = _avatar_cache_next_action(
+        author_id,
+        effective_profile,
+        avatar_url_changed=("avatarUrl" in changed_fields),
+    )
+    if next_action:
+        res["avatarCacheRequired"] = True
+        res["nextAction"] = next_action
     return res
 
 

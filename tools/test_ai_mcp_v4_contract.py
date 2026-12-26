@@ -1,4 +1,4 @@
-"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-25.1）MCP 契约与 §19/§20/§21/OBS/BL-MCP/T-04 核心单测。
+"""Phase 5 v4（3.0.0 / 4.0.0 / 2026-12-26.1）MCP 契约与 §19/§20/§21/OBS/BL-MCP/T-04 核心单测。
 
 覆盖：
 - 精确 19 工具清单、tools/list 体积与估算 token ≤ 4,500、零 unavailable 噪音、严格版本锁；
@@ -130,8 +130,8 @@ class V4ContractAndBudgetTests(unittest.TestCase):
     def test_exact_19_tools_versions_and_zero_unavailable_noise(self):
         self.assertEqual("3.0.0", versions.PLATFORM_VERSION)
         self.assertEqual("4.0.0", versions.TOOL_CONTRACT_VERSION)
-        self.assertEqual("2026-12-25.1", versions.RULES_VERSION)
-        self.assertEqual("2026-12-25.1", versions.RULEPACK_VERSION)
+        self.assertEqual("2026-12-26.1", versions.RULES_VERSION)
+        self.assertEqual("2026-12-26.1", versions.RULEPACK_VERSION)
         self.assertEqual(list(EXPECTED_19_TOOLS), registry.tool_ids())
         self.assertEqual(19, len(registry.TOOLS))
         for retired in (
@@ -163,7 +163,7 @@ class V4ContractAndBudgetTests(unittest.TestCase):
         rules = rulepack.load_rules(RULES)
         self.assertEqual("3.0.0", rules["platform"]["platformVersion"])
         self.assertEqual("4.0.0", rules["platform"]["toolContractVersion"])
-        self.assertEqual("2026-12-25.1", rules["rulepackVersion"])
+        self.assertEqual("2026-12-26.1", rules["rulepackVersion"])
         self.assertEqual([], rulepack.consistency_problems(rules))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,7 +275,7 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B: {len(raw)}")
             self.assertFalse(card.get("truncated", False), f"{scene} unexpectedly truncated")
             self.assertEqual(scene, card["scene"])
-            self.assertEqual("2026-12-25.1", card["rulesVersion"])
+            self.assertEqual("2026-12-26.1", card["rulesVersion"])
 
     def test_scene_aliases_and_unknown_scene(self):
         cases = (
@@ -363,6 +363,36 @@ class GuideScenesAndTgBoundaryTests(unittest.TestCase):
             self.assertIn("跨 SHA-256", joined)
             self.assertIn("action='ignores'", joined)
             self.assertIn("action='ignore'", joined)
+
+    def test_gallery_13_root_tag_hygiene_in_ingest_and_organize_guides(self):
+        rules = rulepack.load_rules(RULES)
+        self.assertIn("13 根", rules["tags"]["policy"])
+        self.assertIn("L2/L3", rules["tags"]["policy"])
+        self.assertIn("library.manage(action='tags'", rules["tags"]["aiBoundary"])
+        for scene in ("regular_ingest", "cos_pack_ingest", "organize"):
+            for source_rules in (rules, {}):
+                card = guides.render_guide(scene, rules=source_rules)
+                raw = json.dumps(card, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B")
+                self.assertFalse(card.get("truncated", False), f"{scene} truncated")
+                joined = "\n".join(card["rules"])
+                self.assertIn("library.manage(action='tags', scope='image')", joined)
+                self.assertIn("13 根", joined)
+                self.assertIn("L2/L3", joined)
+                self.assertIn("扁平根标签", joined)
+
+    def test_avatar_cache_closure_guidance_in_author_ingest_and_x_cos_guides(self):
+        rules = rulepack.load_rules(RULES)
+        for scene in ("author", "regular_ingest", "x_cos_archive"):
+            for source_rules in (rules, {}):
+                card = guides.render_guide(scene, rules=source_rules)
+                raw = json.dumps(card, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES, f"{scene} exceeded 2048B")
+                self.assertFalse(card.get("truncated", False), f"{scene} truncated")
+                joined = "\n".join(card["rules"])
+                self.assertIn("avatar_fetch", joined, scene)
+                self.assertIn("author.avatar.update", joined, scene)
+                self.assertIn("verifyReadback=true", joined, scene)
 
 
 class EnvPathsRedactionTests(unittest.TestCase):
@@ -769,6 +799,106 @@ class Section21AvatarUpdateTests(unittest.TestCase):
                     ctx, {"authorId": "au-2", "avatarPath": str(bad), "dryRun": True}
                 )
             self.assertEqual("INVALID_INPUT", caught.exception.code)
+
+    def test_author_upsert_create_and_profile_emit_avatar_cache_next_action(self):
+        avatar_url = "https://example.invalid/u.png"
+        base_profile = {
+            "authorId": "au-1",
+            "revision": 1,
+            "nickname": "Orig",
+            "biography": "",
+            "avatarUrl": "",
+            "homepageUrl": "",
+            "evidenceUrls": [],
+            "status": "empty",
+            "autoRefresh": False,
+            "feedUrl": "",
+            "trackUpdates": False,
+        }
+
+        # 1) create applied -> emits nextAction naming profile + avatar_fetch + author.avatar.update
+        client = _StubClient(
+            post_map={"/api/v1/authors": {"id": "au-new", "displayName": "NewAuthor"}},
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+        dry_create = tools_author_v2.author_upsert(ctx, {"action": "create", "displayName": "NewAuthor", "dryRun": True})
+        self.assertNotIn("nextAction", dry_create)
+        created = tools_author_v2.author_upsert(ctx, {"action": "create", "displayName": "NewAuthor"})
+        self.assertEqual("applied", created["status"])
+        self.assertIn("author.upsert(action='profile'", created["nextAction"])
+        self.assertIn("avatar_fetch", created["nextAction"])
+        self.assertIn("author.avatar.update", created["nextAction"])
+        self.assertIn("verifyReadback=true", created["nextAction"])
+        self.assertIn("au-new", created["nextAction"])
+
+        # 2) profile applied with changed non-empty avatarUrl -> avatarCacheRequired=True + nextAction
+        prof_with_url = dict(base_profile, avatarUrl=avatar_url, revision=2)
+        c2 = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(base_profile)},
+            put_map={"/api/v1/authors/au-1/profile": dict(prof_with_url)},
+        )
+        dry_prof = tools_author_v2.author_upsert(
+            ToolContext(client=c2, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}, "dryRun": True},
+        )
+        self.assertNotIn("nextAction", dry_prof)
+        self.assertNotIn("avatarCacheRequired", dry_prof)
+        applied_prof = tools_author_v2.author_upsert(
+            ToolContext(client=c2, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}},
+        )
+        self.assertTrue(applied_prof["avatarCacheRequired"])
+        self.assertIn("research.tool(action='avatar_fetch'", applied_prof["nextAction"])
+        self.assertIn(avatar_url, applied_prof["nextAction"])
+        self.assertIn("author.avatar.update", applied_prof["nextAction"])
+        self.assertIn("verifyReadback=true", applied_prof["nextAction"])
+
+        # 3) profile applied with empty avatarUrl -> NO nextAction / NO avatarCacheRequired
+        c_empty = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(base_profile)},
+            put_map={"/api/v1/authors/au-1/profile": dict(base_profile, biography="bio", revision=2)},
+        )
+        applied_empty = tools_author_v2.author_upsert(
+            ToolContext(client=c_empty, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"biography": "bio"}},
+        )
+        self.assertNotIn("nextAction", applied_empty)
+        self.assertNotIn("avatarCacheRequired", applied_empty)
+
+        # 4) profile unchanged with avatarCached=False -> emits nextAction; avatarCached=True -> silent
+        c_uncached = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, avatarCached=False)},
+        )
+        unchanged_uncached = tools_author_v2.author_upsert(
+            ToolContext(client=c_uncached, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}},
+        )
+        self.assertEqual("unchanged", unchanged_uncached["status"])
+        self.assertTrue(unchanged_uncached["avatarCacheRequired"])
+        self.assertIn("avatar_fetch", unchanged_uncached["nextAction"])
+
+        c_cached = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, avatarCached=True)},
+        )
+        unchanged_cached = tools_author_v2.author_upsert(
+            ToolContext(client=c_cached, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"avatarUrl": avatar_url}},
+        )
+        self.assertEqual("unchanged", unchanged_cached["status"])
+        self.assertNotIn("nextAction", unchanged_cached)
+        self.assertNotIn("avatarCacheRequired", unchanged_cached)
+
+        # 5) profile applied modifying biography only while avatarCached=False -> emits nextAction
+        c_bio_uncached = _StubClient(
+            get_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, avatarCached=False)},
+            put_map={"/api/v1/authors/au-1/profile": dict(prof_with_url, biography="bio2", avatarCached=False, revision=3)},
+        )
+        bio_res = tools_author_v2.author_upsert(
+            ToolContext(client=c_bio_uncached, rules={}, env={}),
+            {"action": "profile", "authorId": "au-1", "profile": {"biography": "bio2"}},
+        )
+        self.assertTrue(bio_res["avatarCacheRequired"])
+        self.assertIn("author.avatar.update", bio_res["nextAction"])
 
 
 def _start_loopback_stub(handler_cls):
@@ -3364,6 +3494,145 @@ class ScopedHierarchicalTagsMcpTests(unittest.TestCase):
             self.assertFalse(res["isError"], res)
             self.assertEqual([{"name": "丝袜", "scope": "image"}], created_bodies)
             self.assertEqual(["i-silk-new"], res["structuredContent"]["result"]["metadata"]["tagVerification"]["finalTagIds"])
+
+
+class SilentClosureNextActionAndEvolutionGuideTests(unittest.TestCase):
+    """覆盖 4 个静默闭环 nextAction 提醒与 EVOLUTION_GUIDE.md 入口钩子。"""
+
+    def test_asset_update_created_flat_root_tag_emits_next_action(self):
+        from ai_maintenance import tools_asset
+
+        assets = {
+            "img-1": {"id": "img-1", "libraryId": "lib-n", "mediaType": "image", "fileName": "a.jpg", "tags": [], "authors": []},
+            "img-2": {"id": "img-2", "libraryId": "lib-n", "mediaType": "image", "fileName": "b.jpg", "tags": [], "authors": []},
+        }
+        tags = [{"id": "t-existing", "name": "已有子标", "scope": "image", "parentId": "p-root", "hidden": False}]
+
+        def fake_get(path, _q=None):
+            if path == "/api/v1/libraries":
+                return [{"id": "lib-n", "kind": "normal", "capabilities": {"authorAttach": True}}]
+            if path == "/api/v1/tags":
+                return list(tags)
+            if path.startswith("/api/v1/assets/"):
+                return dict(assets[path.rsplit("/", 1)[1]])
+            raise AssertionError(f"unexpected GET {path}")
+
+        def fake_post(path, body):
+            self.assertEqual("/api/v1/tags", path)
+            new_tag = {"id": "t-new", "name": body["name"], "scope": body["scope"], "parentId": None, "hidden": False}
+            tags.append(new_tag)
+            return new_tag
+
+        def fake_put(path, body):
+            aid = path.split("/")[4]
+            by_id = {t["id"]: t for t in tags}
+            assets[aid]["tags"] = [by_id[tid] for tid in body["tagIds"]]
+            return {"ok": True}
+
+        client = _StubClient(get_map={
+            "/api/v1/libraries": fake_get,
+            "/api/v1/tags": fake_get,
+            "/api/v1/assets/img-1": fake_get,
+            "/api/v1/assets/img-2": fake_get,
+        }, post_map={"/api/v1/tags": fake_post}, put_map={
+            "/api/v1/assets/img-1/tags": fake_put,
+            "/api/v1/assets/img-2/tags": fake_put,
+        })
+        ctx = ToolContext(client=client, rules={}, env={})
+
+        # 1) Reuse existing tag -> NO nextAction
+        reused = tools_asset.asset_update(ctx, {"assetId": "img-1", "tags": ["已有子标"]})
+        self.assertEqual("applied", reused["status"])
+        self.assertNotIn("nextAction", reused)
+
+        # 2) Single create brand-new flat root tag -> warns with library.manage & 403
+        created = tools_asset.asset_update(ctx, {"assetId": "img-1", "tags": ["新扁平根"]})
+        self.assertIn("nextAction", created)
+        self.assertIn("library.manage(action='tags', scope='image')", created["nextAction"])
+        self.assertIn("403", created["nextAction"])
+        self.assertIn("新扁平根", created["nextAction"])
+
+        # 3) Batch create brand-new flat root tag -> top-level nextAction attached
+        batch = tools_asset.asset_update(ctx, {"assetIds": ["img-1", "img-2"], "tags": ["批量扁平根"]})
+        self.assertEqual("applied", batch["status"])
+        self.assertIn("nextAction", batch)
+        self.assertIn("批量扁平根", batch["nextAction"])
+
+    def test_asset_ingest_local_emits_lightweight_closure_next_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage = root / "inbox"
+            storage.mkdir()
+            f = storage / "01.jpg"
+            f.write_bytes(JPEG_BYTES)
+            env = {"QIMENG_AI_STORAGES": f"inbox={storage}"}
+            normal_lib = {"id": "lib-n", "name": "Normal", "kind": "normal", "rootPath": str(root / "lib_n"), "allowedMediaTypes": ["image"], "capabilities": {"authorAttach": True}}
+            cos_lib = {"id": "lib-c", "name": "COS", "kind": "cos", "rootPath": str(root / "lib_c"), "allowedMediaTypes": ["image"], "capabilities": {"authorAttach": False}}
+            client = _StubClient(
+                get_map={"/api/v1/libraries": [normal_lib, cos_lib]},
+                post_map={
+                    "/api/v1/libraries/lib-n/ingest-local/batch": {"total": 1, "ingested": 1, "failed": 0, "items": [{"status": "ingested", "assetId": "a1"}]},
+                    "/api/v1/libraries/lib-c/ingest-local/batch": {"total": 1, "ingested": 1, "failed": 0, "items": [{"status": "ingested", "assetId": "c1"}]},
+                },
+            )
+            ctx = ToolContext(client=client, rules={}, env=env)
+
+            # 1) dryRun -> NO nextAction
+            dry = tools_ingest_v2.asset_ingest(ctx, {"libraryId": "lib-n", "paths": [str(f)], "dryRun": True})
+            self.assertNotIn("nextAction", dry)
+
+            # 2) normal without authors/tags -> emits metadata + 其他搁置 + bot_archive_group reminder
+            norm_bare = tools_ingest_v2.asset_ingest(ctx, {"libraryId": "lib-n", "paths": [str(f)]})
+            self.assertIn("asset.update", norm_bare["nextAction"])
+            self.assertIn("其他搁置", norm_bare["nextAction"])
+            self.assertIn("bot_archive_group", norm_bare["nextAction"])
+
+            # 3) normal with both authorIds & tags -> NO nextAction
+            norm_full = tools_ingest_v2.asset_ingest(ctx, {"libraryId": "lib-n", "paths": [str(f)], "authorIds": ["au-1"], "tags": ["黑丝"]})
+            self.assertNotIn("nextAction", norm_full)
+
+            # 4) cos -> emits cosOnly + avatar_fetch + author.avatar.update reminder
+            cos_res = tools_ingest_v2.asset_ingest(ctx, {"libraryId": "lib-c", "paths": [str(f)], "directory": "A/W1"})
+            self.assertIn("cosOnly=true", cos_res["nextAction"])
+            self.assertIn("avatar_fetch", cos_res["nextAction"])
+            self.assertIn("author.avatar.update", cos_res["nextAction"])
+
+    def test_asset_organize_emits_series_and_subtitle_warning_next_action(self):
+        client = _StubClient(
+            post_map={
+                "/api/v1/assets/batch-organize": [
+                    ("__seq__", {"applied": 1, "failed": 0, "items": [{"assetId": "a1", "status": "applied", "fromRelPath": "old.mp4", "toRelPath": "new.mp4", "warnings": ["subtitle conflict"]}]}),
+                    ("__seq__", {"applied": 0, "failed": 0, "items": [{"assetId": "a1", "status": "planned"}]}),
+                    ("__seq__", {"applied": 1, "failed": 0, "items": [{"assetId": "a2", "status": "applied", "fromRelPath": "same.jpg", "toRelPath": "same.jpg"}]}),
+                ]
+            }
+        )
+        ctx = ToolContext(client=client, rules={}, env={})
+
+        applied = tools_organize.asset_organize(ctx, {"assetId": "a1", "newName": "new.mp4"})
+        self.assertIn("characters", applied["nextAction"])
+        self.assertIn("warnings", applied["nextAction"])
+
+        dry = tools_organize.asset_organize(ctx, {"assetId": "a1", "newName": "new.mp4", "dryRun": True})
+        self.assertNotIn("nextAction", dry)
+
+        no_rename = tools_organize.asset_organize(ctx, {"assetId": "a2", "targetDirectory": "sub"})
+        self.assertNotIn("nextAction", no_rename)
+
+    def test_overview_guide_links_evolution_guide_and_stays_under_budget(self):
+        guide_path = ROOT / "tools" / "ai_maintenance" / "EVOLUTION_GUIDE.md"
+        self.assertTrue(guide_path.is_file())
+        guide_text = guide_path.read_text(encoding="utf-8")
+        for marker in ("MCP 纠偏提案卡", "build/mcp-feedback-inbox.local.md", "nextAction", "check_privacy.py", "check_docs.py"):
+            self.assertIn(marker, guide_text)
+
+        rules = rulepack.load_rules(RULES)
+        for source_rules in (rules, {}):
+            card = guides.render_guide("overview", rules=source_rules)
+            raw = json.dumps(card, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.assertLessEqual(len(raw), guides.MAX_GUIDE_BYTES)
+            self.assertFalse(card.get("truncated", False))
+            self.assertIn("tools/ai_maintenance/EVOLUTION_GUIDE.md", "\n".join(card["rules"]))
 
 
 if __name__ == "__main__":
