@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,26 @@ const inputProtocolWhitelist = "file"
 // 之前；ffmpeg/ffprobe 的输入侧选项对紧随其后的输入生效）。
 func inputProtocolArgs() []string {
 	return []string{"-protocol_whitelist", inputProtocolWhitelist}
+}
+
+// maxFFmpegThreads 是单个缩略图/灰度采样 ffmpeg 子进程的默认线程上限：
+// 单帧抽取与缩放为短生命周期任务，不传 -threads 时 ffmpeg 默认拉满全部逻辑核
+// 并为每条解码线程持有完整帧缓冲（4K HEVC/AV1 单进程可达数百 MiB），多路并发
+// 下会把低算力 NAS（N100/J4125/ARM）CPU 打满并挤占前台播流；≤2 核设备进一步
+// 收敛为 1 线程，≥3 核设备封顶 2 线程，优先保住媒体直链与宿主机流畅。
+const maxFFmpegThreads = 2
+
+func ffmpegThreadsForCPUs(cpus int) int {
+	if cpus <= 2 {
+		return 1
+	}
+	return maxFFmpegThreads
+}
+
+// ffmpegThreadArgs 返回统一收敛后的 ffmpeg 线程数参数（按 GOMAXPROCS 感知容器配额）；
+// 在 -i 之前与 -i 之后各传一次，分别限制解码器（帧级解码缓冲）与编码/滤镜线程数。
+func ffmpegThreadArgs() []string {
+	return []string{"-threads", strconv.Itoa(ffmpegThreadsForCPUs(runtime.GOMAXPROCS(0)))}
 }
 
 // DefaultFFmpegBin / DefaultFFprobeBin 是未配置二进制路径时 exec 查找的裸命令名：
@@ -153,12 +174,17 @@ func formatSeconds(d time.Duration) string {
 // 二进制路径用 Generator 构造时解析的 g.ffmpegBin（显式配置优先/缺省裸命令名）。
 func (g *Generator) extractFrame(ctx context.Context, video string, at time.Duration, dst string) error {
 	formatArgs := inputFormatArgs(video)
+	threadArgs := ffmpegThreadArgs()
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
-		args := []string{"-y", "-ss", formatSeconds(at)}
+		args := []string{"-y"}
+		args = append(args, threadArgs...) // 解码侧线程收敛，须在 -i 前
+		args = append(args, "-ss", formatSeconds(at))
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
 		args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
-		args = append(args, "-i", video, "-frames:v", "1", tmp)
+		args = append(args, "-i", video)
+		args = append(args, threadArgs...) // 编码侧线程收敛
+		args = append(args, "-frames:v", "1", tmp)
 		return run(ctx, g.ffmpegBin, &out, args...)
 	})
 }
@@ -167,11 +193,15 @@ func (g *Generator) extractFrame(ctx context.Context, video string, at time.Dura
 // 为什么动图封面必须是首帧静帧（DOMAIN_RULES §11）：列表页若直接引用 gif，
 // 几百个动图同时播动既是流量事故也是渲染灾难。
 func (g *Generator) firstFrame(ctx context.Context, src string, dst string) error {
+	threadArgs := ffmpegThreadArgs()
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
 		args := []string{"-y"}
+		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
-		args = append(args, "-i", src, "-frames:v", "1", tmp)
+		args = append(args, "-i", src)
+		args = append(args, threadArgs...) // 编码侧线程收敛
+		args = append(args, "-frames:v", "1", tmp)
 		return run(ctx, g.ffmpegBin, &out, args...)
 	})
 }
@@ -186,13 +216,16 @@ func (g *Generator) extractAttachedPic(ctx context.Context, src string, streamIn
 		return fmt.Errorf("内嵌封面流索引非法: %d", streamIndex)
 	}
 	formatArgs := inputFormatArgs(src)
+	threadArgs := ffmpegThreadArgs()
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
 		args := []string{"-y"}
+		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
 		args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
-		args = append(args, "-i", src, "-map", "0:"+strconv.Itoa(streamIndex),
-			"-frames:v", "1", tmp)
+		args = append(args, "-i", src, "-map", "0:"+strconv.Itoa(streamIndex))
+		args = append(args, threadArgs...) // 编码侧线程收敛
+		args = append(args, "-frames:v", "1", tmp)
 		return run(ctx, g.ffmpegBin, &out, args...)
 	})
 }
@@ -224,6 +257,7 @@ func (g *Generator) scaleStill(ctx context.Context, src string, orientation exif
 		vf += "," // 空方向 = 无滤镜段，链退化为纯 scale（除 -noautorotate 外与旧行为同参）
 	}
 	vf += "scale=" + side + ":" + side + ":force_original_aspect_ratio=decrease"
+	threadArgs := ffmpegThreadArgs()
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
 		args := []string{
@@ -231,9 +265,11 @@ func (g *Generator) scaleStill(ctx context.Context, src string, orientation exif
 			// 输入侧选项（须在 -i 之前）：关闭解码期隐式 EXIF 转向，见函数注释。
 			"-noautorotate",
 		}
+		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
+		args = append(args, "-i", src)
+		args = append(args, threadArgs...) // 编码/缩放侧线程收敛
 		args = append(args,
-			"-i", src,
 			"-vf", vf,
 			"-frames:v", "1",
 		)

@@ -8,12 +8,16 @@
 package httpapi
 
 import (
+	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"qimeng-media/server/internal/applog"
 	"qimeng-media/server/internal/sysmon"
 )
 
@@ -185,5 +189,178 @@ func TestMetricsMiddleware_sseFlusherPreserved(t *testing.T) {
 	}
 	if strings.Contains(out, "http_request_duration_seconds") {
 		t.Errorf("SSE 排除路径不应产生 duration 序列，输出：\n%s", out)
+	}
+}
+
+// TestStatusRecorder_writtenBytesWriteAndReadFrom 验证 statusRecorder 在 Write、
+// 底层支持 io.ReaderFrom（sendfile 零拷贝委托）与兜底 io.Copy 三条路径上均精确
+// 累计写出字节数且不重复计数。
+func TestStatusRecorder_writtenBytesWriteAndReadFrom(t *testing.T) {
+	t.Run("Write 累计字节", func(t *testing.T) {
+		rec := &statusRecorder{ResponseWriter: httptest.NewRecorder()}
+		if _, err := rec.Write([]byte("hello ")); err != nil {
+			t.Fatalf("第一次 Write 失败: %v", err)
+		}
+		if _, err := rec.Write([]byte("world!")); err != nil {
+			t.Fatalf("第二次 Write 失败: %v", err)
+		}
+		if rec.writtenBytes != 12 {
+			t.Fatalf("writtenBytes = %d, want 12", rec.writtenBytes)
+		}
+		if rec.statusCode() != http.StatusOK {
+			t.Fatalf("statusCode = %d, want 200", rec.statusCode())
+		}
+	})
+
+	t.Run("ReadFrom 委托零拷贝路径累计字节", func(t *testing.T) {
+		bottom := &rfRecorder{ResponseWriter: httptest.NewRecorder()}
+		rec := &statusRecorder{ResponseWriter: bottom}
+		n, err := rec.ReadFrom(strings.NewReader("0123456789abcdef"))
+		if err != nil {
+			t.Fatalf("ReadFrom 失败: %v", err)
+		}
+		if !bottom.readFromCalled {
+			t.Fatal("未委托底层 io.ReaderFrom（sendfile 断路）")
+		}
+		if n != 16 || bottom.n != 16 || rec.writtenBytes != 16 {
+			t.Fatalf("ReadFrom 字节数异常: n=%d bottom.n=%d writtenBytes=%d, want 16", n, bottom.n, rec.writtenBytes)
+		}
+	})
+
+	t.Run("ReadFrom 兜底 io.Copy 路径不重复计数", func(t *testing.T) {
+		bottom := httptest.NewRecorder()
+		rec := &statusRecorder{ResponseWriter: bottom}
+		n, err := rec.ReadFrom(strings.NewReader("fallback-body"))
+		if err != nil {
+			t.Fatalf("ReadFrom 兜底失败: %v", err)
+		}
+		const want = int64(len("fallback-body"))
+		if n != want || rec.writtenBytes != want || int64(bottom.Body.Len()) != want {
+			t.Fatalf("兜底路径字节数异常: n=%d writtenBytes=%d bodyLen=%d, want %d",
+				n, rec.writtenBytes, bottom.Body.Len(), want)
+		}
+	})
+}
+
+// TestMetricsMiddleware_slowRequestObserverReceivesBytes 验证慢请求回调收到
+// Write 与 ReadFrom 路径各自真实写出的字节数。
+func TestMetricsMiddleware_slowRequestObserverReceivesBytes(t *testing.T) {
+	t.Run("Write 路径", func(t *testing.T) {
+		metrics := sysmon.NewBusinessMetrics()
+		var gotBytes int64
+		var gotStatus int
+		var called bool
+		mw := newMetricsMiddlewareWithThreshold(metrics, 0, func(_ *http.Request, _ string, status int, _ time.Duration, writtenBytes int64) {
+			called = true
+			gotStatus = status
+			gotBytes = writtenBytes
+		})
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("chunk-data"))
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/media/orig/asset-1", nil)
+		req.Pattern = "GET /media/orig/{assetId}"
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if !called {
+			t.Fatal("未触发慢请求回调")
+		}
+		if gotStatus != http.StatusPartialContent || gotBytes != int64(len("chunk-data")) {
+			t.Fatalf("回调参数异常: status=%d bytes=%d", gotStatus, gotBytes)
+		}
+	})
+
+	t.Run("ReadFrom 零拷贝委托路径", func(t *testing.T) {
+		metrics := sysmon.NewBusinessMetrics()
+		var gotBytes int64
+		var called bool
+		mw := newMetricsMiddlewareWithThreshold(metrics, 0, func(_ *http.Request, _ string, _ int, _ time.Duration, writtenBytes int64) {
+			called = true
+			gotBytes = writtenBytes
+		})
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			rf, ok := w.(io.ReaderFrom)
+			if !ok {
+				t.Fatal("statusRecorder 未实现 io.ReaderFrom")
+			}
+			_, _ = rf.ReadFrom(strings.NewReader("stream-bytes-12345"))
+		}))
+		bottom := &rfRecorder{ResponseWriter: httptest.NewRecorder()}
+		req := httptest.NewRequest(http.MethodGet, "/media/orig/asset-2", nil)
+		req.Pattern = "GET /media/orig/{assetId}"
+		h.ServeHTTP(bottom, req)
+		if !called || !bottom.readFromCalled {
+			t.Fatalf("期望触发回调并走 ReadFrom 委托: called=%v delegated=%v", called, bottom.readFromCalled)
+		}
+		if gotBytes != int64(len("stream-bytes-12345")) {
+			t.Fatalf("writtenBytes = %d, want %d", gotBytes, len("stream-bytes-12345"))
+		}
+	})
+}
+
+// TestOnSlowRequest_diagnosticAttrs 验证 Server.onSlowRequest 输出 bytes、
+// clientCanceled 与条件性脱敏截断的 range 属性。
+func TestOnSlowRequest_diagnosticAttrs(t *testing.T) {
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	logStore, err := applog.NewRotatingStore(applog.Options{
+		LogDir: "off",
+		Level:  slog.LevelInfo,
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("创建内存日志存储失败: %v", err)
+	}
+	t.Cleanup(func() { _ = logStore.Close() })
+	srv := &Server{
+		logger:   slog.New(logStore),
+		logStore: logStore,
+		now:      func() time.Time { return now },
+	}
+
+	// 1. 常规请求：无 Range 时省略 range 属性，clientCanceled=false，bytes 如实记录。
+	req1 := httptest.NewRequest(http.MethodGet, "/media/orig/a1", nil)
+	srv.onSlowRequest(req1, "/media/orig/{assetId}", http.StatusOK, 3200*time.Millisecond, 35*1024*1024)
+
+	// 2. 携带合法 Range 且客户端已取消：clientCanceled=true，range 保留。
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	req2 := httptest.NewRequest(http.MethodGet, "/media/orig/a2", nil).WithContext(ctx2)
+	req2.Header.Set("Range", "bytes=0-1048575")
+	srv.onSlowRequest(req2, "/media/orig/{assetId}", http.StatusPartialContent, 1500*time.Millisecond, 0)
+
+	// 3. 超长且夹带敏感令牌的 Range：必须脱敏并截断至 ≤64 字符。
+	secretToken := "secretTokenValue987654321"
+	req3 := httptest.NewRequest(http.MethodGet, "/media/orig/a3", nil)
+	req3.Header.Set("Range", "bytes=0-1023 Bearer "+secretToken+" "+strings.Repeat("x", 100))
+	srv.onSlowRequest(req3, "/media/orig/{assetId}", http.StatusPartialContent, 2000*time.Millisecond, 1024)
+
+	page := logStore.Query(applog.QueryFilter{Level: "warn", Limit: 10})
+	if len(page.Items) != 3 {
+		t.Fatalf("应记录 3 条慢请求日志，实际 %d", len(page.Items))
+	}
+	// Query 按新→旧返回：Items[0]=req3, Items[1]=req2, Items[2]=req1。
+	attrs1 := page.Items[2].Attrs
+	if attrs1["bytes"] != "36700160" || attrs1["clientCanceled"] != "false" {
+		t.Fatalf("req1 诊断属性不符: %+v", attrs1)
+	}
+	if _, hasRange := attrs1["range"]; hasRange {
+		t.Fatalf("req1 未带 Range 头，不应记录 range 属性: %+v", attrs1)
+	}
+
+	attrs2 := page.Items[1].Attrs
+	if attrs2["bytes"] != "0" || attrs2["clientCanceled"] != "true" || attrs2["range"] != "bytes=0-1048575" {
+		t.Fatalf("req2 诊断属性不符: %+v", attrs2)
+	}
+
+	attrs3 := page.Items[0].Attrs
+	gotRange3 := attrs3["range"]
+	if gotRange3 == "" {
+		t.Fatalf("req3 应记录脱敏截断后的 range: %+v", attrs3)
+	}
+	if strings.Contains(gotRange3, secretToken) {
+		t.Fatalf("req3 range 未脱敏敏感令牌: %q", gotRange3)
+	}
+	if len([]rune(gotRange3)) > slowRequestRangeMaxRunes {
+		t.Fatalf("req3 range 超过 64 字符上限: len=%d val=%q", len([]rune(gotRange3)), gotRange3)
 	}
 }

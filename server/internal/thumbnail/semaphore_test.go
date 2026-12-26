@@ -98,3 +98,25 @@ func TestNewSemaphoreClampsCapacity(t *testing.T) {
 	}
 	s.release()
 }
+
+// TestDefaultGenSlotsCapacity 锁定进程级 FFmpeg 并发闸的按核数收敛边界，
+// 防止低核 NAS 过载与高核宿主机并发风暴。
+func TestDefaultGenSlotsCapacity(t *testing.T) {
+	cases := []struct {
+		cpus int
+		want int
+	}{
+		{0, 1},
+		{1, 1},
+		{2, 2},
+		{3, 2},
+		{4, 3},
+		{8, 4},
+		{16, 4},
+	}
+	for _, tc := range cases {
+		if got := defaultGenSlotsCapacity(tc.cpus); got != tc.want {
+			t.Errorf("defaultGenSlotsCapacity(%d) = %d, want %d", tc.cpus, got, tc.want)
+		}
+	}
+}

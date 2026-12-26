@@ -279,3 +279,45 @@ func TestWorkerProgressReportsCountsAndPercent(t *testing.T) {
 		t.Fatalf("完成进度异常: %+v err=%v", done, err)
 	}
 }
+
+func TestWorkerProgressCacheTTLAndInvalidation(t *testing.T) {
+	conn, q, lib := openBackfillTestEnv(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	w := New(Options{
+		Conn:             conn,
+		RateMBps:         50,
+		DisableDebounce:  true,
+		ProgressCacheTTL: 15 * time.Second,
+		Now:              func() time.Time { return now },
+	})
+
+	writeAssetFile(t, q, lib, "pc-1", "pc1.jpg", []byte("one"))
+	first, err := w.Progress(ctx)
+	if err != nil || first.TotalAssets != 1 || first.PendingAssets != 1 {
+		t.Fatalf("首次进度异常: %+v err=%v", first, err)
+	}
+
+	// TTL 内数据库新增资产，但未到期且未 Notify，应命中缓存返回旧快照。
+	writeAssetFile(t, q, lib, "pc-2", "pc2.jpg", []byte("two"))
+	now = now.Add(5 * time.Second)
+	cached, err := w.Progress(ctx)
+	if err != nil || cached.TotalAssets != 1 {
+		t.Fatalf("TTL 内应命中缓存，实际: %+v err=%v", cached, err)
+	}
+
+	// Notify 立即失效缓存。
+	w.Notify()
+	refreshed, err := w.Progress(ctx)
+	if err != nil || refreshed.TotalAssets != 2 {
+		t.Fatalf("Notify 后应刷新进度，实际: %+v err=%v", refreshed, err)
+	}
+
+	// 超过 TTL 后自动刷新。
+	writeAssetFile(t, q, lib, "pc-3", "pc3.jpg", []byte("three"))
+	now = now.Add(16 * time.Second)
+	expired, err := w.Progress(ctx)
+	if err != nil || expired.TotalAssets != 3 {
+		t.Fatalf("TTL 过期后应刷新进度，实际: %+v err=%v", expired, err)
+	}
+}

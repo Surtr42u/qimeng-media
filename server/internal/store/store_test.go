@@ -1161,3 +1161,57 @@ func TestIsInMemoryDBPath(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenAppliesConnectionPragmas 锁定落盘库连接级 PRAGMA 契约：
+// 持久性/外键/忙等待红线不削弱，同时生效内存友好的页缓存与 WAL 上限。
+func TestOpenAppliesConnectionPragmas(t *testing.T) {
+	conn, _ := openTestDB(t)
+
+	var journalMode string
+	if err := conn.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		t.Fatalf("查询 journal_mode 失败: %v", err)
+	}
+	if !strings.EqualFold(journalMode, "wal") {
+		t.Errorf("journal_mode = %q, want wal", journalMode)
+	}
+
+	var syncMode int
+	if err := conn.QueryRow("PRAGMA synchronous").Scan(&syncMode); err != nil {
+		t.Fatalf("查询 synchronous 失败: %v", err)
+	}
+	if syncMode != 2 {
+		t.Errorf("synchronous = %d, want 2 (FULL)", syncMode)
+	}
+
+	var busyTimeout int
+	if err := conn.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatalf("查询 busy_timeout 失败: %v", err)
+	}
+	if busyTimeout != busyTimeoutMS {
+		t.Errorf("busy_timeout = %d, want %d", busyTimeout, busyTimeoutMS)
+	}
+
+	var foreignKeys int
+	if err := conn.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+		t.Fatalf("查询 foreign_keys 失败: %v", err)
+	}
+	if foreignKeys != 1 {
+		t.Errorf("foreign_keys = %d, want 1", foreignKeys)
+	}
+
+	var cacheSize int
+	if err := conn.QueryRow("PRAGMA cache_size").Scan(&cacheSize); err != nil {
+		t.Fatalf("查询 cache_size 失败: %v", err)
+	}
+	if cacheSize != -pageCacheKiB {
+		t.Errorf("cache_size = %d, want %d", cacheSize, -pageCacheKiB)
+	}
+
+	var journalLimit int64
+	if err := conn.QueryRow("PRAGMA journal_size_limit").Scan(&journalLimit); err != nil {
+		t.Fatalf("查询 journal_size_limit 失败: %v", err)
+	}
+	if journalLimit != journalSizeLimitBytes {
+		t.Errorf("journal_size_limit = %d, want %d", journalLimit, journalSizeLimitBytes)
+	}
+}

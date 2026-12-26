@@ -50,10 +50,16 @@ func metricsEndpointPattern(pattern string) string {
 }
 
 // statusRecorder 捕获 handler 实际写出的状态码（未显式 WriteHeader 时按
-// net/http 惯例记 200——第一次 Write 隐式 200）。
+// net/http 惯例记 200——第一次 Write 隐式 200）与响应正文字节数（供慢请求诊断
+// 区分“大文件高吞吐传输”与“零字节卡死”）。
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status       int
+	writtenBytes int64
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -65,22 +71,32 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 	if r.status == 0 {
 		r.status = http.StatusOK
 	}
-	return r.ResponseWriter.Write(p)
+	n, err := r.ResponseWriter.Write(p)
+	r.writtenBytes += int64(n)
+	return n, err
 }
 
 // ReadFrom 透传 io.ReaderFrom：http.ServeContent 内部用 io.CopyN 输出 body，
 // wrapper 不实现该接口会让底层连接的 sendfile 零拷贝退化成用户态缓冲拷贝
 // （大文件直链白耗 CPU 与内存带宽）。委托底层 writer 的 ReadFrom，底层不
 // 支持时 io.Copy 兜底；两条路径都先补隐式 200（与 Write 同语义：第一次
-// 写出即隐式 200，状态码捕获不能丢）。
+// 写出即隐式 200，状态码捕获不能丢）并累计实际传输字节（兜底路径直写底层
+// ResponseWriter，不经 r.Write，绝不重复计数）。
 func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
 	if r.status == 0 {
 		r.status = http.StatusOK
 	}
+	var (
+		n   int64
+		err error
+	)
 	if rf, ok := r.ResponseWriter.(io.ReaderFrom); ok {
-		return rf.ReadFrom(src)
+		n, err = rf.ReadFrom(src)
+	} else {
+		n, err = io.Copy(r.ResponseWriter, src)
 	}
-	return io.Copy(r.ResponseWriter, src)
+	r.writtenBytes += n
+	return n, err
 }
 
 // Flush 透传 http.Flusher：中间件物理上包着全部 gen 路由（含 SSE
@@ -111,9 +127,13 @@ func newMetricsMiddleware(m *sysmon.BusinessMetrics) func(http.Handler) http.Han
 }
 
 // slowRequestObserver 是耗时达到 applog.SlowRequestThreshold（≥1s）的请求回调。
-type slowRequestObserver func(r *http.Request, endpoint string, status int, dur time.Duration)
+type slowRequestObserver func(r *http.Request, endpoint string, status int, dur time.Duration, writtenBytes int64)
 
 func newMetricsMiddlewareWithObserver(m *sysmon.BusinessMetrics, onSlow slowRequestObserver) func(http.Handler) http.Handler {
+	return newMetricsMiddlewareWithThreshold(m, applog.SlowRequestThreshold, onSlow)
+}
+
+func newMetricsMiddlewareWithThreshold(m *sysmon.BusinessMetrics, threshold time.Duration, onSlow slowRequestObserver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			endpoint := metricsEndpointPattern(r.Pattern)
@@ -131,8 +151,8 @@ func newMetricsMiddlewareWithObserver(m *sysmon.BusinessMetrics, onSlow slowRequ
 			status := rec.statusCode()
 			m.IncHTTPRequest(endpoint, r.Method, status)
 			m.ObserveHTTPRequestDuration(endpoint, dur.Seconds())
-			if onSlow != nil && dur >= applog.SlowRequestThreshold {
-				onSlow(r, endpoint, status, dur)
+			if onSlow != nil && dur >= threshold {
+				onSlow(r, endpoint, status, dur, rec.writtenBytes)
 			}
 		})
 	}

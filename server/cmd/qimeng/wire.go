@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"qimeng-media/server/internal/events"
 	"qimeng-media/server/internal/hashbackfill"
@@ -132,26 +135,105 @@ func (a *scannerAdapter) RecomputeEnrichment(ctx context.Context, libraryID stri
 	return a.sc.RecomputeEnrichment(ctx, libraryID)
 }
 
+const (
+	// sysStatusCacheTTL 为 /api/v1/system/status 采样提供 2s 短缓存并配合 singleflight 合并：
+	// 单页 3s 轮询仍每次拿到新采样，多标签页/多端并发轮询时避免触发重复 gopsutil
+	// （含 Windows GetIfTable2/CPU/磁盘系统调用）风暴，同时防止毫秒级相邻采样污染 CPU 差分基线。
+	sysStatusCacheTTL = 2 * time.Second
+	// sysStatusSampleTimeout 约束共享采集单飞体的最长执行时间，防止慢盘/离线挂载无限阻塞等待者。
+	sysStatusSampleTimeout = 5 * time.Second
+)
+
 // sysStatusAdapter 把 sysmon.Collector 适配成 httpapi.Deps.SysStatus 闭包。
 //
-// 挂载点每次快照现查库表（DataDir + 全部库根）：库增删后磁盘面板自动
-// 跟随，无需重启或注册回调；快照频率 = 面板轮询频率（秒级），单表查询
-// 无性能顾虑。查库失败降级为只报 DataDir、错误并入聚合返回——面板部分
-// 可用优于整体 500（与 sysmon.Snapshot 同一错误哲学）。
+// 挂载点每次真实采样现查库表（DataDir + 全部库根）：库增删后磁盘面板自动
+// 跟随，无需重启或注册回调；并发请求经 singleflight 合并并复享 2s 短缓存。
+// 查库失败降级为只报 DataDir、错误并入聚合返回——面板部分可用优于整体 500
+// （与 sysmon.Snapshot 同一错误哲学）。
 type sysStatusAdapter struct {
 	collector *sysmon.Collector
 	q         *db.Queries
 	dataDir   string
 	version   string
+	cacheTTL  time.Duration
+	now       func() time.Time
+	sampleFn  func(context.Context) (sysmon.SystemStatus, error)
+
+	mu        sync.Mutex
+	hasCache  bool
+	cachedAt  time.Time
+	cachedSt  sysmon.SystemStatus
+	cachedErr error
+	sf        singleflight.Group
+}
+
+type sysStatusResult struct {
+	st  sysmon.SystemStatus
+	err error
 }
 
 func newSysStatusAdapter(c *sysmon.Collector, q *db.Queries, dataDir, version string) *sysStatusAdapter {
-	return &sysStatusAdapter{collector: c, q: q, dataDir: dataDir, version: version}
+	a := &sysStatusAdapter{
+		collector: c,
+		q:         q,
+		dataDir:   dataDir,
+		version:   version,
+		cacheTTL:  sysStatusCacheTTL,
+		now:       time.Now,
+	}
+	a.sampleFn = a.collect
+	return a
 }
 
-// snapshot 采集一次系统快照。CPUInterval=0：与上次调用差分（面板 3s
-// 轮询即得 3s 窗口均值），首调返回 0 由前端渲染"采样中"。
+// snapshot 采集一次系统快照（带 2s 短缓存 + singleflight 同飞共享）。
+// CPUInterval=0：与上次真实采样差分（面板 3s 轮询即得 ~3s 窗口均值），
+// 首调返回 0 由前端渲染"采样中"。
 func (a *sysStatusAdapter) snapshot(ctx context.Context) (sysmon.SystemStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return sysmon.SystemStatus{}, err
+	}
+	if st, err, ok := a.cached(); ok {
+		return st, err
+	}
+	ch := a.sf.DoChan("status", func() (any, error) {
+		if st, err, ok := a.cached(); ok {
+			return sysStatusResult{st: st, err: err}, nil
+		}
+		sampleCtx, cancel := context.WithTimeout(context.Background(), sysStatusSampleTimeout)
+		defer cancel()
+		st, err := a.sampleFn(sampleCtx)
+		if a.cacheTTL > 0 && sampleCtx.Err() == nil {
+			a.mu.Lock()
+			a.cachedSt = cloneSystemStatus(st)
+			a.cachedErr = err
+			a.cachedAt = a.now()
+			a.hasCache = true
+			a.mu.Unlock()
+		}
+		return sysStatusResult{st: st, err: err}, nil
+	})
+	select {
+	case <-ctx.Done():
+		return sysmon.SystemStatus{}, ctx.Err()
+	case res := <-ch:
+		out := res.Val.(sysStatusResult)
+		return cloneSystemStatus(out.st), out.err
+	}
+}
+
+func (a *sysStatusAdapter) cached() (sysmon.SystemStatus, error, bool) {
+	if a.cacheTTL <= 0 {
+		return sysmon.SystemStatus{}, nil, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.hasCache || a.now().Sub(a.cachedAt) >= a.cacheTTL {
+		return sysmon.SystemStatus{}, nil, false
+	}
+	return cloneSystemStatus(a.cachedSt), a.cachedErr, true
+}
+
+func (a *sysStatusAdapter) collect(ctx context.Context) (sysmon.SystemStatus, error) {
 	mounts := []string{a.dataDir}
 	var libsErr error
 	if libs, err := a.q.ListLibraries(ctx); err != nil {
@@ -166,6 +248,20 @@ func (a *sysStatusAdapter) snapshot(ctx context.Context) (sysmon.SystemStatus, e
 		Version: a.version,
 	})
 	return st, errors.Join(libsErr, snapErr)
+}
+
+func cloneSystemStatus(st sysmon.SystemStatus) sysmon.SystemStatus {
+	if len(st.PerCore) > 0 {
+		perCore := make([]float64, len(st.PerCore))
+		copy(perCore, st.PerCore)
+		st.PerCore = perCore
+	}
+	if len(st.Disks) > 0 {
+		disks := make([]sysmon.DiskUsage, len(st.Disks))
+		copy(disks, st.Disks)
+		st.Disks = disks
+	}
+	return st
 }
 
 // subscribeHashBackfillWake 监听库变更事件并唤醒存量 SHA-256 补算 Worker（忽略纯元数据补齐），
