@@ -344,7 +344,8 @@ body::before {
 }
 .pop-title { font-size: 14px; font-weight: 600; color: var(--qm-text); }
 .pop-clear { font-size: 12px; color: var(--qm-text-muted); border-radius: var(--qm-radius-sm); padding: 2px 6px; }
-.pop-clear:hover { color: var(--qm-text); background: var(--qm-hover); }
+.pop-clear:hover:not(:disabled) { color: var(--qm-text); background: var(--qm-hover); }
+.pop-clear:disabled { opacity: .5; cursor: default; }
 .pop-history { display: flex; flex-wrap: wrap; gap: var(--qm-space-2); }
 .pop-chip {
   padding: 5px 11px;

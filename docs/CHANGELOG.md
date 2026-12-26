@@ -1,3 +1,14 @@
+## feat(api,server,web,app,docs): 修复 Android 筛选分段胶囊居中、升级多信号智能推荐搜索并修正 OpenAPI 过时文案（2026-12-26 第七百七十五笔）
+
+执行 AI：Gemini Neon（高思考强度，蜂群主控、`w-search-api` 服务端/Web/OpenAPI、`tag-analyst` 只读标签树分析与 `verifier` 独立只读终审）+ Gemini Helium（极高思考强度，`w-android` Android 胶囊居中修复与推荐搜索升级）
+
+- **Android 筛选分段胶囊居中修复（`:core:ui`）**：根治 `ModalBottomSheet` 继承 `bodyLarge`（`lineHeight=24.sp`、`letterSpacing=0.5.sp`、`includeFontPadding=true`）导致 24dp/28dp 紧凑胶囊中文字垂偏与偏左的问题——`QimengSegmentedPill`（覆盖「含任一/含全部」「降序/升序」「视频标签/图集标签」）与 `QimengFilterSheetTags` 工具栏（「显示隐藏」「+ 添加」）显式设定紧贴行高、`letterSpacing = 0.sp`、`TextAlign.Center` 与 `LineHeightStyle(Center, Trim.Both)`，并将 `TAG_MODE_SEGMENTED_WIDTH` 放宽至 `120.dp` 兼顾放大字号。
+- **空态推荐搜索升级为 16 条多信号智能混排（Go + SQL + Web + Android）**：
+  - **服务端与 SQL（零新迁移）**：`suggestions.sql` 6 组加权查询升级为单次预聚合（全量 `open/play` + 近 30 天 `open/play` 与封顶 `dwell` 停留 + `favorites` 收藏 + `likes` 点赞）；`suggestions.go` 引入 70% 多信号个人偏好 + 30% 质量冷启动探索（优先 `asset_count >= 2` 未看/低频项）、跨维大小写不敏感去重、同父标签家族 `<= 2` 条上限、随机起始维轮询及 `limit=16` 下 4–5 条标签配额，补齐回归单测；
+  - **双端交互**：Web（`use-suggestions.ts`、`TopBar.tsx`、`glass.css`）与 Android（`SearchViewModel.kt`、`SearchScreen.kt`、`SearchViewModelTest.kt`）空态推荐上限由 10 提至 **16**（输入联想保持 10）、保留服务端加权排序（移除 Android 空态 `.sortedShortestFirst()`）并双端提供「换一批」刷新（含代际防乱序与禁用态反馈）。
+- **OpenAPI 过时文案对齐与云端代码生成回收**：修正 `api/openapi.yaml` 3 处过时描述（内置出处组 `130 → 133` 同步 `source_groups*.go` 注释、`cosOnly` `十维打分 → 动态自适应推荐算法 v2`），同步 `/api/v1/search/suggestions` 协议说明；经云端 `codegen.yml`（Run [`51964809488`](https://github.com/Surtr42u/qimeng-media/actions/runs/51964809488) ✓）回收 `api/sdk.lock` 与 `server/internal/store/db/suggestions.sql.go`。
+- **文档同步与验证**：同分支合入前序第七百七十四笔全仓文档现态对齐，并同步 `docs/domain/filtering.md`、`docs/GUIDE_UI.md` 与本记录；独立只读 `verifier` 终审结论 `PASS`（0 P0/P1/P2）；本地已跑 `tools/check_docs.py`、`tools/check_migrations.py`、`tools/check_privacy.py` 与 Python 内存 SQLite 31 迁移 + `EXPLAIN QUERY PLAN` 校验，全量编译/单测/lint 交由 GitHub Actions PR 工作流验证；零触碰 `8420` 真库写操作与 `emulator-5554`。
+
 ## docs(repo): 巡查并对齐全仓现行文档至 master@21cb2d9e / schema 0031（2026-12-26 第七百七十四笔）
 
 执行 AI：Gemini Helium（极高思考强度，主代理巡查与跨文档现态对齐）
