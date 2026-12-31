@@ -14,7 +14,7 @@ require (
 	golang.org/x/image v0.48.0
 	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.60.1
 )
