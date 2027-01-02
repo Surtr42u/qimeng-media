@@ -5,7 +5,7 @@
  * 语义 → 路由 pathname 驱动；叠加组门见下方 F5 注释）。
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { isEditableTarget } from '@/lib/desktop-window'
@@ -17,11 +17,14 @@ import {
   syncNavigationHistory,
 } from '@/lib/navigation-back'
 import { HOME_PATH, isAssetDetailPath, listKeyFromPath, readBackdropKey } from '@/lib/route-keys'
-import { CommandPalette } from './CommandPalette'
 import { ShellRefreshContext } from './refresh-context'
 import { Sidebar } from './Sidebar'
 import { TopBar } from './TopBar'
 import { RefreshIcon, BackTopIcon } from './icons'
+
+const CommandPalette = lazy(() =>
+  import('./CommandPalette').then((mod) => ({ default: mod.CommandPalette })),
+)
 
 declare global {
   interface Window {
@@ -43,19 +46,110 @@ function rememberScrollPosition(store: Map<string, number>, key: string, top: nu
   }
 }
 
+/** 独立持有旋转动画态，点击刷新不再导致 AppShell/侧栏/顶栏/卡片网格重渲染。 */
+function RefreshFab({ onRefresh }: { onRefresh: () => void }) {
+  const [spinning, setSpinning] = useState(false)
+  const handleClick = (): void => {
+    onRefresh()
+    setSpinning(false)
+    requestAnimationFrame(() => setSpinning(true))
+  }
+  return (
+    <button
+      className={`refresh-fab${spinning ? ' spinning' : ''}`}
+      title="刷新"
+      type="button"
+      onClick={handleClick}
+      onAnimationEnd={() => setSpinning(false)}
+    >
+      <RefreshIcon />
+    </button>
+  )
+}
+
+/** 独立持有 scroll 阈值状态，跨过 400px 仅重渲染本按钮而不重渲染整棵应用壳。 */
+function BackTopFab({
+  contentRef,
+  lastScrollTopRef,
+  pathnameRef,
+  overlayOpen,
+}: {
+  contentRef: RefObject<HTMLElement | null>
+  lastScrollTopRef: RefObject<number>
+  pathnameRef: RefObject<string>
+  overlayOpen: boolean
+}) {
+  const [showBackTop, setShowBackTop] = useState(false)
+
+  // 滚动容器是 .content（window 不滚），显隐跟随其 scrollTop；切页 scrollTo(0,0) 会触发
+  // scroll 事件使按钮自动隐藏，已在顶部时无事件且状态本就为隐藏，无泄漏路径
+  useEffect(() => {
+    const el = contentRef.current
+    if (!el) return
+    const onScroll = (): void => {
+      if (!isAssetDetailPath(pathnameRef.current)) {
+        lastScrollTopRef.current = el.scrollTop
+      }
+      const next = el.scrollTop > BACK_TOP_THRESHOLD
+      setShowBackTop((prev) => (prev === next ? prev : next))
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [contentRef, lastScrollTopRef, pathnameRef])
+
+  const showBackTopFab = showBackTop && !overlayOpen
+  const backToTop = (): void => {
+    contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  return (
+    <button
+      className={`backtop-fab${showBackTopFab ? ' shown' : ''}`}
+      title="回到顶部"
+      type="button"
+      onClick={backToTop}
+      tabIndex={showBackTopFab ? 0 : -1}
+    >
+      <BackTopIcon />
+      <p>顶部</p>
+    </button>
+  )
+}
+
 export function AppShell() {
   const { key: locationKey, pathname, search, state: navState } = useLocation()
   const navigationType = useNavigationType()
   const navigate = useNavigate()
   const contentRef = useRef<HTMLElement>(null)
   const queryClient = useQueryClient()
-  const [spinning, setSpinning] = useState(false)
-  const [showBackTop, setShowBackTop] = useState(false)
   const [cmdkOpen, setCmdkOpen] = useState(false)
+  const [cmdkMounted, setCmdkMounted] = useState(false)
   // 刷新信号（context 版，原 window CustomEvent 'qm:refresh'）：数值递增即
   // 「刷新按钮被按过一次」，经 ShellRefreshContext 下发给叠加组内的首页 tab
   // （消费方 useShellRefresh——HomePage 推荐/cos 换 seed、热榜重置分页）
   const [refreshTick, setRefreshTick] = useState(0)
+
+  const openCommandPalette = useCallback(() => {
+    setCmdkMounted(true)
+    setCmdkOpen(true)
+  }, [])
+
+  // 未首次挂载命令面板前由壳层承接 Ctrl+K / Cmd+K；首次打开后由 CommandPalette 自身接管切换。
+  useEffect(() => {
+    if (cmdkMounted) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.isComposing || event.altKey || event.shiftKey) return
+      if (!(event.ctrlKey || event.metaKey)) return
+      if (event.key.toLowerCase() !== 'k') return
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
+      if (document.fullscreenElement || document.querySelector('.art-fullscreen-web')) return
+      event.preventDefault()
+      event.stopPropagation()
+      openCommandPalette()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [cmdkMounted, openCommandPalette])
 
   // 全局单源历史栈同步（BL-NAV-1）：必须早于子组件点击/返回动作完成更新。
   useLayoutEffect(() => {
@@ -64,8 +158,10 @@ export function AppShell() {
 
   // 持有最新路由信息供全局 Esc 与桌面壳侧键契约读取，避免反复重绑监听器。
   const navContextRef = useRef({ navigate, pathname, search, state: navState })
+  const pathnameRef = useRef(pathname)
   useEffect(() => {
     navContextRef.current = { navigate, pathname, search, state: navState }
+    pathnameRef.current = pathname
   })
 
   useEffect(() => {
@@ -140,28 +236,8 @@ export function AppShell() {
   // 约定）：详情叠加期不渲染——图片查看器只能在详情叠加内打开，叠加期隐藏
   // 即查看器期不可达、不可点
   const overlayOpen = isAssetDetailPath(pathname)
-  const showBackTopFab = showBackTop && !overlayOpen
 
-  // 滚动容器是 .content（window 不滚），显隐跟随其 scrollTop；切页 scrollTo(0,0) 会触发
-  // scroll 事件使按钮自动隐藏，已在顶部时无事件且状态本就为隐藏，无泄漏路径
-  useEffect(() => {
-    const el = contentRef.current
-    if (!el) return
-    const onScroll = (): void => {
-      if (!isAssetDetailPath(navContextRef.current.pathname)) {
-        lastScrollTopRef.current = el.scrollTop
-      }
-      setShowBackTop(el.scrollTop > BACK_TOP_THRESHOLD)
-    }
-    el.addEventListener('scroll', onScroll, { passive: true })
-    return () => el.removeEventListener('scroll', onScroll)
-  }, [])
-
-  const backToTop = (): void => {
-    contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
-  }
-
-  const refresh = (): void => {
+  const refresh = useCallback((): void => {
     // 真实刷新，两条通道分工：
     // 1) invalidateQueries：失效全部查询缓存，负责普通页面（媒体/人物/设置等）的数据重拉；
     // 2) ShellRefreshContext tick：HomePage 监听此信号执行旧版 refreshSeed++ 全量重排
@@ -170,45 +246,33 @@ export function AppShell() {
     //    invalidate/resetQueries 均覆盖不了「同 seed 重取可复现、分页需归零」这两点）。
     void queryClient.invalidateQueries()
     setRefreshTick((n) => n + 1)
-    setSpinning(false)
-    requestAnimationFrame(() => setSpinning(true))
-  }
+  }, [queryClient])
 
   return (
     <ShellRefreshContext.Provider value={refreshTick}>
       <div className="layout">
         <Sidebar />
         <div className="main">
-          <TopBar onOpenCommandPalette={() => setCmdkOpen(true)} />
+          <TopBar onOpenCommandPalette={openCommandPalette} />
           <main className="content" ref={contentRef}>
             <Outlet />
           </main>
         </div>
-        <CommandPalette open={cmdkOpen} onOpenChange={setCmdkOpen} onRefresh={refresh} />
+        {cmdkMounted ? (
+          <Suspense fallback={null}>
+            <CommandPalette open={cmdkOpen} onOpenChange={setCmdkOpen} onRefresh={refresh} />
+          </Suspense>
+        ) : null}
         {/* F7：详情叠加期（含其上打开的图片查看器期）条件卸载，不渲染即不可点
             （不用 hidden 属性——.layout .refresh-fab 的 display:flex 会压过
             [hidden] 的 UA display:none，见 prototype.css .page[hidden] 同款坑） */}
-        {!overlayOpen && (
-          <button
-            className={`refresh-fab${spinning ? ' spinning' : ''}`}
-            title="刷新"
-            type="button"
-            onClick={refresh}
-            onAnimationEnd={() => setSpinning(false)}
-          >
-            <RefreshIcon />
-          </button>
-        )}
-        <button
-          className={`backtop-fab${showBackTopFab ? ' shown' : ''}`}
-          title="回到顶部"
-          type="button"
-          onClick={backToTop}
-          tabIndex={showBackTopFab ? 0 : -1}
-        >
-          <BackTopIcon />
-          <p>顶部</p>
-        </button>
+        {!overlayOpen && <RefreshFab onRefresh={refresh} />}
+        <BackTopFab
+          contentRef={contentRef}
+          lastScrollTopRef={lastScrollTopRef}
+          pathnameRef={pathnameRef}
+          overlayOpen={overlayOpen}
+        />
       </div>
     </ShellRefreshContext.Provider>
   )

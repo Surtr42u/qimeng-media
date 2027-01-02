@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import media.qimeng.app.core.data.coil.SignedMediaCacheKeys
 import media.qimeng.app.core.data.diagnostics.ClientLogLevel
 import media.qimeng.app.core.data.diagnostics.ClientLogRecorder
 import media.qimeng.app.core.data.diagnostics.PlayerBreadcrumbTracker
@@ -36,6 +37,7 @@ import media.qimeng.app.core.data.prefetch.SchedulingLane
 import media.qimeng.app.core.data.prefetch.SchedulingLaneCoordinator
 import media.qimeng.app.core.data.prefetch.SchedulingSignals
 import media.qimeng.app.core.model.DetailSubtitle
+import media.qimeng.app.core.model.SubtitleFormat
 import media.qimeng.app.core.network.di.ApplicationScope
 import media.qimeng.app.core.network.di.VideoStreamClient
 import okhttp3.OkHttpClient
@@ -45,6 +47,29 @@ private const val VIDEO_LOG_TAG = "QimengVideo"
 
 /** 海报态 `DefaultPreloadManager` 内存预解复用窗口时长（2 秒进 SampleQueue，严禁写盘/不建 MediaCodec）。 */
 internal const val POSTER_PRELOAD_DURATION_MS = 2_000L
+
+/** 稳定媒体比较键：剥离每次列表/详情 SWR 刷新轮换的 HMAC `exp`/`sig`，保留路径与表示版本 `v`。 */
+internal fun stableMediaPreloadKey(url: String): String =
+    SignedMediaCacheKeys.stableKey(url) ?: url
+
+private data class SubtitlePreloadKey(
+    val lang: String,
+    val format: SubtitleFormat,
+    val label: String,
+    val isDefault: Boolean,
+    val stableUrl: String,
+)
+
+private fun subtitlePreloadKeys(subtitles: List<DetailSubtitle>): List<SubtitlePreloadKey> =
+    subtitles.map { sub ->
+        SubtitlePreloadKey(
+            lang = sub.lang,
+            format = sub.format,
+            label = sub.label,
+            isDefault = sub.isDefault,
+            stableUrl = stableMediaPreloadKey(sub.url),
+        )
+    }
 
 /**
  * 纯函数门控：仅在内存充裕（`NORMAL`）、非弱网（非 `SLOW`）、非计费网络且当前无活跃在播宿主时，
@@ -64,7 +89,8 @@ internal fun shouldPreloadPosterVideo(
 /**
  * 纯 JVM 海报态视频预解复用状态跟踪器（单槽位，全部变更在主线程调用）：
  * - 同一时刻仅跟踪 1 个当前海报页目标（rankingData = 0），切视频或更新参数先 `reset()` 清理旧项；
- * - 起播命中 `(uri, subtitles)` 后标记 `consumedByPlayer = true`，避免海报离场 `cancelForOwner` 误杀在播源；
+ * - 按剥离 `exp`/`sig` 的稳定键比对 `(uri, subtitles)`，避免 SWR 后台刷新轮换签名导致无谓 `reset()` 与重拉；
+ * - 起播命中稳定键 `(uri, subtitles)` 后标记 `consumedByPlayer = true`，避免海报离场 `cancelForOwner` 误杀在播源；
  * - 归还池/内存压力/离页未消费时确定性回调 `reset()` 释放 `PreloadMediaSource` 内存样本队列。
  */
 internal class PosterPreloadTracker<M : Any> {
@@ -74,7 +100,9 @@ internal class PosterPreloadTracker<M : Any> {
     var activeUri: String? = null
         private set
 
-    private var activeSubtitles: List<DetailSubtitle> = emptyList()
+    private var activeUriKey: String? = null
+
+    private var activeSubtitleKeys: List<SubtitlePreloadKey> = emptyList()
 
     var activeMediaItem: M? = null
         private set
@@ -98,11 +126,13 @@ internal class PosterPreloadTracker<M : Any> {
         onAddAndInvalidate: (M) -> Unit,
     ): Boolean {
         val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        val uriKey = stableMediaPreloadKey(uri)
+        val subKeys = subtitlePreloadKeys(subtitles)
         if (activeMediaItem != null &&
             !isConsumedByPlayer &&
             activeOwnerId == ownerId &&
-            activeUri == uri &&
-            activeSubtitles == subtitles &&
+            activeUriKey == uriKey &&
+            activeSubtitleKeys == subKeys &&
             targetStartPositionMs == safeStartMs
         ) {
             return false
@@ -113,7 +143,8 @@ internal class PosterPreloadTracker<M : Any> {
         val mediaItem = createMediaItem()
         activeOwnerId = ownerId
         activeUri = uri
-        activeSubtitles = subtitles
+        activeUriKey = uriKey
+        activeSubtitleKeys = subKeys
         activeMediaItem = mediaItem
         targetStartPositionMs = safeStartMs
         isConsumedByPlayer = false
@@ -141,7 +172,7 @@ internal class PosterPreloadTracker<M : Any> {
 
     /**
      * 起播消费已预解复用的 `MediaSource`：
-     * - 命中同源 `(uri, subtitles)` 且返回非空 `MediaSource` 时置 `isConsumedByPlayer = true` 直接秒开；
+     * - 命中同源稳定键 `(uri, subtitles)` 且返回非空 `MediaSource` 时置 `isConsumedByPlayer = true` 直接秒开；
      * - 若持有的是其他未消费视频源，先回调 [onDiscardUnrelated] 清空防泄漏。
      */
     fun <S : Any> consumeForPlayback(
@@ -152,7 +183,9 @@ internal class PosterPreloadTracker<M : Any> {
     ): S? {
         val item = activeMediaItem ?: return null
         if (isConsumedByPlayer) return null
-        if (activeUri == uri && activeSubtitles == subtitles) {
+        val uriKey = stableMediaPreloadKey(uri)
+        val subKeys = subtitlePreloadKeys(subtitles)
+        if (activeUriKey == uriKey && activeSubtitleKeys == subKeys) {
             val source = getMediaSource(item)
             if (source != null) {
                 isConsumedByPlayer = true
@@ -194,7 +227,8 @@ internal class PosterPreloadTracker<M : Any> {
     private fun clearStateOnly() {
         activeOwnerId = null
         activeUri = null
-        activeSubtitles = emptyList()
+        activeUriKey = null
+        activeSubtitleKeys = emptyList()
         activeMediaItem = null
         targetStartPositionMs = 0L
         isConsumedByPlayer = false

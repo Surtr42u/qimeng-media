@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { ChevronDown, X } from 'lucide-react'
 import { MediaCard } from '@/components/media/MediaCard'
@@ -11,8 +11,8 @@ import { useAutoMore } from '@/hooks/use-auto-more'
 import { panelAssetParams, usePanelFilters } from '@/hooks/use-panel-filters'
 import {
   searchAssetToCard,
+  useAssetFacets,
   useAssetsInfinite,
-  useAssetsTotal,
   type AssetListParams,
 } from '@/hooks/use-assets'
 import { DEFAULT_PAGE_SIZE } from '@/lib/constants'
@@ -55,14 +55,15 @@ export default function SearchPage() {
   const params = useMemo(() => new URLSearchParams(activeSearch), [activeSearch])
   const q = (params.get('q') ?? '').trim()
   const page = useMemo(() => parseSearchPageParams(params), [params])
-  const panel = usePanelFilters(TYPE_TO_MEDIA[page.type])
   const [filterMode, setFilterMode] = useState<FilterMode>('dims')
   const [drawerOpen, setDrawerOpen] = useState(true)
+  const panel = usePanelFilters(TYPE_TO_MEDIA[page.type], { enabled: drawerOpen && filterMode === 'more' })
 
   const pk = partitionKey(page.partition)
-  const { data: totalVideo = 0 } = useAssetsTotal('video', pk)
-  const { data: totalAnimated = 0 } = useAssetsTotal('animated_image', pk)
-  const { data: totalImage = 0 } = useAssetsTotal('image', pk)
+  const { data: facets } = useAssetFacets({ partition: pk })
+  const totalVideo = facets?.types.find((b) => b.key === 'video')?.fileCount ?? 0
+  const totalAnimated = facets?.types.find((b) => b.key === 'animated_image')?.fileCount ?? 0
+  const totalImage = facets?.types.find((b) => b.key === 'image')?.fileCount ?? 0
 
   const [prevQ, setPrevQ] = useState(q)
   if (prevQ !== q) {
@@ -91,26 +92,33 @@ export default function SearchPage() {
     return p
   }, [q, page, panel.state])
 
-  const { data: pages, isLoading, isFetchingNextPage, isPlaceholderData, fetchNextPage, hasNextPage } = useAssetsInfinite(listParams, q !== '')
+  const { data: pages, isLoading, isFetchingNextPage, isPlaceholderData, fetchNextPage, hasNextPage, isError } = useAssetsInfinite(listParams, q !== '')
   const items = useMemo(() => pages?.pages.flatMap((pg) => pg.items ?? []) ?? [], [pages])
 
   const searchNav = useMemo(() => buildAssetNavContext(items), [items])
+  const searchNavRef = useRef(searchNav)
+  useEffect(() => {
+    searchNavRef.current = searchNav
+  }, [searchNav])
   const openCard = useCallback(
     (id?: string) => {
       if (!id) return
-      const state = assetDetailNavState(searchNav, id, SEARCH_PATH)
+      const state = assetDetailNavState(searchNavRef.current, id, SEARCH_PATH)
       navigate(assetDetail(id), state ? { state } : undefined)
     },
-    [navigate, searchNav],
+    [navigate],
   )
 
   const [settledQ, setSettledQ] = useState(q)
   const newSearchPending = isPlaceholderData && settledQ !== q
   if (!isPlaceholderData && settledQ !== q) setSettledQ(q)
 
-  const sentinelRef = useAutoMore(q !== '' && hasNextPage, () => {
-    if (!isFetchingNextPage && !isPlaceholderData) void fetchNextPage()
-  })
+  const sentinelRef = useAutoMore(
+    q !== '' && hasNextPage && !isError && !isFetchingNextPage && !isPlaceholderData,
+    () => {
+      if (!isFetchingNextPage && !isPlaceholderData) void fetchNextPage()
+    },
+  )
 
   const typeTabs = useMemo(() => {
     const totals: Record<SearchTypeOption, number | undefined> = {

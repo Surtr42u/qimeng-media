@@ -90,16 +90,8 @@ func (s *Server) GetApiV1Assets(w http.ResponseWriter, r *http.Request, params g
 	}
 	items, lastKey, lastID, hasMore := buildListPage(s, rows, limit)
 
-	// authorNames：列表响应的卡片作者行数据（常规∪COS），页大小一次
-	// 批量查询二次装配（协议 GET /assets 描述；搜索走本查询自然获得）。
-	s.fillListAuthorNames(r.Context(), items)
-
-	// cosWork：COS 卡片标题数据源（COS 作品子目录名），同页大小批量装配。
-	s.fillListCosWork(r.Context(), items)
-
-	// likedToday：点赞按钮初始态（当日已赞判定，likes 表当日行存在性），
-	// 同为页大小一次批量查询二次装配。
-	if err := s.fillListLikedToday(r.Context(), items); err != nil {
+	// authorNames / cosWork / likedToday 共享一次 ids JSON 序列化并通过 errgroup 并行回填。
+	if err := s.fillListExtras(r.Context(), items, true); err != nil {
 		s.internalErr(w, "查询当日点赞态", err)
 		return
 	}
@@ -129,7 +121,7 @@ func (s *Server) GetApiV1Assets(w http.ResponseWriter, r *http.Request, params g
 func (s *Server) fillTotalMatched(ctx context.Context, w http.ResponseWriter, page *gen.AssetPage, filters assetFilters) bool {
 	var cp db.CountAssetsFilteredParams
 	applyFilters(&cp, filters)
-	total, err := s.q.CountAssetsFiltered(ctx, cp)
+	total, err := s.readQueries().CountAssetsFiltered(ctx, cp)
 	if err != nil {
 		s.logger.Error("统计资产总数失败", "err", err)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
@@ -154,7 +146,7 @@ func (s *Server) fillDateCounts(
 	var cp db.CountAssetsByLocalDayParams
 	applyFilters(&cp, filters)
 	cp.TzModifier = modifier
-	rows, err := s.q.CountAssetsByLocalDay(ctx, cp)
+	rows, err := s.readQueries().CountAssetsByLocalDay(ctx, cp)
 	if err != nil {
 		s.internalErr(w, "统计日期分组计数", err)
 		return false

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { ChevronDown, X } from 'lucide-react'
 import type { AssetSummary } from '@/api/generated'
@@ -48,7 +48,7 @@ export default function AlbumsPage() {
   const [filterMode, setFilterMode] = useState<FilterMode>('dims')
   const [drawerOpen, setDrawerOpen] = useState(true)
 
-  const panel = usePanelFilters(filters.mediaType)
+  const panel = usePanelFilters(filters.mediaType, { enabled: drawerOpen && filterMode === 'more' })
   const hasFilter = hasFourDimFilter(filters) || isPanelActive(panel.state)
   const panelActiveCount = useMemo(() => countActivePanelFilters(panel.state), [panel.state])
 
@@ -83,9 +83,12 @@ export default function AlbumsPage() {
     return new Map(buckets.map((b) => [b.date, b.fileCount]))
   }, [pages])
 
-  const sentinelRef = useAutoMore(hasNextPage && !isError, () => {
-    if (!isFetchingNextPage && !isPlaceholderData) void fetchNextPage()
-  })
+  const sentinelRef = useAutoMore(
+    hasNextPage && !isError && !isFetchingNextPage && !isPlaceholderData,
+    () => {
+      if (!isFetchingNextPage && !isPlaceholderData) void fetchNextPage()
+    },
+  )
 
   const groups = useMemo(
     () => groupAlbumsByDate(items, dateCounts, tzOffsetMinutes),
@@ -97,18 +100,25 @@ export default function AlbumsPage() {
     () => buildAssetNavContext(groups.flatMap((g) => g.assets)),
     [groups],
   )
+  const navContextRef = useRef(navContext)
+  const searchRef = useRef(search)
+  useEffect(() => {
+    navContextRef.current = navContext
+    searchRef.current = search
+  }, [navContext, search])
 
   const openDetail = useCallback(
     (id?: string): void => {
       if (!id) return
+      const currentNav = navContextRef.current
       const navState: OverlayDetailState = {
-        ids: navContext.ids,
-        index: navContext.indexAt.get(id) ?? 0,
+        ids: currentNav.ids,
+        index: currentNav.indexAt.get(id) ?? 0,
         backdrop: ALBUMS_PATH,
       }
-      navigate(assetDetailWithSearch(id, search), { state: navState })
+      navigate(assetDetailWithSearch(id, searchRef.current), { state: navState })
     },
-    [navContext, search, navigate],
+    [navigate],
   )
 
   const { getDimValues, getBadgeCount } = useFourDimFacets(filters)

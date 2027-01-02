@@ -80,6 +80,23 @@ func TestMediaOrigCacheControl(t *testing.T) {
 	if got := resp.Header.Get("Cache-Control"); got != want {
 		t.Errorf("Cache-Control = %q, want %q", got, want)
 	}
+	etag := resp.Header.Get("ETag")
+	if !strings.HasPrefix(etag, `"`) || !strings.HasSuffix(etag, `"`) || len(etag) < 10 {
+		t.Fatalf("orig 响应应带强 ETag 以支持 If-Range，实际 %q", etag)
+	}
+	req304, err := http.NewRequest(http.MethodGet, env.ts.URL+*detail.OrigUrl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := http.DefaultClient.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBody(resp304)
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("orig 带匹配 ETag 期望 304，得到 %d", resp304.StatusCode)
+	}
 }
 
 // TestOpenThumbContentBufferedAndFallback 锁定缩略图热路径单次读入（bytes.Reader）与
@@ -141,6 +158,16 @@ func TestMediaThumbETag304AndSourceConflict(t *testing.T) {
 	etag := resp1.Header.Get("ETag")
 	if resp1.StatusCode != http.StatusOK || etag == "" || len(body1) == 0 {
 		t.Fatalf("首次取缩略图异常: status=%d etag=%q len=%d", resp1.StatusCode, etag, len(body1))
+	}
+
+	// 二次请求命中 LRU 零拷贝 sendfile 路径：仍返回一致 ETag 与完整字节。
+	resp2, err := http.Get(env.ts.URL + *detail.ThumbUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body2 := readAll(t, resp2)
+	if resp2.StatusCode != http.StatusOK || resp2.Header.Get("ETag") != etag || !bytes.Equal(body2, body1) {
+		t.Fatalf("二次取缩略图 LRU 命中异常: status=%d etag=%q len=%d", resp2.StatusCode, resp2.Header.Get("ETag"), len(body2))
 	}
 
 	req304, err := http.NewRequest(http.MethodGet, env.ts.URL+*detail.ThumbUrl, nil)

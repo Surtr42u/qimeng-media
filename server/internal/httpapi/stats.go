@@ -3,10 +3,13 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
+	"golang.org/x/sync/singleflight"
 
 	"qimeng-media/server/internal/eventstats"
 	"qimeng-media/server/internal/httpapi/gen"
@@ -14,6 +17,130 @@ import (
 	"qimeng-media/server/internal/statsread"
 	"qimeng-media/server/internal/store"
 )
+
+const (
+	statsOverviewCacheTTL = 15 * time.Second
+	statsOverviewCacheMax = 16
+)
+
+type statsOverviewKey struct {
+	rng stats.Range
+	day string
+	rev int64
+}
+
+type statsOverviewEntry struct {
+	data statsread.Overview
+	at   time.Time
+}
+
+type statsOverviewCache struct {
+	mu      sync.Mutex
+	entries map[statsOverviewKey]statsOverviewEntry
+	gen     uint64
+	now     func() time.Time
+	sf      singleflight.Group
+}
+
+func newStatsOverviewCache(now func() time.Time) *statsOverviewCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &statsOverviewCache{
+		entries: make(map[statsOverviewKey]statsOverviewEntry),
+		now:     now,
+	}
+}
+
+func (c *statsOverviewCache) get(key statsOverviewKey) (statsread.Overview, bool) {
+	if c == nil {
+		return statsread.Overview{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok {
+		return statsread.Overview{}, false
+	}
+	if c.now().Sub(e.at) >= statsOverviewCacheTTL {
+		delete(c.entries, key)
+		return statsread.Overview{}, false
+	}
+	return e.data, true
+}
+
+func (c *statsOverviewCache) generation() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
+func (c *statsOverviewCache) put(key statsOverviewKey, gen uint64, data statsread.Overview) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
+	}
+	now := c.now()
+	for k, e := range c.entries {
+		if now.Sub(e.at) >= statsOverviewCacheTTL {
+			delete(c.entries, k)
+		}
+	}
+	if len(c.entries) >= statsOverviewCacheMax {
+		c.entries = make(map[statsOverviewKey]statsOverviewEntry)
+	}
+	c.entries[key] = statsOverviewEntry{data: data, at: now}
+}
+
+func (c *statsOverviewCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = make(map[statsOverviewKey]statsOverviewEntry)
+	c.gen++
+}
+
+func (s *Server) loadStatsOverviewCached(ctx context.Context, rng stats.Range, now time.Time) (statsread.Overview, error) {
+	if s.statsOverviewCache == nil {
+		return statsread.LoadOverview(ctx, s.readQueries(), rng, now)
+	}
+	var rev int64
+	if s.rev != nil {
+		if r, err := s.rev.Get(ctx); err == nil {
+			rev = r
+		}
+	}
+	key := statsOverviewKey{rng: rng, day: store.FormatDay(now), rev: rev}
+	if data, ok := s.statsOverviewCache.get(key); ok {
+		return data, nil
+	}
+	gen := s.statsOverviewCache.generation()
+	sfKey := fmt.Sprintf("%d|%s|%s|%d", gen, key.rng, key.day, key.rev)
+	v, err, _ := s.statsOverviewCache.sf.Do(sfKey, func() (any, error) {
+		if data, ok := s.statsOverviewCache.get(key); ok {
+			return data, nil
+		}
+		data, err := statsread.LoadOverview(ctx, s.readQueries(), rng, now)
+		if err != nil {
+			return statsread.Overview{}, err
+		}
+		s.statsOverviewCache.put(key, gen, data)
+		return data, nil
+	})
+	if err != nil {
+		return statsread.Overview{}, err
+	}
+	return v.(statsread.Overview), nil
+}
 
 func protocolStatsTotal(value stats.Totals) gen.StatsTotals {
 	return gen.StatsTotals{ViewCount: int(value.ViewCount), PlayCount: int(value.PlayCount), Seconds: int(value.Seconds)}
@@ -27,11 +154,12 @@ func protocolStatsMap(values map[string]stats.Totals) *map[string]gen.StatsTotal
 }
 
 func (s *Server) GetApiV1StatsOverview(w http.ResponseWriter, r *http.Request, params gen.GetApiV1StatsOverviewParams) {
+	s.touchForeground()
 	rng, ok := resolveStatsRange(w, params.Range, stats.RangeAll)
 	if !ok {
 		return
 	}
-	data, err := statsread.LoadOverview(r.Context(), s.q, rng, s.now())
+	data, err := s.loadStatsOverviewCached(r.Context(), rng, s.now())
 	if err != nil {
 		s.internalErr(w, "统计资产总览", err)
 		return
@@ -76,6 +204,7 @@ func (s *Server) GetApiV1StatsOverview(w http.ResponseWriter, r *http.Request, p
 }
 
 func (s *Server) GetApiV1StatsTrends(w http.ResponseWriter, r *http.Request, params gen.GetApiV1StatsTrendsParams) {
+	s.touchForeground()
 	rng, ok := resolveStatsRange(w, params.Range, stats.RangeMonth)
 	if !ok {
 		return
@@ -94,7 +223,7 @@ func (s *Server) GetApiV1StatsTrends(w http.ResponseWriter, r *http.Request, par
 		}
 	}
 	now := s.now()
-	rows, err := statsread.LoadDimensions(r.Context(), s.q, rng, now, mediaType, source)
+	rows, err := statsread.LoadDimensions(r.Context(), s.readQueries(), rng, now, mediaType, source)
 	if err != nil {
 		s.internalErr(w, "统计趋势数据", err)
 		return

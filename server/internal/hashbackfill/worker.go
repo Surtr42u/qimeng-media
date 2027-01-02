@@ -28,7 +28,94 @@ const (
 	defaultReconcileInterval = 15 * time.Minute
 	// defaultChangeDebounce 合并突发 library.changed 唤醒，避免高频触发空扫。
 	defaultChangeDebounce = 5 * time.Second
+
+	// 损坏/不可读文件隔离退避参数：按 (assetID, sizeBytes, mtime) 指数退避（30m→24h），
+	// 避免永久坏文件每 15 分钟唤醒机械盘；文件被替换或修改后自动脱离隔离。
+	maxFailureQuarantineEntries = 4096
+	initialFailureBackoff       = 30 * time.Minute
+	maxFailureBackoff           = 24 * time.Hour
 )
+
+type failureKey struct {
+	assetID   string
+	sizeBytes int64
+	mtime     string
+}
+
+type failureState struct {
+	failures  int
+	nextRetry time.Time
+}
+
+type failureQuarantine struct {
+	mu      sync.Mutex
+	entries map[failureKey]failureState
+}
+
+func newFailureQuarantine() *failureQuarantine {
+	return &failureQuarantine{entries: make(map[failureKey]failureState)}
+}
+
+func (q *failureQuarantine) isQuarantined(key failureKey, now time.Time) bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	st, ok := q.entries[key]
+	if !ok {
+		return false
+	}
+	return now.Before(st.nextRetry)
+}
+
+func (q *failureQuarantine) recordFailure(key failureKey, now time.Time) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	st := q.entries[key]
+	st.failures++
+	backoff := initialFailureBackoff
+	for i := 1; i < st.failures && backoff < maxFailureBackoff; i++ {
+		backoff *= 2
+	}
+	if backoff > maxFailureBackoff {
+		backoff = maxFailureBackoff
+	}
+	st.nextRetry = now.Add(backoff)
+	if _, exists := q.entries[key]; !exists && len(q.entries) >= maxFailureQuarantineEntries {
+		for k, v := range q.entries {
+			if !now.Before(v.nextRetry) {
+				delete(q.entries, k)
+			}
+		}
+		if len(q.entries) >= maxFailureQuarantineEntries {
+			var oldestKey failureKey
+			var oldestTime time.Time
+			first := true
+			for k, v := range q.entries {
+				if first || v.nextRetry.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.nextRetry
+					first = false
+				}
+			}
+			delete(q.entries, oldestKey)
+		}
+	}
+	q.entries[key] = st
+}
+
+func (q *failureQuarantine) clear(key failureKey) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	delete(q.entries, key)
+	q.mu.Unlock()
+}
 
 // Options 配置存量 SHA-256 补算 Worker。
 type Options struct {
@@ -81,6 +168,7 @@ type Worker struct {
 	progressCacheTTL  time.Duration
 	now               func() time.Time
 	logger            *slog.Logger
+	failures          *failureQuarantine
 
 	running atomic.Bool
 	runMu   sync.Mutex
@@ -122,6 +210,7 @@ func New(opts Options) *Worker {
 		progressCacheTTL:  opts.ProgressCacheTTL,
 		now:               opts.Now,
 		logger:            opts.Logger,
+		failures:          newFailureQuarantine(),
 		wake:              make(chan struct{}, 1),
 		done:              make(chan struct{}),
 	}
@@ -239,6 +328,11 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 			if err := ctx.Err(); err != nil {
 				return stats, err
 			}
+			fkey := failureKey{assetID: row.AssetID, sizeBytes: row.SizeBytes, mtime: row.Mtime}
+			if w.failures.isQuarantined(fkey, w.now()) {
+				stats.Skipped++
+				continue
+			}
 			if w.budget != nil {
 				if err := w.budget.WaitBackfillReady(ctx); err != nil {
 					return stats, err
@@ -250,11 +344,13 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 				if ctx.Err() != nil {
 					return stats, ctx.Err()
 				}
+				w.failures.recordFailure(fkey, w.now())
 				stats.Skipped++
 				w.logger.Warn("跳过存量 SHA-256 补算资产", "assetId", row.AssetID, "relPath", row.RelPath, "err", err)
 				continue
 			}
 			if updated {
+				w.failures.clear(fkey)
 				stats.Updated++
 			} else {
 				stats.Skipped++

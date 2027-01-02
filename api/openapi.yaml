@@ -335,11 +335,11 @@ paths:
       summary: 作品名序号联想（规范化命名 + 下一序号 / 多角色多样性轮转，ADR-0024 修订）
       description: |
         对 q 做规范化匹配（去扩展名、空白折叠、ASCII 大小写不敏感；前缀优先，支持中段
-        分词包含与子串检索）检索库内现存文件名；命中系列按既有编号风格取最大序号 +1
-        （裸序号「名 12」→「名 13」、半角/全角括号序号「名 (2)」/「名（2）」→ 下一序号、
-        方括号「名【01】」保留位宽推进），无序号族智能推荐基名下一序号。多角色多样性
-        轮转调度杜绝单角色独占槽位，返回建议基名（不含扩展名，客户端拼接锁定扩展名）。
-        最多 8 条；q 规范化后为空或无命中 → 空列表。
+        分词包含与子串检索）检索库内现存文件名；命中系列按既有编号风格强制优先补最小
+        未占用空号，无空号时取最大序号 +1（裸序号「名 1」「名 3」→「名 2」、无空号
+        「名 1」「名 2」→「名 3」、真实前导零「名【01】」「名【03】」→「名【02】」保留位宽），
+        无序号族智能推荐基名下一序号。多角色多样性轮转调度杜绝单角色独占槽位，返回建议
+        基名（不含扩展名，客户端拼接锁定扩展名）。最多 8 条；q 规范化后为空或无命中 → 空列表。
       parameters:
         - { name: libraryId, in: query, required: true, schema: { type: string }, description: 目标库（建议只检索该库文件名） }
         - { name: q, in: query, required: true, schema: { type: string }, description: 输入中的作品名（不带扩展名） }
@@ -2716,7 +2716,7 @@ components:
         existing:      { type: array, items: { type: integer }, description: 去重升序的已占用主作品编号列表 }
         gaps:          { type: array, items: { type: integer }, description: 1..max 间缺失编号列表（最多返回 200 个） }
         gapsTruncated: { type: boolean, description: 缺号列表是否因超出 200 上限被截断 }
-        next:          { type: integer, minimum: 1, description: 下一建议主作品编号（已有最大正常编号 + 1，无编号时为 1） }
+        next:          { type: integer, minimum: 1, description: 下一建议主作品编号（强制优先取最小缺号，无缺号时取最大正常编号 + 1，无编号时为 1） }
         totalScanned:  { type: integer, minimum: 0, description: 参与编号分析的资产总数 }
         items:         { type: array, items: { $ref: "#/components/schemas/SequenceGapEntry" } }
 
@@ -2735,8 +2735,8 @@ components:
         targetLibraryId: { type: string, description: 可选目标媒体库 ID（缺省留在原库） }
         targetDirectory: { type: string, description: 可选目标库内相对目录（空串=库根，省略=保持原目录） }
         newName:         { type: string, description: 可选显式新文件名（含扩展名） }
-        namingPrefix:    { type: string, maxLength: 200, description: 可选自动编号前缀（与 fillGaps 配合自动分配补号或顺延编号，保留原扩展名） }
-        fillGaps:        { type: boolean, default: false, description: 与 namingPrefix 配合使用时优先填补目标库既有缺号，缺号用完后顺延递增 }
+        namingPrefix:    { type: string, maxLength: 200, description: 可选自动编号前缀（强制优先填补目标库同前缀同媒体桶最小空号，保留原扩展名） }
+        fillGaps:        { type: boolean, default: true, description: 使用 namingPrefix 时服务端强制优先填补目标库最小空号，缺号用完后顺延递增 }
 
     BatchOrganizeRequest:
       type: object

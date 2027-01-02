@@ -29,6 +29,31 @@ func TestParseQuery(t *testing.T) {
 	}
 }
 
+func TestBuildFTSMatch(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"a", "ab", "天使", "11"}, ""},
+		{[]string{"守望先锋", "overwatch"}, `"守望先锋" "overwatch"`},
+		{[]string{`a"b`, "c++", "foo:bar", "NOT"}, `"a""b" "c++" "foo:bar" "NOT"`},
+		{[]string{"天使15"}, ""},
+		{[]string{"守望先锋2"}, `"守望先锋"`},
+		{[]string{"overwatch2025"}, `"overwatch" "2025"`},
+		{[]string{"MP4", "h264"}, `"MP4" "h264"`},
+		{[]string{"(2)", "（12）"}, ""},
+		{[]string{"(123)"}, `"123"`},
+		{[]string{"2025", "11"}, `"2025"`},
+		{[]string{"abc\x00def", "valid"}, `"valid"`},
+	}
+	for _, c := range cases {
+		if got := BuildFTSMatch(c.in); got != c.want {
+			t.Errorf("BuildFTSMatch(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestRebuildIndex(t *testing.T) {
 	conn, err := store.Open(t.TempDir() + "/rebuild.db")
 	if err != nil {

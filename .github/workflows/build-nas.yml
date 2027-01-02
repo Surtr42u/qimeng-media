@@ -15,6 +15,11 @@ on:
           - all
           - amd64
           - arm64
+      publish_ghcr:
+        description: 构建并推送多架构 Docker 镜像至 GHCR（需 packages:write，默认关闭）
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -73,7 +78,7 @@ jobs:
         if: (inputs.arch || 'all') == 'all' || inputs.arch == 'amd64'
         run: |
           mkdir -p build/nas-amd64
-          (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ../build/nas-amd64/qimeng-server ./cmd/qimeng)
+          (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../build/nas-amd64/qimeng-server ./cmd/qimeng)
           rm -rf build/nas-amd64/web-dist
           cp -a web/dist build/nas-amd64/web-dist
           cp deploy/Dockerfile deploy/config-docker.yaml deploy/docker-compose.yml deploy/docker-compose.hardened.yml build/nas-amd64/
@@ -82,7 +87,7 @@ jobs:
         if: (inputs.arch || 'all') == 'all' || inputs.arch == 'arm64'
         run: |
           mkdir -p build/nas-arm64
-          (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o ../build/nas-arm64/qimeng-server ./cmd/qimeng)
+          (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o ../build/nas-arm64/qimeng-server ./cmd/qimeng)
           rm -rf build/nas-arm64/web-dist
           cp -a web/dist build/nas-arm64/web-dist
           cp deploy/Dockerfile deploy/config-docker.yaml deploy/docker-compose.yml deploy/docker-compose.hardened.yml build/nas-arm64/
@@ -102,3 +107,95 @@ jobs:
           name: nas-linux-arm64
           path: build/nas-arm64/
           retention-days: 7
+
+  publish-ghcr:
+    name: 推送 GHCR 多架构镜像（可选）
+    needs: nas
+    if: inputs.publish_ghcr == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - name: 计算小写仓库名与镜像标签
+        id: meta
+        run: |
+          repo="${GITHUB_REPOSITORY,,}"
+          ver="$(tr -d '[:space:]' < server/internal/buildinfo/version.txt)"
+          short_sha="${GITHUB_SHA::12}"
+          echo "repo=${repo}" >> "$GITHUB_OUTPUT"
+          echo "version_tag=v${ver}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${short_sha}" >> "$GITHUB_OUTPUT"
+      - name: 下载 linux/amd64 候选包
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'amd64'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nas-linux-amd64
+          path: build/nas-amd64
+      - name: 下载 linux/arm64 候选包
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'arm64'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nas-linux-arm64
+          path: build/nas-arm64
+      - name: 准备 QEMU（仅含 arm64 镜像时）
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'arm64'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - name: 准备 Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: 登录 GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 构建并按摘要推送 linux/amd64 镜像
+        id: build-amd64
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'amd64'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: build/nas-amd64
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          build-args: |
+            APT_MIRROR=deb.debian.org
+          tags: ghcr.io/${{ steps.meta.outputs.repo }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
+      - name: 构建并按摘要推送 linux/arm64 镜像
+        id: build-arm64
+        if: (inputs.arch || 'all') == 'all' || inputs.arch == 'arm64'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: build/nas-arm64
+          file: deploy/Dockerfile
+          platforms: linux/arm64
+          build-args: |
+            APT_MIRROR=deb.debian.org
+          tags: ghcr.io/${{ steps.meta.outputs.repo }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
+      - name: 合并并发布多架构 GHCR 清单标签
+        env:
+          REPO: ${{ steps.meta.outputs.repo }}
+          VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+          AMD64_DIGEST: ${{ steps.build-amd64.outputs.digest }}
+          ARM64_DIGEST: ${{ steps.build-arm64.outputs.digest }}
+        run: |
+          sources=()
+          if [ -n "$AMD64_DIGEST" ]; then
+            sources+=("ghcr.io/${REPO}@${AMD64_DIGEST}")
+          fi
+          if [ -n "$ARM64_DIGEST" ]; then
+            sources+=("ghcr.io/${REPO}@${ARM64_DIGEST}")
+          fi
+          if [ "${#sources[@]}" -eq 0 ]; then
+            echo "no pushed architecture digests available" >&2
+            exit 1
+          fi
+          docker buildx imagetools create \
+            -t "ghcr.io/${REPO}:${VERSION_TAG}" \
+            -t "ghcr.io/${REPO}:${SHA_TAG}" \
+            "${sources[@]}"

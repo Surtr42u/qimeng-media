@@ -3,6 +3,7 @@ package creatorprofile
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -14,6 +15,10 @@ import (
 const maintenancePeriod = time.Hour
 const refreshInterval = 24 * time.Hour
 const refreshConcurrency = 2
+
+// keyPrefixUpperBound 是 kv_settings 主键范围扫描的上界（';' == ':' + 1），
+// 精准覆盖全部 creator_profile:* 键而不扫入无关设置或版本墓碑键。
+const keyPrefixUpperBound = "creator_profile;"
 
 type Service struct {
 	AfterSave    func(context.Context)
@@ -185,26 +190,46 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	}
 }
-func (s *Service) maintain(ctx context.Context) {
-	rows, err := s.q.ListAuthors(ctx)
+
+type maintenanceCandidate struct {
+	authorID    string
+	autoRefresh bool
+}
+
+// listMaintenanceCandidates 单条主键范围扫描读取实际存有档案且启用了自动维护/动态追踪的
+// 已核实作者，消除原先每小时对全量作者逐条 GetSetting 的 N+1 查询。
+func (s *Service) listMaintenanceCandidates(ctx context.Context) ([]maintenanceCandidate, error) {
+	rows, err := s.conn.QueryContext(ctx, `
+SELECT a.id, k.value
+FROM kv_settings k
+JOIN authors a ON a.id = substr(k.key, length(?) + 1)
+WHERE k.key >= ? AND k.key < ?`, KeyPrefix, KeyPrefix, keyPrefixUpperBound)
 	if err != nil {
-		s.logger.Warn("读取作者维护列表失败", "err", err)
-		return
+		return nil, err
 	}
-	for _, row := range rows {
-		if ctx.Err() != nil {
-			return
+	defer func() { _ = rows.Close() }()
+
+	var out []maintenanceCandidate
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
 		}
-		p, loadErr := Load(ctx, s.q, row.ID)
-		if loadErr != nil {
-			s.logger.Warn("读取作者维护档案失败", "err", loadErr)
+		var meta struct {
+			Status        string `json:"status"`
+			AutoRefresh   bool   `json:"autoRefresh"`
+			TrackUpdates  bool   `json:"trackUpdates"`
+			LastCheckedAt string `json:"lastCheckedAt"`
+		}
+		if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+			s.logger.Warn("解析作者维护档案失败", "authorId", id, "err", err)
 			continue
 		}
-		if (!p.AutoRefresh && !p.TrackUpdates) || p.Status != "verified" {
+		if (!meta.AutoRefresh && !meta.TrackUpdates) || meta.Status != "verified" {
 			continue
 		}
-		if p.LastCheckedAt != "" {
-			last, parseErr := time.Parse(time.RFC3339, p.LastCheckedAt)
+		if meta.LastCheckedAt != "" {
+			last, parseErr := time.Parse(time.RFC3339, meta.LastCheckedAt)
 			if parseErr != nil {
 				s.logger.Warn("作者维护检查时间无效", "err", parseErr)
 				continue
@@ -214,7 +239,25 @@ func (s *Service) maintain(ctx context.Context) {
 				continue
 			}
 		}
-		if _, refreshErr := s.refresh(ctx, row.ID, p.AutoRefresh); refreshErr != nil && !errors.Is(refreshErr, context.Canceled) && !errors.Is(refreshErr, ErrConflict) {
+		out = append(out, maintenanceCandidate{authorID: id, autoRefresh: meta.AutoRefresh})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Service) maintain(ctx context.Context) {
+	candidates, err := s.listMaintenanceCandidates(ctx)
+	if err != nil {
+		s.logger.Warn("读取作者维护列表失败", "err", err)
+		return
+	}
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, refreshErr := s.refresh(ctx, c.authorID, c.autoRefresh); refreshErr != nil && !errors.Is(refreshErr, context.Canceled) && !errors.Is(refreshErr, ErrConflict) {
 			s.logger.Warn("作者公开资料维护失败", "err", refreshErr)
 		}
 	}

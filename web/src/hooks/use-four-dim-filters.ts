@@ -31,20 +31,25 @@ export function useFourDimFacets(
     [filters.mediaType],
   )
 
+  const partitionParam = useMemo(
+    () => (filters.partition !== DEFAULT_PARTITION ? { partition: filters.partition } : {}),
+    [filters.partition],
+  )
+
   const facetPartition = useAssetFacets(
     { ...subset, ...authorParams, ...characterParams, ...typeParam },
     enabled,
   )
   const facetAuthor = useAssetFacets(
-    { ...subset, partition: filters.partition, ...characterParams, ...typeParam },
+    { ...subset, ...partitionParam, ...characterParams, ...typeParam },
     enabled,
   )
   const facetCharacter = useAssetFacets(
-    { ...subset, partition: filters.partition, ...authorParams, ...typeParam },
+    { ...subset, ...partitionParam, ...authorParams, ...typeParam },
     enabled,
   )
   const facetType = useAssetFacets(
-    { ...subset, partition: filters.partition, ...authorParams, ...characterParams },
+    { ...subset, ...partitionParam, ...authorParams, ...characterParams },
     enabled,
   )
 

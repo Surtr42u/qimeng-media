@@ -239,23 +239,42 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 		w.invalidateProgressCache()
 	}()
 
-	thumbsRoot, err := openThumbsRoot(w.dataDir)
+	configDrifted, err := hasThumbRepresentationDrift(ctx, w.conn, w.thumbs)
 	if err != nil {
 		return Stats{}, err
 	}
-	if thumbsRoot != nil {
-		defer filing.CloseRoot(thumbsRoot)
-	}
 
-	var stats Stats
+	var (
+		stats       Stats
+		thumbsRoot  *os.Root
+		thumbsReady bool
+	)
+	defer func() {
+		if thumbsRoot != nil {
+			filing.CloseRoot(thumbsRoot)
+		}
+	}()
+
 	afterID := ""
 	for {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		rows, err := store.ListPerceptualHashBackfillPage(ctx, w.conn, afterID, pageSize)
+		var rows []store.PerceptualHashBackfillRow
+		if configDrifted {
+			rows, err = store.ListPerceptualHashBackfillPage(ctx, w.conn, afterID, pageSize)
+		} else {
+			rows, err = store.ListPendingPerceptualHashBackfillPage(ctx, w.conn, perceptualhash.AlgoVersion, afterID, pageSize)
+		}
 		if err != nil {
 			return stats, err
+		}
+		if len(rows) > 0 && !thumbsReady {
+			thumbsRoot, err = openThumbsRoot(w.dataDir)
+			if err != nil {
+				return stats, err
+			}
+			thumbsReady = true
 		}
 		for _, row := range rows {
 			if err := ctx.Err(); err != nil {
@@ -302,6 +321,17 @@ func (w *Worker) RunOnce(ctx context.Context) (Stats, error) {
 		}
 		afterID = rows[len(rows)-1].AssetID
 	}
+}
+
+// hasThumbRepresentationDrift 抽样检查最早一条时间新鲜的感知哈希记录是否与当前缩略图配置
+// （long_side / StillFormat / 策略版本）一致；不一致时返回 true 以触发全量回退比对。
+func hasThumbRepresentationDrift(ctx context.Context, conn *sql.DB, thumbs ThumbPathResolver) (bool, error) {
+	sample, ok, err := store.SampleOldestFreshPerceptualHash(ctx, conn, perceptualhash.AlgoVersion)
+	if err != nil || !ok {
+		return false, err
+	}
+	wantRel, validRel := cleanThumbRelPath(thumbs.StoredRelPath(sample.AssetID, sample.SizeBytes, sample.Mtime))
+	return !validRel || sample.ThumbRelPath != wantRel, nil
 }
 
 type candidateOutcome uint8
@@ -411,6 +441,35 @@ func QueryProgress(ctx context.Context, conn *sql.DB, dataDir string, thumbs Thu
 	if conn == nil || thumbs == nil {
 		return Progress{}, errors.New("phashbackfill: 数据库连接或缩略图路径解析器为空")
 	}
+	// 先做 O(1) 缩略图表示配置漂移抽样检查：若用户改动 thumbnail.long_side 或 StillFormat
+	// 导致期望 thumb_rel_path 变化，必须回退全量分页逐条核对，避免误报 100% 新鲜。
+	configDrifted, err := hasThumbRepresentationDrift(ctx, conn, thumbs)
+	if err != nil {
+		return Progress{}, err
+	}
+
+	var hashed int64
+	if !configDrifted {
+		// 配置未漂移时先用单条 SQL 聚合总资产数与已确定新鲜的感知哈希数；全库已完成时直接返回，
+		// 避免维护页轮询反复拉取全表并计算 3× SHA-256。
+		summary, err := store.CountPerceptualHashSummary(ctx, conn, perceptualhash.AlgoVersion)
+		if err != nil {
+			return Progress{}, err
+		}
+		if summary.TotalAssets == summary.FreshHashedAssets {
+			return Progress{
+				TotalAssets:        summary.TotalAssets,
+				HashedAssets:       summary.FreshHashedAssets,
+				PendingAssets:      0,
+				MissingThumbAssets: 0,
+				ProgressPercent:    100.0,
+				Running:            running,
+				AlgoVersion:        perceptualhash.AlgoVersion,
+			}, nil
+		}
+		hashed = summary.FreshHashedAssets
+	}
+
 	thumbsRoot, err := openThumbsRoot(dataDir)
 	if err != nil {
 		return Progress{}, err
@@ -419,18 +478,22 @@ func QueryProgress(ctx context.Context, conn *sql.DB, dataDir string, thumbs Thu
 		defer filing.CloseRoot(thumbsRoot)
 	}
 
-	var total, hashed, pending, missingThumb int64
+	var pending, missingThumb int64
 	afterID := ""
 	for {
 		if err := ctx.Err(); err != nil {
 			return Progress{}, err
 		}
-		rows, err := store.ListPerceptualHashBackfillPage(ctx, conn, afterID, pageSize)
+		var rows []store.PerceptualHashBackfillRow
+		if configDrifted {
+			rows, err = store.ListPerceptualHashBackfillPage(ctx, conn, afterID, pageSize)
+		} else {
+			rows, err = store.ListPendingPerceptualHashBackfillPage(ctx, conn, perceptualhash.AlgoVersion, afterID, pageSize)
+		}
 		if err != nil {
 			return Progress{}, err
 		}
 		for _, row := range rows {
-			total++
 			wantRel, validRel := cleanThumbRelPath(thumbs.StoredRelPath(row.AssetID, row.SizeBytes, row.Mtime))
 			if validRel && row.AlgoVersion == perceptualhash.AlgoVersion && row.ThumbRelPath == wantRel {
 				hashed++
@@ -447,6 +510,7 @@ func QueryProgress(ctx context.Context, conn *sql.DB, dataDir string, thumbs Thu
 		afterID = rows[len(rows)-1].AssetID
 	}
 
+	total := hashed + pending
 	pct := 100.0
 	if total > 0 {
 		pct = math.Round(float64(hashed)*10000/float64(total)) / 100

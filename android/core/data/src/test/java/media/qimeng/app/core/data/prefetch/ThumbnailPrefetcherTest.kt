@@ -4,12 +4,14 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -204,5 +206,53 @@ class ThumbnailPrefetcherTest {
         } finally {
             appScope.cancel()
         }
+    }
+
+    @Test
+    fun `awaitUnmeteredTransition忽略计费网络回调并在恢复前原子注销`() = runTest {
+        var unregisterCount = 0
+        var resumedBeforeUnregister: Boolean? = null
+        var emitCapabilities: ((Boolean) -> Unit)? = null
+
+        val waiting = CompletableDeferred<Boolean>()
+        launch {
+            val result = ThumbnailPrefetcher.awaitUnmeteredTransition { onChanged ->
+                emitCapabilities = onChanged
+                // 模拟 Android 注册后立即回调当前计费网络：绝不能误恢复或泄漏。
+                onChanged(false)
+                val unregister: () -> Unit = { unregisterCount += 1 }
+                unregister
+            }
+            resumedBeforeUnregister = (unregisterCount == 0)
+            waiting.complete(result)
+        }
+
+        runCurrent()
+        assertEquals(0, unregisterCount)
+        assertTrue(waiting.isActive)
+
+        // 连续计费回调仍保持挂起且零重复注销。
+        emitCapabilities?.invoke(false)
+        runCurrent()
+        assertEquals(0, unregisterCount)
+        assertTrue(waiting.isActive)
+
+        // 切换至非计费网络：先原子注销再恢复协程。
+        emitCapabilities?.invoke(true)
+        assertTrue(waiting.await())
+        assertEquals(1, unregisterCount)
+        assertEquals(false, resumedBeforeUnregister)
+    }
+
+    @Test
+    fun `awaitUnmeteredTransition同步回调非计费网络时立即注销且仅一次`() = runTest {
+        var unregisterCount = 0
+        val ok = ThumbnailPrefetcher.awaitUnmeteredTransition { onChanged ->
+            onChanged(true)
+            val unregister: () -> Unit = { unregisterCount += 1 }
+            unregister
+        }
+        assertTrue(ok)
+        assertEquals(1, unregisterCount)
     }
 }

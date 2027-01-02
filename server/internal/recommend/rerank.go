@@ -1,6 +1,9 @@
 package recommend
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // 滑动窗口防连刷重排常量（ADR-0060）：
 //   - antiClusterLookahead：每步贪心前瞻候选上限，将复杂度严格锁定为 O(N × 32) 防大库退化；
@@ -10,47 +13,55 @@ const (
 	antiClusterLookahead     = 32
 	antiClusterMaxOverlap    = 2.0
 	antiClusterMaxPenaltyCap = 0.45
+
+	clusterKindAuthor uint8 = iota + 1
+	clusterKindCosWork
+	clusterKindCharacter
+	clusterKindSource
 )
+
+type clusterKey struct {
+	kind uint8
+	val  string
+}
 
 // buildClusterIndex 为每条资产预编译聚类键整数 ID（作者 / COS 作品 / 角色 / 出处），
 // 使重排热路径零字符串比较、零 map 分配。
 func buildClusterIndex(items []Item) ([][]int32, int) {
 	n := len(items)
 	keysByItem := make([][]int32, n)
-	keyToID := make(map[string]int32, n)
-	intern := func(k string) int32 {
-		if id, ok := keyToID[k]; ok {
-			return id
-		}
-		id := int32(len(keyToID))
-		keyToID[k] = id
-		return id
-	}
+	keyToID := make(map[clusterKey]int32, n)
+	allIDs := make([]int32, 0, n*2)
 
 	for i := range items {
 		it := &items[i]
-		var ids []int32
-		seen := make(map[int32]struct{}, 4)
-		add := func(prefix, val string) {
+		start := len(allIDs)
+		add := func(kind uint8, val string) {
 			if val == "" {
 				return
 			}
-			id := intern(prefix + val)
-			if _, dup := seen[id]; dup {
+			k := clusterKey{kind: kind, val: val}
+			id, ok := keyToID[k]
+			if !ok {
+				id = int32(len(keyToID))
+				keyToID[k] = id
+			}
+			if slices.Contains(allIDs[start:], id) {
 				return
 			}
-			seen[id] = struct{}{}
-			ids = append(ids, id)
+			allIDs = append(allIDs, id)
 		}
 		for _, au := range it.Authors {
-			add("au:", au.AuthorID)
+			add(clusterKindAuthor, au.AuthorID)
 		}
-		add("cw:", it.CosWork)
+		add(clusterKindCosWork, it.CosWork)
 		for _, ch := range it.Characters {
-			add("ch:", ch)
+			add(clusterKindCharacter, ch)
 		}
-		add("src:", it.Source)
-		keysByItem[i] = ids
+		add(clusterKindSource, it.Source)
+		if len(allIDs) > start {
+			keysByItem[i] = allIDs[start:len(allIDs):len(allIDs)]
+		}
 	}
 	return keysByItem, len(keyToID)
 }

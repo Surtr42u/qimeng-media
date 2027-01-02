@@ -77,8 +77,8 @@ WHERE
         END))
     AND (?15 IS NULL OR a.mtime >= ?15)
     AND (?16 IS NULL OR a.mtime <= ?16)
-    AND (?17 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= ?17)
-    AND (?18 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= ?18)
+    AND (?17 IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', ?17))
+    AND (?18 IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', ?18))
     AND (?19 IS NULL OR (
         CASE ?19
             WHEN 'none' THEN (SELECT COUNT(*) FROM view_events v4 WHERE v4.asset_id = a.asset_id AND v4.kind = 'open') = 0
@@ -103,26 +103,30 @@ WHERE
             WHEN 'gt50m'   THEN a.size_bytes >= 52428800
             ELSE 1
         END))
-    AND (?22 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?22) qk
+    AND (?22 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?22))
+    AND (?23 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?23) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
-    AND (?23 IS NULL
+    AND a.rel_path >= CASE WHEN ?24 IS NULL OR ?24 = '' THEN '' ELSE ?24 || '/' END
+    AND a.rel_path < CASE WHEN ?24 IS NULL OR ?24 = '' THEN char(1114111) ELSE ?24 || '0' END
+    AND (?24 IS NULL
          OR a.rel_path = CASE
-             WHEN ?23 = '' THEN a.file_name
-             ELSE ?23 || '/' || a.file_name
+             WHEN ?24 = '' THEN a.file_name
+             ELSE ?24 || '/' || a.file_name
          END)
     -- Phase 5 D-18 inbox/AI filters -- keep in sync with CountAssetsFiltered above.
-    AND (?24 IS NULL OR (
-        CASE WHEN ?24 = 1 THEN
+    AND (?25 IS NULL OR (
+        CASE WHEN ?25 = 1 THEN
             NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         ELSE
             EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         END))
-    AND (?25 IS NULL OR a.source_origin = ?25)
-    AND (?26 IS NULL OR a.created_at >= ?26)
+    AND (?26 IS NULL OR a.source_origin = ?26)
+    AND (?27 IS NULL OR a.created_at >= ?27)
 GROUP BY local_day
 ORDER BY local_day DESC
 `
@@ -149,6 +153,7 @@ type CountAssetsByLocalDayParams struct {
 	ViewRange      interface{}
 	PlayRange      interface{}
 	SizeRange      interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	Directory      interface{}
 	MissingAuthor  interface{}
@@ -205,6 +210,7 @@ func (q *Queries) CountAssetsByLocalDay(ctx context.Context, arg CountAssetsByLo
 		arg.ViewRange,
 		arg.PlayRange,
 		arg.SizeRange,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.Directory,
 		arg.MissingAuthor,
@@ -313,8 +319,8 @@ WHERE
         END))
     AND (?14 IS NULL OR a.mtime >= ?14)
     AND (?15 IS NULL OR a.mtime <= ?15)
-    AND (?16 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= ?16)
-    AND (?17 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= ?17)
+    AND (?16 IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', ?16))
+    AND (?17 IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', ?17))
     AND (?18 IS NULL OR (
         CASE ?18
             WHEN 'none' THEN (SELECT COUNT(*) FROM view_events v4 WHERE v4.asset_id = a.asset_id AND v4.kind = 'open') = 0
@@ -341,28 +347,32 @@ WHERE
         END))
     -- Full-text search (DOMAIN_RULES 3) -- keep in sync with the two list
     -- queries above (same AND clause).
-    AND (?21 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?21) qk
+    AND (?21 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?21))
+    AND (?22 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?22) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- directory filter -- keep in sync with the two list queries above
     -- (same AND clause; see the DESC variant's comment for semantics).
-    AND (?22 IS NULL
+    AND a.rel_path >= CASE WHEN ?23 IS NULL OR ?23 = '' THEN '' ELSE ?23 || '/' END
+    AND a.rel_path < CASE WHEN ?23 IS NULL OR ?23 = '' THEN char(1114111) ELSE ?23 || '0' END
+    AND (?23 IS NULL
          OR a.rel_path = CASE
-             WHEN ?22 = '' THEN a.file_name
-             ELSE ?22 || '/' || a.file_name
+             WHEN ?23 = '' THEN a.file_name
+             ELSE ?23 || '/' || a.file_name
          END)
     -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC/ASC variants above.
-    AND (?23 IS NULL OR (
-        CASE WHEN ?23 = 1 THEN
+    AND (?24 IS NULL OR (
+        CASE WHEN ?24 = 1 THEN
             NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         ELSE
             EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         END))
-    AND (?24 IS NULL OR a.source_origin = ?24)
-    AND (?25 IS NULL OR a.created_at >= ?25)
+    AND (?25 IS NULL OR a.source_origin = ?25)
+    AND (?26 IS NULL OR a.created_at >= ?26)
 `
 
 type CountAssetsFilteredParams struct {
@@ -386,6 +396,7 @@ type CountAssetsFilteredParams struct {
 	ViewRange      interface{}
 	PlayRange      interface{}
 	SizeRange      interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	Directory      interface{}
 	MissingAuthor  interface{}
@@ -418,6 +429,7 @@ func (q *Queries) CountAssetsFiltered(ctx context.Context, arg CountAssetsFilter
 		arg.ViewRange,
 		arg.PlayRange,
 		arg.SizeRange,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.Directory,
 		arg.MissingAuthor,
@@ -435,7 +447,7 @@ SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
     a.size_bytes, a.mtime, a.duration_ms, a.width, a.height,
     a.video_codec, a.audio_codec, a.last_position_seconds, a.source,
-    a.source_origin,
+    a.source_origin, a.cos_work, a.content_sha256, a.content_version,
     a.created_at, a.updated_at, l.root_path
 FROM assets a
 JOIN libraries l ON l.id = a.library_id
@@ -458,6 +470,9 @@ type GetAssetWithLibraryRow struct {
 	LastPositionSeconds sql.NullFloat64
 	Source              sql.NullString
 	SourceOrigin        string
+	CosWork             sql.NullString
+	ContentSha256       sql.NullString
+	ContentVersion      int64
 	CreatedAt           string
 	UpdatedAt           string
 	RootPath            string
@@ -485,6 +500,9 @@ func (q *Queries) GetAssetWithLibrary(ctx context.Context, assetID string) (GetA
 		&i.LastPositionSeconds,
 		&i.Source,
 		&i.SourceOrigin,
+		&i.CosWork,
+		&i.ContentSha256,
+		&i.ContentVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RootPath,
@@ -785,8 +803,8 @@ WHERE
         END))
     AND (?15 IS NULL OR a.mtime >= ?15)
     AND (?16 IS NULL OR a.mtime <= ?16)
-    AND (?17 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= ?17)
-    AND (?18 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= ?18)
+    AND (?17 IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', ?17))
+    AND (?18 IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', ?18))
     AND (?19 IS NULL OR (
         CASE ?19
             WHEN 'none' THEN (SELECT COUNT(*) FROM view_events v4 WHERE v4.asset_id = a.asset_id AND v4.kind = 'open') = 0
@@ -813,30 +831,34 @@ WHERE
         END))
     -- Full-text search (DOMAIN_RULES 3) -- keep in sync with the DESC
     -- variant above (same AND clause; see its comment for semantics).
-    AND (?22 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?22) qk
+    AND (?22 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?22))
+    AND (?23 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?23) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- directory filter -- keep in sync with the DESC variant above
     -- (same AND clause; see its comment for semantics).
-    AND (?23 IS NULL
+    AND a.rel_path >= CASE WHEN ?24 IS NULL OR ?24 = '' THEN '' ELSE ?24 || '/' END
+    AND a.rel_path < CASE WHEN ?24 IS NULL OR ?24 = '' THEN char(1114111) ELSE ?24 || '0' END
+    AND (?24 IS NULL
          OR a.rel_path = CASE
-             WHEN ?23 = '' THEN a.file_name
-             ELSE ?23 || '/' || a.file_name
+             WHEN ?24 = '' THEN a.file_name
+             ELSE ?24 || '/' || a.file_name
          END)
     -- Phase 5 D-18 inbox/AI filters -- keep in sync with DESC variant above.
-    AND (?24 IS NULL OR (
-        CASE WHEN ?24 = 1 THEN
+    AND (?25 IS NULL OR (
+        CASE WHEN ?25 = 1 THEN
             NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         ELSE
             EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         END))
-    AND (?25 IS NULL OR a.source_origin = ?25)
-    AND (?26 IS NULL OR a.created_at >= ?26)
+    AND (?26 IS NULL OR a.source_origin = ?26)
+    AND (?27 IS NULL OR a.created_at >= ?27)
     -- keyset cursor (ASC variant).
-    AND (?27 IS NULL
+    AND (?28 IS NULL
         OR (CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN qimeng_natural_sort_key(a.file_name)
@@ -845,7 +867,7 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) > ?27
+            END) > ?28
         OR ((CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN qimeng_natural_sort_key(a.file_name)
@@ -854,14 +876,14 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) = ?27
-            AND a.asset_id > ?28))
+            END) = ?28
+            AND a.asset_id > ?29))
 ORDER BY sort_key ASC, a.asset_id ASC
-LIMIT ?29
+LIMIT ?30
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source, a.source_origin,
+    a.created_at, a.source, a.source_origin, a.cos_work,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -891,6 +913,7 @@ type ListAssetsFilteredAscParams struct {
 	ViewRange      interface{}
 	PlayRange      interface{}
 	SizeRange      interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	Directory      interface{}
 	MissingAuthor  interface{}
@@ -910,6 +933,7 @@ type ListAssetsFilteredAscRow struct {
 	CreatedAt    string
 	Source       sql.NullString
 	SourceOrigin string
+	CosWork      sql.NullString
 	IsFavorite   bool
 	LikeCount    int64
 	DurationMs   sql.NullInt64
@@ -939,6 +963,7 @@ func (q *Queries) ListAssetsFilteredAsc(ctx context.Context, arg ListAssetsFilte
 		arg.ViewRange,
 		arg.PlayRange,
 		arg.SizeRange,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.Directory,
 		arg.MissingAuthor,
@@ -964,6 +989,7 @@ func (q *Queries) ListAssetsFilteredAsc(ctx context.Context, arg ListAssetsFilte
 			&i.CreatedAt,
 			&i.Source,
 			&i.SourceOrigin,
+			&i.CosWork,
 			&i.IsFavorite,
 			&i.LikeCount,
 			&i.DurationMs,
@@ -1099,8 +1125,8 @@ WHERE
     -- dateTo -> T23:59:59.999Z).
     AND (?15 IS NULL OR a.mtime >= ?15)
     AND (?16 IS NULL OR a.mtime <= ?16)
-    AND (?17 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= ?17)
-    AND (?18 IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= ?18)
+    AND (?17 IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', ?17))
+    AND (?18 IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', ?18))
     -- viewRange / playRange buckets (DOMAIN_RULES 3 literal boundaries:
     -- low = 1-5, mid = 5-20 -- the value 5 falls in both, by the book).
     AND (?19 IS NULL OR (
@@ -1128,57 +1154,40 @@ WHERE
             WHEN 'gt50m'   THEN a.size_bytes >= 52428800
             ELSE 1
         END))
-    -- Full-text search (DOMAIN_RULES 3): q is split on spaces by the
-    -- caller (internal/search) into a JSON array; keywords are
-    -- AND-combined and each one must match at least one dimension
-    -- (file/folder/tags/author/characters/source) through the shared
-    -- qimeng_search_token(all_text, token)=1 scalar function
-    -- (internal/store/searchtoken; same function for list/count/facets):
-    --   - literal keywords keep the old ASCII-folded substring semantics
-    --     (LIKE wildcards %/_ in user input have no magic meaning);
-    --   - all-digit keywords match a STANDALONE digit run (no ASCII digit
-    --     immediately before/after), so "11" no longer hits 110/2011/1080;
-    --   - a bare number does NOT match a group-page number right after an
-    --     opening bracket of any style -- bracketed tokens own that form;
-    --   - bracketed page tokens like (2) match the group-page number,
-    --     accepting ASCII/full-width bracket variants on either side.
-    -- assets_fts is maintained by triggers (migrations/0002_search_fts);
-    -- the trigram index currently only backs fast terms -- the function
-    -- scan is bounded by library size, measured ~100ms @ 30k rows
-    -- (2026-08-29); revisit with MATCH if profiling says so.
-    AND (?22 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?22) qk
+    -- Full-text search (DOMAIN_RULES 3): optional FTS5 trigram MATCH pre-filter
+    -- narrows candidates to rowids matching eligible >=3-rune literal phrases
+    -- before exact qimeng_search_token verification preserves digit/bracket rules.
+    AND (?22 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?22))
+    AND (?23 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?23) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
-    -- directory filter (openapi GET /assets directory param; file-manager
-    -- directory-tree "file rows"): exact match on the library-relative
-    -- dir, DIRECT children only (no recursion). rel_path is rebuilt from
-    -- file_name: dir='' (library root) means rel_path IS the bare
-    -- file_name, else dir||'/'||file_name -- the file_name tail invariant
-    -- holds for all three write paths (scanner / filing move / upload).
-    -- NULL (param absent) = no filter; '' is a VALID value meaning the
-    -- library root. The caller normalizes the path (filing.NormalizeRelPath)
-    -- and maps invalid input to 400 before this query runs.
-    AND (?23 IS NULL
+    -- directory filter (openapi GET /assets directory param; direct children only).
+    -- Sargable CASE bounds enable (library_id, rel_path) index range seeks for
+    -- non-empty directories while preserving exact direct-child semantics.
+    AND a.rel_path >= CASE WHEN ?24 IS NULL OR ?24 = '' THEN '' ELSE ?24 || '/' END
+    AND a.rel_path < CASE WHEN ?24 IS NULL OR ?24 = '' THEN char(1114111) ELSE ?24 || '0' END
+    AND (?24 IS NULL
          OR a.rel_path = CASE
-             WHEN ?23 = '' THEN a.file_name
-             ELSE ?23 || '/' || a.file_name
+             WHEN ?24 = '' THEN a.file_name
+             ELSE ?24 || '/' || a.file_name
          END)
     -- Phase 5 D-18 inbox/AI filters: missing_author (1=no authors, 0=has author),
     -- source_origin ('inferred' or 'explicit'), added_since (RFC3339-ms UTC floor).
-    AND (?24 IS NULL OR (
-        CASE WHEN ?24 = 1 THEN
+    AND (?25 IS NULL OR (
+        CASE WHEN ?25 = 1 THEN
             NOT EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         ELSE
             EXISTS (SELECT 1 FROM asset_authors aam WHERE aam.asset_id = a.asset_id)
         END))
-    AND (?25 IS NULL OR a.source_origin = ?25)
-    AND (?26 IS NULL OR a.created_at >= ?26)
+    AND (?26 IS NULL OR a.source_origin = ?26)
+    AND (?27 IS NULL OR a.created_at >= ?27)
     -- keyset cursor (DESC variant): strict (sort_key, asset_id) tuple
     -- comparison. The sort_key CASE repeats inline (parser rule 3).
-    AND (?27 IS NULL
+    AND (?28 IS NULL
         OR (CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN qimeng_natural_sort_key(a.file_name)
@@ -1187,7 +1196,7 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) < ?27
+            END) < ?28
         OR ((CASE
                 WHEN ?1 = 'fileDate'  THEN a.mtime
                 WHEN ?1 = 'name'      THEN qimeng_natural_sort_key(a.file_name)
@@ -1196,14 +1205,14 @@ WHERE
                 WHEN ?1 = 'playCount' THEN printf('%020d', (SELECT COUNT(*) FROM view_events v7 WHERE v7.asset_id = a.asset_id AND v7.kind = 'play'))
                 WHEN ?1 = 'favoriteAt' THEN (SELECT fv_sorted.created_at FROM favorites fv_sorted WHERE fv_sorted.asset_id = a.asset_id)
                 ELSE a.created_at
-            END) = ?27
-            AND a.asset_id < ?28))
+            END) = ?28
+            AND a.asset_id < ?29))
 ORDER BY sort_key DESC, a.asset_id DESC
-LIMIT ?29
+LIMIT ?30
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source, a.source_origin,
+    a.created_at, a.source, a.source_origin, a.cos_work,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -1233,6 +1242,7 @@ type ListAssetsFilteredDescParams struct {
 	ViewRange      interface{}
 	PlayRange      interface{}
 	SizeRange      interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	Directory      interface{}
 	MissingAuthor  interface{}
@@ -1252,6 +1262,7 @@ type ListAssetsFilteredDescRow struct {
 	CreatedAt    string
 	Source       sql.NullString
 	SourceOrigin string
+	CosWork      sql.NullString
 	IsFavorite   bool
 	LikeCount    int64
 	DurationMs   sql.NullInt64
@@ -1357,6 +1368,7 @@ func (q *Queries) ListAssetsFilteredDesc(ctx context.Context, arg ListAssetsFilt
 		arg.ViewRange,
 		arg.PlayRange,
 		arg.SizeRange,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.Directory,
 		arg.MissingAuthor,
@@ -1382,6 +1394,7 @@ func (q *Queries) ListAssetsFilteredDesc(ctx context.Context, arg ListAssetsFilt
 			&i.CreatedAt,
 			&i.Source,
 			&i.SourceOrigin,
+			&i.CosWork,
 			&i.IsFavorite,
 			&i.LikeCount,
 			&i.DurationMs,
@@ -1431,4 +1444,63 @@ func (q *Queries) SumBrowseSeconds(ctx context.Context, assetID string) (interfa
 	var coalesce interface{}
 	err := row.Scan(&coalesce)
 	return coalesce, err
+}
+
+const summarizeAssetLikes = `-- name: SummarizeAssetLikes :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS like_count,
+    CAST(COALESCE(SUM(CASE WHEN day = CAST(?1 AS TEXT) THEN 1 ELSE 0 END), 0) AS INTEGER) AS liked_today
+FROM likes
+WHERE asset_id = CAST(?2 AS TEXT)
+`
+
+type SummarizeAssetLikesParams struct {
+	Day     string
+	AssetID string
+}
+
+type SummarizeAssetLikesRow struct {
+	LikeCount  int64
+	LikedToday int64
+}
+
+// SummarizeAssetLikes: single PK-prefix pass over likes returning lifetime
+// like count and whether the asset was liked on the given local calendar day.
+func (q *Queries) SummarizeAssetLikes(ctx context.Context, arg SummarizeAssetLikesParams) (SummarizeAssetLikesRow, error) {
+	row := q.db.QueryRowContext(ctx, summarizeAssetLikes, arg.Day, arg.AssetID)
+	var i SummarizeAssetLikesRow
+	err := row.Scan(&i.LikeCount, &i.LikedToday)
+	return i, err
+}
+
+const summarizeAssetViewEvents = `-- name: SummarizeAssetViewEvents :one
+SELECT
+    CAST(COALESCE(SUM(CASE WHEN kind = 'open' THEN 1 ELSE 0 END), 0) AS INTEGER) AS view_count,
+    CAST(COALESCE(SUM(CASE WHEN kind = 'play' THEN 1 ELSE 0 END), 0) AS INTEGER) AS play_count,
+    CAST(COALESCE(MAX(CASE WHEN kind = 'open' THEN started_at END), '') AS TEXT) AS last_viewed_at,
+    CAST(COALESCE(SUM(CASE WHEN kind = 'dwell' THEN COALESCE(seconds, 0) ELSE 0 END), 0) AS INTEGER) AS browse_seconds
+FROM view_events
+WHERE asset_id = ?
+`
+
+type SummarizeAssetViewEventsRow struct {
+	ViewCount     int64
+	PlayCount     int64
+	LastViewedAt  string
+	BrowseSeconds int64
+}
+
+// SummarizeAssetViewEvents: single covering-index pass over view_events
+// (idx_view_events_recommend_cover) returning open/play counts, last open
+// timestamp, and total dwell seconds for GET /api/v1/assets/{assetId}.
+func (q *Queries) SummarizeAssetViewEvents(ctx context.Context, assetID string) (SummarizeAssetViewEventsRow, error) {
+	row := q.db.QueryRowContext(ctx, summarizeAssetViewEvents, assetID)
+	var i SummarizeAssetViewEventsRow
+	err := row.Scan(
+		&i.ViewCount,
+		&i.PlayCount,
+		&i.LastViewedAt,
+		&i.BrowseSeconds,
+	)
+	return i, err
 }

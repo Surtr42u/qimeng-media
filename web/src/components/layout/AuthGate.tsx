@@ -1,7 +1,11 @@
+import { Suspense, lazy } from 'react'
 import { Outlet } from 'react-router'
 import { useAuthState, useOnAuthFailed } from '@/hooks/use-session'
 import { useEventLedgerFlusher } from '@/hooks/use-event-ledger'
-import { LoginGate } from '@/components/auth/LoginGate'
+
+const LoginGate = lazy(() =>
+  import('@/components/auth/LoginGate').then((mod) => ({ default: mod.LoginGate })),
+)
 
 /**
  * 路由最外层鉴权门禁（RootLayout）。
@@ -24,6 +28,12 @@ export function AuthGate() {
   // 全部事件转发收敛在 hook，组件零业务规则
   useEventLedgerFlusher()
 
-  if (!token) return <LoginGate />
+  if (!token) {
+    return (
+      <Suspense fallback={null}>
+        <LoginGate />
+      </Suspense>
+    )
+  }
   return <Outlet />
 }

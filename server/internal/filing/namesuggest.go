@@ -8,7 +8,8 @@ package filing
 //      与子串匹配（如输入「法环」命中「艾尔登法环 菈妮」，输入「菈妮」命中中段角色）；
 //   2. 序号解析增强：支持裸数字（空格/下划线/连字符/中文紧贴）、半角/全角括号
 //      （() / （） / [] / 【】）、常见序号前缀（No. / # / EP 等）；
-//   3. 格式与前导零保留：严格保留原始位宽（如「01」→「02」，「09」→「10」）；
+//   3. 强制补最小空号与前导零保留：已有序号族优先返回最小未占用正整数（无空号时取最大号 +1）；
+//      仅真实带前导零的成员（如「01」「007」）计入前导零位宽，避免「10」「11」把 1 误格式化成「01」；
 //   4. 多角色多样性轮转：按主体角色聚类轮转调度，杜绝单一大热度角色（如玛丽卡多个
 //      子系列）霸占全部槽位，确保库内不同角色（菈妮、梅琳娜、瑟濂等）均能优先曝光；
 //   5. 无序号族智能推荐：若某角色仅有单文件/无序号文件，自动推荐「规范基名 2」及基名；
@@ -140,9 +141,20 @@ func SuggestSeriesNames(names []string, q string, extraQueries ...string) []stri
 		if m.tier < fam.bestTier {
 			fam.bestTier = m.tier
 		}
-		if m.numbered && fam.betterCandidate(m.suffix) {
-			fam.hasNum = true
-			fam.best = m.suffix
+		if m.numbered {
+			if m.suffix.num >= 1 && m.suffix.num <= MaxSequenceNumberForGaps {
+				if fam.occupied == nil {
+					fam.occupied = make(map[int]bool)
+				}
+				fam.occupied[m.suffix.num] = true
+			}
+			if m.suffix.zeroPadded && m.suffix.width > fam.zeroPadWidth {
+				fam.zeroPadWidth = m.suffix.width
+			}
+			if fam.betterCandidate(m.suffix) {
+				fam.hasNum = true
+				fam.best = m.suffix
+			}
 		}
 	}
 
@@ -360,14 +372,16 @@ func cleanFuzzy(s string) string {
 }
 
 type nameFamily struct {
-	famKey     string
-	clusterKey string
-	hits       int
-	bestTier   int
-	hasNum     bool
-	best       seriesSuffix
-	rawPrefix  string
-	rawBase    string
+	famKey       string
+	clusterKey   string
+	hits         int
+	bestTier     int
+	hasNum       bool
+	best         seriesSuffix
+	occupied     map[int]bool
+	zeroPadWidth int
+	rawPrefix    string
+	rawBase      string
 }
 
 func (f *nameFamily) betterCandidate(s seriesSuffix) bool {
@@ -388,7 +402,14 @@ func (f *nameFamily) betterCandidate(s seriesSuffix) bool {
 
 func (f *nameFamily) formatSuggestion() string {
 	if f.hasNum {
-		return f.best.formatNext()
+		if len(f.occupied) > 0 {
+			nextVal := 1
+			for f.occupied[nextVal] {
+				nextVal++
+			}
+			return f.best.formatNumber(nextVal, f.zeroPadWidth)
+		}
+		return f.best.formatNumber(f.best.num+1, f.zeroPadWidth)
 	}
 	// 无序号族：已有 1 个文件，下一推荐序号为 2
 	if f.rawBase != "" {
@@ -403,6 +424,7 @@ type seriesSuffix struct {
 	marker       string // 序号前缀标（如 No. / # / EP 等）
 	num          int    // 序号数值
 	width        int    // 序号原始位宽（保留前导零）
+	zeroPadded   bool   // 原始数字串是否真实带前导零（len > 1 && digitStr[0] == '0'）
 	bracketOpen  string // 括号开（"(", "（", "[", "【"）
 	bracketClose string // 括号闭（")", "）", "]", "】"）
 }
@@ -411,13 +433,12 @@ func (s seriesSuffix) text() string {
 	return s.prefix + s.ws + s.bracketOpen + s.marker
 }
 
-func (s seriesSuffix) formatNext() string {
-	nextVal := s.num + 1
+func (s seriesSuffix) formatNumber(val, zeroPadWidth int) string {
 	var nextStr string
-	if s.width > 1 {
-		nextStr = fmt.Sprintf("%0*d", s.width, nextVal)
+	if zeroPadWidth > 1 {
+		nextStr = fmt.Sprintf("%0*d", zeroPadWidth, val)
 	} else {
-		nextStr = strconv.Itoa(nextVal)
+		nextStr = strconv.Itoa(val)
 	}
 
 	if s.bracketOpen != "" {
@@ -458,7 +479,7 @@ func parseBracketSeries(base string) (seriesSuffix, bool) {
 			continue
 		}
 		inner := base[openIdx+len(p.open) : len(base)-len(p.close)]
-		marker, num, width, ok := parseNumberWithMarker(inner)
+		marker, num, width, zeroPadded, ok := parseNumberWithMarker(inner)
 		if !ok {
 			continue
 		}
@@ -477,6 +498,7 @@ func parseBracketSeries(base string) (seriesSuffix, bool) {
 			marker:       marker,
 			num:          num,
 			width:        width,
+			zeroPadded:   zeroPadded,
 			bracketOpen:  p.open,
 			bracketClose: p.close,
 		}, true
@@ -504,6 +526,7 @@ func parseBareSeries(base string) (seriesSuffix, bool) {
 		return seriesSuffix{}, false
 	}
 	width := len(digitStr)
+	zeroPadded := len(digitStr) > 1 && digitStr[0] == '0'
 
 	// 检查数字前的标记（No. / # / EP 等）或空白/分隔符
 	rem := base[:start]
@@ -536,18 +559,19 @@ func parseBareSeries(base string) (seriesSuffix, bool) {
 	}
 
 	return seriesSuffix{
-		prefix: prefix,
-		ws:     ws,
-		marker: marker,
-		num:    num,
-		width:  width,
+		prefix:     prefix,
+		ws:         ws,
+		marker:     marker,
+		num:        num,
+		width:      width,
+		zeroPadded: zeroPadded,
 	}, true
 }
 
-func parseNumberWithMarker(inner string) (marker string, num int, width int, ok bool) {
+func parseNumberWithMarker(inner string) (marker string, num int, width int, zeroPadded bool, ok bool) {
 	trimmed := strings.TrimSpace(inner)
 	if trimmed == "" {
-		return "", 0, 0, false
+		return "", 0, 0, false, false
 	}
 
 	end := len(trimmed)
@@ -560,17 +584,17 @@ func parseNumberWithMarker(inner string) (marker string, num int, width int, ok 
 		start = rs
 	}
 	if start == end {
-		return "", 0, 0, false
+		return "", 0, 0, false, false
 	}
 
 	digitStr := trimmed[start:end]
 	n, valid := parseDigits(digitStr)
 	if !valid {
-		return "", 0, 0, false
+		return "", 0, 0, false, false
 	}
 
 	prefix := strings.TrimSpace(trimmed[:start])
-	return prefix, n, len(digitStr), true
+	return prefix, n, len(digitStr), len(digitStr) > 1 && digitStr[0] == '0', true
 }
 
 func isDigits(s string) bool {

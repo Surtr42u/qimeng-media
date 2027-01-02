@@ -30,7 +30,8 @@ export type RankingPeriod = 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all
 export function useStatsOverview(range: TrendsRange = 'all') {
   return useQuery({
     queryKey: [...STATS_QUERY_KEY, 'overview', range],
-    queryFn: async () => requireStatsOverview(await unwrapSdkResult(getApiV1StatsOverview({ query: { range } }))),
+    queryFn: async ({ signal }) =>
+      requireStatsOverview(await unwrapSdkResult(getApiV1StatsOverview({ query: { range }, signal }))),
   })
 }
 
@@ -41,7 +42,8 @@ export function useStatsOverview(range: TrendsRange = 'all') {
 export function useTrends(range: TrendsRange, mediaType?: MediaType) {
   return useQuery({
     queryKey: [...STATS_QUERY_KEY, 'trends', range, mediaType ?? 'all'],
-    queryFn: async () => requireStatsTrends(await unwrapSdkResult(getApiV1StatsTrends({ query: { range, mediaType } }))),
+    queryFn: async ({ signal }) =>
+      requireStatsTrends(await unwrapSdkResult(getApiV1StatsTrends({ query: { range, mediaType }, signal }))),
   })
 }
 
@@ -52,11 +54,17 @@ export function useTrends(range: TrendsRange, mediaType?: MediaType) {
  * ——数据页预览/完整榜单页整表一次拉取的既有调用点不传即行为不变，
  * offset=0 不上线路，请求与改前逐字节一致）。
  */
-export function useRankings(period: RankingPeriod | undefined, limit?: number, offset = 0) {
+export function useRankings(
+  period: RankingPeriod | undefined,
+  limit?: number,
+  offset = 0,
+  enabled = true,
+) {
   return useQuery({
     queryKey: [...RANKINGS_QUERY_KEY, period ?? 'all', limit ?? MAX_PAGE_SIZE, offset],
-    queryFn: () =>
-      unwrapSdkResult(getApiV1Rankings({ query: { period, limit, offset: offset || undefined } })),
+    queryFn: ({ signal }) =>
+      unwrapSdkResult(getApiV1Rankings({ query: { period, limit, offset: offset || undefined }, signal })),
+    enabled,
   })
 }
 
@@ -80,8 +88,8 @@ export function useRankingsInfinite(
 ) {
   return useInfiniteQuery({
     queryKey: [...RANKINGS_QUERY_KEY, 'paged', period ?? 'all', limit, reloadKey],
-    queryFn: ({ pageParam }) =>
-      unwrapOffsetPage(getApiV1Rankings({ query: { period, limit, offset: pageParam || undefined } }), pageParam, limit),
+    queryFn: ({ pageParam, signal }) =>
+      unwrapOffsetPage(getApiV1Rankings({ query: { period, limit, offset: pageParam || undefined }, signal }), pageParam, limit),
     initialPageParam: 0,
     getNextPageParam: (last) => last.nextOffset,
     select: offsetPageItems,
@@ -90,14 +98,18 @@ export function useRankingsInfinite(
 }
 
 /** 作者/标签统计榜复用服务端窗口排序，不再在页面从管理数据另算一套。 */
-export function useStatsTopAuthors(range: TrendsRange, limit: number) {
-  return useQuery({ queryKey: [...STATS_QUERY_KEY, 'top-authors', range, limit],
-    queryFn: () => unwrapSdkResult(getApiV1StatsTopAuthors({ query: { range, limit } })),
+export function useStatsTopAuthors(range: TrendsRange, limit: number, enabled = true) {
+  return useQuery({
+    queryKey: [...STATS_QUERY_KEY, 'top-authors', range, limit],
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1StatsTopAuthors({ query: { range, limit }, signal })),
+    enabled,
   })
 }
-export function useStatsTopTags(range: TrendsRange, limit: number) {
-  return useQuery({ queryKey: [...STATS_QUERY_KEY, 'top-tags', range, limit],
-    queryFn: () => unwrapSdkResult(getApiV1StatsTopTags({ query: { range, limit } })),
+export function useStatsTopTags(range: TrendsRange, limit: number, enabled = true) {
+  return useQuery({
+    queryKey: [...STATS_QUERY_KEY, 'top-tags', range, limit],
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1StatsTopTags({ query: { range, limit }, signal })),
+    enabled,
   })
 }
 
@@ -107,6 +119,6 @@ export type MostViewedMetric = 'views' | 'seconds'
 export function useStatsMostViewed(range: TrendsRange, metric: MostViewedMetric, limit: number) {
   return useQuery({
     queryKey: [...STATS_QUERY_KEY, 'most-viewed', range, metric, limit],
-    queryFn: () => unwrapSdkResult(getApiV1StatsMostViewed({ query: { range, metric, limit } })),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1StatsMostViewed({ query: { range, metric, limit }, signal })),
   })
 }

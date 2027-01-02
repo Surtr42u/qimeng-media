@@ -287,6 +287,7 @@ func newTestEnvRaw(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatalf("组装服务失败: %v", err)
 	}
+	t.Cleanup(apisrv.CloseDailyShown)
 	ts := httptest.NewServer(apisrv.Handler())
 	t.Cleanup(ts.Close)
 

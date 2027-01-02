@@ -60,13 +60,12 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.decode.BlackholeDecoder
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import coil3.request.allowHardware
-import coil3.size.Size
 import media.qimeng.app.core.model.GridSection
 import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.ui.icon.CheckMarkIcon
 import media.qimeng.app.core.ui.theme.QimengDimens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -79,6 +78,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /** 距底预加载阈值（LEGACY §H：距底 ≤6 项提前加载；数值与 RecommendPaging.PRELOAD_DISTANCE 同语义，
  *  但网格组件不依赖具体业务模块，此处独立成 UI 常量） */
@@ -281,23 +281,14 @@ private fun preloadDetailPoster(
     context: Context,
     mediaType: MediaKind,
     posterUrl: String?,
-    diskCacheEnabled: Boolean,
 ) {
+    // 静态图/动图详情页直接加载原图（ZoomableOriginalImage / AnimatedImageDecoder），
+    // 再预载一份软件缩略图只会挤占 ~4 MiB 共享 MemoryCache。
+    if (mediaType != MediaKind.VIDEO) return
     if (posterUrl.isNullOrEmpty()) return
     val request = ImageRequest.Builder(context)
         .data(posterUrl)
         .memoryCachePolicy(DETAIL_POSTER_PRELOAD_CACHE_POLICY)
-        .apply {
-            if (mediaType != MediaKind.VIDEO) {
-                size(Size.ORIGINAL)
-                // 详情图片舞台使用 ZoomImageView（超 4096 回落软件层）+ getPixel 取色，
-                // 内存缓存预热需匹配 allowHardware(false) 以实现毫秒级命中。
-                allowHardware(false)
-                // 静态图点击此刻的 posterUrl 是缩略图（允许落缩略图盘池），
-                // 动图若已解析为原件直链则禁用缩略图盘池（避免挤爆 image_cache_nas）。
-                diskCachePolicy(if (diskCacheEnabled) CachePolicy.ENABLED else CachePolicy.DISABLED)
-            }
-        }
         .build()
     SingletonImageLoader.get(context).enqueue(request)
 }
@@ -571,8 +562,11 @@ fun QimengMediaGrid(
         ) { urls, lanePaused, flinging ->
             if (lanePaused || flinging) emptyList() else urls
         }.distinctUntilChanged().collectLatest { candidateUrls ->
-            // 根因 #1 短路：先经 PrefetchDiskProbe 剔除已落盘条目，绝不触发空解码
-            val uncachedUrls = filterUncachedPrefetchUrls(candidateUrls, resolvedPrefetchPort::isThumbnailDiskCached)
+            // 根因 #1 短路：先经 PrefetchDiskProbe 剔除已落盘条目，绝不触发空解码；
+            // 放到 Dispatchers.IO 避免 Compose 主线程触发 DiskCache.openSnapshot() 或冷启初始化。
+            val uncachedUrls = withContext(Dispatchers.IO) {
+                filterUncachedPrefetchUrls(candidateUrls, resolvedPrefetchPort::isThumbnailDiskCached)
+            }
             if (uncachedUrls.isEmpty()) return@collectLatest
             resolvedPrefetchPort.beginGridPrefetch().use {
                 uncachedUrls.chunked(GRID_PREFETCH_CONCURRENCY).forEach { batch ->
@@ -776,7 +770,7 @@ private fun AssetCard(
     } else {
         Modifier.combinedClickable(
             onClick = {
-                preloadDetailPoster(context, asset.mediaType, thumbModel, diskCacheEnabled)
+                preloadDetailPoster(context, asset.mediaType, thumbModel)
                 onAssetClick(asset)
             },
             onLongClick = onAssetLongClick?.let { action ->

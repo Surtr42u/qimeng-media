@@ -219,7 +219,7 @@ func TestDisabledLibrarySkippedByBackgroundAndCancelWatch(t *testing.T) {
 	}
 
 	workers, workerCtx := errgroup.WithContext(ctx)
-	active := make(map[string]activeWatch)
+	active := make(map[string]*activeWatch)
 	t.Cleanup(func() {
 		cancel()
 		for _, w := range active {
@@ -227,7 +227,7 @@ func TestDisabledLibrarySkippedByBackgroundAndCancelWatch(t *testing.T) {
 		}
 		_ = workers.Wait()
 	})
-	e.s.syncWatches(workerCtx, workers, active, []db.Library{e.lib, disabledLib})
+	e.s.syncWatches(workerCtx, workers, active, []db.Library{e.lib, disabledLib}, newWatchHealth())
 	if _, watched := active[disabledLib.ID]; watched {
 		t.Fatal("停用库不应注册目录监听")
 	}

@@ -27,9 +27,9 @@ export function useSearchSuggestions(q: string, enabled: boolean) {
   return useQuery({
     // 键用 trim 后的词："ab" 与 "ab " 命中同一缓存条目
     queryKey: [...SEARCH_SUGGESTIONS_QUERY_KEY, 'input', trimmed],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       unwrapSdkResult(
-        getApiV1SearchSuggestions({ query: { q: trimmed, limit: SUGGEST_INPUT_LIMIT } }),
+        getApiV1SearchSuggestions({ query: { q: trimmed, limit: SUGGEST_INPUT_LIMIT }, signal }),
       ),
     enabled: enabled && trimmed !== '',
     staleTime: SUGGEST_INPUT_STALE_MS,
@@ -44,9 +44,9 @@ export function useSearchSuggestions(q: string, enabled: boolean) {
 export function useRecommendSearchWords(enabled: boolean) {
   return useQuery({
     queryKey: [...SEARCH_SUGGESTIONS_QUERY_KEY, 'recommend'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       unwrapSdkResult(
-        getApiV1SearchSuggestions({ query: { q: '', recommend: true, limit: RECOMMEND_WORDS_LIMIT } }),
+        getApiV1SearchSuggestions({ query: { q: '', recommend: true, limit: RECOMMEND_WORDS_LIMIT }, signal }),
       ),
     enabled,
   })

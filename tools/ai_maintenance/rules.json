@@ -82,12 +82,12 @@
         "QIMENG_AI_STORAGES"
       ],
       "rules": [
-        "查库/标签：先 library.manage(list) 核 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号；打标先 library.manage(tags, scope='video'|'image')，image/animated_image 归 image 池且禁跨池。",
-        "命名：{出处}  {角色} {编号}.ext（组图加 ({页})）；系列 {出处}  {系列} {序}.ext（改基名回写 characters）；多版加 ({版})。",
-        "入库：files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local', ≤100, library.write)；跨机/无读根兜底 upload(asset.upload, 串联 asset.update)。",
+        "查库/标签：先 library.manage(list) 核 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查最小空号；打标先查双域标签树禁跨池。",
+        "命名：{出处}  {角色} {编号}.ext（组图加 ({页})）；强制优先最小空号，合并版替代旧分段先删旧再占1（高号须回填）；系列改基名回写 characters。",
+        "入库：files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local', ≤100, library.write)；跨机兜底 upload(asset.upload, 串联 asset.update)。",
         "自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置；未识别作者关联「其他搁置」。",
-        "图集打标纪律：先 library.manage(action='tags', scope='image') 查现有 13 根层级树；优先选具体 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。",
-        "新建作者闭环：author.upsert(create→profile) 若设 avatarUrl，必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true) 缓存离线头像。"
+        "图集打标：先 library.manage(action='tags', scope='image') 查 13 根树，优先 L2/L3，禁造扁平根标签。",
+        "新建作者闭环：author.upsert 若设 avatarUrl，必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true)。"
       ]
     },
     "cos_pack_ingest": {
@@ -215,13 +215,12 @@
         "library.manage"
       ],
       "rules": [
-        "先调 asset.sequence_gaps(libraryId, source/character/directory) 获取服务端权威 existing/gaps/next 与字幕摘要。",
-        "命名规范：常规库 `{出处}  {角色} {作品编号}.ext`（组图页加 ` ({页码})`），图片与视频独立编号，优先填补最小空号。",
-        "系列作品统一命名：`{出处}  {系列名} {序号}.ext`（如 最终幻想  蜂巢旅馆潜入 1/2/3）；各部角色不同时逐部写 characters（explicit），不把角色写进文件名；同一作品多版本用同编号加 ` ({版本序号})`；改系列基名后必须回写 characters，否则会被推断成系列名。",
-        "一步批量整理：调 asset.organize（底层 Go batch-organize，≤100项），支持 namingPrefix + fillGaps=true 自动顺延补号、跨库迁移与外挂字幕原子随迁。",
-        "先 dryRun=true 核对目标路径、冲突与目标库白名单，确认后再直执行；遇 LIBRARY_MEDIA_TYPE_DISALLOWED 按 suggestedLibraries 修正目标库。",
-        "改名后若需覆盖推断的出处/角色或补充作者，再调 asset.update 写显式元数据。",
-        "图集补标纪律：改标先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。"
+        "先 asset.sequence_gaps 拿权威 existing/gaps/next（强制优先最小空号，无空号才取 max+1）。",
+        "命名：常规库 `{出处}  {角色} {作品编号}.ext`（组图页 ` ({页码})`），图视分序，强制填补最小空号。",
+        "系列：`{出处}  {系列名} {序号}.ext`，各部角色逐部写 characters（explicit），多版用 ` ({版})`；改基名须回写 characters。",
+        "合并版替代旧分段：先删旧分段再分配编号（如删1、2后占1）；已先落高号须立刻调 asset.organize(namingPrefix=...) 回填。",
+        "批量整理：asset.organize（≤100项），非空 namingPrefix 强制 fillGaps=true，字幕自动随迁；先 dryRun=true 再执行。",
+        "改名后若需覆盖元数据调 asset.update；图集补标先查 library.manage(action='tags', scope='image') 13 根树优先 L2/L3，禁造扁平根标签。"
       ]
     },
     "duplicates": {
@@ -544,7 +543,8 @@
     "pattern": "{出处}  {角色} {作品编号}.ext（组图页：{出处}  {角色} {作品编号} ({页码}).ext）",
     "rules": [
       "出处与角色之间固定两个半角空格；角色与作品编号之间一个空格；组图页码用半角圆括号 (1)..(n)。",
-      "图片与视频分库/分类型独立编号；优先填补最小空号（通过 asset.sequence_gaps 获取权威 gaps/next），无空号才取 max+1。",
+      "图片与视频分库/分类型独立编号；全链路强制优先填补最小未占用正整数空号（sequence-gaps.next、name-suggestions、asset.organize(namingPrefix) 与 media_naming），无空号才取 max+1。",
+      "合并版替代旧分段：先删旧分段再为合并版分配编号（如删 1、2 剩 3..7 时强制占 1 而非 8）；若合并版已先入库为高号，删旧后须立即调 asset.organize(namingPrefix=...) 强制回填最小空号。",
       "同一作品的多张组图共用同一个作品编号，仅递增页码；补图追加页码、缺页不重排。",
       "COS 库（kind=cos）与独立 AV 目录不套用本常规作品编号规则。",
       "未识别作者的常规库作品关联库内既有常规作者「其他搁置」，不得留空作者。"
@@ -558,7 +558,7 @@
     ],
     "rules": [
       "单批上限 100 项，支持 dryRun=true 预检冲突与目标路径。",
-      "支持 namingPrefix + fillGaps=true 由 Go 服务端原子分配最小空号并重命名。",
+      "凡带非空 namingPrefix，无论调用方是否漏传或传 false，均强制启用 fillGaps=true 由 Go 服务端原子分配最小空号（高号在存在更小空号时强制回填，无更小空号保持 unchanged）。",
       "改名/移动/跨库时自动随迁 D-19 外挂字幕；目标字幕冲突时记录 warnings 绝不覆盖。",
       "跨库迁移受目标库 allowedMediaTypes 魔数拦截约束，触发 LIBRARY_MEDIA_TYPE_DISALLOWED 时按 suggestedLibraries 修正。"
     ]

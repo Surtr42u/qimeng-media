@@ -28,7 +28,8 @@ func (s *Server) PostApiV1AssetsBatchOrganize(w http.ResponseWriter, r *http.Req
 			TargetLibraryID: it.TargetLibraryId,
 			TargetDirectory: it.TargetDirectory,
 			NewName:         it.NewName,
-			FillGaps:        it.FillGaps != nil && *it.FillGaps,
+			// 使用 namingPrefix 时服务端强制优先填补目标库最小空号（缺号用完后顺延）。
+			FillGaps: true,
 		}
 		if it.NamingPrefix != nil {
 			item.NamingPrefix = *it.NamingPrefix

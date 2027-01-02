@@ -267,7 +267,7 @@
 
 SQLite 业务库默认 WAL/FULL（ADR-0048），以每次提交同步 WAL 换取提交持久性；连接池新连接和重连均由 DSN 保持。SQLite 主库及已存在的 `-wal`/`-shm` 伴生文件、热备快照本体与 `.sha256`、离线恢复落盘库与 `pre-restore` 保护备份均收紧至 `0600`，`DataDir/backups/` 备份目录收紧至 `0700`（不支持 POSIX 权限的挂载卷或 Windows 降级记 Warn 不阻断；未来 NAS 实机权限待复验）。原件/回收站 meta 与 DB 不因此成为跨系统原子事务，真实掉电/设备验证单列。
 
-原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0031` 与已迁入事件身份原样保留（后续新增从 `0032` 起连续只增），历史跨端规则留档见 [迁移专题](domain/migration.md)。
+原跨端便携 JSON 迁移（`qimeng-backup` 与 `portablebackup` 包）已于 Phase 1 `P1-2` 退役；现行灾备与跨机迁移统一采用本地 SQLite 在线热备快照（`VACUUM INTO` + `.sha256`）与 `qimeng-server restore-snapshot` 离线恢复命令（见 [恢复指南](RESTORE.md) 与 [备份快照 API](api/backup.md)）。历史迁移 `0001`–`0033` 与已迁入事件身份原样保留（后续新增从 `0034` 起连续只增），历史跨端规则留档见 [迁移专题](domain/migration.md)。
 
 eventstats 编排在写事务内读取真相并重建派生统计；stats/materialize 保持纯函数。回收站恢复在原资产事务内调用单资产重建；缩略图表示版本贯通 URL/磁盘/客户端预取，规则见 [缩略图专题](domain/thumbnails.md)。
 ## 外部 AI 接入平台与维护执行面

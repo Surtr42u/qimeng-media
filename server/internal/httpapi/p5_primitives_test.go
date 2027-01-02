@@ -113,7 +113,7 @@ func assertSequenceGapsResp(t *testing.T, env *testEnv, vidID string) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Next != 4 || len(out.Gaps) != 1 || out.Gaps[0] != 2 {
+	if out.Next != 2 || len(out.Gaps) != 1 || out.Gaps[0] != 2 {
 		t.Fatalf("sequence-gaps 缺号结果异常: %+v", out)
 	}
 	foundSub := false

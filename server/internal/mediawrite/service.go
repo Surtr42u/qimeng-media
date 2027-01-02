@@ -132,6 +132,14 @@ func (s *Service) rollback(tx *sql.Tx, operation string) {
 // UploadSessions 供单步会话读写适配和生命周期管理共享同一个注册表。
 func (s *Service) UploadSessions() *uploadsess.Manager { return s.uploads }
 
+// trashRootDir 返回当前生效的回收站根目录（优先 Trash.Dir / QIMENG_TRASH_DIR，缺省 DataDir/trash）。
+func (s *Service) trashRootDir() string {
+	if s.cfg == nil {
+		return ""
+	}
+	return s.cfg.EffectiveTrashDir()
+}
+
 func (s *Service) enrichAsset(ctx context.Context, libraryID, assetID string) error {
 	if s.enrich == nil {
 		return nil

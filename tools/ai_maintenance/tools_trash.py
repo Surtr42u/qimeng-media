@@ -116,12 +116,26 @@ def _trash_move(ctx: ToolContext, payload: dict) -> dict:
             raise
     if not gone:
         raise errors.readback_mismatch("移入回收站后资产仍可读取", {"assetId": asset_id})
-    return {
+    out: dict = {
         "action": "trash",
         "status": "applied",
         "trashed": preview,
         "readback": {"assetRemovedFromLibrary": True},
     }
+    file_name = asset.get("fileName")
+    if isinstance(file_name, str) and file_name:
+        from . import media_naming
+        try:
+            parsed = media_naming.parse_file_name(file_name)
+        except media_naming.NamingError:
+            parsed = None
+        if parsed is not None and parsed.work_number is not None:
+            out["nextAction"] = (
+                f"原编号 {parsed.work_number} 已释放；若正在用合并版/新版替代旧件，"
+                "先删完待替代旧分段再为新件强制补最小空号（如 1）；"
+                "若新件已先入库为高序号，请立即调 asset.organize(namingPrefix=...) 强制回填最小空号。"
+            )
+    return out
 
 
 def asset_trash_manage(ctx: ToolContext, payload: dict) -> dict:

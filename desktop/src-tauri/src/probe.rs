@@ -4,6 +4,7 @@
 //! 探活必须在 Rust 侧发起；禁用重定向、限制超时与响应体上限，失败绝不覆盖既有配置。
 
 use serde::Deserialize;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// 服务端匿名实例探活路径（协议 `api/openapi.yaml` `GET /api/v1/instance`）
@@ -12,6 +13,23 @@ pub const INSTANCE_PROBE_PATH: &str = "/api/v1/instance";
 pub const PROBE_TIMEOUT_SECS: u64 = 5;
 /// 探活响应体读取上限（64 KiB，防止异常/恶意服务端返回超大载荷）
 pub const PROBE_MAX_BODY_BYTES: usize = 64 * 1024;
+
+static PROBE_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+fn shared_probe_client() -> Result<&'static reqwest::Client, String> {
+    PROBE_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                // 显式禁用系统/环境变量代理（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）：局域网/Tailscale 探活与
+                // 回环单测均应直连目标服务端，避免被宿主代理劫持导致误超时或误连
+                .no_proxy()
+                .build()
+                .map_err(|e| format!("初始化探活客户端失败：{e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 #[derive(Deserialize)]
 struct InstanceProbePayload {
@@ -79,16 +97,9 @@ pub async fn probe_instance_with_timeout(
     timeout: Duration,
 ) -> Result<String, String> {
     let url = build_instance_probe_url(normalized_base)?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        // 显式禁用系统/环境变量代理（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）：局域网/Tailscale 探活与
-        // 回环单测均应直连目标服务端，避免被宿主代理劫持导致误超时或误连
-        .no_proxy()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| format!("初始化探活客户端失败：{e}"))?;
+    let client = shared_probe_client()?;
 
-    let mut resp = client.get(url).send().await.map_err(|e| {
+    let mut resp = client.get(url).timeout(timeout).send().await.map_err(|e| {
         if e.is_timeout() {
             "连接服务器超时，请确认地址与端口可达".to_string()
         } else if e.is_connect() {
@@ -222,5 +233,34 @@ mod tests {
         );
         let big_base = spawn_single_http_response(big_resp.into_bytes());
         assert!(tauri::async_runtime::block_on(probe_instance(&big_base)).is_err());
+    }
+
+    #[test]
+    fn 共享客户端_单请求超时独立生效且不影响后续请求() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定慢响应测试端口应成功");
+        let slow_addr = listener.local_addr().expect("读取慢响应端口应成功");
+        std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        });
+        let slow_base = format!("http://{slow_addr}");
+        let err = tauri::async_runtime::block_on(probe_instance_with_timeout(
+            &slow_base,
+            Duration::from_millis(120),
+        ))
+        .expect_err("慢响应应触发单请求超时");
+        assert!(err.contains("超时"), "应返回超时错误：{err}");
+
+        let ok_base = spawn_single_http_response(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 40\r\nConnection: close\r\n\r\n{\"instanceId\":\"qimeng-ok\",\"version\":\"1\"}"
+                .to_vec(),
+        );
+        let id = tauri::async_runtime::block_on(probe_instance_with_timeout(
+            &ok_base,
+            Duration::from_secs(2),
+        ))
+        .expect("超时后共享客户端应继续正常探活");
+        assert_eq!(id, "qimeng-ok");
     }
 }

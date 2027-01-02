@@ -110,18 +110,19 @@ func buildItemSignals(items []Item, now time.Time) ([]itemSignals, int) {
 
 	// 第 2 遍：按双层时间画像计算每条资产的 effectiveEngage/effectiveDwell，
 	// 并收集分 media_type 桶的正值样本与显式点赞正值样本。
-	engageByBucket := make(map[string][]float64, 3)
-	dwellByBucket := make(map[string][]float64, 3)
+	var engageByBucket [mediaBucketCount][]float64
+	var dwellByBucket [mediaBucketCount][]float64
 	positiveLikes := make([]float64, 0, n/8)
 	explicitActiveCount := 0
+	decayCache := make(map[string]float64, 64)
 
 	for i := range items {
 		it := &items[i]
-		eng, dwl := temporalWeightedActivity(it, nowDate, shortBoost)
+		eng, dwl := temporalWeightedActivityCached(it, nowDate, shortBoost, decayCache)
 		signals[i].effectiveEngage = eng
 		signals[i].effectiveDwell = dwl
 
-		bucket := mediaBucketKey(it.MediaType)
+		bucket := mediaBucketIndex(it.MediaType)
 		if eng > 0 {
 			engageByBucket[bucket] = append(engageByBucket[bucket], eng)
 		}
@@ -137,12 +138,13 @@ func buildItemSignals(items []Item, now time.Time) ([]itemSignals, int) {
 	}
 
 	// 计算各 media_type 桶的 P90 软上限与显式点赞 P90。
-	normsByBucket := make(map[string]mediaBucketNorms, 3)
-	for _, bucket := range []string{mediaTypeVideo, mediaTypeImage, mediaTypeAnimatedImage} {
-		normsByBucket[bucket] = mediaBucketNorms{
-			p90Engage: percentile90(engageByBucket[bucket], fallbackP90Engage),
-			p90Dwell:  percentile90(dwellByBucket[bucket], fallbackDwellForBucket(bucket)),
-			hasDwell:  len(dwellByBucket[bucket]) > 0,
+	var normsByBucket [mediaBucketCount]mediaBucketNorms
+	bucketFallbacks := [mediaBucketCount]float64{fallbackP90DwellImage, fallbackP90DwellAnim, fallbackP90DwellVideo}
+	for b := 0; b < mediaBucketCount; b++ {
+		normsByBucket[b] = mediaBucketNorms{
+			p90Engage: percentile90(engageByBucket[b], fallbackP90Engage),
+			p90Dwell:  percentile90(dwellByBucket[b], bucketFallbacks[b]),
+			hasDwell:  len(dwellByBucket[b]) > 0,
 		}
 	}
 	p90Likes := percentile90(positiveLikes, 1.0)
@@ -151,7 +153,7 @@ func buildItemSignals(items []Item, now time.Time) ([]itemSignals, int) {
 	// 第 3 遍：计算归一化后的 implicitScore、explicitScore 与综合喜爱度 itemLove。
 	for i := range items {
 		it := &items[i]
-		bn := normsByBucket[mediaBucketKey(it.MediaType)]
+		bn := normsByBucket[mediaBucketIndex(it.MediaType)]
 		engNorm := log1pNorm(signals[i].effectiveEngage, bn.p90Engage)
 		dwlNorm := log1pNorm(signals[i].effectiveDwell, bn.p90Dwell)
 		if bn.hasDwell {
@@ -166,30 +168,30 @@ func buildItemSignals(items []Item, now time.Time) ([]itemSignals, int) {
 	return signals, explicitActiveCount
 }
 
-func mediaBucketKey(mediaType string) string {
+const (
+	mediaBucketImage = iota
+	mediaBucketAnimatedImage
+	mediaBucketVideo
+	mediaBucketCount
+)
+
+func mediaBucketIndex(mediaType string) int {
 	switch mediaType {
 	case mediaTypeVideo:
-		return mediaTypeVideo
+		return mediaBucketVideo
 	case mediaTypeAnimatedImage:
-		return mediaTypeAnimatedImage
+		return mediaBucketAnimatedImage
 	default:
-		return mediaTypeImage
-	}
-}
-
-func fallbackDwellForBucket(bucket string) float64 {
-	switch bucket {
-	case mediaTypeVideo:
-		return fallbackP90DwellVideo
-	case mediaTypeAnimatedImage:
-		return fallbackP90DwellAnim
-	default:
-		return fallbackP90DwellImage
+		return mediaBucketImage
 	}
 }
 
 // temporalWeightedActivity 按「30 天半衰期近期衰减 + 0.35 历史底色」汇总单资产有效行为量。
 func temporalWeightedActivity(it *Item, nowDate time.Time, shortBoost float64) (float64, float64) {
+	return temporalWeightedActivityCached(it, nowDate, shortBoost, nil)
+}
+
+func temporalWeightedActivityCached(it *Item, nowDate time.Time, shortBoost float64, decayCache map[string]float64) (float64, float64) {
 	var datedViews, datedPlays int
 	var datedDwell int64
 	var weightedEngage, weightedDwell float64
@@ -199,7 +201,16 @@ func temporalWeightedActivity(it *Item, nowDate time.Time, shortBoost float64) (
 		datedPlays += ev.PlayCount
 		datedDwell += ev.BrowseSeconds
 
-		decay := temporalDecayWeight(ev.Day, nowDate, shortBoost)
+		var decay float64
+		if decayCache != nil {
+			var ok bool
+			if decay, ok = decayCache[ev.Day]; !ok {
+				decay = temporalDecayWeight(ev.Day, nowDate, shortBoost)
+				decayCache[ev.Day] = decay
+			}
+		} else {
+			decay = temporalDecayWeight(ev.Day, nowDate, shortBoost)
+		}
 		if ops := ev.ViewCount + ev.PlayCount; ops > 0 {
 			weightedEngage += float64(ops) * decay
 		}

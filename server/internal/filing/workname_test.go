@@ -41,7 +41,7 @@ func TestParseWorkName(t *testing.T) {
 		{
 			name:   "组图页作品编号与页码零填充",
 			base:   "名 001 (02)",
-			want:   workName{familyPrefix: "名", separator: " ", workNumber: 1, workWidth: 3, pageNumber: 2, pageWidth: 2, hasPage: true},
+			want:   workName{familyPrefix: "名", separator: " ", workNumber: 1, workWidth: 3, workZeroPadded: true, pageNumber: 2, pageWidth: 2, hasPage: true},
 			wantOK: true,
 		},
 		{
@@ -53,7 +53,7 @@ func TestParseWorkName(t *testing.T) {
 		{
 			name:   "组图页标记前缀",
 			base:   "作品 No.01 (3)",
-			want:   workName{familyPrefix: "作品", separator: " ", marker: "No.", workNumber: 1, workWidth: 2, pageNumber: 3, pageWidth: 1, hasPage: true},
+			want:   workName{familyPrefix: "作品", separator: " ", marker: "No.", workNumber: 1, workWidth: 2, workZeroPadded: true, pageNumber: 3, pageWidth: 1, hasPage: true},
 			wantOK: true,
 		},
 		{
@@ -65,7 +65,7 @@ func TestParseWorkName(t *testing.T) {
 		{
 			name:   "独立作品零填充",
 			base:   "海景 007",
-			want:   workName{familyPrefix: "海景", separator: " ", workNumber: 7, workWidth: 3},
+			want:   workName{familyPrefix: "海景", separator: " ", workNumber: 7, workWidth: 3, workZeroPadded: true},
 			wantOK: true,
 		},
 		{
@@ -142,34 +142,34 @@ func TestSuggestSeriesNamesGroupPages(t *testing.T) {
 			want:  []string{"名 2"},
 		},
 		{
-			name:  "多组图+组间空号：取最大已占作品编号+1",
+			name:  "多组图+组间空号：强制填补最小空号 2",
 			names: append(pages("名 ", 1, 1, 2), pages("名 ", 3, 1, 3)...),
 			q:     "名",
-			want:  []string{"名 4"},
+			want:  []string{"名 2"},
 		},
 		{
-			name:  "组图与单图混合且乱序",
+			name:  "组图与单图混合且乱序（缺 1 强制补 1）",
 			names: []string{"名 3 (1).png", "名 11 (2).png", "名 2.png", "名 11 (1).png"},
 			q:     "名",
-			want:  []string{"名 12"},
+			want:  []string{"名 1"},
 		},
 		{
-			name:  "全角括号组图页",
-			names: []string{"名 11（1）.png", "名 11（2）.png"},
+			name:  "全角括号组图页（连续占用 1 后推进 2）",
+			names: []string{"名 1（1）.png", "名 1（2）.png"},
 			q:     "名",
-			want:  []string{"名 12"},
+			want:  []string{"名 2"},
 		},
 		{
-			name:  "零填充作品编号位宽保留",
+			name:  "零填充作品编号位宽保留（缺 1 强制补 001）",
 			names: []string{"名 007 (1).png", "名 007 (2).png"},
 			q:     "名",
-			want:  []string{"名 008"},
+			want:  []string{"名 001"},
 		},
 		{
-			name:  "中文紧贴变体",
-			names: []string{"朱诺11(1).png", "朱诺11(2).png"},
+			name:  "中文紧贴变体（连续占用 1 后推进 2）",
+			names: []string{"朱诺1(1).png", "朱诺1(2).png"},
 			q:     "朱诺",
-			want:  []string{"朱诺12"},
+			want:  []string{"朱诺2"},
 		},
 		{
 			name:  "组图页保留作品编号标记风格",
@@ -184,34 +184,34 @@ func TestSuggestSeriesNamesGroupPages(t *testing.T) {
 			want:  []string{"旅行 (3)"},
 		},
 		{
-			name:  "组图页不会被当成独立作品逐张推荐",
+			name:  "组图页不会被当成独立作品逐张推荐（仅有 11 时补最小空号 1）",
 			names: pages("名 ", 11, 1, 3),
 			q:     "名",
-			want:  []string{"名 12"},
+			want:  []string{"名 1"},
 		},
 		{
 			name:  "同号的独立作品与组图页只占用一次作品编号",
-			names: []string{"名 11.png", "名 11 (1).png"},
+			names: []string{"名 1.png", "名 1 (1).png"},
 			q:     "名",
-			want:  []string{"名 12"},
+			want:  []string{"名 2"},
 		},
 		{
-			name:  "缺页保留现状：只按已占最大页判断，不补页也不影响作品编号",
-			names: []string{"名 11 (1).png", "名 11 (2).png", "名 11 (4).png"},
+			name:  "缺页保留现状：组图页缺页码不影响作品编号占用",
+			names: []string{"名 1 (1).png", "名 1 (2).png", "名 1 (4).png"},
 			q:     "名",
-			want:  []string{"名 12"},
+			want:  []string{"名 2"},
 		},
 		{
 			name:  "补图追加页码不改变作品编号",
-			names: []string{"名 10.png", "名 11 (1).png", "名 11 (2).png", "名 11 (3).png"},
+			names: []string{"名 1.png", "名 2 (1).png", "名 2 (2).png", "名 2 (3).png"},
 			q:     "名",
-			want:  []string{"名 12"},
+			want:  []string{"名 3"},
 		},
 		{
 			name:  "基名与作品编号间多个空格原样保留",
-			names: []string{"名  11 (1).png", "名  11 (2).png"},
+			names: []string{"名  1 (1).png", "名  1 (2).png"},
 			q:     "名",
-			want:  []string{"名  12"},
+			want:  []string{"名  2"},
 		},
 		{
 			name: "组图页与无序号角色文件共存",
@@ -234,9 +234,9 @@ func TestSuggestSeriesNamesGroupPages(t *testing.T) {
 }
 
 func TestSuggestSeriesNamesGroupPagesDeterministic(t *testing.T) {
-	a := []string{"名 11 (2).png", "名 10.png", "名 11 (1).png", "名 9.png"}
-	b := []string{"名 9.png", "名 11 (1).png", "名 10.png", "名 11 (2).png"}
-	want := []string{"名 12"}
+	a := []string{"名 3 (2).png", "名 2.png", "名 3 (1).png", "名 1.png"}
+	b := []string{"名 1.png", "名 3 (1).png", "名 2.png", "名 3 (2).png"}
+	want := []string{"名 4"}
 	if got := SuggestSeriesNames(a, "名"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("顺序一=%#v, want %#v", got, want)
 	}

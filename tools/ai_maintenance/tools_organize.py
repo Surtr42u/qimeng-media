@@ -120,6 +120,10 @@ def _normalize_organize_items(payload: dict) -> list[dict]:
             if not isinstance(entry["fillGaps"], bool):
                 raise errors.invalid_input(f"items[{idx}].fillGaps 必须是布尔值")
             item["fillGaps"] = entry["fillGaps"]
+        if item.get("namingPrefix"):
+            # 强制补最小空号：任何非空 namingPrefix 均强制启用 fillGaps=True，
+            # 无论调用方漏传或显式传 false。
+            item["fillGaps"] = True
         cleaned.append(item)
     return cleaned
 

@@ -111,13 +111,13 @@ class ServerReadinessProbe {
 
     private suspend fun pollUntilReady(budgetMs: Long): Boolean {
         var baseUrl = serverConfig.currentServerUrl() ?: return false
-        var api = authApiFactory.create(baseUrl)
+        var api = authApiFactory.createProbe(baseUrl)
         val deadline = nowElapsedMs() + budgetMs
         while (nowElapsedMs() < deadline) {
             val latestUrl = serverConfig.currentServerUrl() ?: return false
             if (latestUrl != baseUrl) {
                 baseUrl = latestUrl
-                api = authApiFactory.create(baseUrl)
+                api = authApiFactory.createProbe(baseUrl)
             }
             var switchedNow = false
             val reachable = try {
@@ -140,7 +140,7 @@ class ServerReadinessProbe {
                 )
                 if (outcome is FailoverOutcome.Switched) {
                     baseUrl = outcome.toUrl
-                    api = authApiFactory.create(baseUrl)
+                    api = authApiFactory.createProbe(baseUrl)
                     switchedNow = true
                 }
                 false

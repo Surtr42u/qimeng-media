@@ -42,7 +42,7 @@ WITH page AS (
     LIMIT ?1
 )
 SELECT a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-       a.duration_ms, a.source, a.source_origin, a.created_at,
+       a.duration_ms, a.source, a.source_origin, a.cos_work, a.created_at,
        EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
        (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count
 FROM page JOIN assets a ON a.asset_id = page.asset_id
@@ -67,6 +67,7 @@ type ListAssetsFileDateAscRow struct {
 	DurationMs   sql.NullInt64
 	Source       sql.NullString
 	SourceOrigin string
+	CosWork      sql.NullString
 	CreatedAt    string
 	IsFavorite   bool
 	LikeCount    int64
@@ -97,6 +98,7 @@ func (q *Queries) ListAssetsFileDateAsc(ctx context.Context, arg ListAssetsFileD
 			&i.DurationMs,
 			&i.Source,
 			&i.SourceOrigin,
+			&i.CosWork,
 			&i.CreatedAt,
 			&i.IsFavorite,
 			&i.LikeCount,
@@ -147,7 +149,7 @@ WITH page AS (
     LIMIT ?1
 )
 SELECT a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-       a.duration_ms, a.source, a.source_origin, a.created_at,
+       a.duration_ms, a.source, a.source_origin, a.cos_work, a.created_at,
        EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
        (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count
 FROM page JOIN assets a ON a.asset_id = page.asset_id
@@ -172,6 +174,7 @@ type ListAssetsFileDateDescRow struct {
 	DurationMs   sql.NullInt64
 	Source       sql.NullString
 	SourceOrigin string
+	CosWork      sql.NullString
 	CreatedAt    string
 	IsFavorite   bool
 	LikeCount    int64
@@ -213,6 +216,7 @@ func (q *Queries) ListAssetsFileDateDesc(ctx context.Context, arg ListAssetsFile
 			&i.DurationMs,
 			&i.Source,
 			&i.SourceOrigin,
+			&i.CosWork,
 			&i.CreatedAt,
 			&i.IsFavorite,
 			&i.LikeCount,

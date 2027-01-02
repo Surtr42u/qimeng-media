@@ -1,10 +1,12 @@
-// gzip_middleware.go：JSON / 文本 API 响应的按需 gzip 传输压缩（Phase 5 D-20 #8）。
+// gzip_middleware.go：JSON / 文本 / 字幕 API 响应的按需 gzip 传输压缩（Phase 5 D-20 #8）。
 //
 // 约束与边界：
 //   - 仅当客户端声明 Accept-Encoding: gzip 时生效，并自动附带 Vary: Accept-Encoding；
-//   - 明确绕过 /media/* 媒体直链（已压缩原件 + Range 206 零拷贝）与 /api/v1/events（SSE 长连接）；
+//   - 明确绕过 /media/orig/*、/media/thumb/*、/api/v1/backups/*/file、Range 断点续传与
+//     预压缩二进制静态资源（保留 OS sendfile 零拷贝与 Range 206）以及 /api/v1/events（SSE 长连接）；
+//   - 对 /media/sub/* 纯文本外挂字幕（.ass/.srt/.vtt）放行 gzip 压缩；
 //   - 跳过 HEAD、204/206/304、已设置 Content-Encoding、非文本/JSON MIME 及小于 1024 字节的小载荷；
-//   - 使用 sync.Pool 复用 gzip.Writer，避免高频 API 请求反复分配 ~256KB 压缩字典缓冲。
+//   - 使用 gzip.BestSpeed + sync.Pool 复用 gzip.Writer 与初始探测缓冲，降低 NAS CPU 与堆分配。
 package httpapi
 
 import (
@@ -13,30 +15,65 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 )
 
-// gzipMinBytes 是启用 gzip 压缩的最小正文字节门槛（小于此值压缩收益为负）。
-const gzipMinBytes = 1024
+const (
+	// gzipMinBytes 是启用 gzip 压缩的最小正文字节门槛（小于此值压缩收益为负）。
+	gzipMinBytes = 1024
+	// gzipMaxPooledBufBytes 限制归还缓冲池的最大容量，防止偶发大写入钉住常驻内存。
+	gzipMaxPooledBufBytes = 16 << 10
+)
 
 var gzipWriterPool = sync.Pool{
 	New: func() any {
-		return gzip.NewWriter(io.Discard)
+		w, err := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		if err != nil {
+			return gzip.NewWriter(io.Discard)
+		}
+		return w
 	},
 }
 
-// gzipMiddleware 为 JSON/文本响应提供按需 gzip 压缩，对媒体流与 SSE 零侵入直通。
+var gzipBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, gzipMinBytes))
+	},
+}
+
+// shouldBypassGzipPath 在包装 ResponseWriter 前直接放行二进制流、大文件下载、预压缩静态资源与 SSE，
+// 保持标准库 http.ServeContent 对 *os.File 的 sendfile(2) 零拷贝路径。
+func shouldBypassGzipPath(p string) bool {
+	if strings.HasPrefix(p, mediaPathOrig) ||
+		strings.HasPrefix(p, mediaPathThumb) ||
+		p == "/api/v1/events" ||
+		(strings.HasPrefix(p, "/api/v1/backups/") && strings.HasSuffix(p, "/file")) {
+		return true
+	}
+	switch strings.ToLower(path.Ext(p)) {
+	case ".woff2", ".woff", ".png", ".webp", ".jpg", ".jpeg", ".gif", ".avif",
+		".mp4", ".webm", ".mkv", ".zip", ".gz", ".br":
+		return true
+	default:
+		return false
+	}
+}
+
+// gzipMiddleware 为 JSON/文本/字幕响应提供按需 gzip 压缩，对媒体二进制流、备份文件与 SSE 零侵入直通。
 func gzipMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead ||
-			strings.HasPrefix(r.URL.Path, mediaPathPrefix) ||
-			r.URL.Path == "/api/v1/events" ||
+			r.Header.Get("Range") != "" ||
+			shouldBypassGzipPath(r.URL.Path) ||
 			!acceptsGzip(r.Header.Get("Accept-Encoding")) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		gw := &gzipResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		buf := gzipBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		gw := &gzipResponseWriter{ResponseWriter: w, status: http.StatusOK, buf: buf}
 		defer gw.finish()
 		next.ServeHTTP(gw, r)
 	})
@@ -76,7 +113,9 @@ func isGzipCompressibleContentType(ct string) bool {
 	}
 	switch strings.ToLower(mt) {
 	case "application/json", "application/javascript", "application/xml",
-		"text/plain", "text/html", "text/css", "text/javascript", "image/svg+xml":
+		"application/x-subrip",
+		"text/plain", "text/html", "text/css", "text/javascript",
+		"text/vtt", "text/x-ssa", "image/svg+xml":
 		return true
 	default:
 		return false
@@ -96,7 +135,7 @@ type gzipResponseWriter struct {
 	wroteHeader bool
 	decided     bool
 	compress    bool
-	buf         bytes.Buffer
+	buf         *bytes.Buffer
 	gz          *gzip.Writer
 }
 
@@ -197,6 +236,13 @@ func (w *gzipResponseWriter) finish() {
 		w.gz.Reset(io.Discard)
 		gzipWriterPool.Put(w.gz)
 		w.gz = nil
+	}
+	if w.buf != nil {
+		if w.buf.Cap() <= gzipMaxPooledBufBytes {
+			w.buf.Reset()
+			gzipBufPool.Put(w.buf)
+		}
+		w.buf = nil
 	}
 }
 

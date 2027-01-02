@@ -4,6 +4,7 @@ package config
 // 默认值、yaml/env 覆盖、零值兜底、非法值拒绝。
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -99,5 +100,48 @@ func TestLoadTrustedHostsEnv(t *testing.T) {
 		if cfg.TrustedHosts[i] != h {
 			t.Errorf("TrustedHosts[%d] = %q, 期望 %q", i, cfg.TrustedHosts[i], h)
 		}
+	}
+}
+
+func TestLoadTrashDirAndThumbnailHWAccel(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load 报错: %v", err)
+	}
+	if got := cfg.EffectiveTrashDir(); got != filepath.Join(cfg.DataDir, "trash") {
+		t.Errorf("默认 EffectiveTrashDir = %q, 期望 %q", got, filepath.Join(cfg.DataDir, "trash"))
+	}
+	if cfg.Thumbnail.HWAccel != DefaultThumbnailHWAccel {
+		t.Errorf("默认 Thumbnail.HWAccel = %q, 期望 %q", cfg.Thumbnail.HWAccel, DefaultThumbnailHWAccel)
+	}
+
+	path := writeYAML(t, "trash:\n  dir: /media/.qimeng-trash\nthumbnail:\n  hwaccel: auto\n")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load(yaml) 报错: %v", err)
+	}
+	if cfg.EffectiveTrashDir() != "/media/.qimeng-trash" {
+		t.Errorf("YAML EffectiveTrashDir = %q, 期望 /media/.qimeng-trash", cfg.EffectiveTrashDir())
+	}
+	if cfg.Thumbnail.HWAccel != ThumbnailHWAccelAuto {
+		t.Errorf("YAML Thumbnail.HWAccel = %q, 期望 auto", cfg.Thumbnail.HWAccel)
+	}
+
+	t.Setenv("QIMENG_TRASH_DIR", "/vol2/trash")
+	t.Setenv("QIMENG_THUMBNAIL_HWACCEL", "VAAPI")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load(env) 报错: %v", err)
+	}
+	if cfg.EffectiveTrashDir() != "/vol2/trash" {
+		t.Errorf("ENV EffectiveTrashDir = %q, 期望 /vol2/trash", cfg.EffectiveTrashDir())
+	}
+	if cfg.Thumbnail.HWAccel != ThumbnailHWAccelVAAPI {
+		t.Errorf("ENV Thumbnail.HWAccel = %q, 期望 vaapi", cfg.Thumbnail.HWAccel)
+	}
+
+	t.Setenv("QIMENG_THUMBNAIL_HWACCEL", "cuda")
+	if _, err := Load(""); err == nil {
+		t.Error("QIMENG_THUMBNAIL_HWACCEL=cuda 应报错，得到 nil")
 	}
 }

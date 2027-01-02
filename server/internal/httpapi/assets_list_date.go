@@ -32,15 +32,16 @@ func (s *Server) queryFileDatePage(ctx context.Context, w http.ResponseWriter, a
 	}
 	var raw []db.ListAssetsFileDateDescRow
 	var err error
+	rq := s.readQueries()
 	if asc {
 		var ascending []db.ListAssetsFileDateAscRow
-		ascending, err = s.q.ListAssetsFileDateAsc(ctx, db.ListAssetsFileDateAscParams(params))
+		ascending, err = rq.ListAssetsFileDateAsc(ctx, db.ListAssetsFileDateAscParams(params))
 		raw = make([]db.ListAssetsFileDateDescRow, len(ascending))
 		for i, row := range ascending {
 			raw[i] = db.ListAssetsFileDateDescRow(row)
 		}
 	} else {
-		raw, err = s.q.ListAssetsFileDateDesc(ctx, params)
+		raw, err = rq.ListAssetsFileDateDesc(ctx, params)
 	}
 	if err != nil {
 		s.internalErr(w, "查询日期分页", err)
@@ -51,7 +52,7 @@ func (s *Server) queryFileDatePage(ctx context.Context, w http.ResponseWriter, a
 		rows[i] = listRowView{
 			AssetID: row.AssetID, FileName: row.FileName, MediaType: row.MediaType,
 			SizeBytes: row.SizeBytes, Mtime: row.Mtime, CreatedAt: row.CreatedAt,
-			Source: row.Source, SourceOrigin: row.SourceOrigin,
+			Source: row.Source, SourceOrigin: row.SourceOrigin, CosWork: row.CosWork,
 			IsFavorite: row.IsFavorite, LikeCount: row.LikeCount,
 			DurationMs: row.DurationMs, SortKey: row.Mtime,
 		}

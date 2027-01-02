@@ -53,6 +53,12 @@ type Generator struct {
 	// ffmpeg 做一次编码器探测决定（见 stillformat.go；libwebp 缺失降级 jpeg
 	// 是内嵌形态的正常档）。进程生命周期内固定，缓存扩展名与 HTTP 侧同源。
 	stillFormat StillFormat
+	// hwaccelMode/vaapiDevice 是构造期解析的视频硬件解码配置（默认 off；vaapi/auto 失败自动回落 CPU）。
+	hwaccelMode string
+	vaapiDevice string
+	// etagCache 缓存已落盘缩略图的 (size, mtimeUnixNano) -> sha256Hex（ADR-0040 强 ETag 零读盘热路径）。
+	etagCacheOnce sync.Once
+	etagCache     *thumbETagCache
 	// pool 是本编排器自建的后台预热工作池（并发数由 resolveWarmupConcurrency 决定，
 	// 默认 2 路机械盘友好，不再跟随 CPU 核数）。后台回填经 Submit 提交，前台走 EnsureDetached；
 	// 应用停机路径必须调用 Close 优雅收池。
@@ -88,6 +94,8 @@ type Options struct {
 	// 配置）；空 = 回退裸命令名走 PATH 自动发现（缺省行为零变化）。
 	FFmpegPath  string
 	FFprobePath string
+	// HWAccel 视频抽帧可选硬件解码加速模式（off/vaapi/auto，默认 off；出错自动回落 CPU）。
+	HWAccel string
 	// BgBudget 是可选后台 I/O 让路调度器（nil 时保持原有并发语义）。
 	BgBudget *bgbudget.Budget
 }
@@ -122,6 +130,7 @@ func NewGenerator(dataDir string, logger *slog.Logger, opts Options) *Generator 
 		opts.LongSide = int(SizeDefault)
 	}
 	warmupConcurrency := resolveWarmupConcurrency(opts)
+	hwMode, vaapiDev := resolveHWAccel(opts.HWAccel, logger)
 	g := &Generator{
 		dataDir:           dataDir,
 		logger:            logger,
@@ -129,6 +138,9 @@ func NewGenerator(dataDir string, logger *slog.Logger, opts Options) *Generator 
 		warmupConcurrency: warmupConcurrency,
 		ffmpegBin:         resolveBin(opts.FFmpegPath, DefaultFFmpegBin),
 		ffprobeBin:        resolveBin(opts.FFprobePath, DefaultFFprobeBin),
+		hwaccelMode:       hwMode,
+		vaapiDevice:       vaapiDev,
+		etagCache:         newThumbETagCache(defaultThumbETagCacheCap),
 		detached:          newDetachedGroup(),
 		generating:        newDetachedGroup(),
 		slots:             genSlots,
@@ -365,59 +377,17 @@ func (g *Generator) generateOne(ctx context.Context, srcPath string, kind Kind, 
 	case KindImage:
 		// 原图永不转码：缩放输出是独立副本，源文件只读。
 		// EXIF 方向显式转正（DOMAIN_RULES §11「静图方向」）：只有这里面对
-		// 用户原图（JPEG 竖拍照主战场）；下方动图/视频的中转帧是 ffmpeg
-		// 自产 PNG，天然无 EXIF，恒按 orientationNormal 跳过滤镜段。
+		// 用户原图（JPEG 竖拍照主战场）。
 		return g.scaleStill(ctx, srcPath, jpegOrientationOf(srcPath), int(size), dst)
-	case KindAnimatedImage, KindVideo:
-		// 动图取首帧静帧；视频经黑帧检测选点抽帧。中转帧放系统临时目录：
-		// 它只是 ffmpeg 的中间输入，不进缓存目录，也不污染数据目录布局。
-		frame, err := tempFramePath()
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if rmErr := os.Remove(frame); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
-				// 清理失败不影响生成结果，但必须留痕（系统临时目录堆积也是问题）。
-				g.logger.Warn("清理抽帧中转文件失败", "path", frame, "err", rmErr)
-			}
-		}()
-		if kind == KindAnimatedImage {
-			if err := g.firstFrame(ctx, srcPath, frame); err != nil {
-				return err
-			}
-		} else {
-			pick, err := g.pickFrameTime(ctx, srcPath)
-			if err != nil {
-				return err
-			}
-			if pick.AttachedPic {
-				// 内嵌封面优先（DOMAIN_RULES §11）：封面是发行方/作者选定的
-				// 画面，无需黑白纠偏，直接按探测出的流索引抽取。
-				if err := g.extractAttachedPic(ctx, srcPath, pick.AttachedPicStream, frame); err != nil {
-					return err
-				}
-			} else if err := g.extractFrame(ctx, srcPath, pick.At, frame); err != nil {
-				return err
-			}
-		}
-		return g.scaleStill(ctx, frame, orientationNormal, int(size), dst)
+	case KindAnimatedImage:
+		// 动图单进程取首帧并直接缩放编码为最终 WebP/JPEG，消除全分辨率中转 PNG。
+		return g.firstFrameScaled(ctx, srcPath, int(size), dst)
+	case KindVideo:
+		// 视频单遍抽帧+灰度校验+缩放编码（内嵌封面亦单进程直出），消除多次解码与中转 PNG。
+		return g.generateVideoThumb(ctx, srcPath, int(size), dst)
 	default:
 		return fmt.Errorf("未知媒体类型 %q", kind)
 	}
-}
-
-// tempFramePath 在系统临时目录创建带 .png 扩展名的中转文件并返回路径。
-// 为什么保留扩展名：ffmpeg 靠扩展名推断输出封装格式。
-func tempFramePath() (string, error) {
-	f, err := os.CreateTemp("", "qimeng-frame-*.png")
-	if err != nil {
-		return "", fmt.Errorf("创建抽帧中转文件: %w", err)
-	}
-	name := f.Name()
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("关闭抽帧中转文件 %s: %w", name, err)
-	}
-	return name, nil
 }
 
 // HasThumbnail 缩略图是否已落盘（预热回填/进度统计的存在性判定出口；

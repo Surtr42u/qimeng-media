@@ -16,8 +16,8 @@ import { HISTORY_QUERY_KEY } from '@/lib/query-keys'
 export function useHistoryInfinite(limit = DEFAULT_PAGE_SIZE, enabled = true) {
   return useInfiniteQuery({
     queryKey: [...HISTORY_QUERY_KEY, limit],
-    queryFn: ({ pageParam }) =>
-      unwrapSdkResult(getApiV1History({ query: { cursor: pageParam, limit } })),
+    queryFn: ({ pageParam, signal }) =>
+      unwrapSdkResult(getApiV1History({ query: { cursor: pageParam, limit }, signal })),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled,

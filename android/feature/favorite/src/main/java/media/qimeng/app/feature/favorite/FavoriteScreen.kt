@@ -23,7 +23,6 @@ import media.qimeng.app.core.model.FourDimPills
 import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.PillSpec
 import media.qimeng.app.core.model.Zone
-import media.qimeng.app.core.model.groupByDateLabel
 import media.qimeng.app.core.ui.component.QimengChipRow
 import media.qimeng.app.core.ui.component.QimengEmptyState
 import media.qimeng.app.core.ui.component.QimengMediaGrid
@@ -54,13 +53,13 @@ fun FavoriteScreen(
     viewModel: FavoriteViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val gridContent by viewModel.gridContent.collectAsStateWithLifecycle()
     // 网格列数：共用全部页档（grid_columns_all），初始值读档、手势结束持久化（见 VM）
     val columns by viewModel.gridColumns.collectAsStateWithLifecycle()
     // 双指缩放期间的瞬时列数优先展示（逐帧反馈在内存、手势结束才持久化一次——镜像 AllScreen 接线）
     val pinchColumns by viewModel.pinchColumns.collectAsStateWithLifecycle()
     val displayColumns = pinchColumns ?: columns
     val animatedUrlResolver = remember(viewModel) { viewModel.origUrlResolver::origUrl }
-    val nowMs = remember { System.currentTimeMillis() }
 
     // 详情页返回按收藏变更指纹门控刷新（任务V V1，2026-09-10）：返回/回前台（ON_RESUME）
     // 由 VM 对比 FavoriteMutationTracker 指纹，仅详情收藏变更过才重拉——纯浏览返回不刷新
@@ -146,20 +145,17 @@ fun FavoriteScreen(
                     return@QimengPullToRefresh
                 }
                 QimengMediaGrid(
-                    // 分组 O(n) 计算包 remember（镜像 AllScreen 修复D-1）：按参与变量
-                    // （items/nowMs/dateCounts）缓存，重组零重算、数据变化才重算——分组键=收藏时间；
-                    // dateCounts=服务端按本地日精确计数（组头不再随分页跳增）
-                    sections = remember(state.items, nowMs, state.dateCounts) {
-                        state.items.groupByDateLabel(nowMs, state.dateCounts) { it.modifiedAtMs }
-                    },
+                    // 后台 Dispatchers.Default 预计算分组与去重扁平化格子，消除翻页主线程 O(N) 计算。
+                    sections = gridContent.sections,
+                    precomputedCells = gridContent.cells,
                     columns = displayColumns,
                     animatedUrlResolver = animatedUrlResolver,
                     // 底部预留沿用旧版 fragment_all_files.xml L149 的 180dp 档：悬浮面板退役后
                     // 已无遮挡末行之忧，保留作列表底部呼吸区（与相册页 G5 后口径一致）
                     bottomContentPadding = QimengDimens.ListBottomContentPadding,
                     onNearBottom = viewModel::onNearBottom,
-                    // 问题A（2026-09-28）：加载结束重评估信号（KDoc 见 QimengMediaGrid.reloadTick）
-                    reloadTick = state.reloadTick,
+                    // 问题A（2026-09-28）：与后台已就绪 gridContent.cells 原子对齐的加载结束信号。
+                    reloadTick = gridContent.reloadTick,
                     // 卡片点击进详情（D3 同族顺手修复：onAssetClick 默认空实现漏传即静默无反应，
                     // 镜像 AllScreen/HomeScreen 接线）；点击统一走：先写批次上下文（详情页 i/N
                     // 序号+滑动切换数据链，2026-09-09 拍板对齐首页机制），再交壳层导航

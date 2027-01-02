@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +14,7 @@ import media.qimeng.app.core.model.AuthorType
 import media.qimeng.app.core.data.repository.AuthorManageRejectedException
 import media.qimeng.app.core.data.repository.AuthorRepository
 import media.qimeng.app.core.data.repository.AssetOrigUrlResolver
+import media.qimeng.app.core.data.repository.AvatarCacheLookup
 import media.qimeng.app.core.data.repository.CreatorProfileRepository
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -90,20 +90,25 @@ class AuthorViewModel @Inject constructor(
     private val profiles: CreatorProfileRepository,
 ) : ViewModel() {
 
-    private val avatarSession = UUID.randomUUID().toString()
     private val avatarSlots = Semaphore(AVATAR_CONCURRENCY)
-    private val avatarCache = LinkedHashMap<String, AuthorAvatarState>(16, 0.75f, true)
-    private var avatarCacheBytes = 0
 
-    fun avatarKey(authorId: String): String = "$avatarSession|${profiles.avatarScope()}|${_uiState.value.avatarGeneration}|$authorId"
+    /** 跨页面共享的稳定缓存键（实例/地址 + 资料修订代次 + 作者 ID），移除随机 UUID 避免重建重复拉图。 */
+    fun avatarKey(authorId: String): String = "${profiles.avatarScope()}|$authorId"
 
-    fun cachedAvatar(key: String): AuthorAvatarState = avatarCache[key] ?: AuthorAvatarState(loading = true)
+    fun cachedAvatar(key: String): AuthorAvatarState = when (val hit = profiles.cachedAvatar(key)) {
+        is AvatarCacheLookup.Hit -> AuthorAvatarState(bytes = hit.bytes)
+        AvatarCacheLookup.Miss -> AuthorAvatarState(loading = true)
+    }
 
     suspend fun avatar(authorId: String): AuthorAvatarState {
         val key = avatarKey(authorId)
-        avatarCache[key]?.let { return it }
+        (profiles.cachedAvatar(key) as? AvatarCacheLookup.Hit)?.let {
+            return AuthorAvatarState(bytes = it.bytes)
+        }
         return avatarSlots.withPermit {
-            avatarCache[key]?.let { return@withPermit it }
+            (profiles.cachedAvatar(key) as? AvatarCacheLookup.Hit)?.let {
+                return@withPermit AuthorAvatarState(bytes = it.bytes)
+            }
             if (key != avatarKey(authorId)) throw CancellationException("头像来源已刷新")
             val image = try {
                 profiles.avatar(authorId)
@@ -114,13 +119,7 @@ class AuthorViewModel @Inject constructor(
             }
             if (key != avatarKey(authorId)) throw CancellationException("头像来源已刷新")
             val result = AuthorAvatarState(bytes = image)
-            avatarCacheBytes -= avatarCache.put(key, result)?.bytes?.size ?: 0
-            avatarCacheBytes += image?.size ?: 0
-            while (avatarCache.size > AVATAR_CACHE_ENTRIES || avatarCacheBytes > AVATAR_CACHE_BYTES) {
-                val oldest = avatarCache.entries.iterator()
-                avatarCacheBytes -= oldest.next().value.bytes?.size ?: 0
-                oldest.remove()
-            }
+            profiles.putCachedAvatar(key, image)
             result
         }
     }
@@ -371,8 +370,9 @@ class AuthorViewModel @Inject constructor(
             runCatching {
                 authorRepository.authors()
             }.onSuccess { authors ->
-                avatarCache.clear()
-                avatarCacheBytes = 0
+                if (!isInitial) {
+                    profiles.invalidateAvatars()
+                }
                 _uiState.value = _uiState.value.copy(
                     authors = authors,
                     avatarGeneration = _uiState.value.avatarGeneration + 1,
@@ -391,8 +391,6 @@ class AuthorViewModel @Inject constructor(
 
     companion object {
         private const val AVATAR_CONCURRENCY = 2
-        private const val AVATAR_CACHE_ENTRIES = 256
-        private const val AVATAR_CACHE_BYTES = 16 * 1024 * 1024
         private const val LOAD_FAILED_MESSAGE = "作者列表加载失败，请下拉重试"
         private const val FOLLOW_FAILED_MESSAGE = "关注操作失败，请重试"
         private const val MANAGE_FAILED_PREFIX = "操作失败："

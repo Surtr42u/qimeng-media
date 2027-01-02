@@ -88,6 +88,8 @@ WHERE
     AND (sqlc.narg(author_id) IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = sqlc.narg(author_id)))
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
@@ -138,6 +140,8 @@ WHERE
     AND (sqlc.narg(author_id) IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = sqlc.narg(author_id)))
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
@@ -200,6 +204,8 @@ WHERE
     AND (sqlc.narg(author_id) IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = sqlc.narg(author_id)))
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
@@ -248,6 +254,8 @@ WHERE
     AND (sqlc.narg(author_id) IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = sqlc.narg(author_id)))
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
@@ -296,6 +304,8 @@ WHERE a.cos_work IS NOT NULL
   AND (sqlc.narg(author_id) IS NULL OR EXISTS (
       SELECT 1 FROM asset_authors aa2
       WHERE aa2.asset_id = a.asset_id AND aa2.author_id = sqlc.narg(author_id)))
+  AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+      SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
   AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
       SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
       WHERE NOT EXISTS (
@@ -346,6 +356,8 @@ WHERE
   AND (sqlc.narg(author_id) IS NULL OR EXISTS (
       SELECT 1 FROM asset_authors aa2
       WHERE aa2.asset_id = a.asset_id AND aa2.author_id = sqlc.narg(author_id)))
+  AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+      SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
   AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
       SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
       WHERE NOT EXISTS (

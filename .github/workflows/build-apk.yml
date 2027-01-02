@@ -45,15 +45,12 @@ jobs:
           rm -rf android/sdk
           make sdk-kotlin
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - name: 构建 release 包
+      # 不再接受单测失败的安装包；合并为单次 Gradle 调用避免二次配置开销，
+      # 任意单测/Lint/构建失败均非零退出并阻断候选包上传。
+      - name: 单测与 Release Lint 并构建 release 包（阻断候选包资格）
         run: |
           cd android
-          ./gradlew assembleRelease
-      # 不再接受单测失败的安装包；原始失败证据仍由 Actions 日志保留。
-      - name: 单测与 Release Lint（阻断候选包资格）
-        run: |
-          cd android
-          ./gradlew testDebugUnitTest :core:model:test lintRelease
+          ./gradlew testDebugUnitTest :core:model:test lintRelease assembleRelease
       - name: 上传候选包（本通道检查通过，仍须同 SHA 完整门禁）
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

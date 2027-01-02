@@ -29,7 +29,7 @@
   1. **非数字词**：先按任意长度子串匹配（ASCII 大小写不敏感，`%`/`_`/`\` 为字面字符）。原词未命中且形如 `prefix + trailingDigits`（`prefix` 不以 `(`/（/`[`/【 结尾）时，若满足 ① `prefix` 含至少 1 个非 ASCII 字符（如 `天使15` → `天使 15`，排除 `天使 150`/`天使 (15)`），或 ② `prefix` 为纯 ASCII、长 `≥2`、含字母且原词不在技术词黑名单（`mp4`/`mp3`/`h264`/`h265`/`x264`/`x265`/`av1`/`vp8`/`vp9`/`m4a`/`m4v`/`utf8`/`utf16`/`sha256`/`md5`，覆盖 `DVA34` → `DVA 34`），则走 `Match(text, prefix) && 独立数字段匹配(trailingDigits)`（Phase 3 D-06）。
   2. **纯数字编号词**：独立数字段匹配（前后非 ASCII 数字），`11` 不命中 `110`/`2011`/`1080`；`1080p`/`.mp4` 内数字仍算独立段。
   3. **组图页码词**（`(2)`/`（2）`/`[2]`/`【2】`）：括号全半角互认；裸数字不命中紧跟开括号之后的页码。
-- **索引实现**：FTS5 trigram 表（`migrations/0002_search_fts`）由迁移触发器维护，查询侧走 `qimeng_search_token`（trigram `MATCH` 不支持两字中文词）；叠加 keyset 游标分页与 `totalMatched` 同口径。
+- **索引实现**：FTS5 trigram 表（`migrations/0002_search_fts`）由迁移触发器维护；列表与 `facets` 先经 `search.BuildFTSMatch(tokens)`（`internal/search/`）提取确定 ≥3 字符子串做 FTS5 `MATCH` 预筛，再由 `qimeng_search_token` 精确复核（两字中文词与不满足触发条件词条无损回落全量谓词，不漏检）；叠加 keyset 游标分页与 `totalMatched` 同口径。
 
 ### 文件名自然排序口径（`sort=name` 及目录/作者链路，Phase 6.5 D-21 #2）
 
@@ -47,8 +47,8 @@
   - `partitions` 恒三项（`all`/`regular`/`cos`，`regular = all - cos`）；`types` 恒四项（`all`/`image`/`animated_image`/`video`）；
   - **作者行** = 常规出处分组（只计非 COS，`NULL` 归「其他」桶）∪ COS 作者（`kind` 区分 `source`/`author`，常规 TXT 作者不进此行）；
   - **角色行** = 常规角色规范名（`kind=character`）∪ COS 作品名 `cos_work`（`kind=work`，`NULL` 排除）；
-  - **排自身与子集**：前端每维独立缺自身参数请求，服务端对传入的 `source`/`authorId` 均照常收窄（支撑作者集合页收窄作品维）；`favorite=1` / `history=1` 为全局子集约束，同时收窄含分区栏在内的全部四维。
-- **搜索补全与空态推荐（`GET /search/suggestions`，[ADR-0060](../adr/0060-双域内置层级标签与动态自适应推荐.md)）**：6 维候选（`source`/`character`/`cosAuthor`/`cosWork`/`author`/`tag`），跨 `video`/`image` 同名标签合并去重为 1 条，子标签附可选 `parentName`（默认 10、上限 50）：
+  - **排自身与子集**：前端每维独立缺自身参数请求，服务端对传入的 `source`/`authorId` 均照常收窄（支撑作者集合页收窄作品维）；`favorite=1` / `history=1` 为全局子集约束，同时收窄含分区栏在内的全部四维。服务端走只读 WAL 池，配 `64` 条 LRU + `singleflight` + 弱 `ETag`/`304`（按修订号失效，`favorite`/`history` 动态子集另加 `15s` TTL）。
+- **搜索补全与空态推荐（`GET /search/suggestions`，[ADR-0060](../adr/0060-双域内置层级标签与动态自适应推荐.md)）**：6 维候选（`source`/`character`/`cosAuthor`/`cosWork`/`author`/`tag`），跨 `video`/`image` 同名标签合并去重为 1 条，子标签附可选 `parentName`（默认 10、上限 50）；加权联想池走只读 WAL 池 + `errgroup` 六池并行装载，配 `45s` TTL + `singleflight` 缓存：
   - **输入补全（`q` 非空）**：纳入全部有关联资产的标签（含隐标签与子/孙集）；按**三阶相关度**排序（① 精确匹配 > 前缀匹配 > 子串匹配 → ② `log1p(assetCount)` 热度降序 → ③ 名称字符数升序 + 字典序）；当精确/前缀命中带子集的父标签时自动补入 **2–4 个**高频子集（已满 `limit` 且精确命中时至多置换尾部 2 条低优先级子串槽位）。
   - **空态推荐（`q` 空且 `recommend=1`）**：采用 **「70% 多信号个人偏好加权抽样 + 30% 质量冷启动探索抽样」**：
     - **多信号偏好（70%）**：融合近 30 天互动（`view_events` 中 `open`/`play` 与封顶 `dwell` 停留加权，显著高于陈旧历史打开）、显式偏好（`favorites` 收藏与 `likes` 点赞）及资产厚度；
@@ -59,7 +59,7 @@
 
 ## 查询执行策略与性能边界
 
-- **先定页、再装配（ADR-0043）**：通用查询在单 SQL CTE 内完成筛选/排序/游标/LIMIT 后再按主键装配本页列与收藏/点赞（仅投影列表所需列，Go 同构转换防漂移）；排序/筛选必需的事件计数留在候选阶段。
+- **先定页、再装配（ADR-0043）**：通用查询在单 SQL CTE 内完成筛选/排序/游标/LIMIT 后再按主键装配本页列与收藏/点赞（仅投影列表所需列，Go 同构转换防漂移）；排序/筛选必需的事件计数留在候选阶段。年份筛选与目录前缀过滤改写为 sargable 范围条件（`a.mtime` 区间、`a.rel_path` `CASE` 前缀边界）以利索引 Seek；列表额外字段经 `errgroup` 并行装载且直接投影 `a.cos_work`。
 - **限定日期索引快路径**：`sort=default|fileDate` 且仅限库与 COS 分区时，直接走 `(mtime, asset_id)` 索引首屏/游标 seek（无日期哨兵，升降序与 tie-break 不变）；**白名单外任一额外筛选一律回落通用查询**（不得为提速漏筛选；稀疏库仍可能扫较多候选）。
 - **首屏计数合并**：请求 `dateCounts` 时单次分组扫描同时产出 `totalMatched`（内部含 `NULL` 日期桶，响应排除该桶）；翻页不重算计数。
 - **隔离性能基准复跑（`server/` 目录）**：

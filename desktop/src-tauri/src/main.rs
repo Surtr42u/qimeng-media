@@ -194,6 +194,8 @@ fn open_main_window(app: &AppHandle, server: &tauri::Url) -> Result<(), String> 
         // B 站同款无边框：窗口行为（拖动/三按钮）由 TITLEBAR_INJECT 注入给 Web UI 既有件，
         // 页面加载失败时托盘菜单仍是退出兜底
         .decorations(false)
+        // 与 Web 暗色画布 #111216 对齐，消除 LAN/Tailscale 远程加载首帧白闪。
+        .background_color(tauri::window::Color(0x11, 0x12, 0x16, 0xFF))
         .initialization_script(TITLEBAR_INJECT)
         .inner_size(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
         .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
@@ -381,6 +383,9 @@ fn main() {
             }
         })
         .setup(|app| {
+            if let Ok(log_dir) = app.path().app_log_dir() {
+                diag::init_fallback_log_dir(log_dir);
+            }
             // 命令行 --server-url 仅作用于本次运行（不覆写 server.json）；非法值自动回退配置/设置窗
             let dir = app.path().app_config_dir()?;
             let launch_args = parse_launch_args(std::env::args().skip(1));

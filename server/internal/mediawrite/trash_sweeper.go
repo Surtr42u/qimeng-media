@@ -65,25 +65,26 @@ func (s *Service) SweepTrashOnce() {
 		return
 	}
 	retention := s.TrashRetentionDays()
-	// 先定格本轮到期集：同名条目的 TXT 作品行只有在「没有其他未到期同名
-	// 条目仍可恢复」时才能删；本轮一起到期的同名条目共享同一次清理。
+	// 先定格本轮到期集并统计未到期同名条目集合：同名条目的 TXT 作品行只有在
+	// 「没有其他未到期同名条目仍可恢复」时才能删；单遍哈希表将复杂度从 O(N²) 降至 O(N)。
 	expired := make([]bool, len(entries))
+	restorableNames := make(map[string]struct{}, len(entries))
+	now := s.now()
 	for i := range entries {
-		expired[i] = filing.TrashExpired(entries[i].Meta, s.now(), retention)
+		if filing.TrashExpired(entries[i].Meta, now, retention) {
+			expired[i] = true
+		} else {
+			restorableNames[path.Base(entries[i].Meta.OriginalPath)] = struct{}{}
+		}
 	}
+	trashDir := s.trashRootDir()
 	removed := 0
 	for i, e := range entries {
 		if !expired[i] {
 			continue
 		}
 		fileName := path.Base(e.Meta.OriginalPath)
-		restorable := false
-		for j := range entries {
-			if j != i && !expired[j] && path.Base(entries[j].Meta.OriginalPath) == fileName {
-				restorable = true
-				break
-			}
-		}
+		_, restorable := restorableNames[fileName]
 		if !restorable {
 			// 物理清除前同事务清理 TXT 作品行；失败则保留条目下轮重试，
 			// 不能先删文件留下无法追溯的 TXT 行。
@@ -92,13 +93,13 @@ func (s *Service) SweepTrashOnce() {
 				continue
 			}
 		}
-		filing.InvalidateRestoreIntents(s.cfg.DataDir, e.Meta.LibraryID)
+		filing.InvalidateRestoreIntentsInDir(trashDir, e.Meta.LibraryID)
 		if err := os.RemoveAll(filepath.Dir(e.MetaFile)); err != nil {
-			filing.InvalidateRestoreIntents(s.cfg.DataDir, e.Meta.LibraryID)
+			filing.InvalidateRestoreIntentsInDir(trashDir, e.Meta.LibraryID)
 			s.logger.Warn("回收站到期条目清除失败（下轮重试）", "id", e.ID, "err", err)
 			continue
 		}
-		filing.InvalidateRestoreIntents(s.cfg.DataDir, e.Meta.LibraryID)
+		filing.InvalidateRestoreIntentsInDir(trashDir, e.Meta.LibraryID)
 		removed++
 		s.logger.Info("回收站条目到期物理清除", "id", e.ID,
 			"originalPath", e.Meta.OriginalPath,

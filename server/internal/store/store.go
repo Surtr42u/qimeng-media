@@ -112,9 +112,11 @@ const journalSizeLimitBytes = 64 << 20
 // 页缓存过早驱逐，长时间完全空闲后再自动归还多余连接页缓存给 OS
 // （仅对落盘库生效，避免 :memory: 内存库因全部连接回收而丢失状态）。
 const (
-	maxOpenConns    = 8
-	maxIdleConns    = 4
-	connMaxIdleTime = 10 * time.Minute
+	maxOpenConns     = 8
+	maxIdleConns     = 4
+	readMaxOpenConns = 8
+	readMaxIdleConns = 4
+	connMaxIdleTime  = 10 * time.Minute
 	// dbFileMode 是 SQLite 主库、-wal/-shm 伴生文件与热备快照文件的统一权限
 	// （仅服务端属主可读写，防止同机/NAS 多用户环境下库内容与凭据哈希暴露）。
 	dbFileMode fs.FileMode = 0o600
@@ -164,7 +166,7 @@ func tightenDBPermissions(path string) {
 }
 
 func Open(path string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=cache_size(-%d)&_pragma=journal_size_limit(%d)&_txlock=immediate",
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=cache_size(-%d)&_pragma=journal_size_limit(%d)&_pragma=temp_store(MEMORY)&_txlock=immediate",
 		path, busyTimeoutMS, pageCacheKiB, journalSizeLimitBytes)
 	db, err := sql.Open(driverName, dsn)
 	if err != nil {
@@ -182,6 +184,30 @@ func Open(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("store: 连接数据库 %s: %w", path, errors.Join(err, db.Close()))
 	}
 	tightenDBPermissions(path)
+	return db, nil
+}
+
+// OpenReadOnly 以只读连接池打开已存在的落盘 SQLite 数据库，供高频只读接口（facets/
+// suggestions/stats/assets/recommendations 等）与写连接池隔离，避免多路并发聚合占满
+// 写池导致写事务排队或相互饥饿。
+//
+// 内存库路径（:memory: / mode=memory）返回 (nil, nil)，由调用方回落复用可写连接。
+func OpenReadOnly(path string) (*sql.DB, error) {
+	if isInMemoryDBPath(path) {
+		return nil, nil
+	}
+	dsn := fmt.Sprintf("%s&_pragma=query_only(1)&_pragma=busy_timeout(%d)&_pragma=cache_size(-%d)&_pragma=temp_store(MEMORY)",
+		sqliteReadOnlyURI(path), busyTimeoutMS, pageCacheKiB)
+	db, err := sql.Open(driverName, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("store: 只读打开数据库 %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(readMaxOpenConns)
+	db.SetMaxIdleConns(readMaxIdleConns)
+	db.SetConnMaxIdleTime(connMaxIdleTime)
+	if err := db.Ping(); err != nil {
+		return nil, fmt.Errorf("store: 只读连接数据库 %s: %w", path, errors.Join(err, db.Close()))
+	}
 	return db, nil
 }
 

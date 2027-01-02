@@ -22,6 +22,7 @@ import { sortTagsByName } from '@/lib/tag-order'
 export interface UseTagsOptions {
   scope?: TagScope
   includeHidden?: boolean
+  enabled?: boolean
 }
 
 function invalidateTagRelated(qc: QueryClient): void {
@@ -33,18 +34,21 @@ function invalidateTagRelated(qc: QueryClient): void {
 export function useTags(options?: UseTagsOptions) {
   const scope = options?.scope
   const includeHidden = Boolean(options?.includeHidden)
+  const enabled = options?.enabled ?? true
   return useQuery({
     queryKey: [...TAGS_QUERY_KEY, scope ?? 'all', includeHidden],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       unwrapSdkResult(
         getApiV1Tags({
           query: {
             ...(scope ? { scope } : {}),
             ...(includeHidden ? { includeHidden: true } : {}),
           },
+          signal,
         }),
       ),
     select: sortTagsByName,
+    enabled,
   })
 }
 

@@ -52,6 +52,12 @@ const (
 	// scanWalkYieldBatch 遍历未变更文件时检查 bgbudget 前台活跃让路的步长，
 	// 避免大库纯 WalkDir 期间持续占用磁盘并在前台闲置时引入额外开销。
 	scanWalkYieldBatch = 128
+
+	// scanIngestBatchSize / scanIngestBatchMaxWait 扫描入库微批次提交阈值（64 条或 250ms）：
+	// 保持 SQLite synchronous=FULL 持久性不降级，将逐文件 1–3 次 fsync 合并为每批 1 次 fsync，
+	// 批次间释放库锁、响应取消并按 bgbudget 让路前台请求。
+	scanIngestBatchSize    = 64
+	scanIngestBatchMaxWait = 250 * time.Millisecond
 )
 
 // ScanResult 一次全量扫描的计数汇总（同时是 library.changed 事件 payload）。
@@ -121,6 +127,9 @@ type Scanner struct {
 	// 根内部，walk 与 watch 都必须跳过它——否则缩略图缓存（webp 是白名单
 	// 格式）会被自己扫进库，系统自噬（M1 集成验收实测发现）。空串=不排除。
 	dataDir string
+	// trashDir 可选独立回收站目录（QIMENG_TRASH_DIR）：配置在媒体库卷内时同样须跳过扫描，
+	// 并作为 PendingRestorePathsInDir 的恢复意图查询根；空串时回落 dataDir/trash。
+	trashDir string
 	// matcher 出处/角色匹配引擎实例（DOMAIN_RULES §4「匹配发生在服务端
 	// 扫描入库时」的持有方，enrich.go 落地）。构造时从 kv_settings 装载
 	// 用户自定义出处；并发安全，按库/路径复用同一实例（匹配结果带缓存）。
@@ -187,6 +196,21 @@ func (s *Scanner) SetThumbsInvalidator(deleteThumbs func(assetID string)) {
 // （旧行为，见 conn 字段注释），生产装配必须调用。
 func (s *Scanner) SetConn(conn *sql.DB) {
 	s.conn = conn
+}
+
+// SetTrashDir 接线独立回收站根目录（QIMENG_TRASH_DIR）：扫描/监听跳过该目录并从中读取恢复意图。
+func (s *Scanner) SetTrashDir(dir string) {
+	s.trashDir = strings.TrimSpace(dir)
+}
+
+func (s *Scanner) effectiveTrashDir() string {
+	if s.trashDir != "" {
+		return s.trashDir
+	}
+	if s.dataDir != "" {
+		return filepath.Join(s.dataDir, filing.TrashRootName)
+	}
+	return ""
 }
 
 // SetBudget 接线后台 I/O 让路调度器（nil 安全；前后台同时活跃时按 P1 步进温和让路 P0）。
@@ -294,6 +318,26 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 	var partialErr error             // 视野不完整时禁止差集删除，保留已有身份与关联。
 	walkCount := 0
 	yieldStreak := 0
+	seenCosAuthors := make(map[string]struct{})
+	pendingBatch := make([]pendingIngestItem, 0, scanIngestBatchSize)
+	var batchStartedAt time.Time
+
+	flushBatch := func() error {
+		if len(pendingBatch) == 0 {
+			return nil
+		}
+		err := s.flushIngestBatch(ctx, lib, pendingBatch, seenCosAuthors, knownIDs, &added, &res, &partialErr)
+		pendingBatch = pendingBatch[:0]
+		batchStartedAt = time.Time{}
+		if err != nil {
+			return err
+		}
+		if s.progressMinEvery == 0 || time.Since(lastProgress) >= s.progressMinEvery {
+			s.publishProgress(lib.ID, res, max(totalHint, res.Scanned), phaseWalking)
+			lastProgress = s.now()
+		}
+		return nil
+	}
 
 	err = filepath.WalkDir(lib.RootPath, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -320,9 +364,10 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 			if p != lib.RootPath && SkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
-			// 数据目录（DB/缩略图/回收站）绝不能被扫进库（自噬防御，
-			// 见 Scanner.dataDir 注释）。
-			if s.dataDir != "" && samePath(p, s.dataDir) {
+			// 数据目录（DB/缩略图/回收站）与显式回收站目录绝不能被扫进库（自噬防御，
+			// 见 Scanner.dataDir / Scanner.trashDir 注释）。
+			if (s.dataDir != "" && samePath(p, s.dataDir)) ||
+				(s.trashDir != "" && samePath(p, s.trashDir)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -380,33 +425,31 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 		if err := s.yieldForForeground(ctx, &yieldStreak); err != nil {
 			return err
 		}
-		asset, inserted, err := s.ingestFile(ctx, lib, p, rel, mediaType, info)
+		item, err := s.prepareIngestItem(ctx, lib, p, rel, mediaType, info)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			// 单文件入库失败（探测除外）不应中止整库扫描：记录后继续。
-			s.logger.Error("scanner: 入库失败，跳过", "path", p, "err", err)
+			s.logger.Error("scanner: 预探测入库项失败，跳过", "path", p, "err", err)
 			partialErr = errors.Join(partialErr, err)
 			return nil
 		}
-		seen[rel] = struct{}{}
-		if _, wasKnown := knownIDs[asset.AssetID]; inserted && !wasKnown {
-			added = append(added, asset)
-			res.Added++
-		} else {
-			// 走到这里的已知路径必然经历了 size/mtime 变化（未变在上方变更
-			// 检测已短路）＝外部原地替换文件成功重入库：失效旧内容缩略图。
-			s.invalidateThumbs(asset.AssetID, rel)
-			res.Updated++
+		if len(pendingBatch) == 0 {
+			batchStartedAt = s.now()
 		}
-
-		if time.Since(lastProgress) >= s.progressMinEvery {
-			s.publishProgress(lib.ID, res, max(totalHint, res.Scanned), phaseWalking)
-			lastProgress = s.now()
+		pendingBatch = append(pendingBatch, item)
+		if len(pendingBatch) >= scanIngestBatchSize ||
+			s.now().Sub(batchStartedAt) >= scanIngestBatchMaxWait ||
+			s.progressMinEvery == 0 {
+			if err := flushBatch(); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+	if err == nil {
+		err = flushBatch()
+	}
 	if err != nil {
 		return res, fmt.Errorf("scanner: 遍历库 %s: %w", lib.RootPath, err)
 	}
@@ -434,6 +477,200 @@ func (s *Scanner) Scan(ctx context.Context, lib db.Library) (ScanResult, error) 
 	// 都汇聚在本函数，此处单点覆盖。Set 而非 Observe：它是 Gauge。
 	sysmon.Default.SetScanDuration(time.Since(start).Seconds())
 	return res, nil
+}
+
+type pendingIngestItem struct {
+	absPath string
+	rel     string
+	info    fs.FileInfo
+	params  db.UpsertAssetParams
+	source  string
+	entries []sourcematcher.CharacterMatch
+}
+
+// prepareIngestItem 在库锁外完成视频探测与 SourceMatcher 匹配，构造待批量提交的入库项。
+func (s *Scanner) prepareIngestItem(ctx context.Context, lib db.Library, absPath, rel, mediaType string, info fs.FileInfo) (pendingIngestItem, error) {
+	nowStr := store.FormatTimestamp(s.now())
+	params := db.UpsertAssetParams{
+		AssetID:   newAssetID(),
+		LibraryID: lib.ID,
+		RelPath:   rel,
+		FileName:  info.Name(),
+		MediaType: mediaType,
+		SizeBytes: info.Size(),
+		Mtime:     store.FormatTimestamp(info.ModTime()),
+		CreatedAt: nowStr,
+		UpdatedAt: nowStr,
+	}
+	if mediaType == MediaTypeVideo {
+		probeRes, err := s.probe(ctx, absPath)
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return pendingIngestItem{}, ctx.Err()
+			}
+			s.logger.Warn("scanner: 视频元数据探测失败，元数据留空待重探",
+				"path", rel, "err", err)
+		case probeRes != nil:
+			params.DurationMs = sql.NullInt64{Int64: probeRes.Duration.Milliseconds(), Valid: true}
+			params.Width = sql.NullInt64{Int64: int64(probeRes.Width), Valid: true}
+			params.Height = sql.NullInt64{Int64: int64(probeRes.Height), Valid: true}
+			// 编码名（migration 0006）：空串转 NULL（消费侧 null = 未知）
+			if probeRes.VideoCodec != "" {
+				params.VideoCodec = sql.NullString{String: probeRes.VideoCodec, Valid: true}
+			}
+			if probeRes.AudioCodec != "" {
+				params.AudioCodec = sql.NullString{String: probeRes.AudioCodec, Valid: true}
+			}
+		}
+	}
+	var source string
+	var entries []sourcematcher.CharacterMatch
+	if lib.Kind != LibraryKindCos {
+		source, entries = s.matcher.MatchAllEntries(info.Name())
+	}
+	return pendingIngestItem{
+		absPath: absPath,
+		rel:     rel,
+		info:    info,
+		params:  params,
+		source:  source,
+		entries: entries,
+	}, nil
+}
+
+// flushIngestBatch 在单次库锁与短事务内微批次提交待入库文件（最多 scanIngestBatchSize 条）：
+//   - 批次内只查一次 PendingRestorePathsInDir，逐项校验边界与磁盘 size+mtime 未漂移；
+//   - 整批共用一次 synchronous=FULL fsync，并在 COS 库按当轮已提交作者去重 UpsertAuthor；
+//   - 批量事务若遇单条异常，安全回退为逐项单事务隔离失败文件，绝不因 1 个坏项丢弃整批。
+func (s *Scanner) flushIngestBatch(
+	ctx context.Context,
+	lib db.Library,
+	batch []pendingIngestItem,
+	seenCosAuthors map[string]struct{},
+	knownIDs map[string]struct{},
+	added *[]db.Asset,
+	res *ScanResult,
+	partialErr *error,
+) error {
+	recordResult := func(item pendingIngestItem, asset db.Asset) {
+		inserted := asset.AssetID == item.params.AssetID
+		if _, wasKnown := knownIDs[asset.AssetID]; inserted && !wasKnown {
+			*added = append(*added, asset)
+			res.Added++
+		} else {
+			// 走到这里的已知路径必然经历了 size/mtime 变化（未变在上方变更
+			// 检测已短路）＝外部原地替换文件成功重入库：失效旧内容缩略图。
+			s.invalidateThumbs(asset.AssetID, item.rel)
+			res.Updated++
+		}
+	}
+
+	return filing.WithLibraryGate(lib.ID, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reserved, err := filing.PendingRestorePathsInDir(s.effectiveTrashDir(), lib.ID)
+		if err != nil {
+			return err
+		}
+		valid := make([]pendingIngestItem, 0, len(batch))
+		for _, item := range batch {
+			if _, pending := reserved[item.rel]; pending {
+				itemErr := errors.New("scanner: 恢复尚未提交，保留原身份")
+				s.logger.Error("scanner: 入库失败，跳过", "path", item.absPath, "err", itemErr)
+				*partialErr = errors.Join(*partialErr, itemErr)
+				continue
+			}
+			if !filing.PathWithinRoot(lib.RootPath, item.absPath) {
+				s.logger.Error("scanner: 入库失败，跳过", "path", item.absPath, "err", filing.ErrPathEscape)
+				*partialErr = errors.Join(*partialErr, filing.ErrPathEscape)
+				continue
+			}
+			current, statErr := os.Stat(item.absPath)
+			if statErr != nil {
+				s.logger.Error("scanner: 入库失败，跳过", "path", item.absPath, "err", statErr)
+				*partialErr = errors.Join(*partialErr, statErr)
+				continue
+			}
+			if current.Size() != item.info.Size() || !current.ModTime().Equal(item.info.ModTime()) {
+				driftErr := fmt.Errorf("scanner: 文件在探测期间变化，等待下次扫描")
+				s.logger.Error("scanner: 入库失败，跳过", "path", item.absPath, "err", driftErr)
+				*partialErr = errors.Join(*partialErr, driftErr)
+				continue
+			}
+			valid = append(valid, item)
+		}
+		if len(valid) == 0 {
+			return nil
+		}
+
+		txAssets := make([]db.Asset, len(valid))
+		txAuthors := make(map[string]struct{})
+		batchErr := s.runAssetTx(ctx, func(qx *db.Queries) error {
+			for i, item := range valid {
+				var a db.Asset
+				var itemErr error
+				if lib.Kind == LibraryKindCos {
+					a, itemErr = s.ingestCosFileInTx(ctx, qx, item.params, item.rel, seenCosAuthors, txAuthors)
+				} else {
+					a, itemErr = s.ingestNormalFileInTx(ctx, qx, item.params, item.source, item.entries)
+				}
+				if itemErr != nil {
+					return itemErr
+				}
+				txAssets[i] = a
+			}
+			return nil
+		})
+		if batchErr == nil {
+			for authorID := range txAuthors {
+				seenCosAuthors[authorID] = struct{}{}
+			}
+			for i, item := range valid {
+				recordResult(item, txAssets[i])
+			}
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if len(valid) == 1 {
+			s.logger.Error("scanner: 入库失败，跳过", "path", valid[0].absPath, "err", batchErr)
+			*partialErr = errors.Join(*partialErr, batchErr)
+			return nil
+		}
+		// 整批失败时逐项降级单事务提交，隔离单文件异常而不牵连同批其余健康文件。
+		for _, item := range valid {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var a db.Asset
+			itemAuthors := make(map[string]struct{})
+			itemErr := s.runAssetTx(ctx, func(qx *db.Queries) error {
+				var innerErr error
+				if lib.Kind == LibraryKindCos {
+					a, innerErr = s.ingestCosFileInTx(ctx, qx, item.params, item.rel, seenCosAuthors, itemAuthors)
+				} else {
+					a, innerErr = s.ingestNormalFileInTx(ctx, qx, item.params, item.source, item.entries)
+				}
+				return innerErr
+			})
+			if itemErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				s.logger.Error("scanner: 入库失败，跳过", "path", item.absPath, "err", itemErr)
+				*partialErr = errors.Join(*partialErr, itemErr)
+				continue
+			}
+			for authorID := range itemAuthors {
+				seenCosAuthors[authorID] = struct{}{}
+			}
+			recordResult(item, a)
+		}
+		return nil
+	})
 }
 
 func indexScanAssets(assets []db.ListScanAssetSnapshotsRow) map[string]int {
@@ -474,49 +711,19 @@ func (s *Scanner) invalidateThumbs(assetID, rel string) {
 //   - 探测失败（损坏/半下载文件）不入错误：资产照常入库、元数据留空，
 //     下次 size/mtime 变化时自然重探——下载中的文件频繁触发这种瞬态。
 func (s *Scanner) ingestFile(ctx context.Context, lib db.Library, absPath, rel, mediaType string, info fs.FileInfo) (db.Asset, bool, error) {
-	nowStr := store.FormatTimestamp(s.now())
-	params := db.UpsertAssetParams{
-		AssetID:   newAssetID(),
-		LibraryID: lib.ID,
-		RelPath:   rel,
-		FileName:  info.Name(),
-		MediaType: mediaType,
-		SizeBytes: info.Size(),
-		Mtime:     store.FormatTimestamp(info.ModTime()),
-		CreatedAt: nowStr,
-		UpdatedAt: nowStr,
-	}
-	if mediaType == MediaTypeVideo {
-		probeRes, err := s.probe(ctx, absPath)
-		switch {
-		case err != nil:
-			if ctx.Err() != nil {
-				return db.Asset{}, false, ctx.Err()
-			}
-			s.logger.Warn("scanner: 视频元数据探测失败，元数据留空待重探",
-				"path", rel, "err", err)
-		case probeRes != nil:
-			params.DurationMs = sql.NullInt64{Int64: probeRes.Duration.Milliseconds(), Valid: true}
-			params.Width = sql.NullInt64{Int64: int64(probeRes.Width), Valid: true}
-			params.Height = sql.NullInt64{Int64: int64(probeRes.Height), Valid: true}
-			// 编码名（migration 0006）：空串转 NULL（消费侧 null = 未知）
-			if probeRes.VideoCodec != "" {
-				params.VideoCodec = sql.NullString{String: probeRes.VideoCodec, Valid: true}
-			}
-			if probeRes.AudioCodec != "" {
-				params.AudioCodec = sql.NullString{String: probeRes.AudioCodec, Valid: true}
-			}
-		}
+	item, err := s.prepareIngestItem(ctx, lib, absPath, rel, mediaType, info)
+	if err != nil {
+		return db.Asset{}, false, err
 	}
 	// 作者体系富化分派（enrich.go；kind 由 0005 CHECK 约束只可能为
 	// normal/cos，default 按 normal 兜底）。
 	// 视频探测在锁外；提交前重新核对磁盘，避免探测期间移动/删除后写回旧路径。
 	var asset db.Asset
-	err := filing.WithLibraryGate(lib.ID, func() error {
+	err = filing.WithLibraryGate(lib.ID, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		reserved, err := filing.PendingRestorePaths(s.dataDir, lib.ID)
+		reserved, err := filing.PendingRestorePathsInDir(s.effectiveTrashDir(), lib.ID)
 		if err != nil {
 			return err
 		}
@@ -534,13 +741,13 @@ func (s *Scanner) ingestFile(ctx context.Context, lib db.Library, absPath, rel, 
 			return fmt.Errorf("scanner: 文件在探测期间变化，等待下次扫描")
 		}
 		if lib.Kind == LibraryKindCos {
-			asset, err = s.ingestCosFile(ctx, params, rel)
+			asset, err = s.ingestCosFile(ctx, item.params, rel)
 		} else {
-			asset, err = s.ingestNormalFile(ctx, params, info.Name())
+			asset, err = s.ingestNormalFile(ctx, item.params, info.Name())
 		}
 		return err
 	})
-	return asset, err == nil && asset.AssetID == params.AssetID, err
+	return asset, err == nil && asset.AssetID == item.params.AssetID, err
 }
 
 // publishProgress 发一次进度事件（尽力而为：bus 关闭只 warn 不影响扫描）。
@@ -592,7 +799,19 @@ func samePath(a, b string) bool {
 // pathInsideDataDir 判断绝对路径是否位于数据目录内（含等于），
 // watch 事件过滤用（walk 侧用目录级 SkipDir，无需此函数）。
 func (s *Scanner) pathInsideDataDir(abs string) bool {
-	rel, err := filepath.Rel(s.dataDir, filepath.Clean(abs))
+	return pathInsideDir(s.dataDir, abs)
+}
+
+// pathInsideTrashDir 判断绝对路径是否位于独立回收站目录内（含等于），防止 watch 误扫 QIMENG_TRASH_DIR。
+func (s *Scanner) pathInsideTrashDir(abs string) bool {
+	return pathInsideDir(s.trashDir, abs)
+}
+
+func pathInsideDir(dir, abs string) bool {
+	if dir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(dir, filepath.Clean(abs))
 	if err != nil {
 		return false
 	}

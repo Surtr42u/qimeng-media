@@ -172,10 +172,10 @@ func TestListHistoryPlanLocked(t *testing.T) {
 func TestFacetsHistorySubsetPlanLocked(t *testing.T) {
 	conn := openMigratedDB(t)
 	// FacetPartitionCounts 参数序：media_type, characters_json, cos_work,
-	// source, source_is_other, author_id, q_json, favorite_subset,
+	// source, source_is_other, author_id, q_fts_match, q_json, favorite_subset,
 	// history_subset —— history_subset=1 激活 EXISTS 探测。
 	plan := explainPlan(t, conn, facetPartitionCounts,
-		nil, nil, nil, nil, int64(0), nil, nil,
+		nil, nil, nil, nil, int64(0), nil, nil, nil,
 		int64(0), int64(1))
 	assertPlanShape(t, plan,
 		[]string{

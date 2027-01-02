@@ -55,9 +55,13 @@ func TestAssetsNameSuggestionsE2E(t *testing.T) {
 		name string
 		body []byte
 	}{
-		{"守望先锋 DVA 11.png", pngBytes},
-		{"守望先锋 DVA 12.jpg", jpgBytes},  // 跨扩展名：png/jpg 同一系列
+		{"守望先锋 DVA 1.png", pngBytes},
+		{"守望先锋 DVA 2.jpg", jpgBytes},   // 跨扩展名：png/jpg 同一系列
 		{"守望先锋 DVA（特写）.jpg", jpgBytes}, // 全角括号族：无序号不产生建议
+		{"空号示例 1.png", pngBytes},
+		{"空号示例 3.jpg", jpgBytes}, // 缺 2 → 强制补 2
+		{"合并示例 3.png", pngBytes},
+		{"合并示例 4.jpg", jpgBytes}, // 缺 1 → 强制占 1
 	} {
 		d := uploadAttach201(t, env.uploadAttach(t, env.libID, up.name, up.body, nil))
 		if d.FileName == nil || *d.FileName != up.name {
@@ -65,15 +69,24 @@ func TestAssetsNameSuggestionsE2E(t *testing.T) {
 		}
 	}
 
-	// 协议示例：少空格小写输入吸附库内规范写法，建议不含扩展名。
+	// 协议示例：少空格小写输入吸附库内规范写法，无空号时顺延最大号 +1，建议不含扩展名。
 	if code, got := nameSuggestions(t, env, env.libID, "守望先锋dva"); code != http.StatusOK ||
-		!reflect.DeepEqual(got, []string{"守望先锋 DVA 13"}) {
-		t.Fatalf("联想=（%d, %#v）, want（200, [守望先锋 DVA 13]）", code, got)
+		!reflect.DeepEqual(got, []string{"守望先锋 DVA 3"}) {
+		t.Fatalf("联想=（%d, %#v）, want（200, [守望先锋 DVA 3]）", code, got)
 	}
 	// 规范输入同命中。
 	if code, got := nameSuggestions(t, env, env.libID, "守望先锋 DVA"); code != http.StatusOK ||
-		!reflect.DeepEqual(got, []string{"守望先锋 DVA 13"}) {
+		!reflect.DeepEqual(got, []string{"守望先锋 DVA 3"}) {
 		t.Fatalf("规范输入联想=（%d, %#v）", code, got)
+	}
+	// 存在空号时强制优先返回最小空号。
+	if code, got := nameSuggestions(t, env, env.libID, "空号示例"); code != http.StatusOK ||
+		!reflect.DeepEqual(got, []string{"空号示例 2"}) {
+		t.Fatalf("空号补齐联想=（%d, %#v）, want（200, [空号示例 2]）", code, got)
+	}
+	if code, got := nameSuggestions(t, env, env.libID, "合并示例"); code != http.StatusOK ||
+		!reflect.DeepEqual(got, []string{"合并示例 1"}) {
+		t.Fatalf("删前段后补 1 联想=（%d, %#v）, want（200, [合并示例 1]）", code, got)
 	}
 	// q 规范化空 → 200 空列表（非 nil）。
 	for _, q := range []string{"", "   "} {

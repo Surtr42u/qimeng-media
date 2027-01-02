@@ -12,11 +12,16 @@
 # 官方 registry 多架构清单 digest；更新由 Dependabot PR 审核，不随 tag 静默漂移。
 FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
+# 可选 APT 镜像源（国内构建默认 USTC；GitHub Actions 等海外构建可传 --build-arg APT_MIRROR=）
+ARG APT_MIRROR=mirrors.ustc.edu.cn
+
 # ffmpeg 为缩略图管线/扫描探测/上传视频探测的运行期依赖（ffprobe 同包）；
-# apt 源换 USTC 镜像加速容器内构建（Debian 12 deb822 源文件路径）。
-RUN sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/debian.sources && \
+# 健康检查已内置于 qimeng-server -healthcheck，无需额外安装 curl。
+RUN if [ -n "${APT_MIRROR}" ]; then \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi && \
     apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg curl ca-certificates && \
+    apt-get install -y --no-install-recommends ffmpeg ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 COPY qimeng-server /app/qimeng-server
@@ -29,4 +34,5 @@ RUN chmod +x /app/qimeng-server
 EXPOSE 8420
 # 服务端私有数据（数据库/缩略图/回收站/备份）挂载点，compose 里落到宿主机目录
 VOLUME ["/data"]
+STOPSIGNAL SIGTERM
 ENTRYPOINT ["/app/qimeng-server", "-config", "/app/config.yaml"]

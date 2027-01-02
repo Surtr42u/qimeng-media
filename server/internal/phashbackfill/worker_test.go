@@ -225,6 +225,46 @@ func TestWorkerRecomputesWhenSizeOrMtimeChanges(t *testing.T) {
 	}
 }
 
+func TestWorkerDetectsThumbConfigChangeWithoutAssetUpdate(t *testing.T) {
+	conn, q, lib, dataDir := openTestEnv(t)
+	ctx := context.Background()
+	oldResolver := stubThumbResolver{ext: ".jpg"}
+	newResolver := stubThumbResolver{ext: ".png"}
+
+	mtime := "2026-12-01T00:00:00.000Z"
+	insertAsset(t, q, lib, "a-cfg", "photo.jpg", 2000, mtime)
+	writeThumb(t, dataDir, oldResolver.StoredRelPath("a-cfg", 2000, mtime), encodeTestImage(t, "jpeg", 15))
+
+	// 用晚于 updated_at 的时钟落库，模拟日常稳态（a.updated_at < p.computed_at）。
+	t1 := time.Now().UTC().Add(time.Minute)
+	wOld := New(Options{Conn: conn, DataDir: dataDir, Thumbs: oldResolver, Now: func() time.Time { return t1 }, DisableDebounce: true})
+	if stats, err := wOld.RunOnce(ctx); err != nil || stats.Updated != 1 {
+		t.Fatalf("旧配置首轮补算失败: stats=%+v err=%v", stats, err)
+	}
+
+	// 模拟重启后缩略图格式/尺寸配置变化（assets.updated_at 不变，仅期望 thumb_rel_path 改变）。
+	newRel := newResolver.StoredRelPath("a-cfg", 2000, mtime)
+	writeThumb(t, dataDir, newRel, encodeTestImage(t, "png", 95))
+	t2 := t1.Add(time.Minute)
+	wNew := New(Options{Conn: conn, DataDir: dataDir, Thumbs: newResolver, Now: func() time.Time { return t2 }, DisableDebounce: true})
+
+	prog, err := wNew.Progress(ctx)
+	if err != nil || prog.HashedAssets != 0 || prog.PendingAssets != 1 || prog.MissingThumbAssets != 0 {
+		t.Fatalf("缩略图配置变化后 Progress 必须识别待重算: %+v err=%v", prog, err)
+	}
+	if stats, err := wNew.RunOnce(ctx); err != nil || stats.Updated != 1 {
+		t.Fatalf("缩略图配置变化后 RunOnce 必须重算: stats=%+v err=%v", stats, err)
+	}
+	rec, ok, err := store.GetAssetPerceptualHash(ctx, conn, "a-cfg")
+	if err != nil || !ok || rec.ThumbRelPath != newRel {
+		t.Fatalf("重算后 thumb_rel_path 应更新为新配置路径: got=%+v want=%q err=%v", rec, newRel, err)
+	}
+	progAfter, err := wNew.Progress(ctx)
+	if err != nil || progAfter.HashedAssets != 1 || progAfter.PendingAssets != 0 {
+		t.Fatalf("重算完成后 Progress 应恢复 100%% 新鲜: %+v err=%v", progAfter, err)
+	}
+}
+
 func TestWorkerRejectsSymlinkInThumbsRoot(t *testing.T) {
 	conn, q, lib, dataDir := openTestEnv(t)
 	ctx := context.Background()

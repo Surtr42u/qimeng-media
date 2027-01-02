@@ -99,23 +99,49 @@ FROM assets;
 -- SummarizeSourceSizes: overview per-source size sums (protocol batch
 -- 2026-09-14). Predicates mirror CountCosLinkedAssets / CountRegularAssets
 -- (DOMAIN_RULES 6 partition, no new criteria): normal = no cos author
--- linked, cos = at least one cos author linked. The two columns sum to
--- total_size_bytes (both branch on the same rows). One query instead of
--- two -- same scan, two conditional SUMs.
+-- linked, cos = at least one cos author linked. Uses a single materialized
+-- cos_assets CTE to avoid probing asset_authors twice per asset.
 
 -- name: SummarizeSourceSizes :one
+WITH cos_assets AS (
+    SELECT aa.asset_id
+    FROM asset_authors aa
+    JOIN authors au ON au.id = aa.author_id
+    WHERE au.type = 'cos'
+    GROUP BY aa.asset_id
+)
 SELECT
-    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
-        SELECT 1 FROM asset_authors aanorm
-        JOIN authors aunorm ON aunorm.id = aanorm.author_id
-        WHERE aanorm.asset_id = a.asset_id AND aunorm.type = 'cos')
-        THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS normal_size_bytes,
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM asset_authors aacos
-        JOIN authors aucos ON aucos.id = aacos.author_id
-        WHERE aacos.asset_id = a.asset_id AND aucos.type = 'cos')
-        THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS cos_size_bytes
-FROM assets a;
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS normal_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NOT NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS cos_size_bytes
+FROM assets a
+LEFT JOIN cos_assets cos_a ON cos_a.asset_id = a.asset_id;
+
+-- SummarizeAssetInventory: single-pass assets inventory covering SummarizeAssets,
+-- SummarizeSourceSizes, CountCosLinkedAssets, and CountRegularAssets in one scan.
+-- name: SummarizeAssetInventory :one
+WITH cos_assets AS (
+    SELECT aa.asset_id
+    FROM asset_authors aa
+    JOIN authors au ON au.id = aa.author_id
+    WHERE au.type = 'cos'
+    GROUP BY aa.asset_id
+)
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_files,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'image' THEN 1 ELSE 0 END), 0) AS INTEGER) AS still_image_count,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'animated_image' THEN 1 ELSE 0 END), 0) AS INTEGER) AS animated_image_count,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type IN ('image', 'animated_image') THEN 1 ELSE 0 END), 0) AS INTEGER) AS image_count,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'video' THEN 1 ELSE 0 END), 0) AS INTEGER) AS video_count,
+    CAST(COALESCE(SUM(a.size_bytes), 0) AS INTEGER) AS total_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'image' THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS image_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'video' THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS video_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'animated_image' THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS animated_image_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS normal_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NOT NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS cos_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS normal_count,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS cos_count
+FROM assets a
+LEFT JOIN cos_assets cos_a ON cos_a.asset_id = a.asset_id;
 
 -- CountCosLinkedAssets / CountRegularAssets: overview source inventory
 -- (protocol batch P2, 2026-09-09). The two predicates mirror the browse
@@ -161,34 +187,28 @@ GROUP BY day, media_type, source_bucket
 ORDER BY day, media_type, source_bucket;
 
 -- SummarizeLibraryHealth: static inventory health and organization coverage over
--- live assets. Uses existing indexes (idx_view_events_asset, asset_authors PK,
--- asset_tags PK). ever_viewed_files_count + never_viewed_files_count == total_files.
+-- live assets. Materializes distinct viewed/authored/tagged asset sets once to
+-- eliminate duplicate EXISTS/NOT EXISTS probes per asset.
 -- name: SummarizeLibraryHealth :one
+WITH viewed_assets AS (
+    SELECT asset_id FROM view_events WHERE kind = 'open' GROUP BY asset_id
+),
+authored_assets AS (
+    SELECT asset_id FROM asset_authors GROUP BY asset_id
+),
+tagged_assets AS (
+    SELECT asset_id FROM asset_tags GROUP BY asset_id
+)
 SELECT
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM view_events ve
-        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS ever_viewed_files_count,
-    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
-        SELECT 1 FROM view_events ve
-        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS never_viewed_files_count,
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM asset_authors aa
-        WHERE aa.asset_id = a.asset_id
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS authored_files_count,
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM asset_tags atag
-        WHERE atag.asset_id = a.asset_id
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS tagged_files_count,
-    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
-        SELECT 1 FROM asset_authors aa
-        WHERE aa.asset_id = a.asset_id
-    ) AND NOT EXISTS (
-        SELECT 1 FROM asset_tags atag
-        WHERE atag.asset_id = a.asset_id
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS unorganized_files_count
-FROM assets a;
+    CAST(COALESCE(SUM(CASE WHEN v.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS ever_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN v.asset_id IS NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS never_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN au.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS authored_files_count,
+    CAST(COALESCE(SUM(CASE WHEN tg.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS tagged_files_count,
+    CAST(COALESCE(SUM(CASE WHEN au.asset_id IS NULL AND tg.asset_id IS NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS unorganized_files_count
+FROM assets a
+LEFT JOIN viewed_assets v ON v.asset_id = a.asset_id
+LEFT JOIN authored_assets au ON au.asset_id = a.asset_id
+LEFT JOIN tagged_assets tg ON tg.asset_id = a.asset_id;
 
 -- SummarizeFavorites: live favorited asset total and window additions (UTC RFC3339; '' = all).
 -- name: SummarizeFavorites :one
@@ -212,10 +232,11 @@ FROM likes l
 JOIN assets a ON a.asset_id = l.asset_id;
 
 -- SummarizeLibraryGrowth: live assets ingested on or after from_ts (UTC RFC3339; '' = all).
+-- created_at is TEXT NOT NULL, so a.created_at >= '' is always true while
+-- keeping the predicate sargable on idx_assets_created.
 -- name: SummarizeLibraryGrowth :one
 SELECT
     CAST(COUNT(*) AS INTEGER) AS window_added_files_count,
     CAST(COALESCE(SUM(a.size_bytes), 0) AS INTEGER) AS window_added_size_bytes
 FROM assets a
-WHERE CAST(sqlc.arg(from_ts) AS TEXT) = ''
-   OR a.created_at >= CAST(sqlc.arg(from_ts) AS TEXT);
+WHERE a.created_at >= CAST(sqlc.arg(from_ts) AS TEXT);

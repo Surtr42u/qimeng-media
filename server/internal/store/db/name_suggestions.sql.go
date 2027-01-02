@@ -18,6 +18,8 @@ WHERE a.library_id = ?1
   AND (?4 IS NULL OR EXISTS (
       SELECT 1 FROM asset_characters ac
       WHERE ac.asset_id = a.asset_id AND ac.character_name = ?4))
+  AND a.rel_path >= CASE WHEN ?5 IS NULL OR ?5 = '' THEN '' ELSE ?5 || '/' END
+  AND a.rel_path < CASE WHEN ?5 IS NULL OR ?5 = '' THEN char(1114111) ELSE ?5 || '0' END
   AND (?5 IS NULL
        OR a.rel_path = CASE
            WHEN ?5 = '' THEN a.file_name

@@ -3,9 +3,15 @@ package mediawrite
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"qimeng-media/server/internal/perceptualhash"
 	"qimeng-media/server/internal/scanner"
@@ -16,6 +22,8 @@ import (
 const (
 	defaultSimilarGroupLimit = 30
 	maxSimilarGroupLimit     = 100
+	similarClusterCacheTTL   = 60 * time.Second
+	similarClusterCacheMax   = 8
 )
 
 // similarMaxCandidates 限制视觉相似单次 SQL 采样与聚类扫描的候选上限；
@@ -90,24 +98,164 @@ type similarCandidateMeta struct {
 	phash64     uint64
 }
 
-// ListSimilarDuplicateGroups 在启用库内按已算感知哈希（dHash64/pHash64）执行有界相似聚类并分页回填详情，
-// 仅作只读审阅展示，严禁任何自动删除或放宽合并校验（Phase 6 D-13 / D-19）。
-func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter SimilarDuplicateFilter) (SimilarDuplicateGroupList, error) {
-	if err := validateSimilarFilter(&filter); err != nil {
-		return SimilarDuplicateGroupList{}, err
-	}
+type similarClusterCacheKey struct {
+	conn              *sql.DB
+	revision          int64
+	phashCount        int64
+	phashMaxComputed  string
+	phashPathChecksum int64
+	ignoreCount       int64
+	ignoreMaxCreated  string
+	ignoreChecksum    int64
+	mediaType         string
+	maxDhashDistance  int
+	maxPhashDistance  int
+	includeExact      bool
+	maxCandidates     int
+	hasThumbs         bool
+}
 
-	maxCandidates := similarMaxCandidates
-	if maxCandidates <= 0 {
-		maxCandidates = perceptualhash.DefaultMaxCandidates
+type similarClusterSnapshot struct {
+	clustered    perceptualhash.ClusterResult
+	metaByID     map[string]similarCandidateMeta
+	sqlTruncated bool
+	ignoredPairs map[store.DuplicateIgnorePair]struct{}
+	at           time.Time
+	used         uint64
+}
+
+type similarClusterCache struct {
+	mu      sync.Mutex
+	entries map[similarClusterCacheKey]*similarClusterSnapshot
+	seq     uint64
+	sf      singleflight.Group
+}
+
+var sharedSimilarClusterCache = &similarClusterCache{
+	entries: make(map[similarClusterCacheKey]*similarClusterSnapshot),
+}
+
+func (c *similarClusterCache) get(key similarClusterCacheKey, now time.Time) (*similarClusterSnapshot, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	snap, ok := c.entries[key]
+	if !ok {
+		return nil, false
 	}
+	if now.Sub(snap.at) >= similarClusterCacheTTL {
+		delete(c.entries, key)
+		return nil, false
+	}
+	c.seq++
+	snap.used = c.seq
+	return snap, true
+}
+
+func (c *similarClusterCache) put(key similarClusterCacheKey, snap *similarClusterSnapshot, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, e := range c.entries {
+		if now.Sub(e.at) >= similarClusterCacheTTL {
+			delete(c.entries, k)
+		}
+	}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= similarClusterCacheMax {
+		var oldestKey similarClusterCacheKey
+		var oldestSeq uint64
+		first := true
+		for k, e := range c.entries {
+			if first || e.used < oldestSeq {
+				oldestKey, oldestSeq, first = k, e.used, false
+			}
+		}
+		delete(c.entries, oldestKey)
+	}
+	c.seq++
+	snap.at = now
+	snap.used = c.seq
+	c.entries[key] = snap
+}
+
+func (s *Service) similarClusterKey(ctx context.Context, filter SimilarDuplicateFilter, maxCandidates int) (similarClusterCacheKey, error) {
+	key := similarClusterCacheKey{
+		conn:             s.conn,
+		mediaType:        filter.MediaType,
+		maxDhashDistance: filter.MaxDhashDistance,
+		maxPhashDistance: filter.MaxPhashDistance,
+		includeExact:     filter.IncludeExact,
+		maxCandidates:    maxCandidates,
+		hasThumbs:        s.thumbs != nil,
+	}
+	if s.revision != nil {
+		if rev, err := s.revision.Get(ctx); err == nil {
+			key.revision = rev
+		}
+	}
+	// 用两条轻量级整数聚合指纹捕获感知哈希补算、缩略图路径漂移与忽略表变更，
+	// 确保翻页/切换库筛选命中缓存，同时任何底层变更立刻自然换键。
+	if err := s.conn.QueryRowContext(ctx, `
+SELECT CAST(COUNT(*) AS INTEGER),
+       COALESCE(MAX(computed_at), ''),
+       CAST(COALESCE(SUM(length(thumb_rel_path) * 131 + unicode(thumb_rel_path) * 17 + unicode(substr(thumb_rel_path, -1, 1))), 0) AS INTEGER)
+FROM asset_perceptual_hashes
+WHERE algo_version = ?`, perceptualhash.AlgoVersion).Scan(
+		&key.phashCount, &key.phashMaxComputed, &key.phashPathChecksum,
+	); err != nil {
+		return similarClusterCacheKey{}, err
+	}
+	if err := s.conn.QueryRowContext(ctx, `
+SELECT CAST(COUNT(*) AS INTEGER),
+       COALESCE(MAX(created_at), ''),
+       CAST(COALESCE(SUM(length(asset_id_a) * 31 + length(asset_id_b) * 17 + unicode(asset_id_a) + content_version_a + content_version_b), 0) AS INTEGER)
+FROM duplicate_ignores
+WHERE scope = ?`, store.DuplicateIgnoreScopeSimilar).Scan(
+		&key.ignoreCount, &key.ignoreMaxCreated, &key.ignoreChecksum,
+	); err != nil {
+		return similarClusterCacheKey{}, err
+	}
+	return key, nil
+}
+
+func (s *Service) loadSimilarClusterSnapshot(ctx context.Context, filter SimilarDuplicateFilter, maxCandidates int) (*similarClusterSnapshot, error) {
+	now := s.now()
+	cacheKey, keyErr := s.similarClusterKey(ctx, filter, maxCandidates)
+	if keyErr == nil {
+		if snap, ok := sharedSimilarClusterCache.get(cacheKey, now); ok {
+			return snap, nil
+		}
+		sfKey := fmt.Sprintf("%p|%d|%d|%s|%d|%d|%s|%d|%s|%d|%d|%t|%d|%t",
+			cacheKey.conn, cacheKey.revision,
+			cacheKey.phashCount, cacheKey.phashMaxComputed, cacheKey.phashPathChecksum,
+			cacheKey.ignoreCount, cacheKey.ignoreMaxCreated, cacheKey.ignoreChecksum,
+			cacheKey.mediaType, cacheKey.maxDhashDistance, cacheKey.maxPhashDistance,
+			cacheKey.includeExact, cacheKey.maxCandidates, cacheKey.hasThumbs)
+		v, err, _ := sharedSimilarClusterCache.sf.Do(sfKey, func() (any, error) {
+			if snap, ok := sharedSimilarClusterCache.get(cacheKey, s.now()); ok {
+				return snap, nil
+			}
+			snap, err := s.computeSimilarClusterSnapshot(ctx, filter, maxCandidates)
+			if err != nil {
+				return nil, err
+			}
+			sharedSimilarClusterCache.put(cacheKey, snap, s.now())
+			return snap, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return v.(*similarClusterSnapshot), nil
+	}
+	return s.computeSimilarClusterSnapshot(ctx, filter, maxCandidates)
+}
+
+func (s *Service) computeSimilarClusterSnapshot(ctx context.Context, filter SimilarDuplicateFilter, maxCandidates int) (*similarClusterSnapshot, error) {
 	rawRows, err := store.ListSimilarHashCandidates(ctx, s.conn, store.SimilarHashCandidateFilter{
 		AlgoVersion: perceptualhash.AlgoVersion,
 		MediaType:   filter.MediaType,
 		Limit:       maxCandidates + 1,
 	})
 	if err != nil {
-		return SimilarDuplicateGroupList{}, fail(InternalFailure, "查询视觉相似候选", err)
+		return nil, fail(InternalFailure, "查询视觉相似候选", err)
 	}
 	// 在剔除陈旧 thumb_rel_path 之前先识别并执行 SQL 上限截断，避免过滤后候选数回落至上限内而漏报 Truncated。
 	sqlTruncated := len(rawRows) > maxCandidates
@@ -117,7 +265,7 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 
 	ignoredPairs, err := store.ListActiveDuplicateIgnorePairs(ctx, s.conn, store.DuplicateIgnoreScopeSimilar)
 	if err != nil {
-		return SimilarDuplicateGroupList{}, fail(InternalFailure, "加载视觉相似忽略集合", err)
+		return nil, fail(InternalFailure, "加载视觉相似忽略集合", err)
 	}
 	var isPairIgnored func(assetIDA, assetIDB string) bool
 	if len(ignoredPairs) > 0 {
@@ -135,13 +283,42 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 		MaxGroupSize:     perceptualhash.DefaultMaxGroupSize,
 		IsPairIgnored:    isPairIgnored,
 	})
+	return &similarClusterSnapshot{
+		clustered:    clustered,
+		metaByID:     metaByID,
+		sqlTruncated: sqlTruncated,
+		ignoredPairs: ignoredPairs,
+	}, nil
+}
 
-	matchedGroups := filterSimilarGroupsByScope(clustered.Groups, metaByID, filter.LibraryID, filter.Kind)
+// ListSimilarDuplicateGroups 在启用库内按已算感知哈希（dHash64/pHash64）执行有界相似聚类并分页回填详情，
+// 仅作只读审阅展示，严禁任何自动删除或放宽合并校验（Phase 6 D-13 / D-19）。
+func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter SimilarDuplicateFilter) (SimilarDuplicateGroupList, error) {
+	if err := validateSimilarFilter(&filter); err != nil {
+		return SimilarDuplicateGroupList{}, err
+	}
+
+	maxCandidates := similarMaxCandidates
+	if maxCandidates <= 0 {
+		maxCandidates = perceptualhash.DefaultMaxCandidates
+	}
+	snap, err := s.loadSimilarClusterSnapshot(ctx, filter, maxCandidates)
+	if err != nil {
+		return SimilarDuplicateGroupList{}, err
+	}
+	var isPairIgnored func(assetIDA, assetIDB string) bool
+	if len(snap.ignoredPairs) > 0 {
+		isPairIgnored = func(a, b string) bool {
+			return isPairIgnoredInSet(snap.ignoredPairs, a, b)
+		}
+	}
+
+	matchedGroups := filterSimilarGroupsByScope(snap.clustered.Groups, snap.metaByID, filter.LibraryID, filter.Kind)
 	totalGroups := len(matchedGroups)
 	out := SimilarDuplicateGroupList{
 		TotalGroups:   totalGroups,
-		Truncated:     sqlTruncated || clustered.Truncated,
-		ScannedAssets: clustered.ScannedAssets,
+		Truncated:     snap.sqlTruncated || snap.clustered.Truncated,
+		ScannedAssets: snap.clustered.ScannedAssets,
 		Groups:        []SimilarDuplicateGroup{},
 	}
 	if filter.Offset >= totalGroups {
@@ -156,9 +333,10 @@ func (s *Service) ListSimilarDuplicateGroups(ctx context.Context, filter Similar
 		return SimilarDuplicateGroupList{}, fail(InternalFailure, "批量回填视觉相似成员详情", err)
 	}
 
+	subCache := subtitle.NewDirCache()
 	out.Groups = make([]SimilarDuplicateGroup, 0, len(pageGroups))
 	for _, grp := range pageGroups {
-		if assembled, ok := assembleSimilarGroup(grp, metaByID, hydrated, filter.MaxDhashDistance, filter.MaxPhashDistance, isPairIgnored); ok {
+		if assembled, ok := assembleSimilarGroupWithSubCache(grp, snap.metaByID, hydrated, filter.MaxDhashDistance, filter.MaxPhashDistance, isPairIgnored, subCache); ok {
 			out.Groups = append(out.Groups, assembled)
 		}
 	}
@@ -280,6 +458,17 @@ func assembleSimilarGroup(
 	maxDhashDist, maxPhashDist int,
 	isPairIgnored func(assetIDA, assetIDB string) bool,
 ) (SimilarDuplicateGroup, bool) {
+	return assembleSimilarGroupWithSubCache(grp, metaByID, hydrated, maxDhashDist, maxPhashDist, isPairIgnored, nil)
+}
+
+func assembleSimilarGroupWithSubCache(
+	grp perceptualhash.SimilarGroup,
+	metaByID map[string]similarCandidateMeta,
+	hydrated map[string]store.DuplicateItemRow,
+	maxDhashDist, maxPhashDist int,
+	isPairIgnored func(assetIDA, assetIDB string) bool,
+	subCache *subtitle.DirCache,
+) (SimilarDuplicateGroup, bool) {
 	liveRows, fullCands := collectLiveSimilarMembers(grp.Members, metaByID, hydrated)
 	if len(liveRows) < 2 {
 		return SimilarDuplicateGroup{}, false
@@ -301,7 +490,7 @@ func assembleSimilarGroup(
 	for i := range liveRows {
 		row := &liveRows[i]
 		kindSet[row.LibraryKind] = struct{}{}
-		items = append(items, buildSimilarGroupItem(row, metaByID[row.AssetID], keepID, keepMeta))
+		items = append(items, buildSimilarGroupItem(row, metaByID[row.AssetID], keepID, keepMeta, subCache))
 		ids = append(ids, row.AssetID)
 	}
 
@@ -449,7 +638,7 @@ func allWithinStarBounds(
 	return true
 }
 
-func buildSimilarGroupItem(row *store.DuplicateItemRow, meta similarCandidateMeta, keepID string, keepMeta similarCandidateMeta) SimilarDuplicateGroupItem {
+func buildSimilarGroupItem(row *store.DuplicateItemRow, meta similarCandidateMeta, keepID string, keepMeta similarCandidateMeta, subCache *subtitle.DirCache) SimilarDuplicateGroupItem {
 	dDist, pDist := 0, 0
 	if row.AssetID != keepID {
 		dDist = perceptualhash.HammingDistance(keepMeta.dhash64, meta.dhash64)
@@ -458,7 +647,7 @@ func buildSimilarGroupItem(row *store.DuplicateItemRow, meta similarCandidateMet
 	subLangs := []string{}
 	if row.MediaType == scanner.MediaTypeVideo {
 		absPath := filepath.Join(row.RootPath, filepath.FromSlash(row.RelPath))
-		if tracks, serr := subtitle.Tracks(row.RootPath, absPath); serr == nil && len(tracks) > 0 {
+		if tracks, serr := subCache.Tracks(row.RootPath, absPath); serr == nil && len(tracks) > 0 {
 			subLangs = make([]string, 0, len(tracks))
 			for _, tr := range tracks {
 				subLangs = append(subLangs, tr.Lang)

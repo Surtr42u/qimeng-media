@@ -158,7 +158,8 @@ func TestBackgroundWatchLifecycleAndRetry(t *testing.T) {
 	e := newTestEnv(t, newProbeStub(nil, nil).call)
 	ctx, cancel := context.WithCancel(context.Background())
 	workers, workerCtx := errgroup.WithContext(ctx)
-	active := make(map[string]activeWatch)
+	active := make(map[string]*activeWatch)
+	health := newWatchHealth()
 	t.Cleanup(func() {
 		cancel()
 		for _, watch := range active {
@@ -168,13 +169,13 @@ func TestBackgroundWatchLifecycleAndRetry(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	e.s.syncWatches(workerCtx, workers, active, []db.Library{e.lib})
+	e.s.syncWatches(workerCtx, workers, active, []db.Library{e.lib}, health)
 	first := active[e.lib.ID]
-	e.s.syncWatches(workerCtx, workers, active, []db.Library{e.lib})
+	e.s.syncWatches(workerCtx, workers, active, []db.Library{e.lib}, health)
 	if active[e.lib.ID].done != first.done {
 		t.Fatal("同库不能重复启动监听")
 	}
-	e.s.syncWatches(workerCtx, workers, active, nil)
+	e.s.syncWatches(workerCtx, workers, active, nil, health)
 	select {
 	case <-first.done:
 	case <-time.After(3 * time.Second):
@@ -182,23 +183,22 @@ func TestBackgroundWatchLifecycleAndRetry(t *testing.T) {
 	}
 	missing := e.lib
 	missing.RootPath = filepath.Join(t.TempDir(), "later")
-	e.s.syncWatches(workerCtx, workers, active, []db.Library{missing})
+	e.s.syncWatches(workerCtx, workers, active, []db.Library{missing}, health)
 	failed := active[e.lib.ID]
 	select {
 	case <-failed.done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("不可用根监听应返回，等待重试")
 	}
-	e.s.syncWatches(workerCtx, workers, active, []db.Library{missing})
+	e.s.syncWatches(workerCtx, workers, active, []db.Library{missing}, health)
 	if active[e.lib.ID].done != failed.done {
 		t.Fatal("失败冷却期间不能重复遍历注册")
 	}
 	if err := os.Mkdir(missing.RootPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	failed.retryAt = time.Time{} // 模拟冷却已到期，不实际等待 5 分钟。
-	active[e.lib.ID] = failed
-	e.s.syncWatches(workerCtx, workers, active, []db.Library{missing})
+	failed.retryAt.Store(0) // 模拟冷却已到期，不实际等待 5 分钟。
+	e.s.syncWatches(workerCtx, workers, active, []db.Library{missing}, health)
 	if active[e.lib.ID].done == failed.done {
 		t.Fatal("根恢复后应重建监听")
 	}

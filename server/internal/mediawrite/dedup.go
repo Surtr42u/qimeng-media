@@ -181,6 +181,7 @@ func buildDuplicateGroupListResponse(page store.DuplicateGroupPage) DuplicateGro
 		ReclaimableBytes: page.ReclaimableBytes,
 		Groups:           make([]DuplicateGroup, 0, len(page.Groups)),
 	}
+	subCache := subtitle.NewDirCache()
 	for _, g := range page.Groups {
 		kindCounts := make(map[string]int, 2)
 		items := make([]DuplicateGroupItem, 0, len(g.Items))
@@ -189,7 +190,7 @@ func buildDuplicateGroupListResponse(page store.DuplicateGroupPage) DuplicateGro
 			subLangs := []string{}
 			if it.MediaType == scanner.MediaTypeVideo {
 				absPath := filepath.Join(it.RootPath, filepath.FromSlash(it.RelPath))
-				if tracks, serr := subtitle.Tracks(it.RootPath, absPath); serr == nil && len(tracks) > 0 {
+				if tracks, serr := subCache.Tracks(it.RootPath, absPath); serr == nil && len(tracks) > 0 {
 					subLangs = make([]string, 0, len(tracks))
 					for _, tr := range tracks {
 						subLangs = append(subLangs, tr.Lang)

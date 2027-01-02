@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   getApiV1AuthorsByAuthorIdProfile,
@@ -9,6 +9,9 @@ import {
 } from '@/api/generated'
 import { unwrapSdkResult } from '@/lib/api-client'
 import { AUTHORS_QUERY_KEY } from '@/lib/query-keys'
+
+const AVATAR_STALE_TIME_MS = 60_000
+const AVATAR_GC_TIME_MS = 5 * 60_000
 
 const profileKey = (authorId: string) => [...AUTHORS_QUERY_KEY, 'profile', authorId] as const
 
@@ -82,10 +85,18 @@ export function useCreatorAvatar(authorId: string, source?: string, revision?: n
     enabled: !!authorId && source !== '',
     queryFn: ({ signal }) => unwrapSdkResult(getApiV1AuthorsByAuthorIdProfileAvatar({ path: { authorId }, signal, parseAs: 'blob' })),
     retry: false,
-    staleTime: 60_000,
-    gcTime: 0,
+    staleTime: AVATAR_STALE_TIME_MS,
+    gcTime: AVATAR_GC_TIME_MS,
   })
-  const url = useMemo(() => query.data instanceof Blob ? URL.createObjectURL(query.data) : undefined, [query.data])
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
-  return url
+  const [blobUrl, setBlobUrl] = useState<{ blob: Blob; url: string } | null>(null)
+  useEffect(() => {
+    if (!(query.data instanceof Blob)) return
+    const blob = query.data
+    const objectUrl = URL.createObjectURL(blob)
+    setBlobUrl({ blob, url: objectUrl })
+    return () => {
+      URL.revokeObjectURL(objectUrl)
+    }
+  }, [query.data])
+  return query.data instanceof Blob && blobUrl?.blob === query.data ? blobUrl.url : undefined
 }

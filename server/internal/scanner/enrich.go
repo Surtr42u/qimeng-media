@@ -181,46 +181,48 @@ func (s *Scanner) runAssetTx(ctx context.Context, fn func(qx *db.Queries) error)
 // 其既有 source，本函数随即跳过角色覆盖，确保重扫永不破坏人工/AI 显式标注。
 func (s *Scanner) ingestNormalFile(ctx context.Context, params db.UpsertAssetParams, fileName string) (db.Asset, error) {
 	source, entries := s.matcher.MatchAllEntries(fileName)
-	// 未命中出处落 NULL（0001 注释：归「其他」由查询/展示层处理）。
-	params.Source = sql.NullString{String: source, Valid: source != ""}
-
 	var asset db.Asset
-	// 资产 + 角色行单事务（原先逐语句 autocommit 的中间态窗口见
-	// runAssetTx 注释）；保持单文件粒度，禁止整库一事务（扫描可取消，
-	// 大事务既不可中断回吐进度也会长时间持写锁）。
-	// content_sha256 在 size_bytes/mtime 变化时由 UpsertAsset SQL 原子置 NULL，
-	// 相同 size+mtime 并发重入库时自动保留已有哈希。
 	err := s.runAssetTx(ctx, func(qx *db.Queries) error {
-		var err error
-		asset, err = qx.UpsertAsset(ctx, params)
-		if err != nil {
-			return fmt.Errorf("scanner: 资产入库 %s: %w", params.RelPath, err)
-		}
-		if asset.SourceOrigin == store.SourceOriginExplicit {
-			return nil
-		}
-		// 角色行覆盖（先删后插）。
-		if err := qx.DeleteAssetCharacters(ctx, asset.AssetID); err != nil {
-			return fmt.Errorf("scanner: 清理角色 %s: %w", params.RelPath, err)
-		}
-		nowTS := store.NullTimestamp(store.FormatTimestamp(s.now()))
-		for _, entry := range entries {
-			if err := qx.AddAssetCharacter(ctx, db.AddAssetCharacterParams{
-				AssetID:       asset.AssetID,
-				SourceName:    entry.SourceName,
-				CharacterName: entry.CharacterName,
-				// 溯源章（ADR-0032）：角色行是扫描器派生数据，created_at 语义
-				// = 本次重算时刻（先删后插，重算即刷新）。
-				CreatedAt: nowTS,
-				Origin:    store.OriginScanner,
-			}); err != nil {
-				return fmt.Errorf("scanner: 写入角色 %s/%s: %w", params.RelPath, entry.CharacterName, err)
-			}
-		}
-		return nil
+		var txErr error
+		asset, txErr = s.ingestNormalFileInTx(ctx, qx, params, source, entries)
+		return txErr
 	})
 	if err != nil {
 		return db.Asset{}, err
+	}
+	return asset, nil
+}
+
+// ingestNormalFileInTx 在既有事务 qx 内写入 normal 资产与派生角色行（供单文件与扫描微批次共用）。
+func (s *Scanner) ingestNormalFileInTx(ctx context.Context, qx *db.Queries, params db.UpsertAssetParams, source string, entries []sourcematcher.CharacterMatch) (db.Asset, error) {
+	// 未命中出处落 NULL（0001 注释：归「其他」由查询/展示层处理）。
+	params.Source = sql.NullString{String: source, Valid: source != ""}
+	// content_sha256 在 size_bytes/mtime 变化时由 UpsertAsset SQL 原子置 NULL，
+	// 相同 size+mtime 并发重入库时自动保留已有哈希。
+	asset, err := qx.UpsertAsset(ctx, params)
+	if err != nil {
+		return db.Asset{}, fmt.Errorf("scanner: 资产入库 %s: %w", params.RelPath, err)
+	}
+	if asset.SourceOrigin == store.SourceOriginExplicit {
+		return asset, nil
+	}
+	// 角色行覆盖（先删后插）。
+	if err := qx.DeleteAssetCharacters(ctx, asset.AssetID); err != nil {
+		return db.Asset{}, fmt.Errorf("scanner: 清理角色 %s: %w", params.RelPath, err)
+	}
+	nowTS := store.NullTimestamp(store.FormatTimestamp(s.now()))
+	for _, entry := range entries {
+		if err := qx.AddAssetCharacter(ctx, db.AddAssetCharacterParams{
+			AssetID:       asset.AssetID,
+			SourceName:    entry.SourceName,
+			CharacterName: entry.CharacterName,
+			// 溯源章（ADR-0032）：角色行是扫描器派生数据，created_at 语义
+			// = 本次重算时刻（先删后插，重算即刷新）。
+			CreatedAt: nowTS,
+			Origin:    store.OriginScanner,
+		}); err != nil {
+			return db.Asset{}, fmt.Errorf("scanner: 写入角色 %s/%s: %w", params.RelPath, entry.CharacterName, err)
+		}
 	}
 	return asset, nil
 }
@@ -231,9 +233,26 @@ func (s *Scanner) ingestNormalFile(ctx context.Context, params db.UpsertAssetPar
 // 手机端把作品名当 COS 的角色维度用，GUIDE_ALGORITHM「COS 角色 = 作品名」；
 // NULL = 无作品子目录，显示层兜底「其他」）。
 func (s *Scanner) ingestCosFile(ctx context.Context, params db.UpsertAssetParams, rel string) (db.Asset, error) {
+	var asset db.Asset
+	// 资产 + 作者 + 关联包进单事务：消除原先 3 条独立 autocommit 的 3× fsync 与半途无关联窗口。
+	err := s.runAssetTx(ctx, func(qx *db.Queries) error {
+		var txErr error
+		asset, txErr = s.ingestCosFileInTx(ctx, qx, params, rel, nil, nil)
+		return txErr
+	})
+	if err != nil {
+		return db.Asset{}, err
+	}
+	return asset, nil
+}
+
+// ingestCosFileInTx 在既有事务 qx 内写入 COS 资产、去重 UpsertAuthor 与作者关联。
+// committedAuthors 为当轮扫描已提交的作者集合，txAuthors 为本事务内新 Upsert 的作者集合；
+// 仅在事务提交成功后由调用方将 txAuthors 合并入 committedAuthors，回滚不会污染去重表。
+func (s *Scanner) ingestCosFileInTx(ctx context.Context, qx *db.Queries, params db.UpsertAssetParams, rel string, committedAuthors, txAuthors map[string]struct{}) (db.Asset, error) {
 	// COS 文件不做 SourceMatcher 匹配（隔离口径见文件头注释）：source 留空。
 	params.CosWork = nullCosWork(cosWorkOf(rel))
-	asset, err := s.q.UpsertAsset(ctx, params)
+	asset, err := qx.UpsertAsset(ctx, params)
 	if err != nil {
 		return db.Asset{}, fmt.Errorf("scanner: 资产入库 %s: %w", params.RelPath, err)
 	}
@@ -244,16 +263,28 @@ func (s *Scanner) ingestCosFile(ctx context.Context, params db.UpsertAssetParams
 		return asset, nil
 	}
 	authorID := authoring.GenerateCosAuthorID(authorDir)
-	if err := s.q.UpsertAuthor(ctx, db.UpsertAuthorParams{
-		ID:          authorID,
-		DisplayName: authorDir,
-		Type:        authoring.AuthorTypeCos,
-		CreatedAt:   params.CreatedAt,
-		Origin:      store.OriginScanner, // 溯源章（ADR-0032）：COS 作者由目录结构派生
-	}); err != nil {
-		return db.Asset{}, fmt.Errorf("scanner: upsert COS 作者 %s: %w", authorDir, err)
+	alreadyUpserted := false
+	if committedAuthors != nil {
+		_, alreadyUpserted = committedAuthors[authorID]
 	}
-	if err := s.q.AddAssetAuthor(ctx, db.AddAssetAuthorParams{
+	if !alreadyUpserted && txAuthors != nil {
+		_, alreadyUpserted = txAuthors[authorID]
+	}
+	if !alreadyUpserted {
+		if err := qx.UpsertAuthor(ctx, db.UpsertAuthorParams{
+			ID:          authorID,
+			DisplayName: authorDir,
+			Type:        authoring.AuthorTypeCos,
+			CreatedAt:   params.CreatedAt,
+			Origin:      store.OriginScanner, // 溯源章（ADR-0032）：COS 作者由目录结构派生
+		}); err != nil {
+			return db.Asset{}, fmt.Errorf("scanner: upsert COS 作者 %s: %w", authorDir, err)
+		}
+		if txAuthors != nil {
+			txAuthors[authorID] = struct{}{}
+		}
+	}
+	if err := qx.AddAssetAuthor(ctx, db.AddAssetAuthorParams{
 		AssetID: asset.AssetID, AuthorID: authorID,
 		CreatedAt: store.NullTimestamp(store.FormatTimestamp(s.now())),
 		Origin:    store.OriginScanner,
@@ -361,38 +392,41 @@ func (s *Scanner) recomputeNormalEnrichment(ctx context.Context, assetID, fileNa
 // 推导，移动/改名改变了 rel_path 却不改变 size+mtime（不会重 ingest），
 // 必须在此显式覆盖（含清空情形——文件移出作品目录即解除关联）。
 func (s *Scanner) recomputeCosAuthor(ctx context.Context, assetID, rel string) error {
-	if err := s.q.UpdateAssetCosWork(ctx, db.UpdateAssetCosWorkParams{
-		CosWork:   nullCosWork(cosWorkOf(rel)),
-		UpdatedAt: store.FormatTimestamp(s.now()),
-		AssetID:   assetID,
-	}); err != nil {
-		return fmt.Errorf("scanner: 更新 COS 作品 %s: %w", rel, err)
-	}
-	if err := s.q.DeleteAssetAuthorsByAssetID(ctx, assetID); err != nil {
-		return fmt.Errorf("scanner: 清理 COS 作者关联 %s: %w", assetID, err)
-	}
-	authorDir := firstDirSegment(rel)
-	if authorDir == "" {
+	return s.runAssetTx(ctx, func(qx *db.Queries) error {
+		nowStr := store.FormatTimestamp(s.now())
+		if err := qx.UpdateAssetCosWork(ctx, db.UpdateAssetCosWorkParams{
+			CosWork:   nullCosWork(cosWorkOf(rel)),
+			UpdatedAt: nowStr,
+			AssetID:   assetID,
+		}); err != nil {
+			return fmt.Errorf("scanner: 更新 COS 作品 %s: %w", rel, err)
+		}
+		if err := qx.DeleteAssetAuthorsByAssetID(ctx, assetID); err != nil {
+			return fmt.Errorf("scanner: 清理 COS 作者关联 %s: %w", assetID, err)
+		}
+		authorDir := firstDirSegment(rel)
+		if authorDir == "" {
+			return nil
+		}
+		authorID := authoring.GenerateCosAuthorID(authorDir)
+		if err := qx.UpsertAuthor(ctx, db.UpsertAuthorParams{
+			ID:          authorID,
+			DisplayName: authorDir,
+			Type:        authoring.AuthorTypeCos,
+			CreatedAt:   nowStr,
+			Origin:      store.OriginScanner, // 溯源章（ADR-0032）
+		}); err != nil {
+			return fmt.Errorf("scanner: upsert COS 作者 %s: %w", authorDir, err)
+		}
+		if err := qx.AddAssetAuthor(ctx, db.AddAssetAuthorParams{
+			AssetID: assetID, AuthorID: authorID,
+			CreatedAt: store.NullTimestamp(nowStr),
+			Origin:    store.OriginScanner,
+		}); err != nil {
+			return fmt.Errorf("scanner: 关联 COS 作者 %s: %w", authorDir, err)
+		}
 		return nil
-	}
-	authorID := authoring.GenerateCosAuthorID(authorDir)
-	if err := s.q.UpsertAuthor(ctx, db.UpsertAuthorParams{
-		ID:          authorID,
-		DisplayName: authorDir,
-		Type:        authoring.AuthorTypeCos,
-		CreatedAt:   store.FormatTimestamp(s.now()),
-		Origin:      store.OriginScanner, // 溯源章（ADR-0032）
-	}); err != nil {
-		return fmt.Errorf("scanner: upsert COS 作者 %s: %w", authorDir, err)
-	}
-	if err := s.q.AddAssetAuthor(ctx, db.AddAssetAuthorParams{
-		AssetID: assetID, AuthorID: authorID,
-		CreatedAt: store.NullTimestamp(store.FormatTimestamp(s.now())),
-		Origin:    store.OriginScanner,
-	}); err != nil {
-		return fmt.Errorf("scanner: 关联 COS 作者 %s: %w", authorDir, err)
-	}
-	return nil
+	})
 }
 
 // UpdateCustomSources 运行期整体替换用户自定义出处（写入端点调用；

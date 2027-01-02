@@ -48,7 +48,7 @@ func (s *Service) MoveToTrash(ctx context.Context, assetID string) error {
 	}
 	srcRel := filepath.FromSlash(row.RelPath)
 	now := s.now()
-	trashFile, metaFile, err := filing.TrashPathFor(s.cfg.DataDir, row.RelPath, now, row.AssetID)
+	trashFile, metaFile, err := filing.TrashPathInDir(s.trashRootDir(), row.RelPath, now, row.AssetID)
 	if err != nil {
 		return fail(InvalidTrashPath, "资产路径不合法", nil)
 	}
@@ -111,7 +111,7 @@ func (s *Service) openTrashMoveRoots(libRootPath, srcRel, trashFile string) (*os
 		filing.CloseRoot(libRoot)
 		return nil, nil, "", fail(MediaFileMissing, "库内文件不存在（可能已被外部移动）", nil)
 	}
-	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	trashRootPath := s.trashRootDir()
 	if err := os.MkdirAll(trashRootPath, dirPerm); err != nil {
 		filing.CloseRoot(libRoot)
 		return nil, nil, "", fail(InternalFailure, "创建回收站根目录", err)
@@ -190,15 +190,16 @@ func (s *Service) PurgeTrash(trashID string) error {
 	}
 	// stamp/<assetID>/ 子树里只有这一对文件+meta（一次删除一个文件），
 	// 整树删除顺带清掉空目录壳。
-	filing.InvalidateRestoreIntents(s.cfg.DataDir, e.Meta.LibraryID)
-	defer filing.InvalidateRestoreIntents(s.cfg.DataDir, e.Meta.LibraryID)
+	trashDir := s.trashRootDir()
+	filing.InvalidateRestoreIntentsInDir(trashDir, e.Meta.LibraryID)
+	defer filing.InvalidateRestoreIntentsInDir(trashDir, e.Meta.LibraryID)
 	if err := os.RemoveAll(filepath.Dir(e.MetaFile)); err != nil {
 		return fail(InternalFailure, "物理删除回收站条目", err)
 	}
 	// 条目永久消失：该资产缩略图缓存不再可达，联动清理（软删除→恢复
 	// 路径不清——asset_id 不变恢复后继续命中缓存，见 thumbnail/cleanup.go；
 	// 替换旧版本对应资产仍存活时也不清除活资产缩略图）。
-	filing.InvalidateRestoreIntents(s.cfg.DataDir, e.Meta.LibraryID)
+	filing.InvalidateRestoreIntentsInDir(trashDir, e.Meta.LibraryID)
 	if !assetStillAlive {
 		s.thumbs.DeleteAssetThumbs(e.Meta.AssetID)
 	}
@@ -251,16 +252,16 @@ func (s *Service) ClearTrash() error {
 			return fail(InternalFailure, "清理作者TXT作品行", err)
 		}
 	}
-	filing.InvalidateAllRestoreIntents(s.cfg.DataDir)
-	defer filing.InvalidateAllRestoreIntents(s.cfg.DataDir)
-	root := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	root := s.trashRootDir()
+	filing.InvalidateAllRestoreIntentsInDir(root)
+	defer filing.InvalidateAllRestoreIntentsInDir(root)
 	if err := os.RemoveAll(root); err != nil {
 		return fail(InternalFailure, "清空回收站", err)
 	}
 	if err := os.MkdirAll(root, dirPerm); err != nil {
 		return fail(InternalFailure, "重建回收站目录", err)
 	}
-	filing.InvalidateAllRestoreIntents(s.cfg.DataDir)
+	filing.InvalidateAllRestoreIntentsInDir(root)
 	for _, e := range entries {
 		if liveAssets[e.Meta.AssetID] {
 			continue

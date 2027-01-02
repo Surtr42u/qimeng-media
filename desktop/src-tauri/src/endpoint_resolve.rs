@@ -13,11 +13,13 @@ use crate::server_config::{normalize_server_url, ServerConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 确定性短备选端口表（与 Android `ServerAddress.FALLBACK_PORTS` 对齐）。
@@ -32,10 +34,13 @@ pub const DISCOVERY_PACKET_SIZE: usize = 96;
 pub const DISCOVERY_REQUEST_PREFIX: &str = "QIMENG_DISCOVER_V1:";
 pub const DISCOVERY_RESPONSE_PREFIX: &str = "QIMENG_SERVER_V1:";
 pub const DISCOVERY_NONCE_LEN: usize = 32;
-/// 启动追端口单次匿名探活、UDP 发现与启动解析总预算上限（毫秒，防止离线主机黑洞卡死首窗）。
+/// 启动追端口单次匿名探活、UDP 发现、首个回包提前收敛、远程回退预留与总预算上限（毫秒）。
 pub const STARTUP_PROBE_TIMEOUT_MS: u64 = 900;
 pub const DISCOVERY_TIMEOUT_MS: u64 = 800;
-pub const STARTUP_RESOLVE_TOTAL_BUDGET_MS: u64 = 2800;
+pub const DISCOVERY_EARLY_EXIT_MS: u64 = 150;
+/// 预留给步骤 ④ `fallback_urls`（Tailscale / 穿透域名）的独立预算，防局域网黑洞饿死远程回退。
+pub const STARTUP_FALLBACK_BUDGET_MS: u64 = 1000;
+pub const STARTUP_RESOLVE_TOTAL_BUDGET_MS: u64 = 3200;
 const MAX_DISCOVERED_ENDPOINTS: usize = 16;
 /// 局域网一键扫描最多返回的已验证服务端条数上限（有界）。
 pub const MAX_DISCOVERED_SERVERS: usize = 8;
@@ -297,7 +302,8 @@ pub fn discover_lan_urls(preferred_host: Option<Ipv4Addr>, timeout: Duration) ->
         SocketAddr::from((Ipv4Addr::BROADCAST, LAN_DISCOVERY_PORT)),
     );
 
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
+    let mut got_first_reply = false;
     let mut buf = [0u8; DISCOVERY_PACKET_SIZE + 1];
     let mut results = Vec::new();
     loop {
@@ -314,6 +320,14 @@ pub fn discover_lan_urls(preferred_host: Option<Ipv4Addr>, timeout: Duration) ->
         if let Some(url) = parse_discovery_response(&buf[..n], &nonce, *peer.ip()) {
             if !results.contains(&url) {
                 results.push(url);
+                if !got_first_reply {
+                    got_first_reply = true;
+                    let early_deadline =
+                        Instant::now() + Duration::from_millis(DISCOVERY_EARLY_EXIT_MS);
+                    if early_deadline < deadline {
+                        deadline = early_deadline;
+                    }
+                }
                 if results.len() >= MAX_DISCOVERED_ENDPOINTS {
                     break;
                 }
@@ -490,12 +504,19 @@ pub async fn discover_lan_servers_live() -> Vec<DiscoveredServer> {
     collect_probed_servers(outcomes, None, MAX_DISCOVERED_SERVERS)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbePhase {
+    Primary,
+    Lan,
+    Fallback,
+}
+
 async fn try_candidates<P, PFut>(
     candidates: Vec<String>,
     expected_instance_id: &str,
     should_persist_primary: bool,
     tried: &mut HashSet<String>,
-    probe_fn: &mut P,
+    mut probe_fn: P,
 ) -> Option<ResolvedEndpoint>
 where
     P: FnMut(String) -> PFut,
@@ -522,15 +543,72 @@ where
     None
 }
 
-/// 纯编排启动端点解析（注入探活与 UDP 发现函数，便于确定性单测）。
-pub async fn resolve_startup_endpoint<P, PFut, D, DFut>(
+/// 无外部依赖并发竞速探活多个候选 URL（仅用 `std::future::poll_fn` + `Pin<Box<_>>`）。
+/// 返回首个匹配 `expected_instance_id` 的端点并立即丢弃其余在途探测，避免黑洞端口串行耗尽预算。
+async fn try_candidates_concurrent<P, PFut>(
+    candidates: Vec<String>,
+    expected_instance_id: &str,
+    should_persist_primary: bool,
+    tried: &mut HashSet<String>,
+    mut probe_fn: P,
+) -> Option<ResolvedEndpoint>
+where
+    P: FnMut(String) -> PFut,
+    PFut: Future<Output = Result<String, String>>,
+{
+    let mut pending: Vec<(String, Pin<Box<PFut>>)> = Vec::new();
+    for raw in candidates {
+        let Ok(norm) = normalize_server_url(&raw) else {
+            continue;
+        };
+        if !tried.insert(norm.clone()) {
+            continue;
+        }
+        pending.push((norm.clone(), Box::pin(probe_fn(norm))));
+    }
+    if pending.is_empty() {
+        return None;
+    }
+
+    poll_fn(|cx| {
+        let mut i = 0;
+        while i < pending.len() {
+            match pending[i].1.as_mut().poll(cx) {
+                Poll::Ready(Ok(actual_id)) if actual_id == expected_instance_id => {
+                    let (url, _) = pending.swap_remove(i);
+                    return Poll::Ready(Some(ResolvedEndpoint {
+                        url,
+                        instance_id: actual_id,
+                        should_bind_instance: false,
+                        should_persist_primary,
+                    }));
+                }
+                Poll::Ready(_) => {
+                    pending.swap_remove(i);
+                }
+                Poll::Pending => {
+                    i += 1;
+                }
+            }
+        }
+        if pending.is_empty() {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+/// 分阶段启动端点解析（区分主地址/LAN/远程回退阶段以便为 `fallback_urls` 预留独立预算）。
+async fn resolve_startup_endpoint_phased<P, PFut, D, DFut>(
     cfg: &ServerConfig,
     runtime_paths: &[PathBuf],
     mut probe_fn: P,
     discover_fn: D,
 ) -> Option<ResolvedEndpoint>
 where
-    P: FnMut(String) -> PFut,
+    P: FnMut(String, ProbePhase) -> PFut,
     PFut: Future<Output = Result<String, String>>,
     D: FnOnce(Option<Ipv4Addr>) -> DFut,
     DFut: Future<Output = Vec<String>>,
@@ -543,7 +621,7 @@ where
         .filter(|s| !s.is_empty());
 
     // ① 主地址匿名探活
-    if let Ok(actual_id) = probe_fn(primary.clone()).await {
+    if let Ok(actual_id) = probe_fn(primary.clone(), ProbePhase::Primary).await {
         match expected {
             None => {
                 return Some(ResolvedEndpoint {
@@ -572,28 +650,36 @@ where
     let mut tried = HashSet::new();
     tried.insert(primary.clone());
 
-    // ② 回环主地址：先读 runtime-endpoint.json（不覆写主地址），再探确定性短备选端口
+    // ② 回环主地址：先读 runtime-endpoint.json（不覆写主地址），再并发探确定性短备选端口
     if is_loopback_url(&primary) {
         let runtime_urls: Vec<String> = runtime_paths
             .iter()
             .filter_map(|p| read_runtime_endpoint_file(p))
             .collect();
-        if let Some(found) =
-            try_candidates(runtime_urls, expected_id, false, &mut tried, &mut probe_fn).await
+        if let Some(found) = try_candidates(runtime_urls, expected_id, false, &mut tried, |u| {
+            probe_fn(u, ProbePhase::Lan)
+        })
+        .await
         {
             return Some(found);
         }
         let port_urls = candidate_port_urls(&primary);
         if let Some(found) =
-            try_candidates(port_urls, expected_id, true, &mut tried, &mut probe_fn).await
+            try_candidates_concurrent(port_urls, expected_id, true, &mut tried, |u| {
+                probe_fn(u, ProbePhase::Lan)
+            })
+            .await
         {
             return Some(found);
         }
     } else if is_private_lan_url(&primary) {
-        // ③ 私网局域网主地址：先探同主机短备选端口，再发起轻量 UDP 18421 发现
+        // ③ 私网局域网主地址：并发探同主机短备选端口（仅占 1 个超时窗），再发起轻量 UDP 18421 发现
         let port_urls = candidate_port_urls(&primary);
         if let Some(found) =
-            try_candidates(port_urls, expected_id, true, &mut tried, &mut probe_fn).await
+            try_candidates_concurrent(port_urls, expected_id, true, &mut tried, |u| {
+                probe_fn(u, ProbePhase::Lan)
+            })
+            .await
         {
             return Some(found);
         }
@@ -603,41 +689,79 @@ where
             .filter(|u| is_private_lan_url(u))
             .collect();
         if let Some(found) =
-            try_candidates(discovered, expected_id, true, &mut tried, &mut probe_fn).await
+            try_candidates_concurrent(discovered, expected_id, true, &mut tried, |u| {
+                probe_fn(u, ProbePhase::Lan)
+            })
+            .await
         {
             return Some(found);
         }
     }
 
-    // ④ 远程/备用地址兜底（不覆写已保存主地址）
-    try_candidates(
+    // ④ 远程/备用地址兜底（并发探活 + 独立预留预算，不覆写已保存主地址）
+    try_candidates_concurrent(
         cfg.fallback_urls.clone(),
         expected_id,
         false,
         &mut tried,
-        &mut probe_fn,
+        |u| probe_fn(u, ProbePhase::Fallback),
     )
     .await
 }
 
-/// 生产入口：使用真实匿名 HTTP 探活（受总预算封顶的短超时）与 `spawn_blocking` UDP `18421` 发现。
+/// 纯编排启动端点解析（注入探活与 UDP 发现函数，便于确定性单测）。
+pub async fn resolve_startup_endpoint<P, PFut, D, DFut>(
+    cfg: &ServerConfig,
+    runtime_paths: &[PathBuf],
+    mut probe_fn: P,
+    discover_fn: D,
+) -> Option<ResolvedEndpoint>
+where
+    P: FnMut(String) -> PFut,
+    PFut: Future<Output = Result<String, String>>,
+    D: FnOnce(Option<Ipv4Addr>) -> DFut,
+    DFut: Future<Output = Vec<String>>,
+{
+    resolve_startup_endpoint_phased(
+        cfg,
+        runtime_paths,
+        move |url, _phase| probe_fn(url),
+        discover_fn,
+    )
+    .await
+}
+
+/// 生产入口：使用真实匿名 HTTP 探活（并发端口探活 + 远程回退独立预留预算）与 `spawn_blocking` UDP `18421` 发现。
 pub async fn resolve_startup_config(cfg: &ServerConfig) -> Option<ResolvedEndpoint> {
     let runtime_paths = candidate_runtime_endpoint_paths();
     let probe_cap = Duration::from_millis(STARTUP_PROBE_TIMEOUT_MS);
     let discovery_cap = Duration::from_millis(DISCOVERY_TIMEOUT_MS);
-    let deadline = Instant::now() + Duration::from_millis(STARTUP_RESOLVE_TOTAL_BUDGET_MS);
-    resolve_startup_endpoint(
+    let start = Instant::now();
+    let total_deadline = start + Duration::from_millis(STARTUP_RESOLVE_TOTAL_BUDGET_MS);
+    let lan_deadline = start
+        + Duration::from_millis(
+            STARTUP_RESOLVE_TOTAL_BUDGET_MS.saturating_sub(STARTUP_FALLBACK_BUDGET_MS),
+        );
+    resolve_startup_endpoint_phased(
         cfg,
         &runtime_paths,
-        move |url| async move {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+        move |url, phase| async move {
+            let phase_deadline = match phase {
+                ProbePhase::Fallback => total_deadline,
+                ProbePhase::Primary | ProbePhase::Lan => lan_deadline,
+            };
+            let remaining = phase_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("启动追端口总预算已耗尽".to_string());
+                return Err("启动追端口阶段预算已耗尽".to_string());
             }
-            probe_instance_with_timeout(&url, remaining.min(probe_cap)).await
+            let req_cap = match phase {
+                ProbePhase::Fallback => Duration::from_millis(STARTUP_FALLBACK_BUDGET_MS),
+                ProbePhase::Primary | ProbePhase::Lan => probe_cap,
+            };
+            probe_instance_with_timeout(&url, remaining.min(req_cap)).await
         },
         move |preferred_host| async move {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = lan_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Vec::new();
             }
@@ -1121,6 +1245,97 @@ mod tests {
                 instance_id: "inst-scan-live".to_string(),
                 is_local: true,
             }]
+        );
+    }
+
+    #[test]
+    fn 备选端口并发竞速_首个匹配即胜出且不等待黑洞端口() {
+        struct PendingForever;
+        impl Future for PendingForever {
+            type Output = Result<String, String>;
+            fn poll(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+                Poll::Pending
+            }
+        }
+
+        let mut tried = HashSet::new();
+        let mut started = Vec::new();
+        let found = tauri::async_runtime::block_on(try_candidates_concurrent(
+            vec![
+                "http://192.168.1.10:18420".to_string(),
+                "http://192.168.1.10:28420".to_string(),
+                "http://192.168.1.10:38420".to_string(),
+            ],
+            "inst-home",
+            true,
+            &mut tried,
+            |url| {
+                started.push(url.clone());
+                let is_target = url == "http://192.168.1.10:38420";
+                async move {
+                    if is_target {
+                        Ok("inst-home".to_string())
+                    } else {
+                        PendingForever.await
+                    }
+                }
+            },
+        ));
+        // 三个端口全部同时启动，且无需等待黑洞端口即可命中 38420 返回。
+        assert_eq!(started.len(), 3);
+        assert_eq!(
+            found,
+            Some(ResolvedEndpoint {
+                url: "http://192.168.1.10:38420".to_string(),
+                instance_id: "inst-home".to_string(),
+                should_bind_instance: false,
+                should_persist_primary: true,
+            })
+        );
+    }
+
+    #[test]
+    fn 局域网黑洞预算隔离_仍触发fallback远程回退() {
+        assert!(STARTUP_FALLBACK_BUDGET_MS > 0);
+        assert!(STARTUP_RESOLVE_TOTAL_BUDGET_MS > STARTUP_FALLBACK_BUDGET_MS);
+
+        let cfg = ServerConfig {
+            server_url: "http://192.168.1.10:8420".to_string(),
+            instance_id: Some("inst-home".to_string()),
+            fallback_urls: vec!["https://nas.example.ts.net:8420".to_string()],
+        };
+        let mut phases = Vec::new();
+        let resolved = tauri::async_runtime::block_on(resolve_startup_endpoint_phased(
+            &cfg,
+            &[],
+            |url, phase| {
+                phases.push((url.clone(), phase));
+                async move {
+                    if phase == ProbePhase::Fallback && url == "https://nas.example.ts.net:8420" {
+                        Ok("inst-home".to_string())
+                    } else {
+                        Err("lan blackhole timeout".to_string())
+                    }
+                }
+            },
+            |_h| async { Vec::new() },
+        ));
+        assert!(phases.contains(&("http://192.168.1.10:8420".to_string(), ProbePhase::Primary)));
+        assert!(phases
+            .iter()
+            .any(|(u, p)| u == "http://192.168.1.10:18420" && *p == ProbePhase::Lan));
+        assert!(phases.contains(&(
+            "https://nas.example.ts.net:8420".to_string(),
+            ProbePhase::Fallback
+        )));
+        assert_eq!(
+            resolved,
+            Some(ResolvedEndpoint {
+                url: "https://nas.example.ts.net:8420".to_string(),
+                instance_id: "inst-home".to_string(),
+                should_bind_instance: false,
+                should_persist_primary: false,
+            })
         );
     }
 }

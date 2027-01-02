@@ -1,6 +1,9 @@
+import { useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { QueryClient } from '@tanstack/react-query'
-import { invalidateLibraryContent } from '@/lib/query-invalidation'
+import {
+  invalidateLibraryContent,
+  invalidateRespectingBackdrop,
+} from '@/lib/query-invalidation'
 import { useSSEEvents } from '@/hooks/use-sse-events'
 import {
   ASSETS_QUERY_KEY,
@@ -9,6 +12,9 @@ import {
   RANKINGS_QUERY_KEY,
   RECOMMENDATIONS_QUERY_KEY,
 } from '@/lib/query-keys'
+
+/** 突发 SSE 事件尾防抖窗口（毫秒）：批量上传/删除期间合并为一次缓存失效。 */
+const SSE_INVALIDATE_DEBOUNCE_MS = 400
 
 /**
  * SSE → Query 缓存桥（无 UI）。
@@ -24,70 +30,103 @@ import {
  * 一条不命中，跨端自动刷新整体失效）。本端操作另有 hooks 本地失效，与此处
  * 幂等重叠无害。
  *
- * 重连补偿（2026-10-01）：SSE 断线窗口（服务重启/代理超时）错过的
- * library.changed 等事件不可补发，连接（重）建立时走与事件处理完全相同的
- * 失效映射重新校验本地缓存（主流语义：重连后必须重验缓存）。首次连接也
- * 触发 = 多拉一次，幂等无害。
+ * 重连补偿：SSE 断线窗口（服务重启/代理超时）错过的 library.changed 等事件
+ * 不可补发，仅在**断线重连**（非冷启首次建连）时调用一次 invalidateLibraryContent
+ * 重验全部依赖根键（已覆盖 ASSETS/RANKINGS/RECOMMENDATIONS，不再重复失效）。
  *
  * 注意 scan.progress 不在此订阅：它是管理页专属的进度展示，由管理页
  * 自己使用 useSSEEvents 订阅（单连接由 hooks 层引用计数保证）。
  */
 
-/**
- * favorite.changed 的失效映射（ADR-0029；事件处理与重连补偿共用，禁止两处手抄）。
- * 收藏不改变资产集合（不 bump 修订号，ADR-0026 语义边界），故不碰 library.changed
- * 的库内容根键（LIBRARIES/DIRS/TAGS/…），只失效收藏数据依赖面——全部挂在 ASSETS
- * 根键下，一根覆盖：
- * - 收藏筛选流（我的页收藏 tab：favorite=true 子键）
- * - AssetDetail.isFavorite（详情收藏按钮初始态）
- * - AssetSummary.isFavorite 列表字段面（list/dir-files/total/facets 全部子键，多拉无害）
- * 推荐流不失效：十维公式无收藏维度（DOMAIN_RULES §1.1），卡片亦不展示收藏态。
- * 载荷不消费（单 assetId 精确失效收益不值复杂度，ADR-0029），整面失效重拉权威状态。
- */
-function invalidateFavoriteData(queryClient: QueryClient): void {
-  for (const key of [ASSETS_QUERY_KEY]) {
-    void queryClient.invalidateQueries({ queryKey: key })
-  }
-}
-
-/**
- * like.changed 的失效映射（ADR-0029；共用口径同上）。点赞数据依赖面三根：
- * - ASSETS 根键：AssetDetail 的 likedToday/likeCount（详情点赞按钮与计数）、
- *   AssetSummary 点赞字段面、点赞筛选流（liked=true 子键）
- * - RANKINGS：排行热度含窗口内点赞计数（DOMAIN_RULES §2），点赞即改榜——
- *   此前 query-keys「SSE 桥不失效排行」指 library.changed 范畴，点赞面例外
- * - RECOMMENDATIONS：十维含 likeScore（likeCount 归一，DOMAIN_RULES §1.1），点赞即改序
- * stats/history 无点赞字段（view/play 口径），不失效。载荷不消费（同上）。
- */
-function invalidateLikeData(queryClient: QueryClient): void {
-  for (const key of [ASSETS_QUERY_KEY, RANKINGS_QUERY_KEY, RECOMMENDATIONS_QUERY_KEY]) {
-    void queryClient.invalidateQueries({ queryKey: key })
-  }
-}
-
 export function SseBridge() {
   const queryClient = useQueryClient()
+  const hasOpenedOnceRef = useRef(false)
+  const pendingRef = useRef({
+    library: false,
+    upload: false,
+    like: false,
+    favorite: false,
+  })
+  const timerRef = useRef<number | null>(null)
+
+  const flushInvalidations = () => {
+    timerRef.current = null
+    const pending = pendingRef.current
+    const doLibrary = pending.library
+    const doUpload = pending.upload
+    const doLike = pending.like
+    const doFavorite = pending.favorite
+    pending.library = false
+    pending.upload = false
+    pending.like = false
+    pending.favorite = false
+
+    // invalidateLibraryContent 已涵盖上传/点赞/收藏全部根键，命中时不再重复失效。
+    if (doLibrary) {
+      invalidateLibraryContent(queryClient)
+      return
+    }
+    const keys = new Set<readonly unknown[]>()
+    if (doUpload) {
+      keys.add(ASSETS_QUERY_KEY)
+      keys.add(LIBRARIES_QUERY_KEY)
+      keys.add(DIRS_QUERY_KEY)
+      keys.add(RECOMMENDATIONS_QUERY_KEY)
+    }
+    if (doLike) {
+      keys.add(ASSETS_QUERY_KEY)
+      keys.add(RANKINGS_QUERY_KEY)
+      keys.add(RECOMMENDATIONS_QUERY_KEY)
+    }
+    if (doFavorite) {
+      keys.add(ASSETS_QUERY_KEY)
+    }
+    for (const key of keys) {
+      invalidateRespectingBackdrop(queryClient, key, { keepDetailActive: key === ASSETS_QUERY_KEY })
+    }
+  }
+
+  const schedule = (kind: keyof typeof pendingRef.current) => {
+    pendingRef.current[kind] = true
+    if (timerRef.current !== null) return
+    timerRef.current = window.setTimeout(flushInvalidations, SSE_INVALIDATE_DEBOUNCE_MS)
+  }
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    },
+    [],
+  )
 
   useSSEEvents({
-    onLibraryChanged: () => invalidateLibraryContent(queryClient),
-    // 载荷不消费：事件只当变更信号（见 invalidateFavoriteData/invalidateLikeData 注释）
-    onFavoriteChanged: () => invalidateFavoriteData(queryClient),
-    onLikeChanged: () => invalidateLikeData(queryClient),
+    onLibraryChanged: () => schedule('library'),
+    // 载荷不消费：事件只当变更信号（ADR-0029），尾防抖合并突发点赞/收藏变更
+    onFavoriteChanged: () => schedule('favorite'),
+    onLikeChanged: () => schedule('like'),
     onOpen: () => {
-      // 重连成功（含首次连接）：断线窗口错过的事件无法补发，整面重新校验
-      // 本地缓存——复用与事件处理完全相同的失效映射（见文件头「重连补偿」），
-      // favorite/like 面同样补偿（错过的事件同样不可追，多拉幂等无害）
+      // 首次建连跳过重连补偿，避免冷启把首页推荐/列表/分面全部重复拉两遍。
+      if (!hasOpenedOnceRef.current) {
+        hasOpenedOnceRef.current = true
+        return
+      }
+      // 断线重连后统一重验一次全量库内容（invalidateLibraryContent 已含全部子面）
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      pendingRef.current.library = false
+      pendingRef.current.upload = false
+      pendingRef.current.like = false
+      pendingRef.current.favorite = false
       invalidateLibraryContent(queryClient)
-      invalidateFavoriteData(queryClient)
-      invalidateLikeData(queryClient)
     },
     onUploadDone: () => {
-      // 本端上传已由 upload-queue-store 本地失效；这里覆盖"其他端（Android/
-      // 其他标签页）上传"的场景（含本端：事件同样送达，失效幂等）。
-      // 推荐流随新资产入库变化，一并失效
-      for (const key of [ASSETS_QUERY_KEY, LIBRARIES_QUERY_KEY, DIRS_QUERY_KEY, RECOMMENDATIONS_QUERY_KEY]) {
-        void queryClient.invalidateQueries({ queryKey: key })
-      }
+      // 本端上传已由 upload-queue-store 本地失效；这里覆盖其他端上传场景并合并突发完成帧。
+      schedule('upload')
     },
   })
 

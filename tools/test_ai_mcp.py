@@ -318,7 +318,11 @@ class McpProtocolTest(unittest.TestCase):
         thread = threading.Thread(target=run)
         thread.start()
         time.sleep(0.1)
-        cancelled.add(7)
+        server.handle_message(
+            {"jsonrpc": "2.0", "method": mcp_server.CANCEL_REQUEST_METHOD,
+             "params": {"requestId": 7}},
+            cancelled,
+        )
         thread.join(timeout=3)
         self.assertEqual(mcp_server.CALL_CANCELLED, result["error"]["code"])
 
@@ -429,6 +433,135 @@ class McpProtocolTest(unittest.TestCase):
                                    "params": {"name": "health.check", "arguments": {}}})
         self.assertEqual(cli_result, response["result"]["structuredContent"]["result"])
         self.assertNotIn(TOKEN, json.dumps(response, ensure_ascii=False))
+
+    def test_queued_write_tool_timeout_aborts_before_execution(self):
+        first_started = threading.Event()
+        release_first = threading.Event()
+        calls: list[str] = []
+        calls_lock = threading.Lock()
+
+        def execute(tool_id, payload):
+            tag = str(payload.get("targetDirectory") or "first")
+            with calls_lock:
+                calls.append(tag)
+            if tag == "first":
+                first_started.set()
+                release_first.wait(timeout=2.0)
+            return registry.get(tool_id), {"status": "applied"}
+
+        server = mcp_server.McpServer(env=self.env(), execute=execute, timeout_seconds=0.15)
+        first_resp: list[dict] = []
+
+        def run_first():
+            first_resp.append(server.handle_message(
+                {"jsonrpc": "2.0", "id": 101, "method": "tools/call",
+                 "params": {"name": "asset.organize", "arguments": {"targetDirectory": "first"}}},
+                set(),
+            ))
+
+        t1 = threading.Thread(target=run_first)
+        t1.start()
+        self.assertTrue(first_started.wait(timeout=1.0))
+
+        # 第二个写操作在 _write_tool_lock 上排队超时：必须明确标记 operationMayHaveCompleted=False，
+        # 且在首个写操作释放锁后绝不能静默执行。
+        second_resp = server.handle_message(
+            {"jsonrpc": "2.0", "id": 102, "method": "tools/call",
+             "params": {"name": "asset.organize", "arguments": {"targetDirectory": "second"}}},
+            set(),
+        )
+        self.assertEqual(mcp_server.CALL_TIMEOUT, second_resp["error"]["code"])
+        self.assertFalse(second_resp["error"]["data"]["operationMayHaveCompleted"])
+
+        release_first.set()
+        t1.join(timeout=2.0)
+        time.sleep(0.05)
+        self.assertEqual(["first"], calls)
+        self.assertEqual(mcp_server.CALL_TIMEOUT, first_resp[0]["error"]["code"])
+        self.assertTrue(first_resp[0]["error"]["data"]["operationMayHaveCompleted"])
+
+    def test_runtime_config_load_openapi_is_thread_safe_and_complete(self):
+        from ai_maintenance import execution, openapi
+        config = execution.load_config(self.env())
+        parse_count = 0
+        parse_lock = threading.Lock()
+        real_parse = openapi.parse_file
+
+        def counting_parse(path):
+            nonlocal parse_count
+            time.sleep(0.02)
+            with parse_lock:
+                parse_count += 1
+            return real_parse(path)
+
+        barrier = threading.Barrier(6)
+        results: list[tuple[str, int]] = []
+        res_lock = threading.Lock()
+
+        def worker():
+            barrier.wait()
+            sha = config.openapi_sha256
+            count = len(config.openapi_paths)
+            with res_lock:
+                results.append((sha, count))
+
+        with patch.object(openapi, "parse_file", side_effect=counting_parse):
+            threads = [threading.Thread(target=worker) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+        self.assertEqual(1, parse_count)
+        self.assertEqual(6, len(results))
+        self.assertTrue(all(sha and count > 0 for sha, count in results))
+
+    def test_tools_list_is_lazy_and_skips_openapi_parse(self):
+        server = mcp_server.McpServer(env=self.env())
+        config = server._load_config()
+        with patch.object(config, "document", side_effect=AssertionError("tools/list must not parse OpenAPI")):
+            listing = server._tools_list()
+        self.assertGreater(len(listing["tools"]), 0)
+        self.assertIsNone(config._document)
+
+    def test_decode_json_redacted_fast_path_and_escape_safety(self):
+        from ai_maintenance import client as http_client
+        marker = "aaabbbccc"
+        clean_raw = json.dumps({"items": [{"name": "ok"}]}).encode("utf-8")
+        with patch.object(http_client, "redact", wraps=http_client.redact) as mock_redact:
+            self.assertEqual({"items": [{"name": "ok"}]}, http_client._decode_json_redacted(clean_raw, marker))
+            mock_redact.assert_not_called()
+
+        leaked_raw = json.dumps({"error": f"bad {marker}"}).encode("utf-8")
+        self.assertEqual({"error": "bad <redacted>"}, http_client._decode_json_redacted(leaked_raw, marker))
+
+        escaped_raw = b'{"error": "\\u0061aabbbccc"}'
+        self.assertEqual({"error": "<redacted>"}, http_client._decode_json_redacted(escaped_raw, marker))
+
+    def test_authors_cache_reuses_within_ttl_and_invalidates_on_write(self):
+        from types import SimpleNamespace
+        from ai_maintenance import tools_query
+        tools_query.invalidate_authors_cache()
+        calls: list[str] = []
+
+        class StubClient:
+            base = "http://127.0.0.1:8420"
+            token = "demo"
+
+            def get(self, path):
+                calls.append(path)
+                if path == "/api/v1/authors":
+                    return [{"id": "a1", "type": "regular", "displayName": "Alice"}]
+                return {"authorId": "a1"}
+
+        ctx = SimpleNamespace(client=StubClient())
+        tools_query._author_detail(ctx, "a1", include_sources=False)
+        tools_query._author_detail(ctx, "a1", include_sources=False)
+        self.assertEqual(1, calls.count("/api/v1/authors"))
+
+        tools_query.invalidate_authors_cache()
+        tools_query._author_detail(ctx, "a1", include_sources=False)
+        self.assertEqual(2, calls.count("/api/v1/authors"))
+        tools_query.invalidate_authors_cache()
 
 
 if __name__ == "__main__":

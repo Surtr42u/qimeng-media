@@ -47,16 +47,18 @@ WHERE
     AND (?8 IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = ?8))
-    AND (?9 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?9) qk
+    AND (?9 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?9))
+    AND (?10 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?10) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- subset constraints (see file header).
-    AND (?10 = 0 OR EXISTS (
-        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
     AND (?11 = 0 OR EXISTS (
+        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
+    AND (?12 = 0 OR EXISTS (
         SELECT 1 FROM view_events veh
         WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
 GROUP BY au.id
@@ -72,6 +74,7 @@ type FacetAuthorCountsParams struct {
 	Source         interface{}
 	SourceIsOther  interface{}
 	AuthorID       interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	FavoriteSubset interface{}
 	HistorySubset  interface{}
@@ -102,6 +105,7 @@ func (q *Queries) FacetAuthorCounts(ctx context.Context, arg FacetAuthorCountsPa
 		arg.Source,
 		arg.SourceIsOther,
 		arg.AuthorID,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.FavoriteSubset,
 		arg.HistorySubset,
@@ -156,16 +160,18 @@ WHERE
     AND (?6 IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = ?6))
-    AND (?7 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?7) qk
+    AND (?7 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?7))
+    AND (?8 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?8) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- subset constraints (see file header).
-    AND (?8 = 0 OR EXISTS (
-        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
     AND (?9 = 0 OR EXISTS (
+        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
+    AND (?10 = 0 OR EXISTS (
         SELECT 1 FROM view_events veh
         WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
 GROUP BY ac.character_name, ac.source_name
@@ -179,6 +185,7 @@ type FacetCharacterCountsParams struct {
 	Source         interface{}
 	SourceIsOther  interface{}
 	AuthorID       interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	FavoriteSubset interface{}
 	HistorySubset  interface{}
@@ -202,6 +209,7 @@ func (q *Queries) FacetCharacterCounts(ctx context.Context, arg FacetCharacterCo
 		arg.Source,
 		arg.SourceIsOther,
 		arg.AuthorID,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.FavoriteSubset,
 		arg.HistorySubset,
@@ -254,16 +262,18 @@ WHERE a.cos_work IS NOT NULL
   AND (?6 IS NULL OR EXISTS (
       SELECT 1 FROM asset_authors aa2
       WHERE aa2.asset_id = a.asset_id AND aa2.author_id = ?6))
-  AND (?7 IS NULL OR NOT EXISTS (
-      SELECT 1 FROM json_each(?7) qk
+  AND (?7 IS NULL OR a.rowid IN (
+      SELECT rowid FROM assets_fts WHERE all_text MATCH ?7))
+  AND (?8 IS NULL OR NOT EXISTS (
+      SELECT 1 FROM json_each(?8) qk
       WHERE NOT EXISTS (
           SELECT 1 FROM assets_fts f
           WHERE f.rowid = a.rowid
             AND qimeng_search_token(f.all_text, qk.value) = 1)))
   -- subset constraints (see file header).
-  AND (?8 = 0 OR EXISTS (
-      SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
   AND (?9 = 0 OR EXISTS (
+      SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
+  AND (?10 = 0 OR EXISTS (
       SELECT 1 FROM view_events veh
       WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
 GROUP BY a.cos_work
@@ -277,6 +287,7 @@ type FacetCosWorkCountsParams struct {
 	Source         interface{}
 	SourceIsOther  interface{}
 	AuthorID       interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	FavoriteSubset interface{}
 	HistorySubset  interface{}
@@ -301,6 +312,7 @@ func (q *Queries) FacetCosWorkCounts(ctx context.Context, arg FacetCosWorkCounts
 		arg.Source,
 		arg.SourceIsOther,
 		arg.AuthorID,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.FavoriteSubset,
 		arg.HistorySubset,
@@ -358,16 +370,18 @@ WHERE
   AND (?7 IS NULL OR EXISTS (
       SELECT 1 FROM asset_authors aa2
       WHERE aa2.asset_id = a.asset_id AND aa2.author_id = ?7))
-  AND (?8 IS NULL OR NOT EXISTS (
-      SELECT 1 FROM json_each(?8) qk
+  AND (?8 IS NULL OR a.rowid IN (
+      SELECT rowid FROM assets_fts WHERE all_text MATCH ?8))
+  AND (?9 IS NULL OR NOT EXISTS (
+      SELECT 1 FROM json_each(?9) qk
       WHERE NOT EXISTS (
           SELECT 1 FROM assets_fts f
           WHERE f.rowid = a.rowid
             AND qimeng_search_token(f.all_text, qk.value) = 1)))
   -- subset constraints (see file header).
-  AND (?9 = 0 OR EXISTS (
-      SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
   AND (?10 = 0 OR EXISTS (
+      SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
+  AND (?11 = 0 OR EXISTS (
       SELECT 1 FROM view_events veh
       WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
 GROUP BY a.media_type
@@ -382,6 +396,7 @@ type FacetMediaTypeCountsParams struct {
 	Source         interface{}
 	SourceIsOther  interface{}
 	AuthorID       interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	FavoriteSubset interface{}
 	HistorySubset  interface{}
@@ -404,6 +419,7 @@ func (q *Queries) FacetMediaTypeCounts(ctx context.Context, arg FacetMediaTypeCo
 		arg.Source,
 		arg.SourceIsOther,
 		arg.AuthorID,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.FavoriteSubset,
 		arg.HistorySubset,
@@ -459,17 +475,19 @@ WHERE
     AND (?6 IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = ?6))
-    AND (?7 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?7) qk
+    AND (?7 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?7))
+    AND (?8 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?8) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- subset constraints: favorite=1 -> only favorited assets; history=1
     -- -> only assets with a kind='open' view event (see file header).
-    AND (?8 = 0 OR EXISTS (
-        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
     AND (?9 = 0 OR EXISTS (
+        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
+    AND (?10 = 0 OR EXISTS (
         SELECT 1 FROM view_events veh
         WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
 `
@@ -481,6 +499,7 @@ type FacetPartitionCountsParams struct {
 	Source         interface{}
 	SourceIsOther  interface{}
 	AuthorID       interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	FavoriteSubset interface{}
 	HistorySubset  interface{}
@@ -561,6 +580,7 @@ func (q *Queries) FacetPartitionCounts(ctx context.Context, arg FacetPartitionCo
 		arg.Source,
 		arg.SourceIsOther,
 		arg.AuthorID,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.FavoriteSubset,
 		arg.HistorySubset,
@@ -598,17 +618,19 @@ WHERE
     AND (?6 IS NULL OR EXISTS (
         SELECT 1 FROM asset_authors aa2
         WHERE aa2.asset_id = a.asset_id AND aa2.author_id = ?6))
-    AND (?7 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM json_each(?7) qk
+    AND (?7 IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH ?7))
+    AND (?8 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM json_each(?8) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- subset constraints (see file header): same two predicates as every
     -- other query in this file.
-    AND (?8 = 0 OR EXISTS (
-        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
     AND (?9 = 0 OR EXISTS (
+        SELECT 1 FROM favorites fvs WHERE fvs.asset_id = a.asset_id))
+    AND (?10 = 0 OR EXISTS (
         SELECT 1 FROM view_events veh
         WHERE veh.asset_id = a.asset_id AND veh.kind = 'open'))
 GROUP BY a.source
@@ -622,6 +644,7 @@ type FacetSourceCountsParams struct {
 	Source         interface{}
 	SourceIsOther  interface{}
 	AuthorID       interface{}
+	QFtsMatch      interface{}
 	QJson          interface{}
 	FavoriteSubset interface{}
 	HistorySubset  interface{}
@@ -648,6 +671,7 @@ func (q *Queries) FacetSourceCounts(ctx context.Context, arg FacetSourceCountsPa
 		arg.Source,
 		arg.SourceIsOther,
 		arg.AuthorID,
+		arg.QFtsMatch,
 		arg.QJson,
 		arg.FavoriteSubset,
 		arg.HistorySubset,

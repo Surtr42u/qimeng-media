@@ -209,6 +209,27 @@ class PreparePlanTest(unittest.TestCase):
         )
         self.assertEqual([3, 4], [item["workNumber"] for item in plan["groups"]])
 
+    def test_multiple_non_contiguous_gaps_assign_smallest_without_collision(self):
+        current = ["名 1.mp4", "名 3.mp4", "名 5.mp4", "x.mp4", "y.mp4"]
+        plan = plan_for([group("名", ["x.mp4"]), group("名", ["y.mp4"])], current)
+        self.assertEqual([2, 4], [item["workNumber"] for item in plan["groups"]])
+        self.assertEqual(["名 2.mp4", "名 4.mp4"], [change["targetName"] for change in plan["changes"]])
+        self.assertTrue(naming.validate_plan(plan, current)["ok"])
+
+    def test_merged_replacement_after_deleting_low_segments_fills_one(self):
+        current = ["名 3.mp4", "名 4.mp4", "名 5.mp4", "名 6.mp4", "名 7.mp4", "merged.mp4"]
+        plan = plan_for([group("名", ["merged.mp4"])], current)
+        self.assertEqual([1], [item["workNumber"] for item in plan["groups"]])
+        self.assertEqual(["名 1.mp4"], [change["targetName"] for change in plan["changes"]])
+        self.assertTrue(naming.validate_plan(plan, current)["ok"])
+
+    def test_missing_leading_numbers_batch_fills_one_then_two(self):
+        current = ["名 3.mp4", "名 4.mp4", "名 5.mp4", "名 6.mp4", "名 7.mp4", "m1.mp4", "m2.mp4"]
+        plan = plan_for([group("名", ["m1.mp4"]), group("名", ["m2.mp4"])], current)
+        self.assertEqual([1, 2], [item["workNumber"] for item in plan["groups"]])
+        self.assertEqual(["名 1.mp4", "名 2.mp4"], [change["targetName"] for change in plan["changes"]])
+        self.assertTrue(naming.validate_plan(plan, current)["ok"])
+
     def test_order_controls_page_numbers(self):
         current = ["a.png", "b.png"]
         plan = plan_for([group("名", ["a.png", "b.png"], order=["b.png", "a.png"])], current)

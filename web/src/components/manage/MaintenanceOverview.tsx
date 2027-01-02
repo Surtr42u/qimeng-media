@@ -1,16 +1,16 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ArrowDown, ArrowUp, CheckCircle2, ChevronRight, CopyCheck, Cpu, FileWarning, FolderSearch, HardDrive, Image as ImageIcon, MemoryStick, Server, Trash2, Upload, Wrench } from 'lucide-react'
-import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
-import { TIP_STYLE } from '@/components/data/chart-shared'
 import type { useMaintenanceMonitor } from '@/hooks/use-maintenance-monitor'
 import { formatBytes } from '@/lib/format'
 import { MAINTENANCE_DUPLICATES_PATH, MAINTENANCE_FILES_PATH, MAINTENANCE_UPLOAD_PATH, MAINTENANCE_STORAGE_PATH, MAINTENANCE_LOGS_PATH, MAINTENANCE_TRASH_PATH } from '@/lib/route-keys'
-import { LOCALE_ZH } from '@/lib/constants'
 import { serviceUploadPath } from '@/lib/manage-origin'
 
 type Monitor = ReturnType<typeof useMaintenanceMonitor>
 const GAUGE_CIRC = 2 * Math.PI * 44
+const SPARKLINE_WIDTH = 240
+const SPARKLINE_HEIGHT = 54
+const SPARKLINE_TOP_PAD = 8
 
 function CardHeading({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return <div className="monitor-card-head">{icon}<h3>{children}</h3></div>
@@ -22,6 +22,36 @@ export function ResourceBar({ value, label, secondary = false }: { value: number
   </div>
 }
 
+function TrafficSparkline({ points, direction, color }: { points: Monitor['points']; direction: 'rx' | 'tx'; color: string }) {
+  if (points.length === 0) return null
+  const firstAt = points[0].at
+  const lastAt = points[points.length - 1].at
+  const spanX = Math.max(1, lastAt - firstAt)
+  const maxY = Math.max(1, ...points.map(point => point[direction]))
+  const plotH = SPARKLINE_HEIGHT - SPARKLINE_TOP_PAD
+  const coords = points.map((point, idx) => {
+    const x = points.length === 1 ? (idx === 0 ? SPARKLINE_WIDTH : 0) : ((point.at - firstAt) / spanX) * SPARKLINE_WIDTH
+    const y = SPARKLINE_HEIGHT - (point[direction] / maxY) * plotH
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  })
+  if (points.length === 1) {
+    const y = SPARKLINE_HEIGHT - (points[0][direction] / maxY) * plotH
+    return (
+      <svg className="monitor-sparkline-svg" viewBox={`0 0 ${SPARKLINE_WIDTH} ${SPARKLINE_HEIGHT}`} preserveAspectRatio="none" width="100%" height="100%">
+        <circle cx={SPARKLINE_WIDTH} cy={y.toFixed(1)} r={2.5} fill={color} />
+      </svg>
+    )
+  }
+  const linePoints = coords.join(' ')
+  const areaPath = `M0,${SPARKLINE_HEIGHT} L${coords.join(' L')} L${SPARKLINE_WIDTH},${SPARKLINE_HEIGHT} Z`
+  return (
+    <svg className="monitor-sparkline-svg" viewBox={`0 0 ${SPARKLINE_WIDTH} ${SPARKLINE_HEIGHT}`} preserveAspectRatio="none" width="100%" height="100%">
+      <path d={areaPath} fill={color} fillOpacity={0.1} />
+      <polyline points={linePoints} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
 function TrafficCard({ traffic, points }: { traffic: Monitor['traffic'][number]; points: Monitor['points'] }) {
   const receive = traffic.direction === 'rx'
   const color = receive ? 'var(--qm-chart-1)' : 'var(--qm-chart-2)'
@@ -30,13 +60,7 @@ function TrafficCard({ traffic, points }: { traffic: Monitor['traffic'][number];
     <div className={`monitor-value${traffic.value == null ? ' monitor-value--waiting' : ''}`}>{traffic.value ?? traffic.waiting}{traffic.value && <small>/s</small>}</div>
     <p>近 2 分钟峰值 {traffic.peak}</p>
     <div className="monitor-sparkline" aria-hidden="true">
-      <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={points} margin={{ top: 8, right: 0, left: 0, bottom: 0 }}>
-          <XAxis dataKey="at" type="number" domain={['dataMin', 'dataMax']} hide />
-          <Tooltip {...TIP_STYLE} labelFormatter={value => new Date(Number(value)).toLocaleTimeString(LOCALE_ZH)} formatter={value => [`${formatBytes(Number(value))}/s`, traffic.label]} />
-          <Area type="monotone" dataKey={traffic.direction} stroke={color} fill={color} fillOpacity={0.1} strokeWidth={2} isAnimationActive={false} />
-        </AreaChart>
-      </ResponsiveContainer>
+      <TrafficSparkline points={points} direction={traffic.direction} color={color} />
     </div>
     <p className="monitor-footnote" title="影库服务收发的HTTP正文；重启后重新累计">本服务累计 {traffic.cumulative == null ? '—' : formatBytes(traffic.cumulative)}</p>
   </section>

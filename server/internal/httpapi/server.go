@@ -31,6 +31,7 @@ import (
 	"qimeng-media/server/internal/libraryrevision"
 	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/phashbackfill"
+	"qimeng-media/server/internal/recommendfeed"
 	"qimeng-media/server/internal/research"
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/store"
@@ -78,6 +79,10 @@ type Deps struct {
 	Conn *sql.DB
 	// Queries 是 sqlc 生成的类型安全查询集。
 	Queries *db.Queries
+	// ReadConn 可选只读数据库连接池（store.OpenReadOnly）；nil 时回落复用 Conn。
+	ReadConn *sql.DB
+	// ReadQueries 可选只读 sqlc 查询集；nil 时若 ReadConn 非空则自动构造，否则回落复用 Queries。
+	ReadQueries *db.Queries
 	// Bus 事件总线（SSE 的消息源；扫描进度/库变更经它推送）。
 	Bus *events.Bus
 	// Cfg 服务端配置（本层只读：缩略图数据目录等）。
@@ -153,6 +158,8 @@ type Server struct {
 	writes    *mediawrite.Service
 	conn      *sql.DB
 	q         *db.Queries
+	readConn  *sql.DB
+	readQ     *db.Queries
 	bus       *events.Bus
 	cfg       *config.Config
 	thumbs    *thumbnail.Generator
@@ -176,7 +183,13 @@ type Server struct {
 	sse              *events.Handler
 	scanStates       *scanStateMap // 库扫描态（内存跟踪；库表无此列，scanner 接线后回写）
 	// recommendCache 推荐流响应缓存（recommend_cache.go，2026-09-18 性能批）。
-	recommendCache *recommendCache
+	recommendCache     *recommendCache
+	dailyShown         *recommendfeed.DailyShownWriter
+	recommendPrefs     *recommendPrefsCache
+	suggestionsCache   *weightedSuggestionsCache
+	statsOverviewCache *statsOverviewCache
+	facetsCache        *facetsCache
+	allTagsCache       *allTagsCache
 	// dirs 目录树缓存（dirs_cache.go，审计 R3 2026-09-20 性能批）。
 	dirs *dirsCache
 	// startedAt 进程装配时刻（≈启动时刻）：缩略图开机回填静默窗的时间基准
@@ -274,34 +287,54 @@ func New(deps Deps) (*Server, error) {
 	if rev == nil {
 		rev = libraryrevision.NewService(deps.Queries, logger, now)
 	}
+	readConn := deps.ReadConn
+	if readConn == nil {
+		readConn = deps.Conn
+	}
+	readQ := deps.ReadQueries
+	if readQ == nil {
+		if deps.ReadConn != nil {
+			readQ = db.New(deps.ReadConn)
+		} else {
+			readQ = deps.Queries
+		}
+	}
 	s := &Server{
-		conn:             deps.Conn,
-		q:                deps.Queries,
-		bus:              deps.Bus,
-		cfg:              deps.Cfg,
-		thumbs:           deps.Thumbs,
-		scanner:          sc,
-		sysStatus:        deps.SysStatus,
-		backup:           deps.Backup,
-		metrics:          deps.Metrics,
-		secret:           deps.MediaSecret,
-		ttl:              ttl,
-		now:              now,
-		logger:           logger,
-		logStore:         deps.LogStore,
-		attach:           attach,
-		mirror:           mirror,
-		authorEdit:       authorEdit,
-		rev:              rev,
-		authState:        newAuthState(),
-		authLimit:        newAuthLimiter(authRateLimitMax, authRateLimitWindow),
-		clientLogsLimit:  newClientLogLimiter(clientLogsRatePerMinute, clientLogsRateBurst, clientLogsLimiterMaxKeys),
-		diagBundles:      deps.DiagBundles,
-		diagBundlesLimit: newTokenBucketLimiter(float64(diagBundlesRatePerHour)/3600.0, diagBundlesRateBurst, diagBundlesLimiterMaxKeys),
-		scanStates:       newScanStateMap(),
-		recommendCache:   newRecommendCache(),
-		dirs:             newDirsCache(now),
-		startedAt:        now(),
+		conn:               deps.Conn,
+		q:                  deps.Queries,
+		readConn:           readConn,
+		readQ:              readQ,
+		bus:                deps.Bus,
+		cfg:                deps.Cfg,
+		thumbs:             deps.Thumbs,
+		scanner:            sc,
+		sysStatus:          deps.SysStatus,
+		backup:             deps.Backup,
+		metrics:            deps.Metrics,
+		secret:             deps.MediaSecret,
+		ttl:                ttl,
+		now:                now,
+		logger:             logger,
+		logStore:           deps.LogStore,
+		attach:             attach,
+		mirror:             mirror,
+		authorEdit:         authorEdit,
+		rev:                rev,
+		authState:          newAuthState(),
+		authLimit:          newAuthLimiter(authRateLimitMax, authRateLimitWindow),
+		clientLogsLimit:    newClientLogLimiter(clientLogsRatePerMinute, clientLogsRateBurst, clientLogsLimiterMaxKeys),
+		diagBundles:        deps.DiagBundles,
+		diagBundlesLimit:   newTokenBucketLimiter(float64(diagBundlesRatePerHour)/3600.0, diagBundlesRateBurst, diagBundlesLimiterMaxKeys),
+		scanStates:         newScanStateMap(),
+		recommendCache:     newRecommendCache(),
+		dailyShown:         recommendfeed.NewDailyShownWriter(deps.Conn, logger),
+		recommendPrefs:     newRecommendPrefsCache(now),
+		suggestionsCache:   newWeightedSuggestionsCache(now),
+		statsOverviewCache: newStatsOverviewCache(now),
+		facetsCache:        newFacetsCache(now),
+		allTagsCache:       newAllTagsCache(),
+		dirs:               newDirsCache(now),
+		startedAt:          now(),
 	}
 	if s.diagBundles == nil {
 		bundleDir := ""
@@ -420,6 +453,7 @@ func New(deps Deps) (*Server, error) {
 					continue
 				}
 				s.invalidateRecommendCache()
+				s.invalidateReadCaches()
 				s.bumpLibraryRevision()
 				if event.LibraryChange == nil {
 					s.WarmupAfterScan()
@@ -499,13 +533,66 @@ func New(deps Deps) (*Server, error) {
 	mux.HandleFunc("GET /healthz", Healthz)
 	mux.HandleFunc("GET /readyz", s.GetApiV1Readyz)
 	// 中间件链（外→内）：流量统计 → 安全响应头 → Host 校验（DNS rebinding 防御，
-	// 403 响应也带安全头）→ 鉴权分发 → 按需 gzip 压缩（绕过 /media/* 与 SSE）。
-	s.handler = s.traffic.wrap(securityHeaders(s.hostCheck(&topRouter{s: s, api: gzipMiddleware(api)})))
+	// 403 响应也带安全头）→ 鉴权分发 → 按需 gzip 压缩 → 写操作同步失效只读缓存。
+	s.handler = s.traffic.wrap(securityHeaders(s.hostCheck(&topRouter{s: s, api: gzipMiddleware(s.cacheInvalidationMiddleware(api))})))
 	return s, nil
 }
 
 // Handler 返回完整路由与鉴权链的 http.Handler。
 func (s *Server) Handler() http.Handler { return s.handler }
+
+func (s *Server) readQueries() *db.Queries {
+	if s.readQ != nil {
+		return s.readQ
+	}
+	return s.q
+}
+
+func (s *Server) readDB() *sql.DB {
+	if s.readConn != nil {
+		return s.readConn
+	}
+	return s.conn
+}
+
+// invalidateReadCaches 统一失效受媒体库/元数据/互动变更影响的只读内存缓存。
+func (s *Server) invalidateReadCaches() {
+	s.facetsCache.invalidateAll()
+	s.statsOverviewCache.invalidate()
+	s.suggestionsCache.invalidate()
+	s.allTagsCache.invalidate()
+}
+
+// cacheInvalidationMiddleware 在 HTTP 写请求返回前同步失效对应的进程内只读缓存，
+// 消除写后立刻重读与异步事件总线订阅之间的短暂窗口。
+func (s *Server) cacheInvalidationMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			return
+		}
+		p := r.URL.Path
+		switch {
+		case p == "/api/v1/recommendations/prefs":
+			s.recommendPrefs.invalidate()
+		case p == "/api/v1/events/view":
+			s.statsOverviewCache.invalidate()
+			s.suggestionsCache.invalidate()
+			s.facetsCache.invalidateDynamic()
+		case strings.HasPrefix(p, "/api/v1/assets/") && strings.HasSuffix(p, "/like"):
+			s.statsOverviewCache.invalidate()
+			s.suggestionsCache.invalidate()
+		case strings.HasPrefix(p, "/api/v1/assets/") && strings.HasSuffix(p, "/favorite"):
+			s.statsOverviewCache.invalidate()
+			s.suggestionsCache.invalidate()
+			s.facetsCache.invalidateDynamic()
+		case strings.HasPrefix(p, "/api/v1/auth/") || p == "/api/v1/client-logs" || strings.HasPrefix(p, "/api/v1/diagnostics/"):
+			// 鉴权与日志诊断写入不影响媒体库读缓存。
+		default:
+			s.invalidateReadCaches()
+		}
+	})
+}
 
 // touchForeground 无锁记录 P0 前台活跃时间（D-08）；未装配调度器时零开销跳过。
 func (s *Server) touchForeground() {
@@ -560,5 +647,18 @@ func (s *Server) GetApiV1Events(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ShutdownSSE() {
 	if s.sse != nil {
 		s.sse.Shutdown()
+	}
+}
+
+// CloseDailyShown 在 HTTP 停接后、数据库关闭前排空并关闭推荐展示计数异步写入器（幂等）。
+func (s *Server) CloseDailyShown() {
+	if s.dailyShown != nil {
+		s.dailyShown.Close()
+	}
+}
+
+func (s *Server) flushDailyShown() {
+	if s.dailyShown != nil {
+		s.dailyShown.Flush()
 	}
 }

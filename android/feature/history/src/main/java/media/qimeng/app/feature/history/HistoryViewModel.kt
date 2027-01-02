@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -11,6 +13,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import media.qimeng.app.core.data.repository.HistoryRepository
@@ -27,6 +34,7 @@ import media.qimeng.app.core.model.APPEND_RETRY_DELAYS_MS
 import media.qimeng.app.core.model.FacetOption
 import media.qimeng.app.core.model.FacetParamKind
 import media.qimeng.app.core.model.FacetsResult
+import media.qimeng.app.core.model.GridSection
 import media.qimeng.app.core.model.HistoryQuery
 import media.qimeng.app.core.model.LIST_LOAD_FAILED_MESSAGE
 import media.qimeng.app.core.model.LIST_PAGE_SIZE
@@ -34,9 +42,24 @@ import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.PARTITION_KEY_ALL
 import media.qimeng.app.core.model.Zone
+import media.qimeng.app.core.model.groupByDateLabel
 import media.qimeng.app.core.model.zoneToHistoryParams
 import media.qimeng.app.core.model.withOtherBucketLast
+import media.qimeng.app.core.ui.component.GridCell
+import media.qimeng.app.core.ui.component.flattenGridCells
 import media.qimeng.app.feature.history.R
+
+/** 历史页后台预计算网格产物（消除翻页追加时主线程 O(N) 分组与扁平化）。 */
+data class HistoryGridContent(
+    val sections: List<GridSection> = emptyList(),
+    val cells: List<GridCell> = emptyList(),
+    val reloadTick: Int = 0,
+)
+
+private data class HistoryGridPipelineInput(
+    val items: List<MediaAsset>,
+    val reloadTick: Int,
+)
 
 /**
  * 历史页维度子集：分区/作品/角色/类型（GUIDE_UI §浏览历史 L386 芯片栏逐字顺序）。
@@ -90,6 +113,7 @@ data class HistoryUiState(
  * FavoriteMutationTracker），历史无本地变更上报点（浏览上报在详情侧、非用户显式操作），
  * 依用户原话直接不刷。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HistoryViewModel @Inject constructor(
     private val historyRepository: HistoryRepository,
@@ -104,6 +128,37 @@ class HistoryViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(HistoryUiState())
     val uiState: StateFlow<HistoryUiState> = _uiState.asStateFlow()
+
+    /** 会话内固定时间快照：保持日期分组标签稳定，不做跨日跳动。 */
+    private val sessionNowMs: Long = System.currentTimeMillis()
+
+    /** 后台派生网格分组与扁平化单元（须在 init 之前声明，防 Main.immediate 初始化顺序问题）。 */
+    val gridContent: StateFlow<HistoryGridContent> = flow {
+        var cachedItems: List<MediaAsset>? = null
+        var cachedContent: HistoryGridContent? = null
+        _uiState
+            .map { HistoryGridPipelineInput(it.items, it.reloadTick) }
+            .distinctUntilChanged()
+            .mapLatest { input ->
+                val base = if (input.items == cachedItems && cachedContent != null) {
+                    cachedContent!!
+                } else {
+                    val computed = if (input.items.isEmpty()) {
+                        HistoryGridContent()
+                    } else {
+                        val sections = input.items.groupByDateLabel(sessionNowMs) { it.lastViewedAtMs }
+                        HistoryGridContent(sections = sections, cells = flattenGridCells(sections))
+                    }
+                    cachedItems = input.items
+                    cachedContent = computed
+                    computed
+                }
+                base.copy(reloadTick = input.reloadTick)
+            }
+            .collect(::emit)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, HistoryGridContent())
 
     /**
      * 筛选代际号：筛选变化即递增。弱网下仓库响应可能乱序归位（与相册页同族缺陷，

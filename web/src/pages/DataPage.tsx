@@ -418,7 +418,7 @@ export default function DataPage() {
               >
                 <span className="data-most-viewed-rank">{idx + 1}</span>
                 <div className="data-most-viewed-thumb">
-                  {item.thumbUrl ? <img src={item.thumbUrl} alt="" loading="lazy" /> : null}
+                  {item.thumbUrl ? <img src={item.thumbUrl} alt="" loading="lazy" decoding="async" /> : null}
                   <em className={`data-type-badge is-${item.mediaType}`}>{mediaTypeShortLabel(item.mediaType)}</em>
                 </div>
                 <span className="data-most-viewed-name">{item.fileName}</span>

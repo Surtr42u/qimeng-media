@@ -41,6 +41,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.size.Size
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
 import kotlin.math.abs
@@ -61,6 +65,7 @@ import media.qimeng.app.feature.detail.video.VideoStageStateMachine
 import media.qimeng.app.feature.detail.video.isLandscapeVideoSize
 import media.qimeng.app.feature.detail.video.rememberVideoPlayerState
 import media.qimeng.app.feature.detail.video.resolveOrientationWrite
+import media.qimeng.app.feature.detail.video.stableMediaPreloadKey
 import media.qimeng.app.feature.detail.video.toScreenOrientation
 
 // ---------- 页面私有尺寸档（本文件单源；来源注释随条目） ----------
@@ -360,15 +365,25 @@ internal fun VideoStage(
     }
 
     // 海报态视频纯内存预解复用（Media3 DefaultPreloadManager，仅前 2s 入 SampleQueue，严禁落盘/不建 MediaCodec）：
-    // 严守 Lane P1 + NORMAL 内存 + 非 SLOW 弱网 + 非计费网门控，切入播放时优先复用预解复用 MediaSource 秒开；
-    // 不再并发触发 VideoHeadPrefetchCache，杜绝对同一视频双发 HTTP 请求。
-    LaunchedEffect(asset.id, asset.origUrl, asset.subtitles, startPositionMs, stageMode, videoPlayerPool) {
-        val url = asset.origUrl ?: return@LaunchedEffect
+    // 1. 先经 VIDEO_SWIPE_SETTLE_DELAY_MS 落稳防抖，快滑连续视频时零构造、零 reset()、零无效 HTTP Range 流；
+    // 2. Effect 键剥离轮换的 exp/sig，避免后台 SWR 刷新重置已就绪的预加载源（仍通过 rememberUpdatedState 取最新签名 URL）。
+    val latestOrigUrl by rememberUpdatedState(asset.origUrl)
+    val latestSubtitles by rememberUpdatedState(asset.subtitles)
+    val stableOrigKey = remember(asset.origUrl) { asset.origUrl?.let(::stableMediaPreloadKey) }
+    val stableSubtitleKeys = remember(asset.subtitles) {
+        asset.subtitles.map { sub ->
+            listOf(sub.lang, sub.format, sub.label, sub.isDefault, stableMediaPreloadKey(sub.url))
+        }
+    }
+    LaunchedEffect(asset.id, stableOrigKey, stableSubtitleKeys, startPositionMs, stageMode, videoPlayerPool) {
+        if (stableOrigKey == null) return@LaunchedEffect
         if (stageMode != VideoStageMode.POSTER) return@LaunchedEffect
+        delay(DetailPreloadPolicy.VIDEO_SWIPE_SETTLE_DELAY_MS)
+        val url = latestOrigUrl ?: return@LaunchedEffect
         videoPlayerPool?.preloadPosterVideo(
             ownerId = ownerId,
             uri = url,
-            subtitles = asset.subtitles,
+            subtitles = latestSubtitles,
             startPositionMs = startPositionMs,
         )
     }
@@ -576,9 +591,21 @@ internal fun VideoStage(
             // 出现；加载完成后的 letterbox 底仍是调用方打底的 backdrop（K1 单源口径不动：
             // 本占位只作用于未就绪瞬间，不参与稳态渲染）。
             // 错误底保留 backdrop（K1 既有口径：对齐旧版海报透出 qmColorBg，不在本翼扩权）。
-            // 单档 1024px 策略 v5 下，列表与详情共享同一 thumbUrl，直接单层渲染即可。
+            // 单档 1024px 策略 v5 下，与 DetailScreen 加载期预览及邻位视频海报预热统一使用
+            // Size.ORIGINAL + allowHardware(true)，命中同一 Coil MemoryCache 键避免重复解码与闪跳。
+            val posterRequest = remember(asset.thumbUrl, context) {
+                asset.thumbUrl?.let { thumbUrl ->
+                    ImageRequest.Builder(context)
+                        .data(thumbUrl)
+                        .size(Size.ORIGINAL)
+                        .allowHardware(true)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                }
+            }
             AsyncImage(
-                model = asset.thumbUrl,
+                model = posterRequest,
                 contentDescription = stringResource(R.string.detail_media_stage),
                 contentScale = ContentScale.Fit,
                 placeholder = ColorPainter(MaterialTheme.colorScheme.secondaryContainer),

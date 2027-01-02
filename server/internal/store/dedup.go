@@ -97,30 +97,9 @@ func ListDuplicateGroups(ctx context.Context, exec SQLExecutor, filter Duplicate
 
 	whereClause, args := buildDuplicateGroupHaving(filter)
 	var page DuplicateGroupPage
-	summarySQL := `
-WITH dup_groups AS (
-    SELECT a.content_sha256 AS sha,
-           MAX(a.size_bytes) AS size_bytes,
-           (COUNT(*) - 1) * MAX(a.size_bytes) AS reclaimable
-    FROM assets a
-    JOIN libraries l ON l.id = a.library_id
-    WHERE l.enabled = 1
-      AND a.content_sha256 IS NOT NULL
-      AND a.content_sha256 <> ''
-    GROUP BY a.content_sha256
-    HAVING COUNT(*) >= 2` + whereClause + `
-)
-SELECT CAST(COUNT(*) AS INTEGER), COALESCE(CAST(SUM(reclaimable) AS INTEGER), 0)
-FROM dup_groups`
-	if err := exec.QueryRowContext(ctx, summarySQL, args...).Scan(&page.TotalGroups, &page.ReclaimableBytes); err != nil {
-		return DuplicateGroupPage{}, fmt.Errorf("store: 统计重复分组总数: %w", err)
-	}
-	if page.TotalGroups == 0 {
-		return page, nil
-	}
-
-	pageArgs := append(append([]any{}, args...), filter.Limit, filter.Offset)
-	pageSQL := `
+	// 单趟 GROUP BY（命中 0033 覆盖索引 idx_assets_content_sha256_cover）同时流式累计
+	// TotalGroups/ReclaimableBytes 并截取 [Offset, Offset+Limit) 分页窗口，消除原两次全表 GROUP BY。
+	querySQL := `
 SELECT a.content_sha256,
        MAX(a.size_bytes) AS size_bytes,
        (COUNT(*) - 1) * MAX(a.size_bytes) AS reclaimable
@@ -131,11 +110,10 @@ WHERE l.enabled = 1
   AND a.content_sha256 <> ''
 GROUP BY a.content_sha256
 HAVING COUNT(*) >= 2` + whereClause + `
-ORDER BY reclaimable DESC, a.content_sha256 ASC
-LIMIT ? OFFSET ?`
-	rows, err := exec.QueryContext(ctx, pageSQL, pageArgs...)
+ORDER BY reclaimable DESC, a.content_sha256 ASC`
+	rows, err := exec.QueryContext(ctx, querySQL, args...)
 	if err != nil {
-		return DuplicateGroupPage{}, fmt.Errorf("store: 分页查询重复分组: %w", err)
+		return DuplicateGroupPage{}, fmt.Errorf("store: 查询重复分组: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -147,9 +125,14 @@ LIMIT ? OFFSET ?`
 		if err := rows.Scan(&g.ContentSHA256, &g.SizeBytes, &g.ReclaimableBytes); err != nil {
 			return DuplicateGroupPage{}, fmt.Errorf("store: 扫描重复分组行: %w", err)
 		}
-		groupIndex[g.ContentSHA256] = len(groups)
-		hashes = append(hashes, g.ContentSHA256)
-		groups = append(groups, g)
+		idx := page.TotalGroups
+		page.TotalGroups++
+		page.ReclaimableBytes += g.ReclaimableBytes
+		if idx >= filter.Offset && len(groups) < filter.Limit {
+			groupIndex[g.ContentSHA256] = len(groups)
+			hashes = append(hashes, g.ContentSHA256)
+			groups = append(groups, g)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return DuplicateGroupPage{}, fmt.Errorf("store: 遍历重复分组: %w", err)

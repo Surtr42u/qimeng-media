@@ -2,7 +2,7 @@
 -- Recheck complete eligibility after concurrent deletion/library/COS changes.
 -- name: ListRecommendationPageSummaries :many
 SELECT a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-       a.created_at, a.source, a.duration_ms,
+       a.created_at, a.source, a.cos_work, a.duration_ms,
        EXISTS(SELECT 1 FROM favorites f WHERE f.asset_id = a.asset_id) AS is_favorite,
        (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count
 FROM json_each(sqlc.arg(asset_ids_json)) p

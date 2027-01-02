@@ -71,6 +71,8 @@ func (s *Service) ReconcileOrphans(ctx context.Context, dryRun bool) (thumbnail.
 	if !dryRun {
 		s.orphanMu.Lock()
 		s.lastOrphanAt = s.now()
+		s.lastOrphanEpoch = s.epoch.Load()
+		s.lastOrphanNeedFollowup = report.SkippedActiveFiles > 0 || report.SkippedFreshFiles > 0
 		s.orphanMu.Unlock()
 	}
 	s.logOrphanReport(dryRun, report, time.Since(wallStart))
@@ -104,15 +106,17 @@ func (s *Service) collectValidThumbPaths(ctx context.Context, reconciler OrphanR
 }
 
 // maybeReconcileOrphans 在全量回填成功完成后按冷却间隔触发后台孤儿清理：
-// 进程启动后的首次全量回填完成立即执行（自动回收 v4→v5 历史旧缓存），其后受冷却节流。
-func (s *Service) maybeReconcileOrphans(ctx context.Context) {
+// 进程启动后的首次全量回填完成立即执行（自动回收 v4→v5 历史旧缓存）；
+// 其后仅在冷却期满且库/缓存自上次清理以来确有变更（或上次留有新鲜/活跃跳过项）时才执行，
+// 空闲态零扫库、零遍历 thumbs/ 目录树。
+func (s *Service) maybeReconcileOrphans(ctx context.Context, mutatedThisRun bool) {
 	if ctx.Err() != nil {
 		return
 	}
 	if _, ok := s.thumbs.(OrphanReconciler); !ok {
 		return
 	}
-	if !s.orphanCooldownElapsed() {
+	if !s.shouldRunPeriodicOrphanReconcile(mutatedThisRun) {
 		return
 	}
 	if _, err := s.ReconcileOrphans(ctx, false); err != nil && ctx.Err() == nil {
@@ -120,9 +124,11 @@ func (s *Service) maybeReconcileOrphans(ctx context.Context) {
 	}
 }
 
-func (s *Service) orphanCooldownElapsed() bool {
+func (s *Service) shouldRunPeriodicOrphanReconcile(mutatedThisRun bool) bool {
 	s.orphanMu.Lock()
 	last := s.lastOrphanAt
+	lastEpoch := s.lastOrphanEpoch
+	needFollowup := s.lastOrphanNeedFollowup
 	s.orphanMu.Unlock()
 	if last.IsZero() {
 		return true
@@ -131,7 +137,13 @@ func (s *Service) orphanCooldownElapsed() bool {
 	if interval <= 0 {
 		interval = orphanReconcileInterval
 	}
-	return s.now().Sub(last) >= interval
+	if s.now().Sub(last) < interval {
+		return false
+	}
+	if mutatedThisRun || needFollowup {
+		return true
+	}
+	return s.epoch.Load() != lastEpoch
 }
 
 func (s *Service) logOrphanReport(dryRun bool, r thumbnail.ReconcileReport, elapsed time.Duration) {

@@ -20,16 +20,206 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/search"
 	"qimeng-media/server/internal/store/db"
 )
+
+const (
+	facetsCacheMaxEntries = 64
+	facetsDynamicCacheTTL = 15 * time.Second
+)
+
+type facetCacheKey struct {
+	rev            int64
+	includeCos     int64
+	cosOnly        int64
+	mediaType      string
+	charactersJSON string
+	cosWork        string
+	authorID       string
+	source         string
+	sourceIsOther  int64
+	qJSON          string
+	favoriteSubset int64
+	historySubset  int64
+}
+
+type facetsCacheEntry struct {
+	payload []byte
+	etag    string
+	dynamic bool
+	at      time.Time
+	used    uint64
+}
+
+type facetsCache struct {
+	mu      sync.Mutex
+	entries map[facetCacheKey]facetsCacheEntry
+	gen     uint64
+	dynGen  uint64
+	seq     uint64
+	now     func() time.Time
+	sf      singleflight.Group
+}
+
+func newFacetsCache(now func() time.Time) *facetsCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &facetsCache{
+		entries: make(map[facetCacheKey]facetsCacheEntry),
+		now:     now,
+	}
+}
+
+func (c *facetsCache) get(key facetCacheKey) (facetsCacheEntry, bool) {
+	if c == nil {
+		return facetsCacheEntry{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok {
+		return facetsCacheEntry{}, false
+	}
+	if e.dynamic && c.now().Sub(e.at) >= facetsDynamicCacheTTL {
+		delete(c.entries, key)
+		return facetsCacheEntry{}, false
+	}
+	c.seq++
+	e.used = c.seq
+	c.entries[key] = e
+	return e, true
+}
+
+func (c *facetsCache) generations() (uint64, uint64) {
+	if c == nil {
+		return 0, 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen, c.dynGen
+}
+
+func (c *facetsCache) put(key facetCacheKey, gen, dynGen uint64, entry facetsCacheEntry) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gen != c.gen || (entry.dynamic && dynGen != c.dynGen) {
+		return
+	}
+	now := c.now()
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= facetsCacheMaxEntries {
+		var oldestKey facetCacheKey
+		var oldestSeq uint64
+		first := true
+		for k, e := range c.entries {
+			if e.dynamic && now.Sub(e.at) >= facetsDynamicCacheTTL {
+				delete(c.entries, k)
+				continue
+			}
+			if first || e.used < oldestSeq {
+				oldestKey, oldestSeq, first = k, e.used, false
+			}
+		}
+		if len(c.entries) >= facetsCacheMaxEntries && !first {
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.seq++
+	entry.at = now
+	entry.used = c.seq
+	c.entries[key] = entry
+}
+
+func (c *facetsCache) invalidateAll() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = make(map[facetCacheKey]facetsCacheEntry)
+	c.gen++
+	c.dynGen++
+}
+
+func (c *facetsCache) invalidateDynamic() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, e := range c.entries {
+		if e.dynamic {
+			delete(c.entries, k)
+		}
+	}
+	c.dynGen++
+}
+
+func nullStrValue(v any) string {
+	if ns, ok := v.(sql.NullString); ok && ns.Valid {
+		return ns.String
+	}
+	return ""
+}
+
+func buildFacetCacheKey(rev int64, f facetFilters) facetCacheKey {
+	return facetCacheKey{
+		rev:            rev,
+		includeCos:     f.includeCos,
+		cosOnly:        f.cosOnly,
+		mediaType:      nullStrValue(f.mediaType),
+		charactersJSON: nullStrValue(f.charactersJson),
+		cosWork:        nullStrValue(f.cosWork),
+		authorID:       nullStrValue(f.authorID),
+		source:         nullStrValue(f.source),
+		sourceIsOther:  f.sourceIsOther,
+		qJSON:          nullStrValue(f.qJson),
+		favoriteSubset: f.favoriteSubset,
+		historySubset:  f.historySubset,
+	}
+}
+
+func weakETagFromBytes(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return `W/"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func ifNoneMatchWeakMatches(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	want := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, part := range strings.Split(header, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == want {
+			return true
+		}
+	}
+	return false
+}
 
 // partitionFlags 把 partition 枚举映射成 facets/browse 共用的两旗形态
 // （facets.sql 文件头注释的映射契约：all→1/0、regular→0/0、cos→0/1）。
@@ -64,6 +254,7 @@ type facetFilters struct {
 	authorID       any
 	source         any
 	sourceIsOther  int64
+	qFtsMatch      any
 	qJson          any
 	favoriteSubset int64
 	historySubset  int64
@@ -98,7 +289,9 @@ func newFacetFilters(params gen.GetApiV1AssetsFacetsParams) facetFilters {
 		}
 	}
 	if params.Q != nil && *params.Q != "" {
-		f.qJson = jsonString(search.ParseQuery(*params.Q))
+		tokens := search.ParseQuery(*params.Q)
+		f.qJson = jsonString(tokens)
+		f.qFtsMatch = nullStr(search.BuildFTSMatch(tokens))
 	}
 	// 子集约束（非四维之一，openapi 端点 description）：favorite=1 → 只
 	// 统计收藏资产，history=1 → 只统计有 open 事件的资产；对全部四维（含
@@ -139,6 +332,61 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 	isRegularPartition := params.Partition != nil && *params.Partition == gen.PartitionRegular
 	ctx := r.Context()
 
+	entry, err := s.loadFacetsCached(ctx, f, isCosPartition, isRegularPartition)
+	if err != nil {
+		s.internalErr(w, "聚合相册候选", err)
+		return
+	}
+	w.Header().Set("ETag", entry.etag)
+	if ifNoneMatchWeakMatches(r.Header.Get("If-None-Match"), entry.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", contentTypeJSON)
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(entry.payload); err != nil {
+		s.logger.WarnContext(ctx, "写出 facets 响应失败", "error", err)
+	}
+}
+
+func (s *Server) loadFacetsCached(ctx context.Context, f facetFilters, isCosPartition, isRegularPartition bool) (facetsCacheEntry, error) {
+	if s.facetsCache == nil {
+		return s.computeFacetsEntry(ctx, f, isCosPartition, isRegularPartition)
+	}
+	var rev int64
+	if s.rev != nil {
+		if r, err := s.rev.Get(ctx); err == nil {
+			rev = r
+		}
+	}
+	key := buildFacetCacheKey(rev, f)
+	if entry, ok := s.facetsCache.get(key); ok {
+		return entry, nil
+	}
+	gen, dynGen := s.facetsCache.generations()
+	sfKey := fmt.Sprintf("%d|%d|%d|%d|%d|%q|%q|%q|%q|%q|%d|%q|%d|%d",
+		gen, dynGen, key.rev, key.includeCos, key.cosOnly, key.mediaType,
+		key.charactersJSON, key.cosWork, key.authorID, key.source,
+		key.sourceIsOther, key.qJSON, key.favoriteSubset, key.historySubset)
+	v, err, _ := s.facetsCache.sf.Do(sfKey, func() (any, error) {
+		if entry, ok := s.facetsCache.get(key); ok {
+			return entry, nil
+		}
+		entry, err := s.computeFacetsEntry(ctx, f, isCosPartition, isRegularPartition)
+		if err != nil {
+			return facetsCacheEntry{}, err
+		}
+		s.facetsCache.put(key, gen, dynGen, entry)
+		return entry, nil
+	})
+	if err != nil {
+		return facetsCacheEntry{}, err
+	}
+	return v.(facetsCacheEntry), nil
+}
+
+func (s *Server) computeFacetsEntry(ctx context.Context, f facetFilters, isCosPartition, isRegularPartition bool) (facetsCacheEntry, error) {
+	rq := s.readQueries()
 	var (
 		partRow    db.FacetPartitionCountsRow
 		srcRows    []db.FacetSourceCountsRow
@@ -152,13 +400,14 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(facetQueryConcurrency)
 	g.Go(func() error {
-		row, err := s.q.FacetPartitionCounts(ctx, db.FacetPartitionCountsParams{
+		row, err := rq.FacetPartitionCounts(ctx, db.FacetPartitionCountsParams{
 			MediaType:      f.mediaType,
 			CharactersJson: f.charactersJson,
 			CosWork:        f.cosWork,
 			Source:         f.source,
 			SourceIsOther:  f.sourceIsOther,
 			AuthorID:       f.authorID,
+			QFtsMatch:      f.qFtsMatch,
 			QJson:          f.qJson,
 			FavoriteSubset: f.favoriteSubset,
 			HistorySubset:  f.historySubset,
@@ -175,13 +424,14 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 	// 与原串行版取值完全一致。
 	if !isCosPartition {
 		g.Go(func() error {
-			rows, err := s.q.FacetSourceCounts(ctx, db.FacetSourceCountsParams{
+			rows, err := rq.FacetSourceCounts(ctx, db.FacetSourceCountsParams{
 				MediaType:      f.mediaType,
 				CharactersJson: f.charactersJson,
 				CosWork:        f.cosWork,
 				Source:         f.source,
 				SourceIsOther:  f.sourceIsOther,
 				AuthorID:       f.authorID,
+				QFtsMatch:      f.qFtsMatch,
 				QJson:          f.qJson,
 				FavoriteSubset: f.favoriteSubset,
 				HistorySubset:  f.historySubset,
@@ -195,7 +445,7 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 	}
 	if !isRegularPartition {
 		g.Go(func() error {
-			rows, err := s.q.FacetAuthorCounts(ctx, db.FacetAuthorCountsParams{
+			rows, err := rq.FacetAuthorCounts(ctx, db.FacetAuthorCountsParams{
 				IncludeCos:     f.includeCos,
 				CosOnly:        f.cosOnly,
 				MediaType:      f.mediaType,
@@ -204,6 +454,7 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 				Source:         f.source,
 				SourceIsOther:  f.sourceIsOther,
 				AuthorID:       f.authorID,
+				QFtsMatch:      f.qFtsMatch,
 				QJson:          f.qJson,
 				FavoriteSubset: f.favoriteSubset,
 				HistorySubset:  f.historySubset,
@@ -217,13 +468,14 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 	}
 	if !isCosPartition {
 		g.Go(func() error {
-			rows, err := s.q.FacetCharacterCounts(ctx, db.FacetCharacterCountsParams{
+			rows, err := rq.FacetCharacterCounts(ctx, db.FacetCharacterCountsParams{
 				IncludeCos:     f.includeCos,
 				CosOnly:        f.cosOnly,
 				MediaType:      f.mediaType,
 				Source:         f.source,
 				SourceIsOther:  f.sourceIsOther,
 				AuthorID:       f.authorID,
+				QFtsMatch:      f.qFtsMatch,
 				QJson:          f.qJson,
 				FavoriteSubset: f.favoriteSubset,
 				HistorySubset:  f.historySubset,
@@ -237,13 +489,14 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 	}
 	if !isRegularPartition {
 		g.Go(func() error {
-			rows, err := s.q.FacetCosWorkCounts(ctx, db.FacetCosWorkCountsParams{
+			rows, err := rq.FacetCosWorkCounts(ctx, db.FacetCosWorkCountsParams{
 				IncludeCos:     f.includeCos,
 				CosOnly:        f.cosOnly,
 				MediaType:      f.mediaType,
 				Source:         f.source,
 				SourceIsOther:  f.sourceIsOther,
 				AuthorID:       f.authorID,
+				QFtsMatch:      f.qFtsMatch,
 				QJson:          f.qJson,
 				FavoriteSubset: f.favoriteSubset,
 				HistorySubset:  f.historySubset,
@@ -256,7 +509,7 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 		})
 	}
 	g.Go(func() error {
-		rows, err := s.q.FacetMediaTypeCounts(ctx, db.FacetMediaTypeCountsParams{
+		rows, err := rq.FacetMediaTypeCounts(ctx, db.FacetMediaTypeCountsParams{
 			IncludeCos:     f.includeCos,
 			CosOnly:        f.cosOnly,
 			CharactersJson: f.charactersJson,
@@ -264,6 +517,7 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 			Source:         f.source,
 			SourceIsOther:  f.sourceIsOther,
 			AuthorID:       f.authorID,
+			QFtsMatch:      f.qFtsMatch,
 			QJson:          f.qJson,
 			FavoriteSubset: f.favoriteSubset,
 			HistorySubset:  f.historySubset,
@@ -275,15 +529,23 @@ func (s *Server) GetApiV1AssetsFacets(w http.ResponseWriter, r *http.Request, pa
 		return nil
 	})
 	if err := g.Wait(); err != nil {
-		s.internalErr(w, "聚合相册候选", err)
-		return
+		return facetsCacheEntry{}, err
 	}
-	writeJSON(w, http.StatusOK, gen.AssetFacets{
+	body := gen.AssetFacets{
 		Partitions: facetPartitionBuckets(partRow),
 		Authors:    facetAuthorBuckets(srcRows, authorRows, isCosPartition, isRegularPartition),
 		Characters: facetCharacterBuckets(charRows, workRows, isCosPartition, isRegularPartition),
 		Types:      facetMediaTypeBuckets(typeRows),
-	})
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return facetsCacheEntry{}, fmt.Errorf("序列化 facets 响应: %w", err)
+	}
+	return facetsCacheEntry{
+		payload: payload,
+		etag:    weakETagFromBytes(payload),
+		dynamic: f.favoriteSubset != 0 || f.historySubset != 0,
+	}, nil
 }
 
 // facetPartitionBuckets 分区栏：固定 all/regular/cos 三项。分区维排自身=

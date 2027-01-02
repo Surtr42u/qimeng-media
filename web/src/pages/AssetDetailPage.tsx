@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { ChevronLeft, ChevronRight, PanelRightClose, PanelRightOpen, Pencil, Star, ThumbsUp } from 'lucide-react'
 import {
@@ -10,7 +10,6 @@ import {
 } from '@/hooks/use-assets'
 import { useDwellReport } from '@/hooks/use-dwell-report'
 import { useProgress, useTimelineTags } from '@/hooks/use-progress'
-import VideoPlayer from '@/components/media/video-player'
 import ImageViewer from '@/components/media/image-viewer'
 import { FullscreenTransition } from '@/components/media/FullscreenTransition'
 import { PRELOAD_AROUND } from '@/lib/image-viewer-math'
@@ -23,6 +22,8 @@ import { LoadingHint } from '@/components/ui/loading-hint'
 import { formatBytes, formatCount, formatShortDate } from '@/lib/format'
 import { assetDetailWithSearch, assetEdit, readAssetNavState, readBackdropKey, type OverlayDetailState } from '@/lib/route-keys'
 import { ensureSessionId } from '@/hooks/use-session'
+
+const VideoPlayer = lazy(() => import('@/components/media/video-player'))
 
 /**
  * 资产详情页（/app/asset/:assetId，首页/相册卡片点击进入）。
@@ -41,6 +42,9 @@ import { ensureSessionId } from '@/hooks/use-session'
  * 编码兼容提示条已按用户拍板移除（2026-09-05：用户浏览器可直放 hevc，
  * 提示条是常驻噪声；播放器播放失败时由 ArtPlayer 自身错误态兜底）。
  */
+
+/** 连续视频间快速切换停稳窗口（毫秒）：跳过中间视频的 ArtPlayer 构造、媒体流与解码器初始化。 */
+const VIDEO_SWITCH_SETTLE_MS = 150
 
 /** 已看完判定（协议明文口径，客户端推导）：lastPositionSeconds >= durationMs/1000 */
 function isWatched(
@@ -64,12 +68,13 @@ export default function AssetDetailPage() {
   // 翻成 'success'（isPending/isLoading 同拍为 false）——旧门 tagsLoading 拦不住：
   // 新 detail 到货 key 翻转重挂播放器时会以旧资产 tags 首挂（ArtPlayer 打点仅
   // 构造时消费 → 进度条定格旧打点、seek 落到旧时间戳）。守卫必须是
-  // isPending || isPlaceholderData（契约详见 hooks/use-progress.ts useTimelineTags）
+  // isPending || isPlaceholderData（契约详见 hooks/use-progress.ts useTimelineTags）。
+  // 仅视频启用时间轴标签查询，图片/动图不再多发一次无效请求。
   const {
     data: timelineTags,
     isPending: tagsPending,
     isPlaceholderData: tagsPlaceholder,
-  } = useTimelineTags(assetId)
+  } = useTimelineTags(assetId, d?.mediaType === 'video')
   const reportView = useReportView()
   // 进度上报：tick=播放中心跳（5s 节流）、flush=暂停/卸载立即上报（hooks/use-progress.ts）；
   // 占位窗口停门（enabled=false），防上一资产的播放位置错记进 URL 新资产
@@ -205,6 +210,38 @@ export default function AssetDetailPage() {
     overlayRef.current?.scrollTo(0, 0)
   }, [assetId])
 
+  // 连续视频间快速切换（左右箭头/按钮连点）：立即卸载旧 VideoPlayer 以中止旧视频流并释放解码器，
+  // 先呈目标封面，停稳 VIDEO_SWITCH_SETTLE_MS 后再构造新 ArtPlayer；首次进入视频或从图片切入零延迟。
+  const [settledVideoKey, setSettledVideoKey] = useState<string | null>(null)
+  const lastConfirmedVideoRef = useRef<string | null>(null)
+  const activeVideoKey =
+    d && !isPlaceholderData && d.mediaType === 'video'
+      ? `${d.id ?? assetId}:${d.contentVersion ?? 1}`
+      : null
+  const isNonVideoReady = Boolean(d && !isPlaceholderData && d.mediaType !== 'video')
+
+  useEffect(() => {
+    if (isNonVideoReady) {
+      lastConfirmedVideoRef.current = null
+      setSettledVideoKey(null)
+      return
+    }
+    if (!activeVideoKey) return
+    const prevKey = lastConfirmedVideoRef.current
+    // 仅在真正 settle 时更新 lastConfirmedVideoRef，且仅依赖原始值 [activeVideoKey, isNonVideoReady]：
+    // 避免 150ms 窗内 SWR/点赞/SSE 刷新换对象引用取消定时器后永久卡死封面。
+    if (!prevKey || prevKey === activeVideoKey) {
+      lastConfirmedVideoRef.current = activeVideoKey
+      setSettledVideoKey(activeVideoKey)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      lastConfirmedVideoRef.current = activeVideoKey
+      setSettledVideoKey(activeVideoKey)
+    }, VIDEO_SWITCH_SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [activeVideoKey, isNonVideoReady])
+
   if (!d) {
     // 仅直达冷启动（无任何缓存/占位数据）可达：换件期间 useAssetDetail 的
     // keepPreviousData 占位不会走到这里（不闪「加载中…」）
@@ -216,6 +253,13 @@ export default function AssetDetailPage() {
   }
 
   const isVideo = d.mediaType === 'video'
+  const videoReadyToMount =
+    isVideo &&
+    activeVideoKey !== null &&
+    !tagsPending &&
+    !tagsPlaceholder &&
+    settledVideoKey === activeVideoKey
+  const videoPosterUrl = isVideo && !isPlaceholderData ? (d.thumbUrl ?? undefined) : undefined
 
   return (
     <div ref={overlayRef} className="page asset-overlay" id="page-asset">
@@ -234,30 +278,41 @@ export default function AssetDetailPage() {
         <div className="detail-main">
           <div className="asset-stage">
             {isVideo ? (
-              // F2·P1-1 挂载闸：tags isPending || isPlaceholderData 不挂播放器
-              // （防新播放器以旧资产 tags 首挂定格，契约见 useTimelineTags 注释）；
-              // 占位窗口很短，舞台显示加载行过渡
-              tagsPending || tagsPlaceholder ? (
-                <LoadingHint />
+              // F2·P1-1 挂载闸 + 连续视频切换停稳闸：tags 未就绪或快速连切期间不挂 ArtPlayer，
+              // 优先显示目标封面避免白屏/加载闪烁并跳过中间视频的流与解码器初始化。
+              !videoReadyToMount ? (
+                videoPosterUrl ? (
+                  <img
+                    className="asset-video-poster"
+                    src={videoPosterUrl}
+                    alt={d.fileName ?? ''}
+                    loading="eager"
+                    decoding="async"
+                  />
+                ) : (
+                  <LoadingHint />
+                )
               ) : (
-                <VideoPlayer
-                  key={`${d.id ?? assetId}:${d.contentVersion ?? 1}`}
-                  src={d.origUrl ?? ''}
-                  poster={d.thumbUrl ?? undefined}
-                  startTime={startTime}
-                  highlights={(timelineTags ?? [])
-                    .filter((t) => t.timeMillis != null)
-                    .map((t) => ({ time: (t.timeMillis ?? 0) / 1000, text: t.name ?? '' }))}
-                  onTimeUpdate={progress.tick}
-                  onPause={progress.flush}
-                  onPlay={reportPlay}
-                  subtitles={d.subtitles ?? []}
-                  webFullscreen={viewerOpen}
-                  onWebFullscreenChange={setViewerOpen}
-                  onPrev={onPrevNeighbor}
-                  onNext={onNextNeighbor}
-                  position={viewerPosition}
-                />
+                <Suspense fallback={<LoadingHint />}>
+                  <VideoPlayer
+                    key={activeVideoKey}
+                    src={d.origUrl ?? ''}
+                    poster={d.thumbUrl ?? undefined}
+                    startTime={startTime}
+                    highlights={(timelineTags ?? [])
+                      .filter((t) => t.timeMillis != null)
+                      .map((t) => ({ time: (t.timeMillis ?? 0) / 1000, text: t.name ?? '' }))}
+                    onTimeUpdate={progress.tick}
+                    onPause={progress.flush}
+                    onPlay={reportPlay}
+                    subtitles={d.subtitles ?? []}
+                    webFullscreen={viewerOpen}
+                    onWebFullscreenChange={setViewerOpen}
+                    onPrev={onPrevNeighbor}
+                    onNext={onNextNeighbor}
+                    position={viewerPosition}
+                  />
+                </Suspense>
               )
             ) : d.origUrl ? (
               // E5：图片/动图包裹点击态，点击打开自研查看器（原件直链直显，
@@ -371,8 +426,9 @@ export default function AssetDetailPage() {
             挂载 FullscreenTransition 保持全屏深色过渡，避免舞台闪烁跳回详情小窗。 */}
       {viewerOpen ? (
         isVideo ? (
-          tagsPending || tagsPlaceholder ? (
+          !videoReadyToMount ? (
             <FullscreenTransition
+              posterUrl={videoPosterUrl}
               onClose={() => setViewerOpen(false)}
               onPrev={onPrevNeighbor}
               onNext={onNextNeighbor}

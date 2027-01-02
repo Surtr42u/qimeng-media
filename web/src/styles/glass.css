@@ -1239,7 +1239,12 @@ button.save-btn {
 
 /* ============ §7 媒体卡（首页卡片流 / 相册 / 收藏 / 搜索结果共用） ============ */
 
-.card { cursor: pointer; min-width: 0; transition: transform var(--qm-duration-fast) var(--qm-ease-out); }
+.card {
+  cursor: pointer;
+  min-width: 0;
+  contain: layout style;
+  transition: transform var(--qm-duration-fast) var(--qm-ease-out);
+}
 .card:hover { transform: translateY(-2px); }
 
 .card--cover {
@@ -2108,6 +2113,12 @@ button.pill.detail-tag-manage { cursor: pointer; }
   width: 100%;
   height: var(--stage-max-h);
 }
+.asset-video-poster {
+  width: 100%;
+  height: var(--stage-max-h);
+  object-fit: contain;
+  display: block;
+}
 
 /* ArtPlayer 官方底栏与播控体系现代毛玻璃美化（对标 Bilibili / 现代流媒体） */
 .art-video-player .art-bottom {
@@ -2866,13 +2877,13 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 
 /* ============ §12 动效体系 ============ */
 
-/* ---- 卡片进场 stagger：fade + 8px 上移，档差 36ms，第 14 张起封顶 504ms ----
+/* ---- 卡片进场 stagger：仅首屏前 12 张带入场动画，避免无限滚动新页出现 468ms 空白延迟 ----
    backwards：延迟期保持 from 帧不闪现；transform/opacity 不参与布局，静止零漂移 */
 @keyframes qm-card-in {
   from { opacity: 0; transform: translateY(8px) scale(0.985); }
   to { opacity: 1; transform: none; }
 }
-.grid > .card, .media-grid > .card {
+.grid > .card:nth-child(-n+12), .media-grid > .card:nth-child(-n+12) {
   animation: qm-card-in var(--qm-duration-base) var(--qm-ease-out) backwards;
 }
 .grid > .card:nth-child(2), .media-grid > .card:nth-child(2) { animation-delay: 36ms; }
@@ -2886,8 +2897,8 @@ li.dir-file-row.ms-row-selected { background: var(--qm-hover); }
 .grid > .card:nth-child(10), .media-grid > .card:nth-child(10) { animation-delay: 324ms; }
 .grid > .card:nth-child(11), .media-grid > .card:nth-child(11) { animation-delay: 360ms; }
 .grid > .card:nth-child(12), .media-grid > .card:nth-child(12) { animation-delay: 396ms; }
-.grid > .card:nth-child(13), .media-grid > .card:nth-child(13) { animation-delay: 432ms; }
-.grid > .card:nth-child(n+14), .media-grid > .card:nth-child(n+14) { animation-delay: 468ms; }
+/* 相册第 2 个及以后的日期分区不再重复 stagger 进场（filter-card 同为 section，用兄弟选择器避免误伤首组） */
+.album-group ~ .album-group > .media-grid > .card { animation: none; }
 
 /* radix 弹层 data-state 进出场（confirm/标签弹窗/popover/select）：
    只用 opacity + scale/translateY；居中面板 keyframes 复算 translate(-50%,-50%)；

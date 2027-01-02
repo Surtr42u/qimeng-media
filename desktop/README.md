@@ -54,7 +54,7 @@ npm run build     # 出包（产物在 src-tauri/target/release/bundle/）
 
 ## 行为说明
 
-- **保存前实例探活、一键局域网发现与启动自动追端口（`T-08`）**：设置窗（`ui/setup.html`，对齐三端 `Obsidian Clean` 暗/浅玻璃风格）提供 `discover_lan_servers` 一键局域网扫描（复用本机 `runtime-endpoint.json` 与 UDP `18421` 发现并逐个匿名探活 `/api/v1/instance`，首次无配置自动静默扫、点击候选胶囊回填主地址）；提交地址（含可选备用地址 `fallback_urls`）后在 Rust 侧发起匿名 `GET /api/v1/instance`（5 秒超时、禁用重定向、64 KiB 上限，校验 HTTP 200 与非空 `instanceId` 并落盘 `server.json` 的 `instance_id`），失败不覆盖既有配置；无 `--server-url` 直接启动且主地址不可达时按回环 `runtime-endpoint.json` / 短备选端口（`8420/18420/28420/38420`）/ UDP `18421` / `fallback_urls` 追端口，所有候选均须先匿名校验 `instanceId == cfg.instance_id` 后方更新 `ServerState`。
+- **保存前实例探活、一键局域网发现与启动自动追端口（`T-08`）**：设置窗（`ui/setup.html`，对齐三端 `Obsidian Clean` 暗/浅玻璃风格）提供 `discover_lan_servers` 一键局域网扫描（复用本机 `runtime-endpoint.json` 与 UDP `18421` 发现并逐个匿名探活 `/api/v1/instance`，首次无配置自动静默扫、点击候选胶囊回填主地址）；提交地址（含可选备用地址 `fallback_urls`）后在 Rust 侧复用共享 `OnceLock<reqwest::Client>` 发起匿名 `GET /api/v1/instance`（5 秒超时、禁用重定向、64 KiB 上限，校验 HTTP 200 与非空 `instanceId` 并落盘 `server.json` 的 `instance_id`），失败不覆盖既有配置；无 `--server-url` 直接启动且主地址不可达时经 `std::future::poll_fn` 并发追探回环 `runtime-endpoint.json` / 短备选端口（`8420/18420/28420/38420`）/ UDP `18421`（首条合法回包后 `150ms` 早退）/ `fallback_urls`，总预算 `STARTUP_RESOLVE_TOTAL_BUDGET_MS = 3200ms`（LAN 阶段上限 `2200ms`、备用端专用 `STARTUP_FALLBACK_BUDGET_MS = 1000ms`），所有候选均须先匿名校验 `instanceId == cfg.instance_id` 后方更新 `ServerState`。无边框主窗预置 `#111216` 底色防首帧白闪，`Cargo.toml` 启用 `[profile.release]` 体积裁剪。
 - **完整 origin 导航与子窗守卫**：主窗与受管子窗的 `on_navigation` 与 `on_new_window` 均按完整 origin `(scheme, host, port_or_known_default)` 校验（处理 `http:80` / `https:443` 等价，保留 `about:blank` 兜底，拒绝跨 scheme、不同端口、不同主机与非法 scheme）。
 - **切换服务器自动关闭旧子窗**：探活成功并更新 `ServerState` 后、跳转主窗前，遍历关闭全部非 `main`、非 `setup` 子窗口，避免切服残留旧服原件子窗（`WindowEvent::Destroyed` 仅在主窗与设置窗均不存在时退出）。
 - **CSP（2026-09-20 审计 R14）**：`tauri.conf.json` 的 CSP 只注入本地页
@@ -77,10 +77,10 @@ desktop/
     ├── capabilities/       # ACL：core:default 最小权限
     ├── icons/              # `npm run icon` 生成，勿手工编辑
     └── src/
-        ├── main.rs             # 窗口/托盘/命令编排 + 启动追端口 + 主/子窗守卫 + 切服关子窗
-        ├── diag.rs             # 壳侧生命周期诊断落盘（exe 旁 qimeng-shell.log，不入库）
-        ├── endpoint_resolve.rs # 回环 runtime-endpoint.json / 短备选端口 / UDP 18421 / fallback_urls 同 instanceId 追端口（带单测）
-        ├── probe.rs            # 保存前与启动追端口匿名 /api/v1/instance 探活与响应校验（带单测）
+        ├── main.rs             # 窗口/托盘/命令编排 + #111216 底色 + 启动追端口 + 主/子窗守卫 + 切服关子窗
+        ├── diag.rs             # 壳侧生命周期诊断落盘（2 MiB 轮转，exe 旁 qimeng-shell.log 失败回退 app_log_dir，不入库）
+        ├── endpoint_resolve.rs # 回环 runtime-endpoint.json / 短备选端口 / UDP 18421（150ms 早退）/ fallback_urls 并发追端口（带单测）
+        ├── probe.rs            # 共享 OnceLock<reqwest::Client> 匿名 /api/v1/instance 探活与响应校验（带单测）
         ├── server_config.rs    # 地址规范化 + 完整 origin 导航守卫纯函数 + server.json（兼容旧单字段与 instance_id/fallback_urls）
         └── titlebar.js         # 无边框窗口的顶栏注入脚本（见下方跨仓契约）
 ```

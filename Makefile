@@ -200,7 +200,7 @@ server-test: ## all server tests (-race runs in CI; no gcc on Windows host)
 	cd server && go test ./... -count=1
 
 server-linux-amd64: ## cross-compile x86_64 server for NAS/Docker (build/linux/amd64/qimeng-server)
-	cd server && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o ../build/linux/amd64/qimeng-server ./cmd/qimeng
+	cd server && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o ../build/linux/amd64/qimeng-server ./cmd/qimeng
 
 web-build: ## build web dist (web/dist; server SPA hosting depends on it, fallback page without it)
 	npm --prefix web run build
@@ -214,8 +214,14 @@ web-test: ## web checks (tsc + oxlint; build + lint combo)
 	npm --prefix web run lint
 
 docker-build: ## build amd64 image via deploy/Dockerfile (arm64 = on-demand, M7+ backlog)
+	@echo "Staging build/docker-ctx (qimeng-server, web-dist, config-docker.yaml)..."
+	@mkdir -p build/docker-ctx
+	@test -f build/linux/amd64/qimeng-server || $(MAKE) --no-print-directory server-linux-amd64
+	@test -d web/dist || $(MAKE) --no-print-directory web-build
+	@cp build/linux/amd64/qimeng-server build/docker-ctx/qimeng-server
+	@rm -rf build/docker-ctx/web-dist && cp -a web/dist build/docker-ctx/web-dist
+	@cp deploy/config-docker.yaml build/docker-ctx/config-docker.yaml
 	@echo "Building amd64 image (context: build/docker-ctx, see deploy/README.md)..."
-	test -f build/docker-ctx/qimeng-server || { echo "missing build/docker-ctx/qimeng-server - run: make server-linux-amd64 && assemble ctx per deploy/README.md"; exit 1; }
 	docker build -f deploy/Dockerfile -t qimeng-media:1.0 build/docker-ctx
 	@echo "NOTE: arm64 image is on-demand backlog (PROJECT_PLAN M7+); deploy README has the recipe."
 

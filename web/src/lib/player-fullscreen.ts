@@ -160,10 +160,10 @@ export function attachFullscreenChrome(
   }
 
   const reveal = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return
+    if (event.pointerType !== 'mouse' || (!art.fullscreen && !art.fullscreenWeb)) return
     const rect = player.getBoundingClientRect()
     const nearBottom = event.clientY >= rect.bottom - FULLSCREEN_REVEAL_EDGE_PX
-    player.classList.toggle('qimeng-controls-hover', nearBottom && (art.fullscreen || art.fullscreenWeb))
+    player.classList.toggle('qimeng-controls-hover', nearBottom)
     if (nearBottom) art.controls.show = true
   }
   const leave = () => player.classList.remove('qimeng-controls-hover')

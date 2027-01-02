@@ -183,11 +183,17 @@ func TestPeriodicOrphanReconcileCooldownAndCleanClose(t *testing.T) {
 	if got := thumbs.calls.Load(); got != 1 {
 		t.Fatalf("冷却期内不应重复孤儿对账，得到 %d", got)
 	}
-	// 越过冷却期后触发第二次对账。
+	// 越过冷却期但库与缓存均无任何变更：空闲跳过，避免每小时空转扫描 thumbs/。
 	now = now.Add(31 * time.Minute)
 	svc.reconcile(context.Background())
+	if got := thumbs.calls.Load(); got != 1 {
+		t.Fatalf("空闲无变更时应跳过孤儿对账，得到 %d", got)
+	}
+	// 库变更推进 epoch 后越过冷却期即触发第二次对账。
+	svc.Notify()
+	svc.reconcile(context.Background())
 	if got := thumbs.calls.Load(); got != 2 {
-		t.Fatalf("越过冷却期后应触发第 2 次孤儿对账，得到 %d", got)
+		t.Fatalf("库变更且越过冷却期后应触发第 2 次孤儿对账，得到 %d", got)
 	}
 
 	// 验证 Run/Wait 随 ctx 取消干净收齐。

@@ -31,12 +31,12 @@ import { ASSETS_QUERY_KEY } from '@/lib/query-keys'
 export type AssetTimelineTag = TimelineTag
 
 /** 时间轴标签列表（按时间升序——进度条打点渲染与回看跳转依赖稳定时间序） */
-export function useTimelineTags(assetId?: string) {
+export function useTimelineTags(assetId?: string, enabled = true) {
   return useQuery({
     queryKey: [...ASSETS_QUERY_KEY, 'timeline-tags', assetId],
-    queryFn: () =>
-      unwrapSdkResult(getApiV1AssetsByAssetIdTimelineTags({ path: { assetId: assetId! } })),
-    enabled: !!assetId,
+    queryFn: ({ signal }) =>
+      unwrapSdkResult(getApiV1AssetsByAssetIdTimelineTags({ path: { assetId: assetId! }, signal })),
+    enabled: !!assetId && enabled,
     // F2：详情→详情换件换键重取期间保留上一件的标签占位（与 useAssetDetail
     // 同款 TanStack v5 keepPreviousData 模式，web/src/hooks/use-assets.ts 先例）
     // ——不闪「标签空一拍」。P1-1 契约（消费方必读）：占位期 v5 把 status 乐观

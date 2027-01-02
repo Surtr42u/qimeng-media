@@ -94,6 +94,10 @@ function ViewerCanvas({
   const gesture = useRef<Gesture | null>(null)
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null)
   const singleTapTimer = useRef<number | null>(null)
+  const rafIdRef = useRef<number | null>(null)
+  const pendingTransformRef = useRef<Transform | null>(null)
+  const canvasRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null)
+  const baseSizeRef = useRef<{ w: number; h: number } | null>(null)
   // 事件回调要读「当前 transform」：经 effect 同步（渲染期写 ref 属禁用模式；
   // effect 每渲染跑一次，事件里读到的是上一帧已提交值，对本交互足够）
   const transformRef = useRef(transform)
@@ -101,31 +105,80 @@ function ViewerCanvas({
     transformRef.current = transform
   })
 
-  useEffect(
-    () => () => {
-      if (singleTapTimer.current !== null) window.clearTimeout(singleTapTimer.current)
-    },
-    [],
-  )
+  const refreshRects = useCallback(() => {
+    const canvasRect = canvasRef.current?.getBoundingClientRect()
+    canvasRectRef.current = canvasRect
+      ? { left: canvasRect.left, top: canvasRect.top, width: canvasRect.width, height: canvasRect.height }
+      : null
+    const imgRect = imgRef.current?.getBoundingClientRect()
+    const scale = transformRef.current.scale || 1
+    baseSizeRef.current = imgRect ? { w: imgRect.width / scale, h: imgRect.height / scale } : null
+  }, [])
 
-  /** 当前 transform 下图片的 scale=1 基准视觉尺寸（rect ÷ 倍率，同参照系相除）。
-   *  useCallback 空依赖稳定化：只读 ref，供下方滚轮监听器以稳定身份引用
-   *  （否则每次渲染换函数身份，exhaustive-deps 会迫使监听器重挂）。 */
+  const scheduleTransform = useCallback((next: Transform) => {
+    transformRef.current = next
+    pendingTransformRef.current = next
+    if (rafIdRef.current !== null) return
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null
+      const pending = pendingTransformRef.current
+      pendingTransformRef.current = null
+      if (pending) setTransform(pending)
+    })
+  }, [])
+
+  const cancelScheduledTransform = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = null
+    }
+    pendingTransformRef.current = null
+  }, [])
+
+  useEffect(() => {
+    refreshRects()
+    window.addEventListener('resize', refreshRects, { passive: true })
+    return () => {
+      window.removeEventListener('resize', refreshRects)
+      if (singleTapTimer.current !== null) window.clearTimeout(singleTapTimer.current)
+      cancelScheduledTransform()
+    }
+  }, [refreshRects, cancelScheduledTransform])
+
+  /** 当前 transform 下图片的 scale=1 基准视觉尺寸（优先读缓存 rect，未缓存时回退测量）。 */
   const measureBase = useCallback((): { w: number; h: number } => {
+    if (baseSizeRef.current && baseSizeRef.current.w > 0 && baseSizeRef.current.h > 0) {
+      return baseSizeRef.current
+    }
     const rect = imgRef.current?.getBoundingClientRect()
     const scale = transformRef.current.scale || 1
-    return { w: (rect?.width ?? 0) / scale, h: (rect?.height ?? 0) / scale }
+    const measured = { w: (rect?.width ?? 0) / scale, h: (rect?.height ?? 0) / scale }
+    if (measured.w > 0 && measured.h > 0) baseSizeRef.current = measured
+    return measured
   }, [])
 
   const measureViewport = useCallback((): { w: number; h: number } => {
+    if (canvasRectRef.current && canvasRectRef.current.width > 0) {
+      return { w: canvasRectRef.current.width, h: canvasRectRef.current.height }
+    }
     const rect = canvasRef.current?.getBoundingClientRect()
+    if (rect) {
+      canvasRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    }
     return { w: rect?.width ?? 0, h: rect?.height ?? 0 }
   }, [])
 
-  /** 画布局部坐标（clientX/Y − 画布 rect 左上，纯视觉坐标相减） */
+  /** 画布局部坐标（clientX/Y − 缓存画布 rect 左上，避免高频 pointermove 强制同步布局） */
   const localPoint = useCallback((clientX: number, clientY: number): Point => {
-    const rect = canvasRef.current?.getBoundingClientRect()
-    return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) }
+    let rect = canvasRectRef.current
+    if (!rect) {
+      const measured = canvasRef.current?.getBoundingClientRect()
+      rect = measured
+        ? { left: measured.left, top: measured.top, width: measured.width, height: measured.height }
+        : { left: 0, top: 0, width: 0, height: 0 }
+      if (measured) canvasRectRef.current = rect
+    }
+    return { x: clientX - rect.left, y: clientY - rect.top }
   }, [])
 
   /** 鼠标滚轮缩放（2026-10-04 用户拍板新增，桌面端交互）：native 非被动监听——
@@ -142,18 +195,20 @@ function ViewerCanvas({
       const start = transformRef.current
       const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, start.scale * factor))
       if (scale === start.scale) return
-      setTransform(focusPreservingTransform(
+      scheduleTransform(focusPreservingTransform(
         start, scale, localPoint(e.clientX, e.clientY), { x: 0, y: 0 },
         measureViewport(), measureBase(),
       ))
     }
     canvas.addEventListener('wheel', onWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', onWheel)
-  }, [localPoint, measureViewport, measureBase])
+  }, [localPoint, measureViewport, measureBase, scheduleTransform])
 
   /** 双击缩放切换：>1x 还原，否则放大到 1.8x（绕点击点，保焦点公式=共享
    *  focusPreservingTransform，双击无中点漂移传 0） */
   const toggleZoom = (point: Point) => {
+    cancelScheduledTransform()
+    refreshRects()
     const t = transformRef.current
     setAnimate(true)
     if (t.scale > 1) {
@@ -194,6 +249,7 @@ function ViewerCanvas({
   /** 横滑收尾：右滑=上一件、左滑=下一件；不足阈值或无对应邻项回弹。
    *  换件路径不复位 transform——外层按 key=src 重挂画布自动归零 */
   const finishSwipe = (dx: number) => {
+    cancelScheduledTransform()
     if (dx > SWIPE_SWITCH_PX && onPrev) {
       onPrev()
       return
@@ -213,6 +269,7 @@ function ViewerCanvas({
     } catch {
       // 指针已失效的竞态：捕获失败不阻塞手势（事件仍会派发到画布）
     }
+    refreshRects()
     const point = localPoint(e.clientX, e.clientY)
     pointers.current.set(e.pointerId, point)
     const pts = [...pointers.current.values()]
@@ -262,7 +319,7 @@ function ViewerCanvas({
       // 保焦点（一般式）=共享 focusPreservingTransform（焦点=起始双指中点，
       // 中点漂移 = mid−startMid），公式行为由 image-viewer-math.test.ts 锁定
       const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, g.start.scale * (dist / g.startDist)))
-      setTransform(focusPreservingTransform(
+      scheduleTransform(focusPreservingTransform(
         g.start, scale, g.focal,
         { x: mid.x - g.startMid.x, y: mid.y - g.startMid.y },
         g.viewport, g.base,
@@ -280,10 +337,10 @@ function ViewerCanvas({
       g.mode = g.start.scale > 1 || (!onPrev && !onNext) ? 'pan' : 'swipe'
     }
     if (g.mode === 'pan') {
-      setTransform(clampOffset(g.start.scale, g.start.x + dx, g.start.y + dy, g.base, g.viewport))
+      scheduleTransform(clampOffset(g.start.scale, g.start.x + dx, g.start.y + dy, g.base, g.viewport))
     } else {
       // swipe 只跟横向（纵向不跟，换件是横滑语义）
-      setTransform({ scale: g.start.scale, x: dx, y: 0 })
+      scheduleTransform({ scale: g.start.scale, x: dx, y: 0 })
     }
   }
 
@@ -293,6 +350,11 @@ function ViewerCanvas({
     const g = gesture.current
     gesture.current = null // 捏合抬一指/平移抬手：整段手势结束，保留当前 transform
     if (!g) return
+    if (pendingTransformRef.current) {
+      const pending = pendingTransformRef.current
+      cancelScheduledTransform()
+      setTransform(pending)
+    }
     const point = localPoint(e.clientX, e.clientY)
     if (g.mode === 'pending') handleTap(point)
     else if (g.mode === 'swipe') finishSwipe(point.x - g.startMid.x)
@@ -304,6 +366,7 @@ function ViewerCanvas({
     pointers.current.delete(e.pointerId)
     const g = gesture.current
     gesture.current = null
+    cancelScheduledTransform()
     // F2·P3a：系统打断（pointercancel，如来电/手势导航接管）的手势与 pointup
     // 非 pending 路径同口径清 lastTap——残留的首击记录会把下一次抬手误判成
     // 双击缩放

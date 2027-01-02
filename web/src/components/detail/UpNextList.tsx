@@ -79,7 +79,7 @@ export function UpNextList({
         </button>
       </div>
       {isError && <QueryNotice message="推荐读取失败" retained={items.length > 0} busy={isFetching} onRetry={() => { void refetch() }} />}
-      <div key={`${assetId}:${seed}`} className="upnext-list" ref={listRef} tabIndex={0} role="region" aria-label="接下来播放列表" aria-busy={isFetching}>
+      <div className="upnext-list" ref={listRef} tabIndex={0} role="region" aria-label="接下来播放列表" aria-busy={isFetching}>
         {items.map((a, i) => {
           const targetTo = assetDetailWithSearch(a.id, search)
           const linkState: OverlayDetailState = { ids: navIds, index: i, ...(backdrop ? { backdrop } : {}) }
@@ -104,7 +104,7 @@ export function UpNextList({
               onPointerDown={(event) => prefetch(a.id, event.pointerType, event.button)}
             >
               <span className="upnext-thumb">
-                {a.thumbUrl ? <img src={a.thumbUrl} alt={a.fileName ?? ''} loading="lazy" /> : null}
+                {a.thumbUrl ? <img src={a.thumbUrl} alt={a.fileName ?? ''} loading="lazy" decoding="async" /> : null}
                 {a.mediaType === 'video' && a.durationMs ? (
                   <i className="upnext-dur">{formatDuration(a.durationMs)}</i>
                 ) : null}

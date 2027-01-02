@@ -36,15 +36,34 @@ func TestScannerConfig(t *testing.T) {
 }
 
 func TestScannerConfigInvalidAndFallback(t *testing.T) {
-	for _, interval := range []string{"0s", "-1m"} {
-		t.Run(interval, func(t *testing.T) {
+	for _, interval := range []string{"off", "OFF", "0", "0s"} {
+		t.Run("watch_enabled_off_"+interval, func(t *testing.T) {
 			t.Setenv("QIMENG_SCANNER_POLL_INTERVAL", interval)
+			t.Setenv("QIMENG_SCANNER_WATCH_ENABLED", "true")
 			cfg, err := Load("")
-			if err != nil || cfg.Scanner.PollInterval != DefaultScannerPollInterval {
-				t.Fatalf("非正间隔须兜底: cfg=%+v err=%v", cfg, err)
+			if err != nil || cfg.Scanner.PollInterval != 0 {
+				t.Fatalf("watch 启用时 %q 应关闭定期轮询: cfg=%+v err=%v", interval, cfg, err)
 			}
 		})
 	}
+	for _, interval := range []string{"off", "0", "0s", "-1m"} {
+		t.Run("watch_disabled_fallback_"+interval, func(t *testing.T) {
+			t.Setenv("QIMENG_SCANNER_POLL_INTERVAL", interval)
+			t.Setenv("QIMENG_SCANNER_WATCH_ENABLED", "false")
+			cfg, err := Load("")
+			if err != nil || cfg.Scanner.PollInterval != DefaultScannerPollInterval {
+				t.Fatalf("watch 关闭时非正间隔须兜底: cfg=%+v err=%v", cfg, err)
+			}
+		})
+	}
+	t.Run("negative_fallback_with_watch", func(t *testing.T) {
+		t.Setenv("QIMENG_SCANNER_POLL_INTERVAL", "-1m")
+		t.Setenv("QIMENG_SCANNER_WATCH_ENABLED", "true")
+		cfg, err := Load("")
+		if err != nil || cfg.Scanner.PollInterval != DefaultScannerPollInterval {
+			t.Fatalf("负间隔须兜底: cfg=%+v err=%v", cfg, err)
+		}
+	})
 	for _, key := range []string{"QIMENG_SCANNER_POLL_INTERVAL", "QIMENG_SCANNER_WATCH_ENABLED"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, "invalid")
@@ -53,9 +72,14 @@ func TestScannerConfigInvalidAndFallback(t *testing.T) {
 			}
 		})
 	}
-	path := writeYAML(t, "scanner:\n  poll_interval: 0s\n")
+	path := writeYAML(t, "scanner:\n  poll_interval: 0s\n  watch_enabled: false\n")
 	cfg, err := Load(path)
 	if err != nil || cfg.Scanner.PollInterval != DefaultScannerPollInterval {
-		t.Fatalf("YAML 零间隔须兜底: cfg=%+v err=%v", cfg, err)
+		t.Fatalf("YAML watch 关闭且零间隔须兜底: cfg=%+v err=%v", cfg, err)
+	}
+	pathWatch := writeYAML(t, "scanner:\n  poll_interval: 0s\n  watch_enabled: true\n")
+	cfg, err = Load(pathWatch)
+	if err != nil || cfg.Scanner.PollInterval != 0 {
+		t.Fatalf("YAML watch 启用且零间隔应关闭定期轮询: cfg=%+v err=%v", cfg, err)
 	}
 }

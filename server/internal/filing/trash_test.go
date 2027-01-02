@@ -28,6 +28,20 @@ func TestTrashPathForLayout(t *testing.T) {
 	}
 }
 
+func TestTrashPathInDir(t *testing.T) {
+	trash, meta, err := TrashPathInDir("/media/.qimeng-trash", "作者/a.jpg", delAt, "asset-2")
+	if err != nil {
+		t.Fatalf("TrashPathInDir 报错: %v", err)
+	}
+	wantTrash := filepath.Join("/media/.qimeng-trash", stamp(delAt), "asset-2", "作者", "a.jpg")
+	if trash != wantTrash || meta != wantTrash+TrashMetaSuffix {
+		t.Fatalf("TrashPathInDir = (%q, %q), want %q", trash, meta, wantTrash)
+	}
+	if _, _, err := TrashPathInDir("", "a.jpg", delAt, "asset-2"); err == nil {
+		t.Fatal("空回收站根目录应被拒")
+	}
+}
+
 func TestTrashPathForStampPadding(t *testing.T) {
 	early := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC) // UnixNano 为 18 位
 	trash, _, err := TrashPathFor("/data", "a.jpg", early, "x")

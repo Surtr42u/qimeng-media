@@ -8,6 +8,9 @@ on:
     - cron: '17 3 * * 1'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   privacy:
     runs-on: ubuntu-latest
@@ -55,7 +58,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with: { node-version: 24 }
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: '${{ matrix.directory }}/package-lock.json'
       - run: npm ci --ignore-scripts
       - run: npm audit --audit-level=high
   cargo-vulnerabilities:
@@ -66,7 +72,15 @@ jobs:
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with: { toolchain: '1.90.0' }
-      - run: cargo install cargo-audit --locked --version 0.22.2
+      - name: 缓存 cargo-audit 二进制（按版本键控，避免每次从源码编译）
+        id: cache-cargo-audit
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-rust-1.90.0-cargo-audit-0.22.2
+      - name: 安装固定版本 cargo-audit
+        if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --locked --version 0.22.2
       - run: cargo audit --file desktop/src-tauri/Cargo.lock
   dependency-review:
     if: github.event_name == 'pull_request'

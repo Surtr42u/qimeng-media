@@ -131,8 +131,7 @@ func TestSPAServedFromDist(t *testing.T) {
 		}
 	}
 
-	// 随包字体：显式 font/woff2（Go 内置表与精简镜像的 mime.types 不含该扩展名，
-	// 不声明会被嗅探成 application/octet-stream）；字体不是 hash 文件名 → no-cache。
+	// 随包字体：显式 font/woff2 + immutable 长缓存，避免随包中文字体在弱网下反复重下。
 	{
 		resp := get(t, "/fonts/test.woff2")
 		body := readAll(t, resp)
@@ -142,8 +141,8 @@ func TestSPAServedFromDist(t *testing.T) {
 		if ct := resp.Header.Get("Content-Type"); ct != "font/woff2" {
 			t.Errorf("woff2 Content-Type = %q, want font/woff2", ct)
 		}
-		if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-cache") {
-			t.Errorf("字体应带 no-cache（非 hash 文件名），得到 %q", cc)
+		if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("字体应带 immutable 长缓存头，得到 %q", cc)
 		}
 	}
 
@@ -162,11 +161,14 @@ func TestSPAServedFromDist(t *testing.T) {
 		}
 	}
 
-	// SPA 前端路由回退：未命中且无扩展名的路径 → index.html。
+	// SPA 前端路由回退：未命中且无扩展名的路径 → index.html，并附带 Last-Modified 支持条件请求。
 	resp := get(t, "/library/123/album")
 	body := readAll(t, resp)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "M2-DIST-INDEX") {
 		t.Fatalf("前端路由应回退 index.html，得到 %d %s", resp.StatusCode, body)
+	}
+	if lm := resp.Header.Get("Last-Modified"); lm == "" {
+		t.Errorf("SPA 回退响应应包含 Last-Modified 响应头")
 	}
 
 	// 带扩展名的未命中（构建改名后残留引用）→ 404，不回退。

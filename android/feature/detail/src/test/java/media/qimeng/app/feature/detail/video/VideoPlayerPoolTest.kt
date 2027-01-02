@@ -387,6 +387,86 @@ class VideoPlayerPoolTest {
     }
 
     @Test
+    fun `PosterPreloadTracker 忽略exp和sig轮换避免SWR重拉且保留表示版本v变化失效`() {
+        val tracker = PosterPreloadTracker<String>()
+        val subV1 = listOf(
+            DetailSubtitle(
+                lang = "zh",
+                format = SubtitleFormat.ASS,
+                sizeBytes = 512L,
+                url = "https://nas.example/media/sub/s1?exp=100&sig=aaa&v=1",
+                isDefault = true,
+                label = "中文",
+            ),
+        )
+        val subV1Rotated = listOf(subV1[0].copy(url = "https://nas.example/media/sub/s1?exp=200&sig=bbb&v=1"))
+        val subV2 = listOf(subV1[0].copy(url = "https://nas.example/media/sub/s1?exp=200&sig=bbb&v=2"))
+        var resetCount = 0
+        val addedItems = mutableListOf<String>()
+
+        assertTrue(
+            tracker.beginPreload(
+                ownerId = "v1:1",
+                uri = "https://nas.example/media/orig/a1?exp=100&sig=aaa&v=1",
+                subtitles = subV1,
+                startPositionMs = 5_000L,
+                createMediaItem = { "item:a1-v1" },
+                onResetPrevious = { resetCount++ },
+                onAddAndInvalidate = { addedItems += it },
+            ),
+        )
+        // SWR 刷新仅轮换 exp/sig：不重置、不重复预加载。
+        assertFalse(
+            tracker.beginPreload(
+                ownerId = "v1:1",
+                uri = "https://nas.example/media/orig/a1?exp=200&sig=bbb&v=1",
+                subtitles = subV1Rotated,
+                startPositionMs = 5_000L,
+                createMediaItem = { "item:a1-v1-rotated" },
+                onResetPrevious = { resetCount++ },
+                onAddAndInvalidate = { addedItems += it },
+            ),
+        )
+        assertEquals(0, resetCount)
+        assertEquals(listOf("item:a1-v1"), addedItems)
+
+        // 起播持新签 URL 仍能命中并消费预解复用源。
+        val consumed = tracker.consumeForPlayback(
+            uri = "https://nas.example/media/orig/a1?exp=300&sig=ccc&v=1",
+            subtitles = subV1Rotated,
+            getMediaSource = { "source:$it" },
+            onDiscardUnrelated = { resetCount++ },
+        )
+        assertEquals("source:item:a1-v1", consumed)
+        assertEquals(0, resetCount)
+
+        // 表示版本 v= 变化或字幕版本变化时必须失效重拉。
+        tracker.clearAll { resetCount++ }
+        tracker.beginPreload(
+            ownerId = "v1:2",
+            uri = "https://nas.example/media/orig/a1?exp=100&sig=aaa&v=1",
+            subtitles = subV1,
+            startPositionMs = 0L,
+            createMediaItem = { "item:old" },
+            onResetPrevious = { resetCount++ },
+            onAddAndInvalidate = { addedItems += it },
+        )
+        assertTrue(
+            tracker.beginPreload(
+                ownerId = "v1:2",
+                uri = "https://nas.example/media/orig/a1?exp=200&sig=bbb&v=1",
+                subtitles = subV2,
+                startPositionMs = 0L,
+                createMediaItem = { "item:new-sub" },
+                onResetPrevious = { resetCount++ },
+                onAddAndInvalidate = { addedItems += it },
+            ),
+        )
+        assertEquals(2, resetCount)
+        assertEquals("item:new-sub", addedItems.last())
+    }
+
+    @Test
     fun `PlayerScrubbingState 进入与多入口退出严格配对并支持强制复位防跨视频残留`() {
         val state = PlayerScrubbingState()
         val events = mutableListOf<String>()

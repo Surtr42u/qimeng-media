@@ -4,7 +4,10 @@
 // 禁止另造第二套文件名编号语法；无 IO、无数据库依赖。
 package filing
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 const (
 	// MaxSequenceGapEntries 是单次返回的缺号列表上限，防止极大编号导致响应膨胀。
@@ -41,6 +44,29 @@ type SequenceGapAnalysis struct {
 	Items         []SequenceFileParsed
 }
 
+// NormalizeNamingPrefix 规范化命名前缀（空白折叠 + ASCII 小写，不做去扩展名，
+// 避免「守望先锋 D.Va」这类含点号角色名被误截断），用于编号家族精确匹配。
+func NormalizeNamingPrefix(prefix string) string {
+	return asciiLower(strings.Join(strings.Fields(prefix), " "))
+}
+
+// ParseFamilySequence 从文件名提取规范化家族前缀与主作品编号（无编号返回 "", 0, false）。
+// 复用 workname.go / namesuggest.go 既有解析器，避免批量整理以裸 strings.HasPrefix 误撞子前缀
+// （如「原神 甘雨特写 1.mp4」不得污染「原神 甘雨」的编号占用）。
+func ParseFamilySequence(fileName string) (normPrefix string, seqNum int, ok bool) {
+	base := stripExt(fileName)
+	if base == "" || isPureDigits(base) {
+		return "", 0, false
+	}
+	if w, parsed := parseWorkName(base); parsed && w.workNumber > 0 {
+		return NormalizeNamingPrefix(w.familyPrefix), w.workNumber, true
+	}
+	if s, parsed := parseSuggestSuffix(base); parsed && s.num > 0 {
+		return NormalizeNamingPrefix(s.prefix), s.num, true
+	}
+	return "", 0, false
+}
+
 // ParseSequenceNumber 从文件名提取主作品编号与组图页码（无编号返回 nil, nil）。
 // 组图页 `{基名} N (M).ext` 返回主编号 N 与页码 M；独立作品返回主编号 N 与 nil。
 func ParseSequenceNumber(fileName string) (seqNum *int, pageNum *int) {
@@ -67,7 +93,8 @@ func ParseSequenceNumber(fileName string) (seqNum *int, pageNum *int) {
 // AnalyzeSequenceGaps 对一批文件做编号占用与缺号分析：
 //   - 全量 files 参与 existing / gaps / next 统计；
 //   - itemLimit > 0 时仅保留前 itemLimit 条明细，保持响应有界；
-//   - 超出 MaxSequenceNumberForGaps 的异常大号不进入缺号枚举，避免误报数十万缺号。
+//   - 超出 MaxSequenceNumberForGaps 的异常大号不进入缺号枚举，避免误报数十万缺号；
+//   - next 强制优先返回最小缺号（gaps[0]），无缺号时返回 maxNormal + 1。
 func AnalyzeSequenceGaps(files []SequenceFileInput, itemLimit int) SequenceGapAnalysis {
 	out := SequenceGapAnalysis{
 		Existing:     []int{},
@@ -122,7 +149,11 @@ func AnalyzeSequenceGaps(files []SequenceFileInput, itemLimit int) SequenceGapAn
 		}
 		out.Gaps = append(out.Gaps, n)
 	}
-	out.Next = maxNormal + 1
+	if len(out.Gaps) > 0 {
+		out.Next = out.Gaps[0]
+	} else {
+		out.Next = maxNormal + 1
+	}
 	return out
 }
 

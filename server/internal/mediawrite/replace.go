@@ -331,7 +331,7 @@ func (s *Service) commitReplaceLocked(
 	targetRelOS := filepath.FromSlash(targetRel)
 	stagingRelOS := filepath.FromSlash(staged.stagingRel)
 	now := s.now()
-	trashFile, metaFile, err := filing.TrashPathFor(s.cfg.DataDir, current.RelPath, now, current.AssetID)
+	trashFile, metaFile, err := filing.TrashPathInDir(s.trashRootDir(), current.RelPath, now, current.AssetID)
 	if err != nil {
 		return "", 0, fail(InvalidTrashPath, "原资产路径不合法", err)
 	}

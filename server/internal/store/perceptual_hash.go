@@ -106,6 +106,110 @@ LIMIT ?`, afterID, pageSize)
 	return out, nil
 }
 
+// PerceptualHashSummary 是启用库感知哈希覆盖的 SQL 快速统计汇总：
+// FreshHashedAssets 表示算法版本匹配且资产自上次补算后未再变更（a.updated_at < p.computed_at）的资产数。
+type PerceptualHashSummary struct {
+	TotalAssets       int64
+	FreshHashedAssets int64
+}
+
+// CountPerceptualHashSummary 用单条 SQL 聚合启用库总资产数与已确定新鲜的感知哈希数，
+// 让 QueryProgress 在全库已补算完成时零流式扫描、零缩略图哈希重算直接返回。
+func CountPerceptualHashSummary(ctx context.Context, exec SQLExecutor, algoVersion string) (PerceptualHashSummary, error) {
+	if exec == nil {
+		return PerceptualHashSummary{}, errors.New("store: CountPerceptualHashSummary 需要非空数据库连接")
+	}
+	var out PerceptualHashSummary
+	if err := exec.QueryRowContext(ctx, `
+SELECT CAST(COUNT(*) AS INTEGER),
+       CAST(COALESCE(SUM(CASE
+           WHEN p.asset_id IS NOT NULL
+            AND p.algo_version = ?
+            AND a.updated_at < p.computed_at
+           THEN 1 ELSE 0 END), 0) AS INTEGER)
+FROM assets a
+JOIN libraries l ON l.id = a.library_id
+LEFT JOIN asset_perceptual_hashes p ON p.asset_id = a.asset_id
+WHERE l.enabled = 1`, algoVersion).Scan(&out.TotalAssets, &out.FreshHashedAssets); err != nil {
+		return PerceptualHashSummary{}, fmt.Errorf("store: 统计感知哈希覆盖进度: %w", err)
+	}
+	return out, nil
+}
+
+// SampleOldestFreshPerceptualHash 抽取最早一条按时间判定为「新鲜」的启用库感知哈希记录，
+// 供 phashbackfill 在 O(1) 时间内比对当前缩略图表示配置（long_side / StillFormat / 策略版本）
+// 是否发生漂移；配置变更或中途中断迁移时最老记录仍保留旧 thumb_rel_path，可立即触发全量回退校验。
+func SampleOldestFreshPerceptualHash(ctx context.Context, exec SQLExecutor, algoVersion string) (PerceptualHashBackfillRow, bool, error) {
+	if exec == nil {
+		return PerceptualHashBackfillRow{}, false, errors.New("store: SampleOldestFreshPerceptualHash 需要非空数据库连接")
+	}
+	var item PerceptualHashBackfillRow
+	err := exec.QueryRowContext(ctx, `
+SELECT a.asset_id, a.library_id, a.size_bytes, a.mtime, a.updated_at,
+       p.thumb_rel_path, p.algo_version
+FROM assets a
+JOIN libraries l ON l.id = a.library_id
+JOIN asset_perceptual_hashes p ON p.asset_id = a.asset_id
+WHERE l.enabled = 1
+  AND p.algo_version = ?
+  AND a.updated_at < p.computed_at
+ORDER BY p.computed_at ASC, a.asset_id ASC
+LIMIT 1`, algoVersion).Scan(
+		&item.AssetID, &item.LibraryID, &item.SizeBytes, &item.Mtime, &item.UpdatedAt,
+		&item.ThumbRelPath, &item.AlgoVersion,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PerceptualHashBackfillRow{}, false, nil
+	}
+	if err != nil {
+		return PerceptualHashBackfillRow{}, false, fmt.Errorf("store: 抽样检查感知哈希表示配置: %w", err)
+	}
+	return item, true, nil
+}
+
+// ListPendingPerceptualHashBackfillPage 仅枚举缺失、算法版本不匹配或资产在补算同毫秒/之后
+// 发生过更新（a.updated_at >= p.computed_at）的启用库资产，避免空闲周期轮询流式拉取全表并
+// 为已新鲜资产反复重算 3× SHA-256 路径校验。
+func ListPendingPerceptualHashBackfillPage(ctx context.Context, exec SQLExecutor, algoVersion, afterID string, pageSize int) ([]PerceptualHashBackfillRow, error) {
+	if exec == nil {
+		return nil, errors.New("store: ListPendingPerceptualHashBackfillPage 需要非空数据库连接")
+	}
+	if pageSize <= 0 {
+		return nil, errors.New("store: pageSize 须大于 0")
+	}
+	rows, err := exec.QueryContext(ctx, `
+SELECT a.asset_id, a.library_id, a.size_bytes, a.mtime, a.updated_at,
+       COALESCE(p.thumb_rel_path, ''), COALESCE(p.algo_version, '')
+FROM assets a
+JOIN libraries l ON l.id = a.library_id
+LEFT JOIN asset_perceptual_hashes p ON p.asset_id = a.asset_id
+WHERE l.enabled = 1
+  AND a.asset_id > ?
+  AND (p.asset_id IS NULL OR p.algo_version <> ? OR a.updated_at >= p.computed_at)
+ORDER BY a.asset_id ASC
+LIMIT ?`, afterID, algoVersion, pageSize)
+	if err != nil {
+		return nil, fmt.Errorf("store: 查询待补算感知哈希分页: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]PerceptualHashBackfillRow, 0, pageSize)
+	for rows.Next() {
+		var item PerceptualHashBackfillRow
+		if err := rows.Scan(
+			&item.AssetID, &item.LibraryID, &item.SizeBytes, &item.Mtime, &item.UpdatedAt,
+			&item.ThumbRelPath, &item.AlgoVersion,
+		); err != nil {
+			return nil, fmt.Errorf("store: 扫描待补算感知哈希行: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: 遍历待补算感知哈希分页: %w", err)
+	}
+	return out, nil
+}
+
 // UpsertAssetPerceptualHashIfMatch 在启用库与资产 size_bytes/mtime/updated_at 未漂移时
 // 原子写入或刷新感知哈希记录；返回影响行数（0 表示资产已删、库已停用或元数据已变化）。
 func UpsertAssetPerceptualHashIfMatch(ctx context.Context, exec SQLExecutor, p PerceptualHashUpsertParams) (int64, error) {

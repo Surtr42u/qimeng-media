@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -30,6 +31,18 @@ const webpQuality = 85
 // stderrTailLen 是截进错误信息的 stderr 尾部长度上限（字节）。
 const stderrTailLen = 512
 
+// maxDecodePixels 限制单帧静图/动图/内嵌封面的最大解码像素数（100MP = 10000×10000）：
+// 防止超高像素畸形图在 FFmpeg 原生 C 堆绕过 Go GOMEMLIMIT 触发容器 OOM。
+const maxDecodePixels = 100_000_000
+
+// 缩略图视频硬件解码加速模式常量（与 config.ThumbnailHWAccel* 同口径）。
+const (
+	HWAccelOff         = "off"
+	HWAccelVAAPI       = "vaapi"
+	HWAccelAuto        = "auto"
+	defaultVAAPIDevice = "/dev/dri/renderD128"
+)
+
 // inputProtocolWhitelist 是 ffmpeg/ffprobe 输入侧唯一允许的协议（2026-10-17
 // 安全加固）：库内媒体来自互联网下载/手机直传，属不可信输入；ffmpeg 按内容
 // 探测 demuxer，HLS/concat 等格式可引用外部 URL 或本地路径。不做限制时，
@@ -43,6 +56,89 @@ const inputProtocolWhitelist = "file"
 // 之前；ffmpeg/ffprobe 的输入侧选项对紧随其后的输入生效）。
 func inputProtocolArgs() []string {
 	return []string{"-protocol_whitelist", inputProtocolWhitelist}
+}
+
+// maxPixelsArgs 返回解码像素上限输入选项（须置于 "-i" 之前）。
+func maxPixelsArgs() []string {
+	return []string{"-max_pixels", strconv.Itoa(maxDecodePixels)}
+}
+
+// noNonVideoArgs 关闭音频/字幕/数据流解码与封装，节省视频抽帧与动图首帧的无关解复用开销。
+func noNonVideoArgs() []string {
+	return []string{"-an", "-sn", "-dn"}
+}
+
+// resolveHWAccel 按配置模式与宿主机设备可用性决定生效的视频硬解配置；
+// 非 Linux 或设备不可访问时自动回落 CPU（HWAccelOff），不影响可用性。
+func resolveHWAccel(mode string, logger *slog.Logger) (string, string) {
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	if normalized == "" || normalized == HWAccelOff {
+		return HWAccelOff, ""
+	}
+	if runtime.GOOS != "linux" {
+		if normalized == HWAccelVAAPI && logger != nil {
+			logger.Warn("当前操作系统不支持 VA-API 硬件解码，已回落 CPU 解码", "goos", runtime.GOOS)
+		}
+		return HWAccelOff, ""
+	}
+	switch normalized {
+	case HWAccelVAAPI, HWAccelAuto:
+		if dev := detectVAAPIDevice(); dev != "" {
+			if logger != nil {
+				logger.Info("视频缩略图已启用 VA-API 硬件解码（失败自动回落 CPU）", "mode", normalized, "device", dev)
+			}
+			return HWAccelVAAPI, dev
+		}
+		if normalized == HWAccelVAAPI && logger != nil {
+			logger.Warn("未找到可访问的 /dev/dri/renderD* 设备，VA-API 已回落 CPU 解码")
+		}
+		return HWAccelOff, ""
+	default:
+		return HWAccelOff, ""
+	}
+}
+
+func detectVAAPIDevice() string {
+	candidates := []string{defaultVAAPIDevice}
+	if matches, err := filepath.Glob("/dev/dri/renderD*"); err == nil {
+		for _, m := range matches {
+			if m != defaultVAAPIDevice {
+				candidates = append(candidates, m)
+			}
+		}
+	}
+	for _, dev := range candidates {
+		f, err := os.OpenFile(dev, os.O_RDWR, 0)
+		if err == nil {
+			_ = f.Close()
+			return dev
+		}
+	}
+	return ""
+}
+
+func (g *Generator) hwaccelInputArgs() []string {
+	if g == nil || g.hwaccelMode != HWAccelVAAPI || g.vaapiDevice == "" {
+		return nil
+	}
+	return []string{"-hwaccel", "vaapi", "-hwaccel_device", g.vaapiDevice}
+}
+
+// runVideoFFmpeg 执行视频解码 ffmpeg：若已启用 VA-API 且解码出错（非取消/超时），自动无损回落 CPU 重试。
+func (g *Generator) runVideoFFmpeg(ctx context.Context, stdout *bytes.Buffer, buildArgs func(hwaccelArgs []string) []string) error {
+	if hwArgs := g.hwaccelInputArgs(); len(hwArgs) > 0 {
+		err := run(ctx, g.ffmpegBin, stdout, buildArgs(hwArgs)...)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if g.logger != nil {
+			g.logger.Debug("ffmpeg VA-API 硬件解码失败，自动回落 CPU 解码", "device", g.vaapiDevice, "err", err)
+		}
+		if stdout != nil {
+			stdout.Reset()
+		}
+	}
+	return run(ctx, g.ffmpegBin, stdout, buildArgs(nil)...)
 }
 
 // maxFFmpegThreads 是单个缩略图/灰度采样 ffmpeg 子进程的默认线程上限：
@@ -177,6 +273,12 @@ func formatSeconds(d time.Duration) string {
 	return strconv.FormatFloat(d.Seconds(), 'f', 3, 64)
 }
 
+// scaleFilterExpr 返回等比缩放至 longSide 方框的滤镜表达式（与 scaleStill 单源一致）。
+func scaleFilterExpr(longSide int) string {
+	side := strconv.Itoa(longSide)
+	return "scale=" + side + ":" + side + ":force_original_aspect_ratio=decrease"
+}
+
 // ExtractFrame 抽取视频在 at 时刻的单帧，输出 PNG 到 dst（原子落盘）。
 // 参数组合语义（ffmpeg 9 实测确认）：-ss 前置于 -i 是快速 input seeking，
 // ffmpeg 定位到目标点前关键帧再解码丢弃至精确目标；-frames:v 1 只编码一帧。
@@ -186,16 +288,63 @@ func (g *Generator) extractFrame(ctx context.Context, video string, at time.Dura
 	threadArgs := ffmpegThreadArgs()
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
-		args := []string{"-y"}
+		return g.runVideoFFmpeg(ctx, &out, func(hwArgs []string) []string {
+			args := []string{"-y"}
+			args = append(args, hwArgs...)
+			args = append(args, threadArgs...) // 解码侧线程收敛，须在 -i 前
+			args = append(args, "-ss", formatSeconds(at))
+			args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
+			args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
+			args = append(args, "-i", video)
+			args = append(args, noNonVideoArgs()...)
+			args = append(args, threadArgs...) // 编码侧线程收敛
+			args = append(args, "-frames:v", "1", tmp)
+			return args
+		})
+	})
+}
+
+// extractFrameAndLuma 单遍抽帧并同步输出 10×10 灰度采样（stdout）与最终缩放缩略图（dstTmp）：
+// 通过 -filter_complex split=2 消除"先采样→再抽 PNG→再缩 WebP"的三遍解码与全分辨率 PNG 落盘，
+// 95%+ 首个 35% 候选点命中时仅需 1 次 ffmpeg 进程即可完成校验并原子转正（DOMAIN_RULES §11 语义不变）。
+func (g *Generator) extractFrameAndLuma(ctx context.Context, video string, at time.Duration, longSide int, formatArgs []string, dstTmp string) ([]byte, error) {
+	if longSide <= 0 {
+		return nil, fmt.Errorf("longSide 必须为正数，得到 %d", longSide)
+	}
+	grid := fmt.Sprintf("%d:%d", lumaSampleGrid, lumaSampleGrid)
+	filterGraph := fmt.Sprintf("[0:v:0]split=2[a][b];[a]scale=%s:out_range=full,format=gray[luma];[b]%s[thumb]",
+		grid, scaleFilterExpr(longSide))
+	threadArgs := ffmpegThreadArgs()
+	encodeArgs := g.stillFormat.encodeArgs()
+
+	var out bytes.Buffer
+	err := g.runVideoFFmpeg(ctx, &out, func(hwArgs []string) []string {
+		args := make([]string, 0, 36)
+		args = append(args, "-y")
+		args = append(args, hwArgs...)
 		args = append(args, threadArgs...) // 解码侧线程收敛，须在 -i 前
 		args = append(args, "-ss", formatSeconds(at))
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
 		args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
 		args = append(args, "-i", video)
-		args = append(args, threadArgs...) // 编码侧线程收敛
-		args = append(args, "-frames:v", "1", tmp)
-		return run(ctx, g.ffmpegBin, &out, args...)
+		args = append(args, "-filter_complex", filterGraph)
+		// 输出 1：100 字节 full-range gray 样本写 stdout（供黑白帧判定）。
+		args = append(args, "-map", "[luma]")
+		args = append(args, noNonVideoArgs()...)
+		args = append(args, "-frames:v", "1", "-f", "rawvideo", "-")
+		// 输出 2：缩放后的最终 WebP/JPEG 写同目录原子临时文件。
+		args = append(args, "-map", "[thumb]")
+		args = append(args, noNonVideoArgs()...)
+		args = append(args, threadArgs...)
+		args = append(args, "-frames:v", "1")
+		args = append(args, encodeArgs...)
+		args = append(args, dstTmp)
+		return args
 	})
+	if err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // FirstFrame 取动图第一帧静帧，输出 PNG 到 dst（原子落盘）。
@@ -206,11 +355,38 @@ func (g *Generator) firstFrame(ctx context.Context, src string, dst string) erro
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
 		args := []string{"-y"}
+		args = append(args, maxPixelsArgs()...)
 		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
 		args = append(args, "-i", src)
+		args = append(args, noNonVideoArgs()...)
 		args = append(args, threadArgs...) // 编码侧线程收敛
 		args = append(args, "-frames:v", "1", tmp)
+		return run(ctx, g.ffmpegBin, &out, args...)
+	})
+}
+
+// firstFrameScaled 单进程取动图首帧并直接等比缩放编码为最终 WebP/JPEG（零中转 PNG）。
+func (g *Generator) firstFrameScaled(ctx context.Context, src string, longSide int, dst string) error {
+	if longSide <= 0 {
+		return fmt.Errorf("longSide 必须为正数，得到 %d", longSide)
+	}
+	threadArgs := ffmpegThreadArgs()
+	return writeAtomically(dst, func(tmp string) error {
+		var out bytes.Buffer
+		args := []string{"-y"}
+		args = append(args, maxPixelsArgs()...)
+		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
+		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
+		args = append(args, "-i", src)
+		args = append(args, noNonVideoArgs()...)
+		args = append(args, threadArgs...) // 编码/缩放侧线程收敛
+		args = append(args,
+			"-vf", scaleFilterExpr(longSide),
+			"-frames:v", "1",
+		)
+		args = append(args, g.stillFormat.encodeArgs()...)
+		args = append(args, tmp)
 		return run(ctx, g.ffmpegBin, &out, args...)
 	})
 }
@@ -229,12 +405,43 @@ func (g *Generator) extractAttachedPic(ctx context.Context, src string, streamIn
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
 		args := []string{"-y"}
+		args = append(args, maxPixelsArgs()...)
 		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
 		args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
 		args = append(args, "-i", src, "-map", "0:"+strconv.Itoa(streamIndex))
+		args = append(args, noNonVideoArgs()...)
 		args = append(args, threadArgs...) // 编码侧线程收敛
 		args = append(args, "-frames:v", "1", tmp)
+		return run(ctx, g.ffmpegBin, &out, args...)
+	})
+}
+
+// extractAttachedPicScaled 单进程提取视频内嵌封面并直接缩放编码为最终 WebP/JPEG（零中转 PNG）。
+func (g *Generator) extractAttachedPicScaled(ctx context.Context, src string, streamIndex, longSide int, formatArgs []string, dst string) error {
+	if streamIndex < 0 {
+		return fmt.Errorf("内嵌封面流索引非法: %d", streamIndex)
+	}
+	if longSide <= 0 {
+		return fmt.Errorf("longSide 必须为正数，得到 %d", longSide)
+	}
+	threadArgs := ffmpegThreadArgs()
+	return writeAtomically(dst, func(tmp string) error {
+		var out bytes.Buffer
+		args := []string{"-y"}
+		args = append(args, maxPixelsArgs()...)
+		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
+		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
+		args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
+		args = append(args, "-i", src, "-map", "0:"+strconv.Itoa(streamIndex))
+		args = append(args, noNonVideoArgs()...)
+		args = append(args, threadArgs...) // 编码/缩放侧线程收敛
+		args = append(args,
+			"-vf", scaleFilterExpr(longSide),
+			"-frames:v", "1",
+		)
+		args = append(args, g.stillFormat.encodeArgs()...)
+		args = append(args, tmp)
 		return run(ctx, g.ffmpegBin, &out, args...)
 	})
 }
@@ -260,12 +467,11 @@ func (g *Generator) scaleStill(ctx context.Context, src string, orientation exif
 	if longSide <= 0 {
 		return fmt.Errorf("longSide 必须为正数，得到 %d", longSide)
 	}
-	side := strconv.Itoa(longSide)
 	vf := orientationFilterChain(orientation)
 	if vf != "" {
 		vf += "," // 空方向 = 无滤镜段，链退化为纯 scale（除 -noautorotate 外与旧行为同参）
 	}
-	vf += "scale=" + side + ":" + side + ":force_original_aspect_ratio=decrease"
+	vf += scaleFilterExpr(longSide)
 	threadArgs := ffmpegThreadArgs()
 	return writeAtomically(dst, func(tmp string) error {
 		var out bytes.Buffer
@@ -274,9 +480,11 @@ func (g *Generator) scaleStill(ctx context.Context, src string, orientation exif
 			// 输入侧选项（须在 -i 之前）：关闭解码期隐式 EXIF 转向，见函数注释。
 			"-noautorotate",
 		}
+		args = append(args, maxPixelsArgs()...)
 		args = append(args, threadArgs...)          // 解码侧线程收敛，须在 -i 前
 		args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在 -i 前
 		args = append(args, "-i", src)
+		args = append(args, noNonVideoArgs()...)
 		args = append(args, threadArgs...) // 编码/缩放侧线程收敛
 		args = append(args,
 			"-vf", vf,
@@ -413,6 +621,10 @@ func (g *Generator) ProbeVideo(ctx context.Context, path string) (*ProbeResult, 
 // （纯音频+封面）时用封面流兜底返回。codec 提取需要全流扫描（音频流可能
 // 排在视频流之后），因此先收集后构造，不再循环内提前 return。
 func probeVideo(ctx context.Context, ffprobeBin, path string) (*ProbeResult, error) {
+	return probeVideoWithFormat(ctx, ffprobeBin, path, inputFormatArgs(path))
+}
+
+func probeVideoWithFormat(ctx context.Context, ffprobeBin, path string, formatArgs []string) (*ProbeResult, error) {
 	var out bytes.Buffer
 	args := []string{
 		"-v", "error",
@@ -420,8 +632,8 @@ func probeVideo(ctx context.Context, ffprobeBin, path string) (*ProbeResult, err
 		"-show_format",
 		"-show_streams",
 	}
-	args = append(args, inputProtocolArgs()...)   // 输入侧协议白名单，须在输入路径前
-	args = append(args, inputFormatArgs(path)...) // 真实容器与扩展名不符时显式指定 demuxer
+	args = append(args, inputProtocolArgs()...) // 输入侧协议白名单，须在输入路径前
+	args = append(args, formatArgs...)          // 真实容器与扩展名不符时显式指定 demuxer
 	args = append(args, path)
 	if err := run(ctx, ffprobeBin, &out, args...); err != nil {
 		return nil, err

@@ -314,7 +314,7 @@ func (s *Service) stageMergeCopiesToTrash(
 			return nil, nil, nil, fail(InvalidAssetPath, "待合并资产路径越界", nil)
 		}
 		srcRelOS := filepath.FromSlash(dup.RelPath)
-		trashFile, metaFile, err := filing.TrashPathFor(s.cfg.DataDir, dup.RelPath, now, dup.AssetID)
+		trashFile, metaFile, err := filing.TrashPathInDir(s.trashRootDir(), dup.RelPath, now, dup.AssetID)
 		if err != nil {
 			s.rollbackStagedTrashMoves(ctx, staged, err)
 			return nil, nil, nil, fail(InvalidTrashPath, "计算副本回收站路径失败", err)
@@ -451,7 +451,7 @@ func (s *Service) commitDedupMergeTx(
 }
 
 func (s *Service) rollbackStagedTrashMoves(ctx context.Context, staged []stagedTrashMove, cause error) {
-	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	trashRootPath := s.trashRootDir()
 	trashRoot, err := os.OpenRoot(trashRootPath)
 	if err != nil {
 		s.logger.Error("合并回滚打开回收站根失败（副本保留于回收站与意图）", "cause", cause, "err", err)
