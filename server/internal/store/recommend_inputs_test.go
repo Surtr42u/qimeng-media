@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"qimeng-media/server/internal/store/db"
@@ -82,17 +83,22 @@ func BenchmarkRecommendationInputLoading(b *testing.B) {
 
 type recommendReadTrace struct {
 	*sql.DB
+	mu    sync.Mutex
 	names []string
 	stale bool
 }
 
 func (r *recommendReadTrace) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	r.mu.Lock()
 	r.names = append(r.names, strings.SplitN(query, "\n", 2)[0])
+	r.mu.Unlock()
 	return r.DB.QueryContext(ctx, query, args...)
 }
 
 func (r *recommendReadTrace) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	r.mu.Lock()
 	r.names = append(r.names, strings.SplitN(query, "\n", 2)[0])
+	r.mu.Unlock()
 	if r.stale && strings.HasPrefix(query, "-- name: CountRecommendScope") {
 		return r.DB.QueryRowContext(ctx, `SELECT 4,0`)
 	}
