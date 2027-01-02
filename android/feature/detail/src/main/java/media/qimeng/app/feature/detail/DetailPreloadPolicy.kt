@@ -67,6 +67,13 @@ object DetailPreloadPolicy {
     const val HEAP_PRESSURE_RATIO = 0.6f
 
     /**
+     * 连续左右滑视频时的落稳等待窗口（毫秒）：
+     * 在用户停留超过该窗口前，不创建/重置 `DefaultPreloadManager`、不起 HTTP Range 预解复用、
+     * 不启动 `DetailPreloadQueue` 邻位拉取，消除快滑连续视频时的主线程 `reset()` 与带宽/解码争抢。
+     */
+    const val VIDEO_SWIPE_SETTLE_DELAY_MS = 350L
+
+    /**
      * 计算邻位详情候选（按距当前距离升序：+1、-1、+2），不代表原件可直接开始预取。
      */
     fun computePreload(

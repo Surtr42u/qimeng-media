@@ -23,7 +23,7 @@ export function useMineWorkspace(
 ) {
   const librariesQuery = useLibraries()
   const overviewQuery = useStatsOverview()
-  const authorsQuery = useAuthors()
+  const authorsQuery = useAuthors(tab === 'follow')
   const toggleFollow = useToggleFollow()
   const favParams = useMemo<AssetListParams>(
     () => ({
@@ -40,12 +40,18 @@ export function useMineWorkspace(
   const histItems = useMemo(() => histQuery.data?.pages.flatMap(page => page.items ?? []) ?? [], [histQuery.data])
   const followedAuthors = useMemo(() => (authorsQuery.data ?? []).filter(author => author.followed), [authorsQuery.data])
   const histRenderGroups = useMemo(() => groupHistory(histItems, filter), [histItems, filter])
-  const favSentinelRef = useAutoMore(favQuery.hasNextPage && !favQuery.isError, () => {
-    if (!favQuery.isFetching && !favQuery.isPlaceholderData) void favQuery.fetchNextPage({ cancelRefetch: false })
-  })
-  const histSentinelRef = useAutoMore(histQuery.hasNextPage && !histQuery.isError && !filter.trim(), () => {
-    if (!histQuery.isFetching && !histQuery.isPlaceholderData) void histQuery.fetchNextPage({ cancelRefetch: false })
-  })
+  const favSentinelRef = useAutoMore(
+    favQuery.hasNextPage && !favQuery.isError && !favQuery.isFetchingNextPage && !favQuery.isPlaceholderData,
+    () => {
+      if (!favQuery.isFetching && !favQuery.isPlaceholderData) void favQuery.fetchNextPage({ cancelRefetch: false })
+    },
+  )
+  const histSentinelRef = useAutoMore(
+    histQuery.hasNextPage && !histQuery.isError && !filter.trim() && !histQuery.isFetchingNextPage && !histQuery.isPlaceholderData,
+    () => {
+      if (!histQuery.isFetching && !histQuery.isPlaceholderData) void histQuery.fetchNextPage({ cancelRefetch: false })
+    },
+  )
   const histFilteredCount = histRenderGroups.reduce((count, group) => count + group.items.length, 0)
   return { librariesQuery, overviewQuery, authorsQuery, toggleFollow, favQuery, histQuery, favItems, histItems, followedAuthors, histRenderGroups, histFilteredCount, favSentinelRef, histSentinelRef }
 }

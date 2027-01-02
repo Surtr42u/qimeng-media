@@ -46,6 +46,12 @@ const (
 	// MaxThumbnailWarmupConcurrency 是后台预热并发的硬上限（单位：worker 数），防止
 	// 误配导致外部 ffmpeg 进程无界扇出；与 thumbnail.MaxWarmupConcurrency 保持同值。
 	MaxThumbnailWarmupConcurrency = 16
+	// DefaultThumbnailHWAccel 缩略图视频硬件解码加速默认模式（off=纯 CPU，向后兼容）。
+	// 可选值：off / vaapi / auto（Intel Gen12 UHD 等 VA-API 设备可开启，出错自动回落 CPU）。
+	DefaultThumbnailHWAccel = "off"
+	ThumbnailHWAccelOff     = "off"
+	ThumbnailHWAccelVAAPI   = "vaapi"
+	ThumbnailHWAccelAuto    = "auto"
 )
 
 // ThumbnailConfig 缩略图管线配置。
@@ -73,6 +79,10 @@ type ThumbnailConfig struct {
 	// 时长语法与 token_ttl 同口径（yaml "60s" / env
 	// QIMENG_THUMBNAIL_WARMUP_DELAY）；默认 DefaultThumbnailWarmupDelay。
 	WarmupDelay time.Duration `yaml:"warmup_delay"`
+	// HWAccel 是视频缩略图抽帧的可选硬件解码加速模式（yaml "hwaccel" / env
+	// QIMENG_THUMBNAIL_HWACCEL）：默认 "off"，支持 "vaapi" 或 "auto"（探测 /dev/dri/renderD*）；
+	// 硬件解码失败自动回落 CPU 解码，不影响生成可用性。
+	HWAccel string `yaml:"hwaccel"`
 }
 
 // UploadConfig 上传管线配置（DOMAIN_RULES §9：单文件大小上限可配置）。
@@ -134,6 +144,10 @@ const (
 
 // TrashConfig 回收站生命周期配置（到期自动物理清除，DOMAIN_RULES §9）。
 type TrashConfig struct {
+	// Dir 是可选的回收站根目录（yaml `trash.dir` / env `QIMENG_TRASH_DIR`）。
+	// 空值回落 filepath.Join(DataDir, "trash")（100% 向后兼容）；
+	// NVMe /data + HDD /media 分卷 NAS 可将其指向媒体同卷目录以实现原子 rename(2)。
+	Dir string `yaml:"dir"`
 	// RetentionDays 回收站保留天数；<=0 = 用 DefaultTrashRetentionDays。
 	RetentionDays int `yaml:"retention_days"`
 	// SweepInterval 到期清扫的巡检间隔；<=0 = 用 DefaultTrashSweepInterval。
@@ -276,7 +290,7 @@ func Load(path string) (*Config, error) {
 		DataDir:   defaultDataDir,
 		LogLevel:  "info",
 		Scanner:   ScannerConfig{PollInterval: DefaultScannerPollInterval, WatchEnabled: true},
-		Thumbnail: ThumbnailConfig{Workers: 0, LongSide: 0, WarmupDelay: DefaultThumbnailWarmupDelay},
+		Thumbnail: ThumbnailConfig{Workers: 0, LongSide: 0, WarmupDelay: DefaultThumbnailWarmupDelay, HWAccel: DefaultThumbnailHWAccel},
 		Upload:    UploadConfig{MaxBytes: DefaultUploadMaxBytes},
 		Web:       WebConfig{StaticDir: defaultWebStaticDir},
 		TokenTTL:  DefaultTokenTTL,
@@ -340,7 +354,10 @@ func Load(path string) (*Config, error) {
 	if cfg.Trash.SweepInterval <= 0 {
 		cfg.Trash.SweepInterval = DefaultTrashSweepInterval
 	}
-	if cfg.Scanner.PollInterval <= 0 {
+	// 扫描轮询间隔兜底：负值一律回落默认 5m；0（含 QIMENG_SCANNER_POLL_INTERVAL=off/0）
+	// 仅在 watch_enabled=true 时允许关闭定期轮询以支持本地 NAS 机械盘休眠，
+	// watch_enabled=false 时回落默认 5m 避免库变化彻底失联。
+	if cfg.Scanner.PollInterval < 0 || (cfg.Scanner.PollInterval == 0 && !cfg.Scanner.WatchEnabled) {
 		cfg.Scanner.PollInterval = DefaultScannerPollInterval
 	}
 	// 缩略图后台预热并发兜底与收敛（D-05）：显式 warmup_concurrency 优先，
@@ -355,6 +372,11 @@ func Load(path string) (*Config, error) {
 	if cfg.Thumbnail.WarmupConcurrency > MaxThumbnailWarmupConcurrency {
 		cfg.Thumbnail.WarmupConcurrency = MaxThumbnailWarmupConcurrency
 	}
+	hwaccel, err := normalizeThumbnailHWAccel(cfg.Thumbnail.HWAccel)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Thumbnail.HWAccel = hwaccel
 	normalizeHashBackfillConfig(&cfg.HashBackfill)
 	// 研究段：预算兜底后强制校验（端点只允许回环、配置端点必须带凭据）。
 	// 与 backup/trash 同款「加载末尾统一兜底」位置；校验失败拒绝启动，避免
@@ -468,7 +490,27 @@ func applyThumbnailEnv(cfg *Config) error {
 		}
 		cfg.Thumbnail.WarmupDelay = d
 	}
+	if v := os.Getenv("QIMENG_THUMBNAIL_HWACCEL"); v != "" {
+		mode, err := normalizeThumbnailHWAccel(v)
+		if err != nil {
+			return fmt.Errorf("环境变量 QIMENG_THUMBNAIL_HWACCEL=%q 不合法: %w", v, err)
+		}
+		cfg.Thumbnail.HWAccel = mode
+	}
 	return nil
+}
+
+// normalizeThumbnailHWAccel 归一化并校验缩略图硬件加速模式（空值默认 off）。
+func normalizeThumbnailHWAccel(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", ThumbnailHWAccelOff:
+		return ThumbnailHWAccelOff, nil
+	case ThumbnailHWAccelVAAPI, ThumbnailHWAccelAuto:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("thumbnail.hwaccel=%q 仅支持 off/vaapi/auto", raw)
+	}
 }
 
 // applyUploadEnv 覆盖上传上限。
@@ -569,8 +611,11 @@ func applyBackupEnv(cfg *Config) error {
 	return nil
 }
 
-// applyTrashEnv 覆盖回收站生命周期两键：空值 = 未设置、保留 yaml/默认。
+// applyTrashEnv 覆盖回收站生命周期三键：空值 = 未设置、保留 yaml/默认。
 func applyTrashEnv(cfg *Config) error {
+	if v := strings.TrimSpace(os.Getenv("QIMENG_TRASH_DIR")); v != "" {
+		cfg.Trash.Dir = v
+	}
 	if v := os.Getenv("QIMENG_TRASH_RETENTION_DAYS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
@@ -675,6 +720,15 @@ func (c *Config) EffectiveLogDir() string {
 		return ""
 	}
 	return filepath.Join(c.DataDir, "logs")
+}
+
+// EffectiveTrashDir 返回生效的回收站根目录：显式配置 Trash.Dir 时直接使用，
+// 否则回落 filepath.Join(c.DataDir, "trash")（与 filing.TrashRootName 同值互指，保持 100% 向后兼容）。
+func (c *Config) EffectiveTrashDir() string {
+	if raw := strings.TrimSpace(c.Trash.Dir); raw != "" {
+		return raw
+	}
+	return filepath.Join(c.DataDir, "trash")
 }
 
 // applyAIEnv 覆盖 AI 客户端限流两键。RateLimitPerMinute=0 是显式关闭限流

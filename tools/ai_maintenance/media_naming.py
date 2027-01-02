@@ -166,7 +166,7 @@ def prepare_plan(
                for category in {numbering_category(name) for name in current}}
     assignments: list[dict[str, Any]] = []
     used_targets: set[str] = set()
-    assigned_last: dict[tuple[str, str], int] = {}
+    used_numbers: dict[tuple[str, str], set[int]] = {}
 
     for group in candidate_groups:
         family_key = normalize_family(group.family)
@@ -176,6 +176,10 @@ def prepare_plan(
         category = next(iter(categories))
         numbering_key = (family_key, category)
         family_index = indexes[category].families.get(family_key)
+        used = used_numbers.setdefault(
+            numbering_key,
+            set(family_index.work_numbers) if family_index and family_index.work_numbers else set(),
+        )
         ordered_names = list(group.order) if group.order else [item.name for item in group.files]
         file_by_name = {item.name: item for item in group.files}
 
@@ -199,19 +203,19 @@ def prepare_plan(
             if family_index is not None:
                 work_width = family_index.work_width
                 separator = family_index.separator
-                next_number = family_index.next_work_number()
             else:
-                next_number = 1
                 work_width = 1
                 separator = DEFAULT_SEPARATOR
-            work_number = max(next_number, assigned_last.get(numbering_key, 0) + 1)
+            work_number = 1
+            while work_number in used:
+                work_number += 1
             if work_number > rule_set.max_work_number:
                 raise NamingError(
                     ERR_WORK_NUMBER_CONFLICT,
                     "作品编号超过规则上限",
                     details={"family": group.family, "workNumber": work_number},
                 )
-            assigned_last[numbering_key] = work_number
+            used.add(work_number)
 
         number_str = _format_work_number(work_number, work_width)
         pages: list[dict[str, Any]] = []

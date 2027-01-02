@@ -130,6 +130,15 @@ class ViewEventQueue @Inject constructor(
         while (true) {
             val batch = dao.selectDue(clock.now(), DRAIN_BATCH_SIZE) // 只读取件，删除在确认之后
             if (batch.isEmpty()) break
+            val confirmedIds = mutableListOf<Long>()
+            var shortCircuited = false
+            suspend fun flushConfirmed() {
+                if (confirmedIds.isEmpty()) return
+                val toDelete = confirmedIds.toList()
+                confirmedIds.clear()
+                dao.deleteByIds(toDelete) // 发送成功（2xx）后按批一次删除，避免逐行事务放大
+                toDelete.forEach { consecutiveFailures.remove(it) }
+            }
             for (event in batch) {
                 val result = sender.send(event.ensureClientEventId())
                 val verdict = ViewEventSendPolicy.classify(result)
@@ -142,8 +151,7 @@ class ViewEventQueue @Inject constructor(
                             ViewEventOutcome.UNMATCHED -> unmatched++
                             ViewEventOutcome.OK, null -> Unit
                         }
-                        dao.deleteByIds(listOf(event.id))  // 发送成功（2xx）才删
-                        consecutiveFailures.remove(event.id)
+                        confirmedIds.add(event.id)
                         sent++
                     }
 
@@ -164,14 +172,18 @@ class ViewEventQueue @Inject constructor(
                         val delayMs = ViewEventSendPolicy.backoffDelayMs(failures)
                         dao.reschedule(event.id, clock.now() + delayMs)
                         keptForRetry++
+                        shortCircuited = true
                         Log.i(
                             EventSyncWorkSpec.LOG_TAG,
-                            "退避重试 rowId=${event.id} 连败=$failures 下次=${delayMs}ms 后",
+                            "退避重试 rowId=${event.id} 连败=$failures 下次=${delayMs}ms 后（本轮短路）",
                         )
+                        // 遇首笔网络或 5xx 故障立即短路：避免对整批 50 行逐条吃满 10s 超时霸占锁。
+                        break
                     }
                 }
             }
-            if (batch.size < DRAIN_BATCH_SIZE) break
+            flushConfirmed()
+            if (shortCircuited || batch.size < DRAIN_BATCH_SIZE) break
         }
         val summary = DrainSummary(
             sent = sent,

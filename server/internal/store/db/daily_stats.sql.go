@@ -259,6 +259,71 @@ func (q *Queries) SumDailyStatsBetween(ctx context.Context, arg SumDailyStatsBet
 	return items, nil
 }
 
+const summarizeAssetInventory = `-- name: SummarizeAssetInventory :one
+WITH cos_assets AS (
+    SELECT aa.asset_id
+    FROM asset_authors aa
+    JOIN authors au ON au.id = aa.author_id
+    WHERE au.type = 'cos'
+    GROUP BY aa.asset_id
+)
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_files,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'image' THEN 1 ELSE 0 END), 0) AS INTEGER) AS still_image_count,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'animated_image' THEN 1 ELSE 0 END), 0) AS INTEGER) AS animated_image_count,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type IN ('image', 'animated_image') THEN 1 ELSE 0 END), 0) AS INTEGER) AS image_count,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'video' THEN 1 ELSE 0 END), 0) AS INTEGER) AS video_count,
+    CAST(COALESCE(SUM(a.size_bytes), 0) AS INTEGER) AS total_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'image' THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS image_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'video' THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS video_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN a.media_type = 'animated_image' THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS animated_image_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS normal_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NOT NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS cos_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS normal_count,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS cos_count
+FROM assets a
+LEFT JOIN cos_assets cos_a ON cos_a.asset_id = a.asset_id
+`
+
+type SummarizeAssetInventoryRow struct {
+	TotalFiles             int64
+	StillImageCount        int64
+	AnimatedImageCount     int64
+	ImageCount             int64
+	VideoCount             int64
+	TotalSizeBytes         int64
+	ImageSizeBytes         int64
+	VideoSizeBytes         int64
+	AnimatedImageSizeBytes int64
+	NormalSizeBytes        int64
+	CosSizeBytes           int64
+	NormalCount            int64
+	CosCount               int64
+}
+
+// SummarizeAssetInventory: single-pass assets inventory covering SummarizeAssets,
+// SummarizeSourceSizes, CountCosLinkedAssets, and CountRegularAssets in one scan.
+func (q *Queries) SummarizeAssetInventory(ctx context.Context) (SummarizeAssetInventoryRow, error) {
+	row := q.db.QueryRowContext(ctx, summarizeAssetInventory)
+	var i SummarizeAssetInventoryRow
+	err := row.Scan(
+		&i.TotalFiles,
+		&i.StillImageCount,
+		&i.AnimatedImageCount,
+		&i.ImageCount,
+		&i.VideoCount,
+		&i.TotalSizeBytes,
+		&i.ImageSizeBytes,
+		&i.VideoSizeBytes,
+		&i.AnimatedImageSizeBytes,
+		&i.NormalSizeBytes,
+		&i.CosSizeBytes,
+		&i.NormalCount,
+		&i.CosCount,
+	)
+	return i, err
+}
+
 const summarizeAssets = `-- name: SummarizeAssets :one
 
 SELECT
@@ -338,8 +403,7 @@ SELECT
     CAST(COUNT(*) AS INTEGER) AS window_added_files_count,
     CAST(COALESCE(SUM(a.size_bytes), 0) AS INTEGER) AS window_added_size_bytes
 FROM assets a
-WHERE CAST(?1 AS TEXT) = ''
-   OR a.created_at >= CAST(?1 AS TEXT)
+WHERE a.created_at >= CAST(?1 AS TEXT)
 `
 
 type SummarizeLibraryGrowthRow struct {
@@ -348,6 +412,8 @@ type SummarizeLibraryGrowthRow struct {
 }
 
 // SummarizeLibraryGrowth: live assets ingested on or after from_ts (UTC RFC3339; ” = all).
+// created_at is TEXT NOT NULL, so a.created_at >= ” is always true while
+// keeping the predicate sargable on idx_assets_created.
 func (q *Queries) SummarizeLibraryGrowth(ctx context.Context, fromTs string) (SummarizeLibraryGrowthRow, error) {
 	row := q.db.QueryRowContext(ctx, summarizeLibraryGrowth, fromTs)
 	var i SummarizeLibraryGrowthRow
@@ -356,31 +422,25 @@ func (q *Queries) SummarizeLibraryGrowth(ctx context.Context, fromTs string) (Su
 }
 
 const summarizeLibraryHealth = `-- name: SummarizeLibraryHealth :one
+WITH viewed_assets AS (
+    SELECT asset_id FROM view_events WHERE kind = 'open' GROUP BY asset_id
+),
+authored_assets AS (
+    SELECT asset_id FROM asset_authors GROUP BY asset_id
+),
+tagged_assets AS (
+    SELECT asset_id FROM asset_tags GROUP BY asset_id
+)
 SELECT
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM view_events ve
-        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS ever_viewed_files_count,
-    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
-        SELECT 1 FROM view_events ve
-        WHERE ve.asset_id = a.asset_id AND ve.kind = 'open'
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS never_viewed_files_count,
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM asset_authors aa
-        WHERE aa.asset_id = a.asset_id
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS authored_files_count,
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM asset_tags atag
-        WHERE atag.asset_id = a.asset_id
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS tagged_files_count,
-    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
-        SELECT 1 FROM asset_authors aa
-        WHERE aa.asset_id = a.asset_id
-    ) AND NOT EXISTS (
-        SELECT 1 FROM asset_tags atag
-        WHERE atag.asset_id = a.asset_id
-    ) THEN 1 ELSE 0 END), 0) AS INTEGER) AS unorganized_files_count
+    CAST(COALESCE(SUM(CASE WHEN v.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS ever_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN v.asset_id IS NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS never_viewed_files_count,
+    CAST(COALESCE(SUM(CASE WHEN au.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS authored_files_count,
+    CAST(COALESCE(SUM(CASE WHEN tg.asset_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS tagged_files_count,
+    CAST(COALESCE(SUM(CASE WHEN au.asset_id IS NULL AND tg.asset_id IS NULL THEN 1 ELSE 0 END), 0) AS INTEGER) AS unorganized_files_count
 FROM assets a
+LEFT JOIN viewed_assets v ON v.asset_id = a.asset_id
+LEFT JOIN authored_assets au ON au.asset_id = a.asset_id
+LEFT JOIN tagged_assets tg ON tg.asset_id = a.asset_id
 `
 
 type SummarizeLibraryHealthRow struct {
@@ -392,8 +452,8 @@ type SummarizeLibraryHealthRow struct {
 }
 
 // SummarizeLibraryHealth: static inventory health and organization coverage over
-// live assets. Uses existing indexes (idx_view_events_asset, asset_authors PK,
-// asset_tags PK). ever_viewed_files_count + never_viewed_files_count == total_files.
+// live assets. Materializes distinct viewed/authored/tagged asset sets once to
+// eliminate duplicate EXISTS/NOT EXISTS probes per asset.
 func (q *Queries) SummarizeLibraryHealth(ctx context.Context) (SummarizeLibraryHealthRow, error) {
 	row := q.db.QueryRowContext(ctx, summarizeLibraryHealth)
 	var i SummarizeLibraryHealthRow
@@ -439,18 +499,18 @@ func (q *Queries) SummarizeLikes(ctx context.Context, arg SummarizeLikesParams) 
 
 const summarizeSourceSizes = `-- name: SummarizeSourceSizes :one
 
+WITH cos_assets AS (
+    SELECT aa.asset_id
+    FROM asset_authors aa
+    JOIN authors au ON au.id = aa.author_id
+    WHERE au.type = 'cos'
+    GROUP BY aa.asset_id
+)
 SELECT
-    CAST(COALESCE(SUM(CASE WHEN NOT EXISTS (
-        SELECT 1 FROM asset_authors aanorm
-        JOIN authors aunorm ON aunorm.id = aanorm.author_id
-        WHERE aanorm.asset_id = a.asset_id AND aunorm.type = 'cos')
-        THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS normal_size_bytes,
-    CAST(COALESCE(SUM(CASE WHEN EXISTS (
-        SELECT 1 FROM asset_authors aacos
-        JOIN authors aucos ON aucos.id = aacos.author_id
-        WHERE aacos.asset_id = a.asset_id AND aucos.type = 'cos')
-        THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS cos_size_bytes
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS normal_size_bytes,
+    CAST(COALESCE(SUM(CASE WHEN cos_a.asset_id IS NOT NULL THEN a.size_bytes ELSE 0 END), 0) AS INTEGER) AS cos_size_bytes
 FROM assets a
+LEFT JOIN cos_assets cos_a ON cos_a.asset_id = a.asset_id
 `
 
 type SummarizeSourceSizesRow struct {
@@ -461,9 +521,8 @@ type SummarizeSourceSizesRow struct {
 // SummarizeSourceSizes: overview per-source size sums (protocol batch
 // 2026-09-14). Predicates mirror CountCosLinkedAssets / CountRegularAssets
 // (DOMAIN_RULES 6 partition, no new criteria): normal = no cos author
-// linked, cos = at least one cos author linked. The two columns sum to
-// total_size_bytes (both branch on the same rows). One query instead of
-// two -- same scan, two conditional SUMs.
+// linked, cos = at least one cos author linked. Uses a single materialized
+// cos_assets CTE to avoid probing asset_authors twice per asset.
 func (q *Queries) SummarizeSourceSizes(ctx context.Context) (SummarizeSourceSizesRow, error) {
 	row := q.db.QueryRowContext(ctx, summarizeSourceSizes)
 	var i SummarizeSourceSizesRow

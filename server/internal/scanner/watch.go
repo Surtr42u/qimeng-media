@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -18,6 +19,10 @@ import (
 	"qimeng-media/server/internal/safego"
 	"qimeng-media/server/internal/store/db"
 )
+
+// ErrWatchLimitExceeded 表示操作系统 inotify 监听数达到上限（syscall.ENOSPC），
+// 后台主管据此切换到更长重试退避并交由轮询兜底，避免每 5 分钟空转唤醒机械盘。
+var ErrWatchLimitExceeded = errors.New("scanner: 系统文件监听数达到上限（ENOSPC）")
 
 const (
 	// DefaultDebounce 合并同库的事件风暴，避免每个文件独立启动定时器。
@@ -72,6 +77,10 @@ type watcher struct {
 // 已有文件 Write 走单文件更新；新增/删除/改名必须整库对账，不能逐事件
 // 先删旧身份或先入新身份，否则移动合并会丢失收藏/标签等关联。
 func (s *Scanner) Watch(ctx context.Context, lib db.Library) error {
+	return s.watchWithReady(ctx, lib, nil)
+}
+
+func (s *Scanner) watchWithReady(ctx context.Context, lib db.Library, onReady func()) error {
 	fw, err := fsnotify.NewWatcher()
 	if err != nil {
 		return fmt.Errorf("scanner: 创建 fsnotify watcher: %w", err)
@@ -87,6 +96,9 @@ func (s *Scanner) Watch(ctx context.Context, lib db.Library) error {
 	w := &watcher{s: s, lib: lib, fw: fw, logger: s.logger.With("libraryId", lib.ID)}
 	if err := w.addTree(ctx, lib.RootPath); err != nil {
 		return fmt.Errorf("scanner: 注册库监听: %w", err)
+	}
+	if onReady != nil {
+		onReady()
 	}
 	w.logger.Info("scanner: 增量监听已启动")
 	group, workCtx := errgroup.WithContext(ctx)
@@ -167,6 +179,9 @@ func (w *watcher) classify(ctx context.Context, ev fsnotify.Event) (full, releva
 	if w.s.dataDir != "" && w.s.pathInsideDataDir(ev.Name) {
 		return false, false, nil
 	}
+	if w.s.trashDir != "" && w.s.pathInsideTrashDir(ev.Name) {
+		return false, false, nil
+	}
 	// 事件风暴这里只做词法过滤，避免每条 Write 都逐段 Stat/Readlink。
 	// 链接检查在注册目录、单文件更新和全量扫描真正访问时执行。
 	if _, inside := relWithin(w.lib.RootPath, ev.Name); !inside && !samePath(w.lib.RootPath, ev.Name) {
@@ -206,10 +221,19 @@ func (w *watcher) addTree(ctx context.Context, root string) error {
 		}
 		if (path != w.lib.RootPath && SkipDir(d.Name())) ||
 			(w.s.dataDir != "" && w.s.pathInsideDataDir(path)) ||
+			(w.s.trashDir != "" && w.s.pathInsideTrashDir(path)) ||
 			!filing.PathWithinRoot(w.lib.RootPath, path) {
 			return filepath.SkipDir
 		}
-		return w.fw.Add(path)
+		if err := w.fw.Add(path); err != nil {
+			if errors.Is(err, syscall.ENOSPC) {
+				w.logger.Warn("scanner: inotify 监听目录数达到系统上限（ENOSPC），请调大宿主机内核参数 fs.inotify.max_user_watches=524288；当前自动降级为轮询兜底并拉长重试间隔",
+					"path", path, "hint", "fs.inotify.max_user_watches=524288", "err", err)
+				return fmt.Errorf("%w: %w", ErrWatchLimitExceeded, err)
+			}
+			return err
+		}
+		return nil
 	})
 }
 

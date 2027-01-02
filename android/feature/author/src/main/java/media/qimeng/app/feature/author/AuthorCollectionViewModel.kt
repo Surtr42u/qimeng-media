@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -12,6 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import media.qimeng.app.core.data.repository.AssetOrigUrlResolver
@@ -26,11 +33,32 @@ import media.qimeng.app.core.model.AlbumFilterState
 import media.qimeng.app.core.model.APPEND_RETRY_DELAYS_MS
 import media.qimeng.app.core.model.FacetOption
 import media.qimeng.app.core.model.FacetsResult
+import media.qimeng.app.core.model.GridSection
 import media.qimeng.app.core.model.LIST_LOAD_FAILED_MESSAGE
 import media.qimeng.app.core.model.LIST_PAGE_SIZE
 import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.MediaKind
+import media.qimeng.app.core.model.groupByDateLabel
 import media.qimeng.app.core.model.withOtherBucketLast
+import media.qimeng.app.core.ui.component.GridCell
+import media.qimeng.app.core.ui.component.flattenGridCells
+
+/** 作者集合页后台预计算网格产物（消除翻页追加时主线程 O(N) 分组与扁平化）。 */
+data class AuthorCollectionGridContent(
+    val sections: List<GridSection> = emptyList(),
+    val cells: List<GridCell> = emptyList(),
+    val reloadTick: Int = 0,
+)
+
+private data class AuthorCollectionGroupingInput(
+    val items: List<MediaAsset>,
+    val dateCounts: Map<String, Int>,
+)
+
+private data class AuthorCollectionGridPipelineInput(
+    val grouping: AuthorCollectionGroupingInput,
+    val reloadTick: Int,
+)
 
 /** 作者集合页聚合状态（cursor 分页字段族与列表族页面同构 + 四维筛选子集状态） */
 data class AuthorCollectionUiState(
@@ -70,6 +98,7 @@ data class AuthorCollectionUiState(
  * L149 updateGridColumnsAll 口径；core:data 零改动纯复用）。
  * 路由参数：authorId（取数键）+ authorName（标题展示，不参与数据定位）。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class AuthorCollectionViewModel @Inject constructor(
     private val mediaRepository: MediaRepository,
@@ -96,6 +125,40 @@ class AuthorCollectionViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(AuthorCollectionUiState(activeDim = dims.first()))
     val uiState: StateFlow<AuthorCollectionUiState> = _uiState.asStateFlow()
+
+    /** 会话内固定时间快照：保持日期分组标签稳定，不做跨日跳动。 */
+    private val sessionNowMs: Long = System.currentTimeMillis()
+
+    /** 后台派生网格分组与扁平化单元（须在 init 之前声明，防 Main.immediate 初始化顺序问题）。 */
+    val gridContent: StateFlow<AuthorCollectionGridContent> = flow {
+        var cachedInput: AuthorCollectionGroupingInput? = null
+        var cachedContent: AuthorCollectionGridContent? = null
+        _uiState
+            .map { AuthorCollectionGridPipelineInput(AuthorCollectionGroupingInput(it.items, it.dateCounts), it.reloadTick) }
+            .distinctUntilChanged()
+            .mapLatest { input ->
+                val base = if (input.grouping == cachedInput && cachedContent != null) {
+                    cachedContent!!
+                } else {
+                    val computed = if (input.grouping.items.isEmpty()) {
+                        AuthorCollectionGridContent()
+                    } else {
+                        val sections = input.grouping.items.groupByDateLabel(
+                            sessionNowMs,
+                            input.grouping.dateCounts,
+                        ) { it.modifiedAtMs }
+                        AuthorCollectionGridContent(sections = sections, cells = flattenGridCells(sections))
+                    }
+                    cachedInput = input.grouping
+                    cachedContent = computed
+                    computed
+                }
+                base.copy(reloadTick = input.reloadTick)
+            }
+            .collect(::emit)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AuthorCollectionGridContent())
 
     /**
      * 筛选代际号：筛选变化即递增。弱网下仓库响应可能乱序归位（与收藏/相册页同族缺陷），

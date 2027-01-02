@@ -27,6 +27,10 @@ android {
         versionName = releaseVersion
     }
 
+    androidResources {
+        localeFilters += listOf("zh", "en")
+    }
+
     buildTypes {
         release {
             // 本地实测用非发布签名：复用 debug 签名（convention 未配 signingConfig，

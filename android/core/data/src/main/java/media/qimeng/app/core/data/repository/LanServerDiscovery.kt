@@ -41,41 +41,50 @@ class UdpLanServerDiscovery @Inject constructor() : LanServerDiscovery {
             address.takeIf { it is Inet4Address && (it.isSiteLocalAddress || it.isLinkLocalAddress) }
         }.distinct()
         val found = linkedSetOf<String>()
+        val buffer = ByteArray(LanDiscoveryProtocol.PACKET_SIZE + 1)
         DatagramSocket().use { socket ->
             socket.broadcast = true
             socket.soTimeout = RECEIVE_TIMEOUT_MS
-            for (target in preferred) {
-                currentCoroutineContext().ensureActive()
-                try {
-                    socket.send(DatagramPacket(request, request.size, target, LanDiscoveryProtocol.PORT))
-                } catch (_: IOException) {
-                    // 旧网段无路由时继续下一条历史，再走当前网卡广播。
-                    continue
-                }
-                val until = System.nanoTime() + PREFERRED_WAIT_NS
-                while (System.nanoTime() < until) {
+            if (preferred.isNotEmpty()) {
+                val preferredByAddress = preferred.associateBy { it }
+                var sentAnyPreferred = false
+                for (target in preferred) {
                     currentCoroutineContext().ensureActive()
-                    val packet = DatagramPacket(bufferForReply(), LanDiscoveryProtocol.PACKET_SIZE + 1)
                     try {
-                        socket.receive(packet)
-                    } catch (_: SocketTimeoutException) {
-                        continue
+                        socket.send(DatagramPacket(request, request.size, target, LanDiscoveryProtocol.PORT))
+                        sentAnyPreferred = true
                     } catch (_: IOException) {
-                        // 已失效历史地址的ICMP/路由错误不阻断后续历史与广播。
-                        break
+                        // 旧网段无路由时继续下一条历史，再走当前网卡广播。
                     }
-                    if (packet.address != target || packet.port != LanDiscoveryProtocol.PORT) continue
-                    val port = LanDiscoveryProtocol.parsePort(packet.data.copyOf(packet.length), nonce) ?: continue
-                    return@withContext listOf("http://${target.hostAddress}:$port")
+                }
+                if (sentAnyPreferred) {
+                    val until = System.nanoTime() + PREFERRED_WAIT_NS
+                    while (System.nanoTime() < until) {
+                        currentCoroutineContext().ensureActive()
+                        val packet = DatagramPacket(buffer, buffer.size)
+                        try {
+                            socket.receive(packet)
+                        } catch (_: SocketTimeoutException) {
+                            continue
+                        } catch (_: IOException) {
+                            // 已失效历史地址的ICMP/路由错误不阻断后续广播。
+                            break
+                        }
+                        val matched = preferredByAddress[packet.address] ?: continue
+                        if (packet.port != LanDiscoveryProtocol.PORT) continue
+                        val port = LanDiscoveryProtocol.parsePort(buffer.copyOf(packet.length), nonce) ?: continue
+                        return@withContext listOf("http://${matched.hostAddress}:$port")
+                    }
                 }
             }
             val started = System.nanoTime()
             var nextSend = started
-            val buffer = ByteArray(LanDiscoveryProtocol.PACKET_SIZE + 1)
+            var settleDeadline = 0L
             while (System.nanoTime() - started < SCAN_DURATION_NS && found.size < MAX_RESULTS) {
                 currentCoroutineContext().ensureActive()
                 val now = System.nanoTime()
-                if (now >= nextSend) {
+                if (settleDeadline != 0L && now >= settleDeadline) break
+                if (found.isEmpty() && now >= nextSend) {
                     var sent = false
                     var sendError: IOException? = null
                     targets.forEach { target ->
@@ -102,18 +111,20 @@ class UdpLanServerDiscovery @Inject constructor() : LanServerDiscovery {
                     address.isLoopbackAddress || address.isAnyLocalAddress || address.isMulticastAddress
                 ) continue
                 LanDiscoveryProtocol.parsePort(buffer.copyOf(packet.length), nonce)?.let { port ->
-                    found += "http://${address.hostAddress}:$port"
+                    val added = found.add("http://${address.hostAddress}:$port")
+                    if (added && settleDeadline == 0L) {
+                        settleDeadline = System.nanoTime() + FIRST_REPLY_SETTLE_NS
+                    }
                 }
             }
         }
         found.sorted()
     }
 
-    private fun bufferForReply() = ByteArray(LanDiscoveryProtocol.PACKET_SIZE + 1)
-
     private companion object {
         const val MAX_HISTORY = 5
         const val PREFERRED_WAIT_NS = 300_000_000L
+        const val FIRST_REPLY_SETTLE_NS = 200_000_000L
         const val MAX_RESULTS = 32
         const val RECEIVE_TIMEOUT_MS = 100
         const val SCAN_DURATION_NS = 3_000_000_000L

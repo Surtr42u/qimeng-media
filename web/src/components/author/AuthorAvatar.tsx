@@ -1,24 +1,49 @@
 import { useEffect, useRef, useState } from 'react'
 import { useCreatorAvatar } from '@/hooks/use-creator-profile'
 
-function AvatarImage({ authorId, initial }: { authorId: string; initial: string }) {
-  const image = useCreatorAvatar(authorId)
-  return <>{initial}{image && <img key={image} src={image} alt="" onError={event => { event.currentTarget.hidden = true }} />}</>
+type VisibilityListener = (visible: boolean) => void
+
+let sharedObserver: IntersectionObserver | null = null
+const visibilityListeners = new Map<Element, VisibilityListener>()
+
+function observeAvatar(el: Element, listener: VisibilityListener): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {}
+  if (!sharedObserver) {
+    sharedObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          visibilityListeners.get(entry.target)?.(entry.isIntersecting)
+        }
+      },
+      { rootMargin: '80px' },
+    )
+  }
+  visibilityListeners.set(el, listener)
+  sharedObserver.observe(el)
+  return () => {
+    visibilityListeners.delete(el)
+    sharedObserver?.unobserve(el)
+    if (visibilityListeners.size === 0 && sharedObserver) {
+      sharedObserver.disconnect()
+      sharedObserver = null
+    }
+  }
 }
 
-/** 仅为视口附近的作者挂载图片查询；离开视口释放Blob和object URL。 */
+function AvatarImage({ authorId, initial }: { authorId: string; initial: string }) {
+  const image = useCreatorAvatar(authorId)
+  return <>{initial}{image && <img key={image} src={image} alt="" decoding="async" onError={event => { event.currentTarget.hidden = true }} />}</>
+}
+
+/** 仅为视口附近的作者挂载图片查询；共享单一 IntersectionObserver 降低大列表开销。 */
 export function AuthorAvatar({ authorId, name }: { authorId: string; name: string }) {
   const ref = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
   const initial = Array.from(name)[0] ?? '作'
   useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(
-      entries => setVisible(entries.some(entry => entry.isIntersecting)),
-      { rootMargin: '80px' },
-    )
-    if (ref.current) observer.observe(ref.current)
-    return () => observer.disconnect()
+    const el = ref.current
+    if (!el) return
+    return observeAvatar(el, setVisible)
   }, [])
   return <span ref={ref} className="author-avatar" aria-hidden="true">
     {visible && authorId ? <AvatarImage authorId={authorId} initial={initial} /> : initial}

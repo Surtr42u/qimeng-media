@@ -40,24 +40,42 @@ const (
 	aiRequestIDBytes = 16
 )
 
+type preVerifiedAdminKey struct{}
+
 // bearerChain 是 topRouter 默认分支的鉴权链：先管理员会话，再 AI 客户端。
 //
 // 为什么管理员优先：管理员会话是既有行为，必须逐字节保持（401 文案、
 // Principal 注入、限速等都在 auth.RequireToken 内）；AI 凭据只在管理员
-// 校验未命中时才尝试，两类身份不会互相升级。
+// 校验未命中时才尝试，两类身份不会互相升级。管理员命中时通过上下文传递
+// 已校验哈希，避免 auth.RequireToken 重复加 RLock 遍历会话切片。
 func (s *Server) bearerChain(next http.Handler) http.Handler {
-	admin := auth.RequireToken(s.authState.verify)(next)
+	admin := auth.RequireToken(func(ctx context.Context, tokenHash string) bool {
+		if preHash, ok := ctx.Value(preVerifiedAdminKey{}).(string); ok {
+			return preHash == tokenHash
+		}
+		return s.authState.verify(ctx, tokenHash)
+	})(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, ok := parseBearerToken(r.Header.Get("Authorization"))
-		if !ok || s.aiAuth == nil || s.authState.verify(r.Context(), auth.TokenHash(token)) {
-			// 无 token / 管理员会话 / 未装配 AI 凭据：交给旧链路（行为不变）。
+		if s.aiAuth == nil {
 			admin.ServeHTTP(w, r)
+			return
+		}
+		token, ok := parseBearerToken(r.Header.Get("Authorization"))
+		if !ok {
+			// 无 token：交给旧链路保持 401 文案与错误码逐字节一致。
+			admin.ServeHTTP(w, r)
+			return
+		}
+		hash := auth.TokenHash(token)
+		if s.authState.verify(r.Context(), hash) {
+			ctx := context.WithValue(r.Context(), preVerifiedAdminKey{}, hash)
+			admin.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		client, ok := s.aiAuth.Authenticate(r.Context(), token)
 		if !ok {
-			// 无效 token 与管理员 token 无效同文案（不区分身份类型，减少探测面）。
-			admin.ServeHTTP(w, r)
+			// 无效 token 与管理员 token 无效同文案（不区分身份类型，减少探测面），且免二次校验。
+			writeErr(w, http.StatusUnauthorized, codeUnauthorized, "token 无效")
 			return
 		}
 		// 限流在 scope 检查之前：被拒绝的探测请求同样消耗配额，避免用 403

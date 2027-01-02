@@ -8,6 +8,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import media.qimeng.app.core.data.repository.AssetOrigUrlResolver
+import media.qimeng.app.core.data.repository.AuthorAvatarCache
+import media.qimeng.app.core.data.repository.AvatarCacheLookup
 import media.qimeng.app.core.data.repository.CreatorProfileRepository
 import media.qimeng.app.core.model.CreatorProfileDraft
 import media.qimeng.app.core.model.CreatorProfile
@@ -26,12 +28,20 @@ class AuthorAvatarTest {
     @get:Rule val dispatcher = MainDispatcherRule()
 
     private class Profiles : CreatorProfileRepository {
+        private val cache = AuthorAvatarCache()
         var scope = "synthetic-first"
+        var revision = 0L
         var calls = 0
         var imageSize = 8
         var missing = false
         var gate: CompletableDeferred<Unit>? = null
-        override fun avatarScope() = scope
+        override fun avatarScope() = "$scope|$revision"
+        override fun cachedAvatar(key: String): AvatarCacheLookup = cache.get(key)
+        override fun putCachedAvatar(key: String, bytes: ByteArray?) = cache.put(key, bytes)
+        override fun invalidateAvatars() {
+            revision++
+            cache.clear()
+        }
         override suspend fun profile(authorId: String): CreatorProfile = error("unused")
         override suspend fun save(authorId: String, draft: CreatorProfileDraft): CreatorProfile = error("unused")
         override suspend fun refresh(authorId: String): CreatorProfile = error("unused")
@@ -47,17 +57,18 @@ class AuthorAvatarTest {
         override suspend fun origUrl(assetId: String): String? = null
     }, profiles)
 
-    @Test fun `滚出再返回直接复用头像且刷新后重读`() = runTest {
+    @Test fun `滚出再返回及跨VM直接复用共享头像且刷新后重读`() = runTest {
         val repo = Profiles()
         val vm = vm(repo)
         advanceUntilIdle()
         val key = vm.avatarKey("one")
-        assertNotEquals(key, this@AuthorAvatarTest.vm(repo).avatarKey("one"))
+        assertEquals(key, this@AuthorAvatarTest.vm(repo).avatarKey("one"))
         assertTrue(vm.cachedAvatar(key).loading)
         val first = vm.avatar("one")
         assertFalse(vm.cachedAvatar(key).loading)
         assertSame(first.bytes, vm.cachedAvatar(key).bytes)
         assertSame(first.bytes, vm.avatar("one").bytes)
+        assertSame(first.bytes, this@AuthorAvatarTest.vm(repo).avatar("one").bytes)
         assertEquals(1, repo.calls)
         vm.refresh()
         advanceUntilIdle()

@@ -109,11 +109,23 @@ func jpegOrientationOf(srcPath string) exifOrientation {
 
 // parseJPEGOrientation 从任意 reader 解析 JPEG EXIF Orientation（带扫描上限，
 // 见 exifScanMaxBytes）。独立于磁盘入口以便单测直喂字节流。
+// 先在栈上预读 2 字节校验 JPEG SOI 魔数（0xFF 0xD8），对 PNG/WebP/AVIF/GIF 零堆分配直接短路，
+// 避免每张非 JPEG 静图白读 256 KiB。
 func parseJPEGOrientation(r io.Reader) exifOrientation {
-	data, err := io.ReadAll(io.LimitReader(r, exifScanMaxBytes))
+	var magic [2]byte
+	if _, err := io.ReadFull(r, magic[:]); err != nil {
+		return orientationNormal
+	}
+	if magic[0] != 0xFF || magic[1] != jpegMarkerSOI {
+		return orientationNormal
+	}
+	rest, err := io.ReadAll(io.LimitReader(r, int64(exifScanMaxBytes-len(magic))))
 	if err != nil {
 		return orientationNormal
 	}
+	data := make([]byte, len(magic)+len(rest))
+	data[0], data[1] = magic[0], magic[1]
+	copy(data[len(magic):], rest)
 	return jpegOrientationFromBytes(data)
 }
 

@@ -49,7 +49,10 @@ class ViewEventQueueTest {
         override suspend fun selectDue(now: Long, limit: Int): List<PendingViewEventEntity> =
             rows.filter { !it.terminal && it.nextAttemptAt <= now }.sortedBy { it.id }.take(limit)
 
+        var deleteBatchCalls = 0
+
         override suspend fun deleteByIds(ids: List<Long>) {
+            deleteBatchCalls++
             rows.removeAll { it.id in ids }
         }
 
@@ -268,15 +271,15 @@ class ViewEventQueueTest {
     }
 
     @Test
-    fun `多批循环 - 超单批50行分轮清空，RETRY退避行到期后收敛`() = runTest {
+    fun `多批循环 - 超单批50行分轮清空，遇RETRY立即短路并在退避到期后收敛`() = runTest {
         val clock = FakeClock()
         val dao = FakeDao()
-        // DWELL 行（id 1..10）只在各自首发时失败一次（IoError 退避），重发成功
-        val failedOnce = mutableSetOf<Long>()
+        // 第 1 行 DWELL 首发失败一次（IoError 立即短路），重发后全部 120 行按批清空
+        var failFirst = true
         val sender = FakeSender(decide = { history ->
             val current = history.last()
-            if (current.kind == ViewEventKind.DWELL.name && current.id !in failedOnce) {
-                failedOnce.add(current.id)
+            if (failFirst && current.kind == ViewEventKind.DWELL.name) {
+                failFirst = false
                 ViewEventSendResult.IoError
             } else {
                 ViewEventSendResult.Http(202)
@@ -287,16 +290,41 @@ class ViewEventQueueTest {
         repeat(110) { queue.enqueue("a", "", "", ViewEventKind.OPEN, 1L, 0L, "s") }    // id 11..120
 
         val first = queue.drain()
-        assertEquals(110, first.sent)          // OPEN 全收敛；DWELL 首轮全退避
-        assertEquals(10, first.keptForRetry)
-        assertEquals(10, dao.rows.size)        // 退避行留在队列（本地优先不丢）
+        assertEquals(0, first.sent)            // 首行 IoError 立即短路，不继续打满剩余 49 行
+        assertEquals(1, first.keptForRetry)
+        assertEquals(1, sender.sent.size)
+        assertEquals(120, dao.rows.size)
+
+        // 未到期前仅发送后续 119 行（3 批：50 + 50 + 19），首行退避保留
+        val second = queue.drain()
+        assertEquals(119, second.sent)
+        assertEquals(0, second.keptForRetry)
+        assertEquals(1, dao.rows.size)
+        assertEquals(3, dao.deleteBatchCalls)  // 每批仅 1 次批量 deleteByIds，而非 119 次事务
 
         clock.advanceBy(ViewEventSendPolicy.RETRY_BACKOFF_MAX_MS)
-        val second = queue.drain()
-        assertEquals(10, second.sent)          // DWELL 到期重发成功
+        val third = queue.drain()
+        assertEquals(1, third.sent)            // DWELL 到期重发成功
         assertEquals(0, queue.pendingCount())  // 终止性：队列清空
-        // 总发送 = 110 OPEN 各 1 次 + 10 DWELL 各 2 次（首发退避 + 重发成功），无重复计
-        assertEquals(130, sender.sent.size)
+        assertEquals(121, sender.sent.size)
+    }
+
+    @Test
+    fun `批内IoError短路 - 先批删已确认行并中止本批剩余行发送`() = runTest {
+        val dao = FakeDao()
+        val sender = FakeSender(decide = { history ->
+            if (history.size == 3) ViewEventSendResult.IoError else ViewEventSendResult.Http(202)
+        })
+        val queue = ViewEventQueue(dao, sender)
+        repeat(6) { queue.enqueue("a", "", "", ViewEventKind.OPEN, 1L, 0L, "s") }
+
+        val summary = queue.drain()
+
+        assertEquals(2, summary.sent)
+        assertEquals(1, summary.keptForRetry)
+        assertEquals(3, sender.sent.size)      // 第 3 条失败即停，第 4..6 条不发
+        assertEquals(1, dao.deleteBatchCalls)  // 前 2 条已确认行合并为 1 次 deleteByIds
+        assertEquals(4, dao.rows.size)         // 失败行 + 未发 3 行全部保留
     }
 
     // ---------- drain：终局标记 ----------

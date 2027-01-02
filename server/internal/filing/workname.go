@@ -26,14 +26,15 @@ import (
 // workName 是一次作品名解析的结果：作品基名 + 主作品编号（含原始分隔与
 // 位宽）+ 可选组内页码。pageNumber 为 0 表示独立作品（无组内页码）。
 type workName struct {
-	familyPrefix string // 作品基名（作品编号前的原样片段）
-	separator    string // 基名与作品编号之间的原样分隔（空白/空串等）
-	marker       string // 作品编号前缀标记（No./#/EP 等，原样保留）
-	workNumber   int    // 主作品编号
-	workWidth    int    // 主作品编号原始位宽（保留前导零）
-	pageNumber   int    // 组内页码；0 = 独立作品
-	pageWidth    int    // 组内页码原始位宽
-	hasPage      bool   // 是否带组内页码
+	familyPrefix   string // 作品基名（作品编号前的原样片段）
+	separator      string // 基名与作品编号之间的原样分隔（空白/空串等）
+	marker         string // 作品编号前缀标记（No./#/EP 等，原样保留）
+	workNumber     int    // 主作品编号
+	workWidth      int    // 主作品编号原始位宽（保留前导零）
+	workZeroPadded bool   // 主作品编号是否真实带前导零（如 01/007）
+	pageNumber     int    // 组内页码；0 = 独立作品
+	pageWidth      int    // 组内页码原始位宽
+	hasPage        bool   // 是否带组内页码
 }
 
 // parseWorkName 解析独立作品或组图页；组图页优先（尾随括号页码 + 句柄前
@@ -45,14 +46,15 @@ func parseWorkName(base string) (workName, bool) {
 	if page, pageWidth, workPart, ok := trailingPageSuffix(base); ok {
 		if series, parsed := parseBareSeries(workPart); parsed {
 			return workName{
-				familyPrefix: series.prefix,
-				separator:    series.ws,
-				marker:       series.marker,
-				workNumber:   series.num,
-				workWidth:    series.width,
-				pageNumber:   page,
-				pageWidth:    pageWidth,
-				hasPage:      true,
+				familyPrefix:   series.prefix,
+				separator:      series.ws,
+				marker:         series.marker,
+				workNumber:     series.num,
+				workWidth:      series.width,
+				workZeroPadded: series.zeroPadded,
+				pageNumber:     page,
+				pageWidth:      pageWidth,
+				hasPage:        true,
 			}, true
 		}
 		// 尾随括号内是数字但前面没有可解析的作品编号：属于「仅括号序号」
@@ -61,11 +63,12 @@ func parseWorkName(base string) (workName, bool) {
 	}
 	if series, ok := parseBareSeries(base); ok {
 		return workName{
-			familyPrefix: series.prefix,
-			separator:    series.ws,
-			marker:       series.marker,
-			workNumber:   series.num,
-			workWidth:    series.width,
+			familyPrefix:   series.prefix,
+			separator:      series.ws,
+			marker:         series.marker,
+			workNumber:     series.num,
+			workWidth:      series.width,
+			workZeroPadded: series.zeroPadded,
 		}, true
 	}
 	return workName{}, false
@@ -75,11 +78,12 @@ func parseWorkName(base string) (workName, bool) {
 // 这样组图页与同名独立作品归入同一作品族，只占用一次作品编号。
 func (w workName) asSeriesSuffix() seriesSuffix {
 	return seriesSuffix{
-		prefix: w.familyPrefix,
-		ws:     w.separator,
-		marker: w.marker,
-		num:    w.workNumber,
-		width:  w.workWidth,
+		prefix:     w.familyPrefix,
+		ws:         w.separator,
+		marker:     w.marker,
+		num:        w.workNumber,
+		width:      w.workWidth,
+		zeroPadded: w.workZeroPadded,
 	}
 }
 

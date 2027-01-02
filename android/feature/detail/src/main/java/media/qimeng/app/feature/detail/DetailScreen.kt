@@ -58,6 +58,7 @@ import coil3.request.allowHardware
 import coil3.request.maxBitmapSize
 import coil3.size.Size
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import media.qimeng.app.core.data.coil.SignedMediaCacheKeys
 import media.qimeng.app.core.data.prefetch.SchedulingLane
@@ -284,6 +285,9 @@ fun DetailScreen(
                     if (target.isVideo) {
                         val posterRequest = ImageRequest.Builder(context)
                             .data(target.url)
+                            .size(Size.ORIGINAL)
+                            .allowHardware(true)
+                            .diskCachePolicy(CachePolicy.ENABLED)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .build()
                         imageLoader.execute(posterRequest)
@@ -394,8 +398,18 @@ fun DetailScreen(
         }
     }
     // 在组合阶段读取就绪/生命周期状态，状态变化才会触发队列更新；不能只在SideEffect里读取。
+    // 连续滑过视频时等待 VIDEO_SWIPE_SETTLE_DELAY_MS 落稳后再启动邻位预取，避免转场期抢占解码与带宽。
     val isCurrentVideo = state.asset?.mediaType == MediaKind.VIDEO
-    val preloadEnabled = isResumed && !playerActive && (imageReady || isCurrentVideo)
+    var videoPreloadSettled by remember(assetId, isCurrentVideo) { mutableStateOf(false) }
+    LaunchedEffect(assetId, isCurrentVideo) {
+        if (isCurrentVideo) {
+            delay(DetailPreloadPolicy.VIDEO_SWIPE_SETTLE_DELAY_MS)
+            videoPreloadSettled = true
+        } else {
+            videoPreloadSettled = false
+        }
+    }
+    val preloadEnabled = isResumed && !playerActive && (imageReady || videoPreloadSettled)
     val preloadMaxConcurrency = if (isCurrentVideo) 1 else state.preloadConcurrency
     SideEffect {
         preloadQueue.update(

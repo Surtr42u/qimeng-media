@@ -52,16 +52,83 @@ export default defineConfig({
         // SPA 导航回退：任意客户端路由（如 /all）离线刷新时回退到 index.html 让路由接管
         navigateFallback: '/index.html',
         // 排除需要走后端的导航路径：/api（JSON API）、/media（签名媒体直链，本身就是
-        // 一次性签名 URL，且媒体文件体积大，缓存毫无意义）、/_debug（服务端调试页）
+        // 一次性签名 URL，且原件体积大，不进导航回退）、/_debug（服务端调试页）
         navigateFallbackDenylist: [/^\/api\//, /^\/media\//, /^\/_debug\//],
-        // 刻意不配 runtimeCaching：
-        // 1. 媒体内容（/media 签名直链）不缓存——签名 URL 有效期内才可访问、大文件缓存浪费存储；
-        // 2. 应用自有静态资源（JS/CSS/字体/favicon）已由 workbox 预缓存（precache），离线可启动壳；
-        // 3. 无第三方 CDN 依赖，无需运行时缓存策略。
-        // 若未来引入外部字体/图标 CDN，再按需补 NetworkFirst。
+        // 仅预缓存 UI 壳资源与 assets/ 下的 UI 字体（Geist），排除 public/fonts/ 4.2MB 字幕字体
+        globPatterns: ['**/*.{js,css,html,svg,png,ico}', 'assets/*.woff2'],
+        runtimeCaching: [
+          {
+            // 外挂字幕随包字体按需加载后长期缓存（1 年），避免冷启预缓存拖慢首屏
+            urlPattern: ({ url }) => url.pathname.startsWith('/fonts/'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'qimeng-fonts',
+              cacheableResponse: { statuses: [200] },
+              expiration: {
+                maxEntries: 16,
+                maxAgeSeconds: 365 * 24 * 60 * 60,
+              },
+            },
+          },
+          {
+            // 仅对带版本指纹 ?v= 的不可变缩略图（/media/thumb/）启用有界 CacheFirst 缓存（对齐 ADR-0040）；严禁缓存 /media/orig/ 原件直链
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/media/thumb/') && url.searchParams.has('v'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'qimeng-thumbs',
+              cacheableResponse: { statuses: [200] },
+              expiration: {
+                maxEntries: 500,
+                maxAgeSeconds: 30 * 24 * 60 * 60,
+                purgeOnQuotaError: true,
+              },
+            },
+          },
+        ],
       },
     }),
   ],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](?:react-router|react-dom|react|scheduler)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-artplayer',
+              test: /[\\/]node_modules[\\/]artplayer[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-assjs',
+              test: /[\\/]node_modules[\\/]assjs[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-recharts',
+              test: /[\\/]node_modules[\\/](?:recharts|d3-[^\\/]+)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-query',
+              test: /[\\/]node_modules[\\/]@tanstack[\\/]react-query[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-ui',
+              test: /[\\/]node_modules[\\/](?:radix-ui|lucide-react)[\\/]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       // @ 指向 src/：shadcn/ui 生成组件统一用 @/components/ui/... 导入，与 tsconfig paths 保持一致

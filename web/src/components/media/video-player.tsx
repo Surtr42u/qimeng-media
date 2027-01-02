@@ -23,7 +23,7 @@
  *      彻底超越所有父级弹层 transform 与 Header 层叠限制，全屏与退出零冲突、桌面端绝对不上移。
  */
 
-import ASS from 'assjs'
+import type ASS from 'assjs'
 import Artplayer from 'artplayer'
 import { useEffect, useRef, useState } from 'react'
 import { useOverlayDismiss } from '@/hooks/use-overlay-dismiss'
@@ -267,6 +267,8 @@ export default function VideoPlayer({
       fullscreen: !isTauriShell,
       fullscreenWeb: true, // 官方网页全屏入口，全屏时自动挂至 document.body
       highlight: initial.highlights,
+      // 仅预取头信息与时长，避免连续切视频时浏览器启发式并发拉取大段媒体流。
+      moreVideoAttr: { preload: 'metadata' },
     })
 
     // 屏蔽左上角一闪而过的 seek/时间气泡通知（用户明确要求去除不用）
@@ -544,6 +546,8 @@ export default function VideoPlayer({
     // 旧的「control(false) 时若有 openMenu 就拉回」写法在 openMenu 残留时会永久阻止
     // 隐藏，这里改为：活动→显示并重新计时；到点且菜单/设置面板都没开才真正收起。
     const AUTO_HIDE_MS = 3000
+    const REVEAL_THROTTLE_MS = 120
+    let lastRevealAt = 0
     const isOverlayOpen = () => openMenu !== null || Boolean(art.setting?.show)
     const autoHide = createAutoHideScheduler({
       hideMs: AUTO_HIDE_MS,
@@ -555,10 +559,14 @@ export default function VideoPlayer({
       isBlocked: isOverlayOpen,
     })
     const revealControls = () => {
+      const now = performance.now()
+      if (art.controls.show && now - lastRevealAt < REVEAL_THROTTLE_MS) return
+      lastRevealAt = now
       art.controls.show = true
       autoHide.schedule()
     }
     const hideControlsOnLeave = () => {
+      lastRevealAt = 0
       autoHide.cancel()
       if (!isOverlayOpen()) art.controls.show = false
     }
@@ -618,6 +626,7 @@ export default function VideoPlayer({
     let assLayerEl: HTMLDivElement | null = null
     let externalTrackEl: HTMLTrackElement | null = null
     let externalBlobUrl: string | null = null
+    let subtitleAbortController: AbortController | null = null
     let selectedSubtitle = SUBTITLE_OFF
     let defaultSubtitleApplied = false
     // 组件销毁后异步回调（字体预载/字幕文本次加载）不得再建 DOM 实例
@@ -647,6 +656,13 @@ export default function VideoPlayer({
       return out
     }
 
+    const abortPendingSubtitleFetch = () => {
+      if (subtitleAbortController) {
+        subtitleAbortController.abort()
+        subtitleAbortController = null
+      }
+    }
+
     const detachExternalSubtitle = () => {
       assInstance?.destroy()
       assInstance = null
@@ -668,6 +684,7 @@ export default function VideoPlayer({
       // 避免 A→关闭→A 时旧回调因 selectedSubtitle 又等于 A 而重复挂载。
       const applyToken = subtitleApplyGate.begin()
       selectedSubtitle = value
+      abortPendingSubtitleFetch()
       detachExternalSubtitle()
       for (const track of embeddedTextTracks()) track.mode = 'hidden'
       if (value.startsWith(EMBEDDED_PREFIX)) {
@@ -678,29 +695,41 @@ export default function VideoPlayer({
       if (!value.startsWith(EXTERNAL_PREFIX)) return
       const sub = externalSubs[Number(value.slice(EXTERNAL_PREFIX.length))]
       if (!sub) return
-      const cached = subtitleTextCache.get(sub.url) ?? fetchSubtitleText(sub.url)
-      subtitleTextCache.set(sub.url, cached)
+      let cached = subtitleTextCache.get(sub.url)
+      if (!cached) {
+        const controller = new AbortController()
+        subtitleAbortController = controller
+        cached = fetchSubtitleText(sub.url, controller.signal).finally(() => {
+          if (subtitleAbortController === controller) subtitleAbortController = null
+        })
+        subtitleTextCache.set(sub.url, cached)
+      }
       cached
         .then((text) => {
           if (disposed || !subtitleApplyGate.isCurrent(applyToken)) return // 已离场 / 已被后续选择取代
           if (sub.format === 'ass' || sub.format === 'ssa') {
-            // 随包字体就绪后再构造 assjs：它在构造时按家族名量字体度量，
-            // 字体未加载会用系统回落字体量宽，位置/行高整体跑偏。
-            void ensureSubtitleFonts().then(() => {
-              if (disposed || !subtitleApplyGate.isCurrent(applyToken)) return
-              // 再拆一次是兜底：任意时刻只允许一个外挂渲染层（旧层无引用会残留）。
-              detachExternalSubtitle()
-              // 画布外层必须独立存在：assjs 每次 resize 会重写 .ASS-box 的内联 cssText，
-              // 直接给 .ASS-box 设 z-index 会在首次 ResizeObserver 后丢失，画布掉到
-              // <video>(z-index:10) 下面 → DOM 有节点但观众什么都看不到（本批根因）。
-              // 层本身固定 z-index=20、不做上下位移，见 glass.css。
-              const layer = document.createElement('div')
-              layer.className = 'qm-ass-subtitle-layer'
-              ;(video.parentElement ?? container).appendChild(layer)
-              assLayerEl = layer
-              assInstance = new ASS(text, video, { container: layer })
-              assInstance.show()
-            })
+            // 按需动态加载 assjs 并与随包字体并行就绪，未挂 ASS/SSA 字幕时不加载 assjs 分包。
+            void Promise.all([import('assjs'), ensureSubtitleFonts()])
+              .then(([{ default: ASSCtor }]) => {
+                if (disposed || !subtitleApplyGate.isCurrent(applyToken)) return
+                // 再拆一次是兜底：任意时刻只允许一个外挂渲染层（旧层无引用会残留）。
+                detachExternalSubtitle()
+                // 画布外层必须独立存在：assjs 每次 resize 会重写 .ASS-box 的内联 cssText，
+                // 直接给 .ASS-box 设 z-index 会在首次 ResizeObserver 后丢失，画布掉到
+                // <video>(z-index:10) 下面 → DOM 有节点但观众什么都看不到（本批根因）。
+                // 层本身固定 z-index=20、不做上下位移，见 glass.css。
+                const layer = document.createElement('div')
+                layer.className = 'qm-ass-subtitle-layer'
+                ;(video.parentElement ?? container).appendChild(layer)
+                assLayerEl = layer
+                assInstance = new ASSCtor(text, video, { container: layer })
+                assInstance.show()
+              })
+              .catch((err: unknown) => {
+                if (!disposed && subtitleApplyGate.isCurrent(applyToken)) {
+                  console.warn('[player] ASS 字幕渲染器加载失败', err)
+                }
+              })
             return
           }
           // 同上：挂 track 前再拆一次，保证 <track> 至多一个
@@ -719,6 +748,7 @@ export default function VideoPlayer({
         })
         .catch((err: unknown) => {
           subtitleTextCache.delete(sub.url)
+          if (err instanceof DOMException && err.name === 'AbortError') return
           console.warn('[player] 外挂字幕加载失败', sub.url, err)
         })
     }
@@ -778,6 +808,7 @@ export default function VideoPlayer({
 
     // 5. 监听 loadedmetadata 动态更新清晰度与字幕菜单
     const onLoadedMetadata = () => {
+      if (disposed) return
       const v = art.video
       if (!v) return
 
@@ -816,25 +847,36 @@ export default function VideoPlayer({
 
     // 倍速变化同步按钮与菜单当前项（菜单点击与外部改速走同一处）
     art.on('video:ratechange', () => {
+      if (disposed) return
       const currentRate = art.playbackRate
       speedMenu?.setLabel(speedLabel(currentRate))
       speedMenu?.setItems(speedItems(currentRate))
     })
 
     // 断点续播
-    if (initial.startTime > 0) art.on('ready', () => (art.seek = initial.startTime))
-    art.on('video:timeupdate', () => handlersRef.current.onTimeUpdate?.(art.currentTime))
+    if (initial.startTime > 0) {
+      art.on('ready', () => {
+        if (!disposed) art.seek = initial.startTime
+      })
+    }
+    art.on('video:timeupdate', () => {
+      if (disposed) return
+      handlersRef.current.onTimeUpdate?.(art.currentTime)
+    })
     art.on('pause', () => {
+      if (disposed) return
       playGateRef.current = stepPlayGate(playGateRef.current, 'pause').state
       handlersRef.current.onPause?.(art.currentTime)
     })
 
     const handlePlaySignal = () => {
+      if (disposed) return
       const step = stepPlayGate(playGateRef.current, 'play')
       playGateRef.current = step.state
       if (step.report) handlersRef.current.onPlay?.()
     }
     const handlePauseReset = () => {
+      if (disposed) return
       playGateRef.current = stepPlayGate(playGateRef.current, 'pause').state
     }
     art.on('play', handlePlaySignal)
@@ -885,7 +927,21 @@ export default function VideoPlayer({
       themeObserver.disconnect()
       detachSeekFix()
       fullscreenChrome.destroy()
+      abortPendingSubtitleFetch()
       detachExternalSubtitle()
+      // W3C 显式释放媒体管线：先 pause/清 src/清子节点/load 再 destroy，
+      // 立即中止在途 HTTP Range 流并归还硬件解码槽，避免连切视频占满浏览器连接池。
+      const video = art.video
+      if (video) {
+        try {
+          video.pause()
+          video.removeAttribute('src')
+          while (video.firstChild) video.removeChild(video.firstChild)
+          video.load()
+        } catch {
+          // 忽略销毁期媒体元素异常
+        }
+      }
       art.destroy()
     }
   }, [initial.src, initial.poster, initial.startTime, initial.highlights, initial.subtitles])

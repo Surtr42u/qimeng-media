@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"qimeng-media/server/internal/stats"
 	"qimeng-media/server/internal/store"
 	"qimeng-media/server/internal/store/db"
@@ -35,22 +37,49 @@ func LoadReview(ctx context.Context, q *db.Queries, rng stats.Range, now time.Ti
 		result.PreviousFromDay = store.FormatDay(start.AddDate(0, 0, -days))
 		result.PreviousToDay = store.FormatDay(start.AddDate(0, 0, -1))
 	}
-	counts, err := q.SummarizeBrowsingReview(ctx, db.SummarizeBrowsingReviewParams{
-		FromDay: result.FromDay, ToDay: result.ToDay, PreviousFromDay: result.PreviousFromDay})
-	if err != nil {
-		return result, err
-	}
-	changes, err := q.ListReviewInterestChanges(ctx, db.ListReviewInterestChangesParams{
-		FromDay: result.FromDay, ToDay: result.ToDay, PreviousFromDay: result.PreviousFromDay, MaxItems: reviewInterestLimit})
-	if err != nil {
-		return result, err
-	}
-	hourRows, err := q.ListReviewHours(ctx, db.ListReviewHoursParams{FromStamp: fromStamp, ToStamp: store.FormatTimestamp(today.AddDate(0, 0, 1))})
-	if err != nil {
-		return result, err
-	}
-	duration, err := q.SummarizeReviewDuration(ctx, db.SummarizeReviewDurationParams{FromDay: result.FromDay, ToDay: result.ToDay})
-	if err != nil {
+	toStamp := store.FormatTimestamp(today.AddDate(0, 0, 1))
+	var (
+		counts   db.SummarizeBrowsingReviewRow
+		changes  []db.ListReviewInterestChangesRow
+		hourRows []db.ListReviewHoursRow
+		duration db.SummarizeReviewDurationRow
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		v, err := q.SummarizeBrowsingReview(gctx, db.SummarizeBrowsingReviewParams{
+			FromDay: result.FromDay, ToDay: result.ToDay, PreviousFromDay: result.PreviousFromDay})
+		if err != nil {
+			return err
+		}
+		counts = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := q.ListReviewInterestChanges(gctx, db.ListReviewInterestChangesParams{
+			FromDay: result.FromDay, ToDay: result.ToDay, PreviousFromDay: result.PreviousFromDay, MaxItems: reviewInterestLimit})
+		if err != nil {
+			return err
+		}
+		changes = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := q.ListReviewHours(gctx, db.ListReviewHoursParams{FromStamp: fromStamp, ToStamp: toStamp})
+		if err != nil {
+			return err
+		}
+		hourRows = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := q.SummarizeReviewDuration(gctx, db.SummarizeReviewDurationParams{FromDay: result.FromDay, ToDay: result.ToDay})
+		if err != nil {
+			return err
+		}
+		duration = v
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		return result, err
 	}
 	interests := make([]stats.InterestCounts, len(changes))

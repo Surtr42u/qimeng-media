@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"unicode/utf8"
 
 	"qimeng-media/server/internal/store/db"
 )
@@ -63,4 +64,143 @@ func ParseQuery(q string) []string {
 		return nil
 	}
 	return out
+}
+
+const (
+	ftsMinTrigramRunes   = 3
+	ftsMinASCIIPrefixLen = 2
+)
+
+// ftsTechTokenBlacklist 与 internal/store/searchtoken.techTokenBlacklist 保持一致：
+// 这些技术词在 qimeng_search_token 中不会按「前缀 + 尾数」拆词，因此整体作为字面短语预筛安全。
+var ftsTechTokenBlacklist = map[string]struct{}{
+	"mp4": {}, "mp3": {}, "h264": {}, "h265": {}, "x264": {}, "x265": {},
+	"av1": {}, "vp8": {}, "vp9": {}, "m4a": {}, "m4v": {},
+	"utf8": {}, "utf16": {}, "sha256": {}, "md5": {},
+}
+
+// BuildFTSMatch 从 ParseQuery 产物提取必然出现在 all_text 中的 ≥3 字符 FTS5 trigram
+// 短语查询（隐式 AND 连接），用作 qimeng_search_token 的超集预筛，绝不产生漏召回：
+//   - 括号页码（如 (2)/（123））因正文允许全半角括号互认，仅当内部数字 ≥3 位时提取数字；
+//   - 可按 D-06 拆为「前缀 + 尾数」的词（如 守望先锋2 / 天使15），仅当非括号前缀 ≥3 字符
+//     或尾数 ≥3 位时提取对应必要子串，防止「天使15」漏掉「天使 15」；
+//   - 其余字面词 ≥3 字符直接以 FTS5 双引号短语转义（" -> ""）；
+//   - 无任何合格短语时返回 ""，调用方传 NULL 跳过预筛。
+func BuildFTSMatch(tokens []string) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	phrases := make([]string, 0, len(tokens))
+	seen := make(map[string]struct{}, len(tokens))
+	add := func(s string) {
+		if utf8.RuneCountInString(s) < ftsMinTrigramRunes || hasASCIIControl(s) {
+			return
+		}
+		quoted := `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+		if _, dup := seen[quoted]; dup {
+			return
+		}
+		seen[quoted] = struct{}{}
+		phrases = append(phrases, quoted)
+	}
+	for _, tok := range tokens {
+		if tok == "" || hasASCIIControl(tok) {
+			continue
+		}
+		if digits, ok := ftsPageTokenDigits(tok); ok {
+			add(digits)
+			continue
+		}
+		if ftsIsASCIIDigits(tok) {
+			add(tok)
+			continue
+		}
+		if prefix, digits, ok := ftsSplitTrailingDigits(tok); ok && ftsCanSplitTrailingDigits(tok, prefix) {
+			if _, isPage := ftsPageTokenDigits(prefix); !isPage {
+				add(prefix)
+			}
+			add(digits)
+			continue
+		}
+		add(tok)
+	}
+	if len(phrases) == 0 {
+		return ""
+	}
+	return strings.Join(phrases, " ")
+}
+
+func hasASCIIControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func ftsIsASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func ftsPageTokenDigits(tok string) (string, bool) {
+	if len(tok) < 3 {
+		return "", false
+	}
+	first, firstSize := utf8.DecodeRuneInString(tok)
+	last, lastSize := utf8.DecodeLastRuneInString(tok)
+	paired := (first == '(' && last == ')') ||
+		(first == '（' && last == '）') ||
+		(first == '[' && last == ']') ||
+		(first == '【' && last == '】')
+	if !paired {
+		return "", false
+	}
+	inner := tok[firstSize : len(tok)-lastSize]
+	if !ftsIsASCIIDigits(inner) {
+		return "", false
+	}
+	return inner, true
+}
+
+func ftsSplitTrailingDigits(tok string) (prefix, digits string, ok bool) {
+	splitAt := len(tok)
+	for splitAt > 0 && tok[splitAt-1] >= '0' && tok[splitAt-1] <= '9' {
+		splitAt--
+	}
+	if splitAt == 0 || splitAt == len(tok) {
+		return "", "", false
+	}
+	prefix = tok[:splitAt]
+	last, _ := utf8.DecodeLastRuneInString(prefix)
+	if last == '(' || last == '（' || last == '[' || last == '【' {
+		return "", "", false
+	}
+	return prefix, tok[splitAt:], true
+}
+
+func ftsCanSplitTrailingDigits(tok, prefix string) bool {
+	hasLetter := false
+	for i := 0; i < len(prefix); i++ {
+		b := prefix[i]
+		if b >= utf8.RuneSelf {
+			return true
+		}
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+			hasLetter = true
+		}
+	}
+	if len(prefix) < ftsMinASCIIPrefixLen || !hasLetter {
+		return false
+	}
+	_, blocked := ftsTechTokenBlacklist[strings.ToLower(tok)]
+	return !blocked
 }

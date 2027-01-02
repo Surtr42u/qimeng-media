@@ -35,7 +35,11 @@ function cleanTagName(raw: string): string {
  * mediaType 已确定时（video / image / animated_image）自动锁定对应标签池；
  * 未限定类型（「全部/综合」）时允许用户在「视频标签 / 图集标签」之间手动切换。
  */
-export function usePanelFilters(mediaType?: MediaType | null) {
+export function usePanelFilters(
+  mediaType?: MediaType | null,
+  options: { enabled?: boolean } = {},
+) {
+  const { enabled = true } = options
   const [state, setState] = useState<PanelFilterState>(newPanelState)
   const [tagInputOpen, setTagInputOpen] = useState(false)
   const [manualScope, setManualScope] = useState<TagScope>('video')
@@ -45,7 +49,11 @@ export function usePanelFilters(mediaType?: MediaType | null) {
   const tagScope: TagScope = lockedScope ?? manualScope
   // 恒拉完整同域标签池（含隐标签），由 PanelTagTree 按 showHidden 过滤展示，
   // 确保「可见根 → 隐子 → 可见孙」3 级树关系不断链且切换开关零闪烁。
-  const { data: tagPool = [] } = useTags({ scope: tagScope, includeHidden: true })
+  const { data: tagPool = [] } = useTags({
+    scope: tagScope,
+    includeHidden: true,
+    enabled: enabled || state.tags.length > 0,
+  })
   const createTag = useCreateTag()
 
   const setFilter = useCallback(

@@ -222,7 +222,7 @@ func (s *Service) planSingleOrganizeItem(
 		res.ErrorCode, res.ErrorMessage = "INVALID_PARAM", "目标目录不合法"
 		return res, plannedOrganizeMove{}, false
 	}
-	targetName, errCode, errMsg := s.resolveBatchTargetName(ctx, row, targetLib.ID, item, alloc)
+	targetName, errCode, errMsg := s.resolveBatchTargetName(ctx, row, targetLib.ID, targetDir, item, alloc)
 	if errCode != "" {
 		res.ErrorCode, res.ErrorMessage = errCode, errMsg
 		return res, plannedOrganizeMove{}, false
@@ -269,10 +269,17 @@ func resolveBatchTargetDir(currentRel string, targetDir *string) (string, error)
 	return filing.NormalizeRelPath(*targetDir)
 }
 
+func mediaSequenceBucket(mediaType string) string {
+	if mediaType == scanner.MediaTypeVideo {
+		return scanner.MediaTypeVideo
+	}
+	return scanner.MediaTypeImage
+}
+
 func (s *Service) resolveBatchTargetName(
 	ctx context.Context,
 	row db.GetAssetWithLibraryRow,
-	targetLibID string,
+	targetLibID, targetDir string,
 	item BatchOrganizeItem,
 	alloc *prefixSeqAllocator,
 ) (string, string, string) {
@@ -294,9 +301,12 @@ func (s *Service) resolveBatchTargetName(
 		if !utf8.ValidString(prefix) || strings.ContainsRune(prefix, utf8.RuneError) {
 			return "", "INVALID_FILENAME", "命名前缀包含非法字符"
 		}
-		num, err := s.nextPrefixSequenceNumber(ctx, targetLibID, prefix, item.FillGaps, alloc)
+		num, keepOriginal, err := s.nextPrefixSequenceNumber(ctx, row, targetLibID, targetDir, prefix, alloc)
 		if err != nil {
 			return "", "INTERNAL", "计算补号序列失败"
+		}
+		if keepOriginal {
+			return path.Base(row.RelPath), "", ""
 		}
 		ext := path.Ext(row.FileName)
 		candidate := fmt.Sprintf("%s %s%s", prefix, strconv.Itoa(num), ext)
@@ -311,38 +321,73 @@ func (s *Service) resolveBatchTargetName(
 
 func (s *Service) nextPrefixSequenceNumber(
 	ctx context.Context,
-	libID, prefix string,
-	fillGaps bool,
+	row db.GetAssetWithLibraryRow,
+	libID, targetDir, prefix string,
 	alloc *prefixSeqAllocator,
-) (int, error) {
-	key := libID + "\x00" + strings.ToLower(prefix)
+) (int, bool, error) {
+	normPrefix := filing.NormalizeNamingPrefix(prefix)
+	targetBucket := mediaSequenceBucket(row.MediaType)
+	key := libID + "\x00" + targetBucket + "\x00" + normPrefix
+
 	occ, exists := alloc.occupied[key]
 	if !exists {
 		names, err := s.q.ListFileNamesForSuggestions(ctx, libID)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		occ = make(map[int]bool)
 		maxNum := 0
-		prefixLower := strings.ToLower(prefix)
 		for _, fn := range names {
-			if !strings.HasPrefix(strings.ToLower(fn), prefixLower) {
+			mt, ok := scanner.ClassifyMedia(fn)
+			if !ok || mediaSequenceBucket(mt) != targetBucket {
 				continue
 			}
-			if seq, _ := filing.ParseSequenceNumber(fn); seq != nil && *seq > 0 && *seq <= filing.MaxSequenceNumberForGaps {
-				occ[*seq] = true
-				if *seq > maxNum {
-					maxNum = *seq
-				}
+			fnPrefix, seq, ok := filing.ParseFamilySequence(fn)
+			if !ok || fnPrefix != normPrefix || seq < 1 || seq > filing.MaxSequenceNumberForGaps {
+				continue
+			}
+			occ[seq] = true
+			if seq > maxNum {
+				maxNum = seq
 			}
 		}
 		alloc.occupied[key] = occ
 		alloc.cursors[key] = maxNum + 1
 	}
+
+	currentDir := path.Dir(row.RelPath)
+	if currentDir == "." {
+		currentDir = ""
+	}
+	rowPrefix, curSeq, hasCurSeq := filing.ParseFamilySequence(row.FileName)
+	inSameFamily := libID == row.LibraryID &&
+		hasCurSeq &&
+		rowPrefix == normPrefix &&
+		curSeq >= 1 && curSeq <= filing.MaxSequenceNumberForGaps
+
+	if inSameFamily {
+		// 资产已归属同一目标库前缀家族：仅当存在严格更小的未占用空号时回填（如 8→1），
+		// 且在单批规划期间不释放磁盘尚存的 curSeq，防止同批后续项撞盘误报 TARGET_EXISTS；
+		// 无更小空号时同目录保持 unchanged、跨目录保留原号迁入新目录（绝不误升号）。
+		minGap := 0
+		for n := 1; n < curSeq; n++ {
+			if !occ[n] {
+				minGap = n
+				break
+			}
+		}
+		if minGap > 0 {
+			occ[minGap] = true
+			return minGap, false, nil
+		}
+		return curSeq, targetDir == currentDir, nil
+	}
+
 	cursor := alloc.cursors[key]
-	n := filing.NextGapOrIncrement(occ, fillGaps, &cursor)
+	// 强制启用最小空号优先（fillGaps=true），杜绝调用方漏传或传 false 导致跳号。
+	n := filing.NextGapOrIncrement(occ, true, &cursor)
 	alloc.cursors[key] = cursor
-	return n, nil
+	return n, false, nil
 }
 
 func (s *Service) validateBatchPlanEndpoints(

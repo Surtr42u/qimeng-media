@@ -21,7 +21,7 @@ import { batchFailureReason } from '@/lib/batch'
 export function useLibraries() {
   return useQuery({
     queryKey: LIBRARIES_QUERY_KEY,
-    queryFn: () => unwrapSdkResult(getApiV1Libraries()),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1Libraries({ signal })),
   })
 }
 
@@ -33,7 +33,7 @@ export function useLibraries() {
 export function useDirTree(libraryId: string, enabled: boolean) {
   return useQuery({
     queryKey: [...DIRS_QUERY_KEY, libraryId],
-    queryFn: () => unwrapSdkResult(getApiV1Dirs({ query: { libraryId } })),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1Dirs({ query: { libraryId }, signal })),
     enabled,
   })
 }

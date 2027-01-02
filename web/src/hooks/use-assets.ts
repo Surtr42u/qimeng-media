@@ -38,6 +38,7 @@ import {
 import { DEFAULT_PAGE_SIZE, QUERY_STALE_TIME_MS } from '@/lib/constants'
 import { deviceTzOffsetMinutes, formatCardUp, formatDuration, formatShortDate } from '@/lib/format'
 import { offsetPageItems } from '@/lib/pagination'
+import { invalidateRespectingBackdrop } from '@/lib/query-invalidation'
 import {
   ASSETS_LIST_QUERY_KEY,
   ASSETS_QUERY_KEY,
@@ -99,8 +100,8 @@ export interface AssetListParams {
 export function useRecommendations(limit = DEFAULT_PAGE_SIZE, seed = 0, cosOnly = false, offset = 0) {
   return useInfiniteQuery({
     queryKey: [...RECOMMENDATIONS_QUERY_KEY, limit, seed, cosOnly],
-    queryFn: ({ pageParam }) =>
-      unwrapOffsetPage(getApiV1Recommendations({ query: { limit, seed, cosOnly, offset: pageParam } }), pageParam, limit),
+    queryFn: ({ pageParam, signal }) =>
+      unwrapOffsetPage(getApiV1Recommendations({ query: { limit, seed, cosOnly, offset: pageParam }, signal }), pageParam, limit),
     initialPageParam: offset,
     getNextPageParam: (last) => last.nextOffset,
     select: offsetPageItems,
@@ -119,8 +120,8 @@ export function useRecommendations(limit = DEFAULT_PAGE_SIZE, seed = 0, cosOnly 
 export function useAssetsInfinite(params: AssetListParams = {}, enabled = true) {
   return useInfiniteQuery({
     queryKey: [...ASSETS_LIST_QUERY_KEY, params],
-    queryFn: ({ pageParam }) =>
-      unwrapSdkResult(getApiV1Assets({ query: { ...toSdkAssetListQuery(params), cursor: pageParam } })),
+    queryFn: ({ pageParam, signal }) =>
+      unwrapSdkResult(getApiV1Assets({ query: { ...toSdkAssetListQuery(params), cursor: pageParam }, signal })),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled,
@@ -166,10 +167,11 @@ const DIR_FILES_LIMIT = 200
 export function useAssetsInDirectory(libraryId: string, directory: string, enabled: boolean) {
   return useInfiniteQuery({
     queryKey: [...ASSETS_QUERY_KEY, 'dir-files', libraryId, directory],
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       unwrapSdkResult(
         getApiV1Assets({
           query: { libraryId, directory, cursor: pageParam, includeCos: true, limit: DIR_FILES_LIMIT, tzOffsetMinutes: deviceTzOffsetMinutes() },
+          signal,
         }),
       ),
     enabled,
@@ -184,7 +186,7 @@ export function useAssetsInDirectory(libraryId: string, directory: string, enabl
 export function useAssetsTotal(mediaType?: MediaType, partition?: 'regular' | 'cos' | 'all') {
   return useQuery({
     queryKey: [...ASSETS_QUERY_KEY, 'total', mediaType ?? 'all', partition ?? 'regular'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       unwrapSdkResult(
         getApiV1Assets({
           query: {
@@ -198,6 +200,7 @@ export function useAssetsTotal(mediaType?: MediaType, partition?: 'regular' | 'c
                 ? { cosOnly: true }
                 : {}),
           },
+          signal,
         }),
       ),
     select: (page) => page.totalMatched ?? 0,
@@ -283,6 +286,9 @@ export function usePrefetchAssetDetail() {
   )
 }
 
+/** 邻项预载停稳延迟（毫秒）：快速连切视频时避免对中间项发起详情请求与图片解码。 */
+const NEIGHBOR_PRELOAD_DELAY_MS = 150
+
 /**
  * 详情页方向感知 N+1/N-1 受控预载（D-22）：
  * 仅在当前详情就绪且存在批次上下文时预取邻项元数据，对非视频且 ≤30 MiB 图片发起
@@ -321,40 +327,43 @@ export function useNeighborAssetPreload(
     const inFlightKeys = new Map<string, readonly unknown[]>()
     const activeImages = new Set<HTMLImageElement>()
 
-    void (async () => {
-      for (const targetId of targets) {
-        if (controller.signal.aborted) return
-        const opts = assetDetailQueryOptions(targetId)
-        inFlightKeys.set(targetId, opts.queryKey)
-        let detail: AssetDetail | undefined
-        try {
-          detail = await qc.fetchQuery({
-            ...opts,
-            staleTime: QUERY_STALE_TIME_MS,
-            retry: 0,
-          })
-        } catch {
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const targetId of targets) {
+          if (controller.signal.aborted) return
+          const opts = assetDetailQueryOptions(targetId)
+          inFlightKeys.set(targetId, opts.queryKey)
+          let detail: AssetDetail | undefined
+          try {
+            detail = await qc.fetchQuery({
+              ...opts,
+              staleTime: QUERY_STALE_TIME_MS,
+              retry: 0,
+            })
+          } catch {
+            inFlightKeys.delete(targetId)
+            continue
+          }
           inFlightKeys.delete(targetId)
-          continue
-        }
-        inFlightKeys.delete(targetId)
-        if (controller.signal.aborted || !shouldPreloadOriginalImage(detail)) continue
+          if (controller.signal.aborted || !shouldPreloadOriginalImage(detail)) continue
 
-        const img = new Image()
-        img.decoding = 'async'
-        activeImages.add(img)
-        img.src = detail.origUrl
-        try {
-          if (typeof img.decode === 'function') await img.decode()
-        } catch {
-          // 邻图预解码失败静默忽略，切换后由主舞台直接呈现
-        } finally {
-          activeImages.delete(img)
+          const img = new Image()
+          img.decoding = 'async'
+          activeImages.add(img)
+          img.src = detail.origUrl
+          try {
+            if (typeof img.decode === 'function') await img.decode()
+          } catch {
+            // 邻图预解码失败静默忽略，切换后由主舞台直接呈现
+          } finally {
+            activeImages.delete(img)
+          }
         }
-      }
-    })()
+      })()
+    }, NEIGHBOR_PRELOAD_DELAY_MS)
 
     return () => {
+      window.clearTimeout(timer)
       controller.abort()
       for (const img of activeImages) {
         if (!img.complete) img.src = ''
@@ -380,7 +389,7 @@ export function useNeighborAssetPreload(
 export function useSources() {
   return useQuery({
     queryKey: SOURCES_QUERY_KEY,
-    queryFn: () => unwrapSdkResult(getApiV1Sources()),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1Sources({ signal })),
   })
 }
 
@@ -406,9 +415,12 @@ export function useAssetFacets(
   } = {},
   enabled = true,
 ) {
+  // 服务端缺省 partition === 'all'；归一移除避免与省略传参形成双份缓存键和重复请求。
+  const { partition, ...restParams } = params
+  const normalizedParams = partition && partition !== 'all' ? params : restParams
   return useQuery({
-    queryKey: [...ASSETS_QUERY_KEY, 'facets', params],
-    queryFn: () => unwrapSdkResult(getApiV1AssetsFacets({ query: params })),
+    queryKey: [...ASSETS_QUERY_KEY, 'facets', normalizedParams],
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1AssetsFacets({ query: normalizedParams, signal })),
     select: (res): AssetFacets => ({
       partitions: res.partitions ?? [],
       authors: res.authors ?? [],
@@ -460,7 +472,8 @@ function patchDetail(
   qc.setQueryData<AssetDetail>([...ASSETS_QUERY_KEY, 'detail', assetId], (old) =>
     old ? { ...old, ...patch } : old,
   )
-  qc.invalidateQueries({ queryKey: ASSETS_QUERY_KEY })
+  // 详情缓存已由 setQueryData 回填；遮挡底衬期间延后列表/无限滚动重拉，避免级联请求。
+  invalidateRespectingBackdrop(qc, ASSETS_QUERY_KEY)
 }
 
 /** 点赞 toggle（PUT like 无 body）：当日已赞则本请求为取消（服务端判定当日，
@@ -503,8 +516,8 @@ export function useReplaceAssetTags() {
         }),
       ),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ASSETS_QUERY_KEY })
-      qc.invalidateQueries({ queryKey: TAGS_QUERY_KEY })
+      invalidateRespectingBackdrop(qc, ASSETS_QUERY_KEY, { keepDetailActive: true })
+      invalidateRespectingBackdrop(qc, TAGS_QUERY_KEY)
     },
   })
 }
@@ -522,10 +535,11 @@ export function useUpNextList(params: {
   const { mediaType, cosOnly = false, seed, limit = 12 } = params
   return useQuery({
     queryKey: [...RECOMMENDATIONS_QUERY_KEY, 'upnext', mediaType ?? 'all', cosOnly, seed, limit],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       unwrapSdkResult(
         getApiV1Recommendations({
           query: { limit, seed, cosOnly, ...(mediaType ? { mediaType } : {}), offset: 0 },
+          signal,
         }),
       ),
   })

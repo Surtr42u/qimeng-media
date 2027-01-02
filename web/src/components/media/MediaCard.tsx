@@ -11,8 +11,9 @@
  * 这两项为可选 props，其他页面保持原两行 clamp 与 cosWork 标题口径。
  */
 
-import { memo, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { usePrefetchAssetDetail } from '@/hooks/use-assets'
+import { observeNearViewport } from '@/lib/scroll-preload'
 
 export interface MediaCardProps {
   /** 资产标识（阶段 A mock 传视频 id；阶段 B 换 assetId，用于点击跳详情） */
@@ -39,6 +40,18 @@ export interface MediaCardProps {
 
 function MediaCardImpl({ id, cover, title, fullTitle, singleLineTitle, duration, up, date, onClick, onOpen }: MediaCardProps) {
   const prefetch = usePrefetchAssetDetail()
+  const cardRef = useRef<HTMLDivElement>(null)
+  const [preloadCover, setPreloadCover] = useState(() => typeof IntersectionObserver === 'undefined')
+
+  useEffect(() => {
+    if (preloadCover) return
+    const el = cardRef.current
+    if (!el) return
+    // 内滚容器 `.content` 下原生 loading="lazy" 提前量会被裁成 0px；
+    // 进入滚动容器下方 1600px 提前区后单向切为 eager，滚入视口即刻成图。
+    return observeNearViewport(el, () => setPreloadCover(true))
+  }, [preloadCover])
+
   const handleClick = onClick ?? (onOpen ? () => onOpen(id) : undefined)
   const accessibleTitle = fullTitle ?? title
   const handlePointerDown = handleClick && id
@@ -46,6 +59,7 @@ function MediaCardImpl({ id, cover, title, fullTitle, singleLineTitle, duration,
     : undefined
   return (
     <div
+      ref={cardRef}
       className="card"
       data-id={id}
       onPointerDown={handlePointerDown}
@@ -57,7 +71,7 @@ function MediaCardImpl({ id, cover, title, fullTitle, singleLineTitle, duration,
     >
       <div className="card--cover">
         {/* decoding=async：缩略图解码移出主线程（滚动中大量卡片时避免掉帧） */}
-        <img src={cover} alt={accessibleTitle} loading="lazy" decoding="async" />
+        <img src={cover} alt={accessibleTitle} loading={preloadCover ? 'eager' : 'lazy'} decoding="async" />
         {duration ? <span className="card--duration">{duration}</span> : null}
       </div>
       <div

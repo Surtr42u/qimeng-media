@@ -205,7 +205,7 @@ func (s *Service) recoverDedupMergeIntent(ctx context.Context, root *os.Root, li
 }
 
 func (s *Service) restoreOneTrashFileInRecovery(libRoot *os.Root, entry TrashEntry, dstRelOS string) error {
-	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	trashRootPath := s.trashRootDir()
 	trashRoot, err := os.OpenRoot(trashRootPath)
 	if err != nil {
 		return err

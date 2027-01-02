@@ -166,8 +166,12 @@ func TestRecommendationsDailyShown(t *testing.T) {
 }
 
 // readDailyShown 直接查 daily_shown 表（asset_id → count）。
+// 读取前先同步排空异步合并写入缓冲，保证测试确定性而不依赖 sleep。
 func readDailyShown(t *testing.T, env *testEnv) map[string]int {
 	t.Helper()
+	if env != nil && env.s != nil {
+		env.s.flushDailyShown()
+	}
 	rows, err := env.conn.QueryContext(context.Background(),
 		"SELECT asset_id, count FROM daily_shown")
 	if err != nil {

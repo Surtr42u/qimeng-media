@@ -33,7 +33,8 @@ import {
 } from '@/lib/query-keys'
 
 /** 移动/重命名（一个端点两用）：newName 省略 = 保留原名只移动 */
-export function useMoveAsset() {
+export function useMoveAsset(options: { invalidateOnSuccess?: boolean } = {}) {
+  const { invalidateOnSuccess = true } = options
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (args: { assetId: string; targetDir: string; newName?: string }) =>
@@ -44,6 +45,7 @@ export function useMoveAsset() {
         }),
       ),
     onSuccess: () => {
+      if (!invalidateOnSuccess) return
       // 资产族（列表/详情/facets）+ 目录树；富化重算会改出处与 COS 作者映射
       qc.invalidateQueries({ queryKey: ASSETS_QUERY_KEY })
       qc.invalidateQueries({ queryKey: DIRS_QUERY_KEY })
@@ -54,12 +56,14 @@ export function useMoveAsset() {
 }
 
 /** 删除 = 移入回收站（库行删除、文件进回收站目录，维护页回收站可恢复） */
-export function useDeleteAsset() {
+export function useDeleteAsset(options: { invalidateOnSuccess?: boolean } = {}) {
+  const { invalidateOnSuccess = true } = options
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (assetId: string) =>
       unwrapSdkResult(deleteApiV1AssetsByAssetId({ path: { assetId } })),
     onSuccess: () => {
+      if (!invalidateOnSuccess) return
       qc.invalidateQueries({ queryKey: ASSETS_QUERY_KEY })
       qc.invalidateQueries({ queryKey: TRASH_QUERY_KEY })
       // 列表/推荐流的卡片集合少一项

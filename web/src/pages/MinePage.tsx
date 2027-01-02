@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, type PointerEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { BarChart3, Database, Heart, History, Settings, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -113,6 +113,12 @@ export default function MinePage() {
     () => buildAssetNavContext(histRenderGroups.flatMap((group) => group.items)),
     [histRenderGroups],
   )
+  const favNavRef = useRef(favNav)
+  const histNavRef = useRef(histNav)
+  useEffect(() => {
+    favNavRef.current = favNav
+    histNavRef.current = histNav
+  }, [favNav, histNav])
   const openWithContext = useCallback(
     (navContext: AssetNavContext, id?: string) => {
       if (!id) return
@@ -125,8 +131,8 @@ export default function MinePage() {
     },
     [navigate],
   )
-  const openFavCard = useCallback((id?: string) => openWithContext(favNav, id), [openWithContext, favNav])
-  const openHistCard = useCallback((id?: string) => openWithContext(histNav, id), [openWithContext, histNav])
+  const openFavCard = useCallback((id?: string) => openWithContext(favNavRef.current, id), [openWithContext])
+  const openHistCard = useCallback((id?: string) => openWithContext(histNavRef.current, id), [openWithContext])
   const retryFav = () => { if (favQuery.isFetchNextPageError) void favQuery.fetchNextPage({ cancelRefetch: false }); else void favQuery.refetch() }
   const retryHist = () => { if (histQuery.isFetchNextPageError) void histQuery.fetchNextPage({ cancelRefetch: false }); else void histQuery.refetch() }
 

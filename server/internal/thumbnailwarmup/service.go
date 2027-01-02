@@ -28,7 +28,97 @@ const (
 	changeInterval = 30 * time.Second
 	retryPause     = 250 * time.Millisecond
 	progressTTL    = 30 * time.Second
+
+	// 失败隔离退避参数：持续损坏或离线不可读的原件按 (assetID, sizeBytes, mtime) 指数退避，
+	// 避免每 10 分钟重复唤醒机械盘；一旦文件 size/mtime 变化自动脱离隔离。
+	maxFailureQuarantineEntries = 4096
+	initialFailureBackoff       = 30 * time.Minute
+	maxFailureBackoff           = 24 * time.Hour
 )
+
+type failureKey struct {
+	assetID   string
+	sizeBytes int64
+	mtime     string
+}
+
+type failureState struct {
+	failures  int
+	nextRetry time.Time
+}
+
+type failureQuarantine struct {
+	mu      sync.Mutex
+	entries map[failureKey]failureState
+}
+
+func newFailureQuarantine() *failureQuarantine {
+	return &failureQuarantine{entries: make(map[failureKey]failureState)}
+}
+
+func (q *failureQuarantine) isQuarantined(key failureKey, now time.Time) bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	st, ok := q.entries[key]
+	if !ok {
+		return false
+	}
+	if !now.Before(st.nextRetry) {
+		return false
+	}
+	return true
+}
+
+func (q *failureQuarantine) recordFailure(key failureKey, now time.Time) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	st := q.entries[key]
+	st.failures++
+	backoff := initialFailureBackoff
+	for i := 1; i < st.failures && backoff < maxFailureBackoff; i++ {
+		backoff *= 2
+	}
+	if backoff > maxFailureBackoff {
+		backoff = maxFailureBackoff
+	}
+	st.nextRetry = now.Add(backoff)
+	if _, exists := q.entries[key]; !exists && len(q.entries) >= maxFailureQuarantineEntries {
+		for k, v := range q.entries {
+			if !now.Before(v.nextRetry) {
+				delete(q.entries, k)
+			}
+		}
+		if len(q.entries) >= maxFailureQuarantineEntries {
+			var oldestKey failureKey
+			var oldestTime time.Time
+			first := true
+			for k, v := range q.entries {
+				if first || v.nextRetry.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.nextRetry
+					first = false
+				}
+			}
+			delete(q.entries, oldestKey)
+		}
+	}
+	q.entries[key] = st
+}
+
+func (q *failureQuarantine) clear(key failureKey) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	delete(q.entries, key)
+	q.mu.Unlock()
+}
 
 type Candidates interface {
 	ListThumbnailWarmupPage(context.Context, db.ListThumbnailWarmupPageParams) ([]db.ListThumbnailWarmupPageRow, error)
@@ -61,17 +151,22 @@ type Service struct {
 	pending   changeScope
 	epoch     atomic.Uint64
 	// 回填和统计各自有界，慢速投递期间不锁住进度请求。
-	progressGate chan struct{}
-	orphanGate   chan struct{}
-	orphanMu     sync.Mutex
-	lastOrphanAt time.Time
+	progressGate           chan struct{}
+	orphanGate             chan struct{}
+	orphanMu               sync.Mutex
+	lastOrphanAt           time.Time
+	lastOrphanEpoch        uint64
+	lastOrphanNeedFollowup bool
 	// orphanInterval / orphanMinAge / clock 供测试注入覆盖，生产零值走默认常量与 time.Now。
 	orphanInterval time.Duration
 	orphanMinAge   time.Duration
 	clock          func() time.Time
-	cacheMu        sync.Mutex
-	cache          *Snapshot
-	done           chan struct{}
+	// 损坏/不可读原件按 (assetID, sizeBytes, mtime) 分别对尺寸补齐与缩略图投递做有界退避隔离。
+	dimFailures   *failureQuarantine
+	thumbFailures *failureQuarantine
+	cacheMu       sync.Mutex
+	cache         *Snapshot
+	done          chan struct{}
 }
 
 func New(q Candidates, thumbs Thumbnails, logger *slog.Logger, readyAt time.Time, bus *events.Bus) *Service {
@@ -88,6 +183,8 @@ func New(q Candidates, thumbs Thumbnails, logger *slog.Logger, readyAt time.Time
 		progressGate:   make(chan struct{}, 1),
 		orphanGate:     make(chan struct{}, 1),
 		orphanInterval: orphanReconcileInterval,
+		dimFailures:    newFailureQuarantine(),
+		thumbFailures:  newFailureQuarantine(),
 		done:           make(chan struct{}),
 	}
 }
@@ -209,7 +306,7 @@ func (s *Service) reconcileScope(ctx context.Context, scope changeScope) {
 		s.logger.Info("缩略图预热投递完成", "candidates", candidates, "submitted", submitted, "full", scope.all, "elapsedMs", time.Since(start).Milliseconds())
 	}
 	if scope.all && ctx.Err() == nil {
-		s.maybeReconcileOrphans(ctx)
+		s.maybeReconcileOrphans(ctx, submitted > 0 || metadataChanged)
 	}
 }
 
@@ -289,14 +386,17 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 				return snap, submitted, err
 			}
 			snap.Total++
+			fkey := failureKey{assetID: r.AssetID, sizeBytes: r.SizeBytes, mtime: r.Mtime}
 			// 仅后台回填缺失项；覆盖进度请求保持只读，已知尺寸不再打开原件。
 			if submit && (r.MediaType == "image" || r.MediaType == "animated_image") &&
-				(!r.Width.Valid || r.Width.Int64 <= 0 || !r.Height.Valid || r.Height.Int64 <= 0) {
+				(!r.Width.Valid || r.Width.Int64 <= 0 || !r.Height.Valid || r.Height.Int64 <= 0) &&
+				!s.dimFailures.isQuarantined(fkey, s.now()) {
 				width, height, readErr := s.thumbs.ReadImageDimensions(ctx, r.RootPath, r.RelPath, r.SizeBytes, r.Mtime)
 				if ctx.Err() != nil {
 					return snap, submitted, ctx.Err()
 				}
 				if readErr != nil {
+					s.dimFailures.recordFailure(fkey, s.now())
 					metadataFailed++
 					if firstMetadataErr == nil {
 						firstMetadataErr = readErr
@@ -308,15 +408,20 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 				}); err != nil {
 					return snap, submitted, err
 				} else {
+					s.dimFailures.clear(fkey)
 					snap.dimensionsUpdated += int(updated)
 				}
 			}
 			// 命中只触碰缓存，不逐个 Stat 原件或检查祖先目录。
 			if s.thumbs.HasStoredThumbnail(r.AssetID, thumbnail.SizeDefault, r.SizeBytes, r.Mtime) {
+				s.thumbFailures.clear(fkey)
 				snap.Covered++
 				continue
 			}
 			if !submit {
+				continue
+			}
+			if s.thumbFailures.isQuarantined(fkey, s.now()) {
 				continue
 			}
 			// P1 前台 5s 活跃窗内按步进退避放缓投递节奏，不阻塞只读 Progress 统计。
@@ -337,12 +442,14 @@ func (s *Service) inspectScope(ctx context.Context, submit bool, scope workScope
 			task := thumbnail.Task{AssetID: r.AssetID, SourcePath: src, Kind: thumbnail.Kind(r.MediaType), Sizes: []thumbnail.Size{thumbnail.SizeDefault}}
 			if err := s.submit(ctx, task); err != nil {
 				if errors.Is(err, thumbnail.ErrSourceUnavailable) {
-					// 删除/离线挂载等单资产失败不阻塞后续健康资产；周期全量仍会重试。
+					// 删除/离线挂载等单资产失败按 (assetID, sizeBytes, mtime) 退避隔离，避免每 10m 唤醒机械盘。
+					s.thumbFailures.recordFailure(fkey, s.now())
 					s.logger.Warn("缩略图原件暂不可用，跳过本轮", "assetId", r.AssetID, "err", err)
 					continue
 				}
 				return snap, submitted, err
 			}
+			s.thumbFailures.clear(fkey)
 			submitted++
 		}
 		if len(rows) < pageSize {

@@ -1,6 +1,9 @@
 package recommend
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // 多特征统一亲和引擎常量（ADR-0060）：
 //   - parentTagDiscount：当同一资产同时挂有某标签及其子/孙标签时，祖先标签权重折减系数，
@@ -20,11 +23,24 @@ const (
 	dimWeightSource        = 0.75
 	dimWeightCosAuthor     = 1.00
 	dimWeightCosWork       = 0.95
+
+	// smallDedupThreshold 小集合直接线性去重，避免为每条资产分配短生命周期 map。
+	smallDedupThreshold = 8
 )
 
 type featureStat struct {
 	sumLove float64
 	count   int
+}
+
+type scopedTag struct {
+	scope string
+	tagID string
+}
+
+type weightedScopedTag struct {
+	key    scopedTag
+	weight float64
 }
 
 type weightedTagKey struct {
@@ -51,11 +67,11 @@ func computeAffinityScores(items []Item, signals []itemSignals) []float64 {
 	priorLove := totalLove / float64(n)
 
 	// 1. 预处理每条资产的层级标签（按 scope 分池统计 N_scope 与 df）与其余 5 维去重特征。
-	scopeDocs := map[string]int{tagScopeVideo: 0, tagScopeImage: 0}
-	tagDF := make(map[string]int)
+	var videoScopeDocs, imageScopeDocs int
+	tagDF := make(map[scopedTag]int)
 	itemTagDetails := make([][]TagDetail, n)
 
-	tagStats := make(map[string]featureStat)
+	tagStats := make(map[scopedTag]featureStat)
 	charStats := make(map[string]featureStat)
 	regAuthorStats := make(map[string]featureStat)
 	sourceStats := make(map[string]featureStat)
@@ -69,12 +85,16 @@ func computeAffinityScores(items []Item, signals []itemSignals) []float64 {
 	for i := range items {
 		it := &items[i]
 		love := signals[i].itemLove
-		scopeDocs[scopeForMediaType(it.MediaType)]++
+		if scopeForMediaType(it.MediaType) == tagScopeVideo {
+			videoScopeDocs++
+		} else {
+			imageScopeDocs++
+		}
 
 		tags := effectiveTagsForItem(it)
 		itemTagDetails[i] = tags
 		for _, td := range tags {
-			key := scopedTagKey(td.Scope, td.TagID)
+			key := scopedTag{scope: td.Scope, tagID: td.TagID}
 			tagDF[key]++
 			st := tagStats[key]
 			st.sumLove += love
@@ -95,27 +115,39 @@ func computeAffinityScores(items []Item, signals []itemSignals) []float64 {
 
 		if len(it.Authors) > 0 {
 			var regIDs, cosIDs []string
-			seenReg := make(map[string]struct{}, len(it.Authors))
-			seenCos := make(map[string]struct{}, len(it.Authors))
+			var seenReg, seenCos map[string]struct{}
+			useMap := len(it.Authors) > smallDedupThreshold
+			if useMap {
+				seenReg = make(map[string]struct{}, len(it.Authors))
+				seenCos = make(map[string]struct{}, len(it.Authors))
+			}
 			for _, au := range it.Authors {
 				if au.AuthorID == "" {
 					continue
 				}
 				if au.AuthorType == authorTypeCos {
-					if _, dup := seenCos[au.AuthorID]; dup {
+					if useMap {
+						if _, dup := seenCos[au.AuthorID]; dup {
+							continue
+						}
+						seenCos[au.AuthorID] = struct{}{}
+					} else if slices.Contains(cosIDs, au.AuthorID) {
 						continue
 					}
-					seenCos[au.AuthorID] = struct{}{}
 					cosIDs = append(cosIDs, au.AuthorID)
 					st := cosAuthorStats[au.AuthorID]
 					st.sumLove += love
 					st.count++
 					cosAuthorStats[au.AuthorID] = st
 				} else {
-					if _, dup := seenReg[au.AuthorID]; dup {
+					if useMap {
+						if _, dup := seenReg[au.AuthorID]; dup {
+							continue
+						}
+						seenReg[au.AuthorID] = struct{}{}
+					} else if slices.Contains(regIDs, au.AuthorID) {
 						continue
 					}
-					seenReg[au.AuthorID] = struct{}{}
 					regIDs = append(regIDs, au.AuthorID)
 					st := regAuthorStats[au.AuthorID]
 					st.sumLove += love
@@ -143,16 +175,22 @@ func computeAffinityScores(items []Item, signals []itemSignals) []float64 {
 	}
 
 	// 2. 分池计算标签 IDF = log(1 + N_scope / (1 + df))。
-	tagIDF := make(map[string]float64, len(tagDF))
+	tagIDF := make(map[scopedTag]float64, len(tagDF))
 	for key, df := range tagDF {
-		scope := scopeFromKey(key)
-		nScope := max(scopeDocs[scope], df)
+		nScope := imageScopeDocs
+		if key.scope == tagScopeVideo {
+			nScope = videoScopeDocs
+		}
+		if df > nScope {
+			nScope = df
+		}
 		tagIDF[key] = math.Log(1.0 + float64(nScope)/float64(1+df))
 	}
 
 	// 3. 逐资产按实际有效特征置信度动态加权融合 6 维亲和分（留一法防自回声）。
 	raw := make([]float64, n)
 	maxRaw := 0.0
+	wTagsBuf := make([]weightedScopedTag, 0, 16)
 	for i := range items {
 		it := &items[i]
 		selfLove := signals[i].itemLove
@@ -160,8 +198,8 @@ func computeAffinityScores(items []Item, signals []itemSignals) []float64 {
 		totalWeight := 0.0
 
 		if len(itemTagDetails[i]) > 0 {
-			wTags := weightedTagsForItem(itemTagDetails[i], tagIDF)
-			if score, conf, ok := weightedDimensionAffinity(wTags, tagStats, selfLove, priorLove); ok {
+			wTagsBuf = weightedScopedTagsInto(itemTagDetails[i], tagIDF, wTagsBuf[:0])
+			if score, conf, ok := weightedScopedDimensionAffinity(wTagsBuf, tagStats, selfLove, priorLove); ok {
 				w := dimWeightTag * conf
 				weightedSum += w * score
 				totalWeight += w
@@ -229,8 +267,12 @@ func computeAffinityScores(items []Item, signals []itemSignals) []float64 {
 func effectiveTagsForItem(it *Item) []TagDetail {
 	if len(it.TagDetails) > 0 {
 		out := make([]TagDetail, 0, len(it.TagDetails))
-		seen := make(map[string]struct{}, len(it.TagDetails))
 		defaultScope := scopeForMediaType(it.MediaType)
+		var seen map[scopedTag]struct{}
+		useMap := len(it.TagDetails) > smallDedupThreshold
+		if useMap {
+			seen = make(map[scopedTag]struct{}, len(it.TagDetails))
+		}
 		for _, td := range it.TagDetails {
 			scope := td.Scope
 			if scope == "" {
@@ -243,11 +285,24 @@ func effectiveTagsForItem(it *Item) []TagDetail {
 			if id == "" {
 				continue
 			}
-			key := scopedTagKey(scope, id)
-			if _, dup := seen[key]; dup {
-				continue
+			if useMap {
+				key := scopedTag{scope: scope, tagID: id}
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+			} else {
+				dup := false
+				for _, prev := range out {
+					if prev.Scope == scope && prev.TagID == id {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
 			}
-			seen[key] = struct{}{}
 			out = append(out, TagDetail{
 				TagID:    id,
 				Scope:    scope,
@@ -262,15 +317,32 @@ func effectiveTagsForItem(it *Item) []TagDetail {
 	}
 	scope := scopeForMediaType(it.MediaType)
 	out := make([]TagDetail, 0, len(it.Tags))
-	seen := make(map[string]struct{}, len(it.Tags))
+	var seen map[string]struct{}
+	useMap := len(it.Tags) > smallDedupThreshold
+	if useMap {
+		seen = make(map[string]struct{}, len(it.Tags))
+	}
 	for _, name := range it.Tags {
 		if name == "" {
 			continue
 		}
-		if _, dup := seen[name]; dup {
-			continue
+		if useMap {
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+		} else {
+			dup := false
+			for _, prev := range out {
+				if prev.TagID == name {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
 		}
-		seen[name] = struct{}{}
 		out = append(out, TagDetail{
 			TagID: name,
 			Scope: scope,
@@ -278,6 +350,44 @@ func effectiveTagsForItem(it *Item) []TagDetail {
 		})
 	}
 	return out
+}
+
+func weightedScopedTagsInto(tags []TagDetail, tagIDF map[scopedTag]float64, dst []weightedScopedTag) []weightedScopedTag {
+	var hasChild map[scopedTag]struct{}
+	useMap := len(tags) > smallDedupThreshold
+	if useMap {
+		hasChild = make(map[scopedTag]struct{}, len(tags))
+		for _, td := range tags {
+			if td.ParentID != "" {
+				hasChild[scopedTag{scope: td.Scope, tagID: td.ParentID}] = struct{}{}
+			}
+		}
+	}
+	for _, td := range tags {
+		key := scopedTag{scope: td.Scope, tagID: td.TagID}
+		w := tagIDF[key]
+		if w <= 0 {
+			continue
+		}
+		isAncestor := false
+		if useMap {
+			_, isAncestor = hasChild[key]
+		} else {
+			for _, other := range tags {
+				if other.ParentID == td.TagID && other.Scope == td.Scope {
+					isAncestor = true
+					break
+				}
+			}
+		}
+		if isAncestor {
+			w *= parentTagDiscount
+		}
+		if w > 0 {
+			dst = append(dst, weightedScopedTag{key: key, weight: w})
+		}
+	}
+	return dst
 }
 
 // weightedTagsForItem 计算单资产内各标签的 IDF × 层级折减权重：
@@ -303,7 +413,7 @@ func weightedTagsForItem(tags []TagDetail, tagIDF map[string]float64) []weighted
 	return out
 }
 
-func weightedDimensionAffinity(keys []weightedTagKey, stats map[string]featureStat, selfLove, priorLove float64) (float64, float64, bool) {
+func weightedScopedDimensionAffinity(keys []weightedScopedTag, stats map[scopedTag]featureStat, selfLove, priorLove float64) (float64, float64, bool) {
 	num := 0.0
 	den := 0.0
 	peerObs := 0
@@ -364,17 +474,23 @@ func scopedTagKey(scope, tagID string) string {
 	return scope + "\x00" + tagID
 }
 
-func scopeFromKey(key string) string {
-	for i := 0; i < len(key); i++ {
-		if key[i] == '\x00' {
-			return key[:i]
-		}
-	}
-	return tagScopeImage
-}
-
 func uniqueNonEmpty(vals []string) []string {
+	if len(vals) == 1 {
+		if vals[0] == "" {
+			return nil
+		}
+		return vals
+	}
 	out := make([]string, 0, len(vals))
+	if len(vals) <= smallDedupThreshold {
+		for _, v := range vals {
+			if v == "" || slices.Contains(out, v) {
+				continue
+			}
+			out = append(out, v)
+		}
+		return out
+	}
 	seen := make(map[string]struct{}, len(vals))
 	for _, v := range vals {
 		if v == "" {

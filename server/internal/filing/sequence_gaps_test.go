@@ -48,8 +48,8 @@ func TestAnalyzeSequenceGapsAndAllocator(t *testing.T) {
 	if res.TotalScanned != 6 || len(res.Items) != 3 {
 		t.Fatalf("TotalScanned/Items = (%d, %d), want (6, 3)", res.TotalScanned, len(res.Items))
 	}
-	if res.Next != 6 || res.GapsTruncated {
-		t.Fatalf("Next/GapsTruncated = (%d, %v), want (6, false)", res.Next, res.GapsTruncated)
+	if res.Next != 2 || res.GapsTruncated {
+		t.Fatalf("Next/GapsTruncated = (%d, %v), want (2, false)", res.Next, res.GapsTruncated)
 	}
 	if len(res.Existing) != 3 || res.Existing[0] != 1 || res.Existing[1] != 3 || res.Existing[2] != 5 {
 		t.Fatalf("Existing = %v, want [1 3 5]", res.Existing)
@@ -60,6 +60,38 @@ func TestAnalyzeSequenceGapsAndAllocator(t *testing.T) {
 	if res.Items[0].SequenceNumber == nil || *res.Items[0].SequenceNumber != 1 ||
 		res.Items[0].PageNumber == nil || *res.Items[0].PageNumber != 1 {
 		t.Fatalf("组图页解析异常: %+v", res.Items[0])
+	}
+
+	// {3..7} 删除 1/2 后强制返回 next=1、gaps=[1,2]。
+	mergedRes := AnalyzeSequenceGaps([]SequenceFileInput{
+		{AssetID: "m3", FileName: "原神 甘雨 3.mp4"},
+		{AssetID: "m4", FileName: "原神 甘雨 4.mp4"},
+		{AssetID: "m5", FileName: "原神 甘雨 5.mp4"},
+		{AssetID: "m6", FileName: "原神 甘雨 6.mp4"},
+		{AssetID: "m7", FileName: "原神 甘雨 7.mp4"},
+	}, 0)
+	if mergedRes.Next != 1 || len(mergedRes.Gaps) != 2 || mergedRes.Gaps[0] != 1 || mergedRes.Gaps[1] != 2 {
+		t.Fatalf("{3..7} 缺号分析异常: %+v", mergedRes)
+	}
+
+	// {1, 2, 3} 无缺号顺延返回 next=4、gaps=[]。
+	contigRes := AnalyzeSequenceGaps([]SequenceFileInput{
+		{AssetID: "c1", FileName: "原神 甘雨 1.mp4"},
+		{AssetID: "c2", FileName: "原神 甘雨 2.mp4"},
+		{AssetID: "c3", FileName: "原神 甘雨 3.mp4"},
+	}, 0)
+	if contigRes.Next != 4 || len(contigRes.Gaps) != 0 {
+		t.Fatalf("{1..3} 连续序列分析异常: %+v", contigRes)
+	}
+
+	if p, n, ok := ParseFamilySequence("原神  甘雨 3 (1).jpg"); !ok || p != NormalizeNamingPrefix("原神 甘雨") || n != 3 {
+		t.Fatalf("ParseFamilySequence 组图异常: (%q, %d, %v)", p, n, ok)
+	}
+	if p, n, ok := ParseFamilySequence("原神  甘雨特写 1.mp4"); !ok || p == NormalizeNamingPrefix("原神 甘雨") || n != 1 {
+		t.Fatalf("ParseFamilySequence 子前缀必须隔离: (%q, %d, %v)", p, n, ok)
+	}
+	if p, n, ok := ParseFamilySequence("守望先锋 D.Va 2.mp4"); !ok || p != NormalizeNamingPrefix("守望先锋 d.va") || n != 2 {
+		t.Fatalf("ParseFamilySequence 含点号角色名异常: (%q, %d, %v)", p, n, ok)
 	}
 
 	occupied := map[int]bool{1: true, 3: true}

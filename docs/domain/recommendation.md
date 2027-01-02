@@ -85,7 +85,7 @@ effAff    = profile.affinityWeight + reclaimed × 0.60
 2. **严格确定性可复现**：同 `(revision, day, seed, mediaType, cosOnly, mode)` 逐位可复现；`seed > 0` 时按桶首最高分 `0.05` 跨度执行确定性桶内打散（ADR-0045）。
 3. **滑动窗口防连刷重排（`rerank.go`）**：在前瞻上限 **`32`** 条的池内贪心选取 `score − min(weight × overlap, 0.45)` 最高项（同分保序，惩罚上限 `0.45 < 0.8` 确保不压倒每日展示惩罚）；对滑动窗口（6–8 条）内重复出现的同作者 / 同 COS 作品 / 同角色 / 同出处施加距离递减惩罚（重叠上限 `2.0`）。
 4. **视频/图片自然比例交错**：按剩余数量比例确定性交错取视频/图片，避免连续同类型分段。
-5. **每日展示计数与顺序快照（ADR-0046）**：缓存键 `(revision, day, seed, mediaType, cosOnly, mode)`，最多 32 流 / 100,000 ID / 60s TTL，命中仅更新 LRU 不延长 TTL；单飞 `DoChan` + 并发冷算上限 `min(2, GOMAXPROCS)`，等待者取消不中止共享计算，结构变更推进代次阻止迟到回填；仅对实际返回项经 `recommendfeed.RecordDailyShown` 批量事务累计 `shownToday`。启动预热 App `seed=1` 与 Web `seed=0` 常规流（共用本轮输入及 `Prepared` 对象），预热不写展示计数。
+5. **每日展示计数与顺序快照（ADR-0046）**：缓存键 `(revision, day, seed, mediaType, cosOnly, mode)`，最多 32 流 / 100,000 ID / 60s TTL，命中仅更新 LRU 不延长 TTL；单飞 `DoChan` + 并发冷算上限 `min(2, GOMAXPROCS)`，等待者取消不中止共享计算，结构变更推进代次阻止迟到回填；仅对实际返回项经 `recommendfeed.DailyShownWriter`（异步 `50ms` / `4,096` 键合并批量写事务，`CloseDailyShown()` 关服排空）累计 `shownToday`，`recommendPrefs` 配 30s 进程内短缓存（`PUT` 写后立即失效）。启动预热 App `seed=1` 与 Web `seed=0` 常规流（共用本轮输入及 `Prepared` 对象），预热不写展示计数。
 
 ### 1.5 冷启动原则
 
@@ -93,7 +93,7 @@ effAff    = profile.affinityWeight + reclaimed × 0.60
 
 ### 1.6 输入装载策略与性能边界
 
-`store.LoadRecommendationInputs` 负责只读输入装载（`recommend` 保持零 IO）：同步读取候选元数据、收藏态、累计与按日行为 `DatedEvents`、层级标签 `TagDetails`（含 `id`/`scope`/`parentId`）、角色、作者（含 `author_type` 与关注态）及 `shownToday`。默认宽流保留顺序聚合；显式 `mediaType`/`cosOnly` 候选不超过总数一半时走候选索引窄查询，空候选不读标签。策略选择仅依据规模观察，实际查询仍重新校验启用库/媒体/COS 资格（ADR-0044）。
+`store.LoadRecommendationInputs` 负责只读输入装载（`recommend` 保持零 IO，并通过 `errgroup` 并行拉取多张只读子表与优化纯函数零额外分配）：同步读取候选元数据、收藏态、累计与按日行为 `DatedEvents`、层级标签 `TagDetails`（含 `id`/`scope`/`parentId`）、角色、作者（含 `author_type` 与关注态）及 `shownToday`。默认宽流保留顺序聚合；显式 `mediaType`/`cosOnly` 候选不超过总数一半时走候选索引窄查询，空候选不读标签。策略选择仅依据规模观察，实际查询仍重新校验启用库/媒体/COS 资格（ADR-0044）。
 
 ```bash
 # 在 server/ 目录复跑推荐 v2 不变量测试与基准（合成数据）

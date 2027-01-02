@@ -15,19 +15,41 @@ services:
     ports:
       - "8420:8420" # 端口与 api/openapi.yaml servers 一致（协议宪法），改动两处双同步
     environment:
+      # 时区设置：服务端已内嵌 Go time/tzdata（无需容器装 tzdata），推荐按本地时区设置
+      # （决定每日点赞重置、统计日界与备份命名；也可改用 QIMENG_TIMEZONE）
+      TZ: Asia/Shanghai
       # 免密直进开关——仅限内网测试，生产部署必须保持注释（基线=关闭）
       # QIMENG_AUTH_DEV_MODE: "1"
-      # 其余可调项（上传上限 QIMENG_UPLOAD_MAX_BYTES、缩略图 QIMENG_THUMBNAIL_*、
+      # Go 软内存上限（建议设为容器可用内存的 ~70%，抑制大库峰值 GC 抖动）
+      # GOMEMLIMIT: "1536MiB"
+      # 本地 NAS 机械盘休眠：本地存储启用 fsnotify 时可关闭 5 分钟周期轮询（监听异常自动回落 5m）；
+      # SMB/NFS 网络挂载请保持默认 5m 或显式设较长周期（如 30m）
+      # QIMENG_SCANNER_POLL_INTERVAL: "off"
+      # 独立回收站目录：NVMe 放 /data、SATA HDD 放 /media 时，将回收站设到 /media 同卷下
+      # 可实现 <1ms 原子 rename(2)（免跨盘整文件拷贝与 SSD 写放大）；建议以 . 开头避免误扫
+      # QIMENG_TRASH_DIR: "/media/.qimeng-trash"
+      # Intel Gen12 UHD（如绿联 DXP4800 Plus）等支持 VA-API 的 NAS 可开启硬件解码加速视频抽帧
+      # （失败自动回落 CPU）；开启时需同步取消下方 devices / group_add 注释
+      # QIMENG_THUMBNAIL_HWACCEL: "auto"
+      # 其余可调项（上传 QIMENG_UPLOAD_*、缩略图 QIMENG_THUMBNAIL_*、
       # 备份 QIMENG_BACKUP_* 等）见 server/internal/config/config.go 的 applyEnv 覆盖表
+    # 可选 Intel VA-API 硬件加速直通（与 QIMENG_THUMBNAIL_HWACCEL: "auto"|"vaapi" 配合）
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - render
     volumes:
-      # 媒体库根：按实际路径改；读写挂载（上传/回收站需要写权限）
+      # 媒体库根（推荐挂载 SATA HDD 大容量阵列）；读写挂载（上传/移动/回收站需要写权限）
       - /vol1/1000/media-test:/media
-      # 服务端私有数据（数据库/缩略图/回收站/备份）：绝不能指向媒体库目录内
+      # 服务端私有数据（SQLite 数据库/缩略图缓存/备份，强烈推荐挂载 NVMe SSD）：绝不能指向媒体库目录内
       - /vol1/1000/qimeng-docker/data:/data
     restart: unless-stopped
+    # 与服务端优雅退出预算对齐（10s HTTP + 10s 后台任务 + 8s 缩略图收尾 ≤ 28s），
+    # 避免 Docker 默认 10s 强发 SIGKILL 跳过 SQLite WAL checkpoint 与临时上传分片清理
+    stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8420/api/v1/healthz"]
-      interval: 30s
+      test: ["CMD", "/app/qimeng-server", "-healthcheck", "-config", "/app/config.yaml"]
+      interval: 60s
       timeout: 5s
       retries: 3
       start_period: 10s

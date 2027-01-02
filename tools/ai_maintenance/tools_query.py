@@ -7,8 +7,11 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
+import threading
+import time
 from urllib import parse
 
 from . import artifact_ref, client as http_client, errors, fileref, pathguard
@@ -20,6 +23,41 @@ ASSET_LIMIT_MAX = 200
 ASSET_DEFAULT_LIMIT = 60
 MAX_ASSET_PAGE = 50
 MAX_LENS_BYTES = 20 << 20
+_AUTHORS_CACHE_TTL_SECONDS = 15.0
+_AUTHORS_CACHE_LOCK = threading.Lock()
+_AUTHORS_CACHE: dict[tuple[str, str], tuple[float, list]] = {}
+
+
+def invalidate_authors_cache() -> None:
+    """写工具执行后清空短 TTL 作者元数据缓存，确保后续详情查询读到最新状态。"""
+    with _AUTHORS_CACHE_LOCK:
+        _AUTHORS_CACHE.clear()
+
+
+def _author_cache_key(ctx) -> tuple[str, str] | None:
+    client = getattr(ctx, "client", None)
+    base = getattr(client, "base", None)
+    if not isinstance(base, str) or not base:
+        return None
+    token = getattr(client, "token", "")
+    # 不存明文 token，仅用哈希区分同 origin 下不同凭据视角。
+    token_fp = hashlib.sha256(str(token).encode("utf-8")).hexdigest()[:16] if token else ""
+    return (base, token_fp)
+
+
+def _list_authors_cached(ctx):
+    key = _author_cache_key(ctx)
+    now = time.monotonic()
+    if key is not None:
+        with _AUTHORS_CACHE_LOCK:
+            entry = _AUTHORS_CACHE.get(key)
+            if entry is not None and entry[0] > now:
+                return entry[1]
+    authors = ctx.client.get("/api/v1/authors")
+    if key is not None and isinstance(authors, list):
+        with _AUTHORS_CACHE_LOCK:
+            _AUTHORS_CACHE[key] = (now + _AUTHORS_CACHE_TTL_SECONDS, authors)
+    return authors
 
 _ASSET_SORT_VALUES = ("default", "fileDate", "addedDate", "viewCount", "playCount",
                       "sizeBytes", "name", "favoriteAt")
@@ -174,7 +212,7 @@ def _author_detail(ctx, author_id: str, *, include_sources: bool) -> dict:
     profile = ctx.client.get(f"/api/v1/authors/{encoded}/profile")
     author_meta = None
     try:
-        authors = ctx.client.get("/api/v1/authors")
+        authors = _list_authors_cached(ctx)
         if isinstance(authors, list):
             for item in authors:
                 if isinstance(item, dict) and item.get("id") == author_id:

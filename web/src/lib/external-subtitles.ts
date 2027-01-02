@@ -30,8 +30,8 @@ export function srtToVtt(srt: string): string {
 }
 
 /** 拉字幕正文：签名 URL 原样请求（与 <video src> 同款鉴权，无需额外 header）。 */
-export async function fetchSubtitleText(url: string): Promise<string> {
-  const res = await fetch(url)
+export async function fetchSubtitleText(url: string, signal?: AbortSignal): Promise<string> {
+  const res = await fetch(url, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.text()
 }

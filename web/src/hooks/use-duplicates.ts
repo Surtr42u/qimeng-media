@@ -64,7 +64,7 @@ export function useDuplicateGroups(
     queryKey: [...DUPLICATES_QUERY_KEY, 'list', kindFilter, limit],
     initialPageParam: 0,
     enabled,
-    queryFn: async ({ pageParam }) =>
+    queryFn: async ({ pageParam, signal }) =>
       normalizeDuplicateGroupList(
         await unwrapSdkResult(
           listDuplicateGroups({
@@ -73,6 +73,7 @@ export function useDuplicateGroups(
               offset: pageParam,
               ...(kindFilter !== 'all' ? { kind: kindFilter } : {}),
             },
+            signal,
           }),
         ),
       ),
@@ -136,11 +137,12 @@ export function useSimilarDuplicateGroups(
     ],
     initialPageParam: 0,
     enabled,
-    queryFn: async ({ pageParam }) =>
+    queryFn: async ({ pageParam, signal }) =>
       normalizeSimilarDuplicateGroupList(
         await unwrapSdkResult(
           listSimilarDuplicateGroups({
             query: buildSimilarQueryParams(filters, limit, pageParam),
+            signal,
           }),
         ),
       ),
@@ -212,7 +214,7 @@ export function useDuplicateIgnores(
     queryKey: [...DUPLICATES_QUERY_KEY, 'ignores', scopeFilter, limit],
     initialPageParam: 0,
     enabled,
-    queryFn: async ({ pageParam }) =>
+    queryFn: async ({ pageParam, signal }) =>
       normalizeDuplicateIgnoreList(
         await unwrapSdkResult(
           listDuplicateIgnores({
@@ -221,6 +223,7 @@ export function useDuplicateIgnores(
               offset: pageParam,
               ...(scopeFilter !== 'all' ? { scope: scopeFilter } : {}),
             },
+            signal,
           }),
         ),
       ),

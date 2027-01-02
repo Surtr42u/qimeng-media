@@ -7,8 +7,11 @@
 package httpapi
 
 import (
+	"fmt"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"qimeng-media/server/internal/httpapi/gen"
 )
@@ -25,11 +28,17 @@ type dirsCacheEntry struct {
 type dirsCache struct {
 	mu  sync.Mutex
 	m   map[string]dirsCacheEntry
+	gen map[string]uint64
 	now func() time.Time
+	sf  singleflight.Group
 }
 
 func newDirsCache(now func() time.Time) *dirsCache {
-	return &dirsCache{m: make(map[string]dirsCacheEntry), now: now}
+	return &dirsCache{
+		m:   make(map[string]dirsCacheEntry),
+		gen: make(map[string]uint64),
+		now: now,
+	}
 }
 
 // get 命中且未过期返回 (tree, true)。
@@ -49,10 +58,34 @@ func (c *dirsCache) put(libraryID string, tree gen.DirTree) {
 	c.m[libraryID] = dirsCacheEntry{tree: tree, deadline: c.now().Add(dirsCacheTTL)}
 }
 
+func (c *dirsCache) getOrBuild(libraryID string, build func() gen.DirTree) gen.DirTree {
+	if tree, ok := c.get(libraryID); ok {
+		return tree
+	}
+	c.mu.Lock()
+	g := c.gen[libraryID]
+	c.mu.Unlock()
+	sfKey := fmt.Sprintf("%s|%d", libraryID, g)
+	v, _, _ := c.sf.Do(sfKey, func() (any, error) {
+		if tree, ok := c.get(libraryID); ok {
+			return tree, nil
+		}
+		tree := build()
+		c.mu.Lock()
+		if c.gen[libraryID] == g {
+			c.m[libraryID] = dirsCacheEntry{tree: tree, deadline: c.now().Add(dirsCacheTTL)}
+		}
+		c.mu.Unlock()
+		return tree, nil
+	})
+	return v.(gen.DirTree)
+}
+
 // invalidate 服务端自身建目录后即时失效（upload/move 的 MkdirAll 不失效：
 // 低频且选择器常态关闭，≤TTL 自愈——三处接线不值得，见文件头）。
 func (c *dirsCache) invalidate(libraryID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.m, libraryID)
+	c.gen[libraryID]++
 }

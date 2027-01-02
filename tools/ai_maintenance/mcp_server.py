@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import queue
 import sys
 import threading
 import time
@@ -116,6 +115,20 @@ def _mcp_input_schema(node):
     return out
 
 
+_MCP_INPUT_SCHEMA_CACHE: dict[str, dict] = {}
+_MCP_INPUT_SCHEMA_CACHE_LOCK = threading.Lock()
+
+
+def _cached_mcp_input_schema(spec: registry.ToolSpec) -> dict:
+    with _MCP_INPUT_SCHEMA_CACHE_LOCK:
+        cached = _MCP_INPUT_SCHEMA_CACHE.get(spec.id)
+        if cached is not None:
+            return cached
+        projected = _mcp_input_schema(spec.input_schema)
+        _MCP_INPUT_SCHEMA_CACHE[spec.id] = projected
+        return projected
+
+
 def _tool_descriptor(spec: registry.ToolSpec, document, *,
                      granted_permissions=None, env=None) -> dict:
     # Phase 5 D-18 / Wave 3：遵守 ADR-0056 保留 _meta.domain 分组字段，仅高危工具附加 requiresConfirmation。
@@ -132,7 +145,7 @@ def _tool_descriptor(spec: registry.ToolSpec, document, *,
     return {
         "name": spec.id,
         "description": spec.description,
-        "inputSchema": _mcp_input_schema(spec.input_schema),
+        "inputSchema": _cached_mcp_input_schema(spec),
         "annotations": annotations,
         "_meta": meta,
     }
@@ -179,6 +192,7 @@ class McpServer:
             max_concurrency = 4
         self._call_slots = threading.Semaphore(max(1, min(max_concurrency, 32)))
         self._write_tool_lock = threading.Lock()
+        self._cancel_cond = threading.Condition()
 
     # ---- 协议无关的辅助 ---------------------------------------------------- #
 
@@ -206,7 +220,9 @@ class McpServer:
                 params = message.get("params") or {}
                 cancel_id = params.get("requestId")
                 if cancel_id is not None:
-                    cancelled.add(cancel_id)
+                    with self._cancel_cond:
+                        cancelled.add(cancel_id)
+                        self._cancel_cond.notify_all()
                 return None
             if method == INITIALIZED_NOTIFICATION:
                 self._initialized = True
@@ -318,7 +334,6 @@ class McpServer:
 
     def _tools_list(self) -> dict:
         config = self._load_config()
-        document = config.document()
         tools = []
         for spec in self._visible_tools():
             if spec.id in config.disabled:
@@ -328,7 +343,7 @@ class McpServer:
             if config.read_only_mode and spec.kind == "write":
                 continue
             tools.append(_tool_descriptor(
-                spec, document,
+                spec, None,
                 granted_permissions=config.granted_permissions,
                 env=self.env,
             ))
@@ -352,15 +367,15 @@ class McpServer:
             return _error_response(request_id, INVALID_PARAMS, "tools/call 缺少 name")
         if not isinstance(arguments, dict):
             return _error_response(request_id, INVALID_PARAMS, "arguments 必须是对象")
-        if request_id in cancelled:
-            cancelled.discard(request_id)
-            return _error_response(request_id, CALL_CANCELLED, "Request cancelled")
+        with self._cancel_cond:
+            if request_id in cancelled:
+                cancelled.discard(request_id)
+                return _error_response(request_id, CALL_CANCELLED, "Request cancelled")
         spec = registry.get(name)
         visible = {item.id for item in self._visible_tools()}
         if spec is None or name not in visible:
             return _error_response(request_id, INVALID_PARAMS,
                                    "Unknown tool: " + name)
-        outcome: queue.Queue = queue.Queue(maxsize=1)
 
         _, _, action_side_fx, _ = registry.effective_policy(spec, arguments)
         unconfirmed_preview = registry.is_unconfirmed_preview(spec, arguments)
@@ -370,6 +385,14 @@ class McpServer:
         )
 
         cancel_event = threading.Event()
+        timed_out = threading.Event()
+        started = threading.Event()
+        result_holder: list[tuple[str, object]] = []
+
+        def _publish(kind: str, payload) -> None:
+            with self._cancel_cond:
+                result_holder.append((kind, payload))
+                self._cancel_cond.notify_all()
 
         def _invoke():
             if self._execute == self._default_execute:
@@ -381,25 +404,30 @@ class McpServer:
                 if is_write_call:
                     # 有副作用工具全局串行：异步 dispatch 后不允许两个写入同时落盘。
                     with self._write_tool_lock:
-                        outcome.put(("ok", _invoke()))
+                        # 与主线程超时分支共用 _cancel_cond 线性化：排队期间若已超时，
+                        # 立即放弃执行并保持 operationMayHaveCompleted=False。
+                        with self._cancel_cond:
+                            if timed_out.is_set():
+                                result_holder.append(("aborted_timeout", None))
+                                self._cancel_cond.notify_all()
+                                return
+                            started.set()
+                        _publish("ok", _invoke())
                 else:
-                    outcome.put(("ok", _invoke()))
+                    _publish("ok", _invoke())
             except errors.ToolError as exc:
-                outcome.put(("tool_error", exc))
+                _publish("tool_error", exc)
             except (http_client.HTTPStatusError, http_client.NetworkError, http_client.ResponseError) as exc:
-                outcome.put(("remote_error", exc))
+                _publish("remote_error", exc)
             except Exception as exc:  # noqa: BLE001
-                outcome.put(("error", exc))
+                _publish("error", exc)
 
         thread = threading.Thread(target=worker, daemon=True, name="mcp-tool-call")
         thread.start()
         deadline = time.monotonic() + self._call_timeout(spec, arguments)
         cancel_noted = False
-        while True:
-            try:
-                kind, payload = outcome.get(timeout=0.05)
-                break
-            except queue.Empty:
+        with self._cancel_cond:
+            while not result_holder:
                 if request_id in cancelled:
                     if is_write_call:
                         if not cancel_noted:
@@ -408,16 +436,32 @@ class McpServer:
                     else:
                         cancel_event.set()
                         return _error_response(request_id, CALL_CANCELLED, "Request cancelled")
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out.set()
                     if not is_write_call:
                         cancel_event.set()
+                    may_have_completed = bool(is_write_call and started.is_set())
                     _log("tool call timeout: " + name)
-                    return _error_response(request_id, CALL_TIMEOUT,
-                                           "Tool call timed out: " + name,
-                                           {"operationMayHaveCompleted": is_write_call,
-                                            "recovery": "按原操作ID回读结果，勿换ID或盲目重试。"})
+                    return _error_response(
+                        request_id,
+                        CALL_TIMEOUT,
+                        "Tool call timed out: " + name,
+                        {"operationMayHaveCompleted": may_have_completed,
+                         "recovery": "按原操作ID回读结果，勿换ID或盲目重试。"},
+                    )
+                self._cancel_cond.wait(timeout=remaining)
+            kind, payload = result_holder[0]
+            cancelled.discard(request_id)
         thread.join(timeout=0.1)
-        cancelled.discard(request_id)
+        if kind == "aborted_timeout":
+            return _error_response(
+                request_id,
+                CALL_TIMEOUT,
+                "Tool call timed out: " + name,
+                {"operationMayHaveCompleted": False,
+                 "recovery": "按原操作ID回读结果，勿换ID或盲目重试。"},
+            )
         if kind == "tool_error":
             return _result_response(request_id, _tool_error_result(payload))
         if kind == "remote_error":

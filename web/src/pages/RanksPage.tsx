@@ -44,9 +44,9 @@ export default function RanksPage() {
   const segment = STATS_SEGMENTS.find((item) => item.trends === search.get('range')) ?? STATS_SEGMENTS[3]
   const fallbackDataPath = `${DATA_PATH}?${new URLSearchParams({ range: segment.trends })}`
 
-  const contentRank = useRankings(segment.period, MAX_PAGE_SIZE)
-  const tagsQuery = useStatsTopTags(segment.trends, STATS_RANK_LIMIT)
-  const authorsQuery = useStatsTopAuthors(segment.trends, STATS_RANK_LIMIT)
+  const contentRank = useRankings(segment.period, MAX_PAGE_SIZE, 0, key === RANK_CONTENT)
+  const tagsQuery = useStatsTopTags(segment.trends, STATS_RANK_LIMIT, key === RANK_TAGS)
+  const authorsQuery = useStatsTopAuthors(segment.trends, STATS_RANK_LIMIT, key === RANK_AUTHORS)
   const active = key === RANK_CONTENT ? contentRank : key === RANK_TAGS ? tagsQuery : authorsQuery
 
   // 标签/作者行加工口径单源在 lib/rank-rows.ts（DOMAIN_RULES 口径）；完整榜单页按协议上限展示

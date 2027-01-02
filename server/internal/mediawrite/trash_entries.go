@@ -49,7 +49,7 @@ type TrashEntry struct {
 // meta 读取全部经 OpenRoot 锚定的 *os.Root 完成——回调期间即使某段被换成
 // 符号链接，Root 作用域也保证读取不会逃出回收站根（TOCTOU 收敛到单点）。
 func (s *Service) ListTrash() ([]TrashEntry, error) {
-	root := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	root := s.trashRootDir()
 	f, err := os.OpenRoot(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil // 回收站还不存在（从未删除过任何东西）
@@ -113,22 +113,57 @@ func (s *Service) ListTrash() ([]TrashEntry, error) {
 	return out, nil
 }
 
-// findTrashEntry 按 ID 定位条目；找不到（含已恢复/已物理删除）返回 false。
+// isValidTrashSegment 校验回收站 ID 拆出的单路径段（禁止空段、路径分隔符与点段穿越）。
+func isValidTrashSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	return !strings.ContainsAny(seg, `/\`)
+}
+
+// findTrashEntry 按 ID 直达 <stamp>/<assetID> 子树定位条目，避免 O(N) 全回收站遍历；
+// 找不到（含已恢复/已物理删除或非法 ID）返回 false。
 func (s *Service) findTrashEntry(trashID string) (TrashEntry, bool) {
 	parts := strings.SplitN(trashID, trashIDSep, 2)
-	if len(parts) != 2 || len(parts[0]) != 19 {
+	if len(parts) != 2 || len(parts[0]) != 19 || !isValidTrashSegment(parts[0]) || !isValidTrashSegment(parts[1]) {
 		return TrashEntry{}, false
 	}
-	entries, err := s.ListTrash()
+	root := s.trashRootDir()
+	f, err := os.OpenRoot(root)
 	if err != nil {
 		return TrashEntry{}, false
 	}
-	for _, e := range entries {
-		if e.ID == trashID {
-			return e, true
+	defer filing.CloseRoot(f)
+
+	subRel := parts[0] + "/" + parts[1]
+	var found TrashEntry
+	var ok bool
+	_ = fs.WalkDir(f.FS(), subRel, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil || ok {
+			return nil
 		}
-	}
-	return TrashEntry{}, false
+		if d.IsDir() || !strings.HasSuffix(p, filing.TrashMetaSuffix) {
+			return nil
+		}
+		b, rerr := f.ReadFile(filepath.FromSlash(p))
+		if rerr != nil {
+			return nil
+		}
+		var meta filing.TrashMeta
+		if json.Unmarshal(b, &meta) != nil {
+			return nil
+		}
+		metaFile := filepath.Join(root, filepath.FromSlash(p))
+		found = TrashEntry{
+			ID:       trashID,
+			Meta:     meta,
+			MetaFile: metaFile,
+			File:     strings.TrimSuffix(metaFile, filing.TrashMetaSuffix),
+		}
+		ok = true
+		return fs.SkipAll
+	})
+	return found, ok
 }
 
 // trashMetricsRefreshTimeout 是 trash 指标刷新的耗时上限：刷新（WalkDir

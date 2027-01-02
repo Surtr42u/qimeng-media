@@ -301,6 +301,26 @@ func idForIndex(i int) string {
 // 第八步验证 0001 down（业务表全删）。
 func TestMigrateDownThenUp(t *testing.T) {
 	conn, _ := openTestDB(t) // 已 up
+	perf0033 := []string{
+		"idx_timeline_tags_asset",
+		"idx_assets_source",
+		"idx_authors_id_type",
+		"idx_assets_content_sha256_cover",
+	}
+	for _, idx := range perf0033 {
+		if !objExists(t, conn, "index", idx) {
+			t.Fatalf("0033 索引 %s 缺失", idx)
+		}
+	}
+	// 先验证 0033 down 可逆且不影响 0032 索引。
+	if err := MigrateDown(conn, 1); err != nil {
+		t.Fatalf("MigrateDown(0033) 失败: %v", err)
+	}
+	for _, idx := range perf0033 {
+		if objExists(t, conn, "index", idx) {
+			t.Fatalf("0033 down 后索引 %s 未回退", idx)
+		}
+	}
 	if !objExists(t, conn, "index", "idx_view_events_recommend_cover") {
 		t.Fatal("0032 索引 idx_view_events_recommend_cover 缺失")
 	}
@@ -719,6 +739,11 @@ func TestMigrateDownThenUp(t *testing.T) {
 	}
 	if !objExists(t, conn, "index", "idx_view_events_recommend_cover") {
 		t.Error("二次迁移后缺少 0032 索引 idx_view_events_recommend_cover")
+	}
+	for _, idx := range perf0033 {
+		if !objExists(t, conn, "index", idx) {
+			t.Errorf("二次迁移后缺少 0033 索引 %s", idx)
+		}
 	}
 }
 
@@ -1237,5 +1262,65 @@ func TestOpenAppliesConnectionPragmas(t *testing.T) {
 	}
 	if journalLimit != journalSizeLimitBytes {
 		t.Errorf("journal_size_limit = %d, want %d", journalLimit, journalSizeLimitBytes)
+	}
+
+	var tempStore int
+	if err := conn.QueryRow("PRAGMA temp_store").Scan(&tempStore); err != nil {
+		t.Fatalf("查询 temp_store 失败: %v", err)
+	}
+	if tempStore != 2 {
+		t.Errorf("temp_store = %d, want 2 (MEMORY)", tempStore)
+	}
+}
+
+// TestOpenReadOnly 验证只读连接池跳过内存库、在落盘 WAL 库上应用 PRAGMA 与只读约束。
+func TestOpenReadOnly(t *testing.T) {
+	memRO, err := OpenReadOnly(":memory:")
+	if err != nil || memRO != nil {
+		t.Fatalf("OpenReadOnly(:memory:) = (%v, %v), want (nil, nil)", memRO, err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "ro.db")
+	rw, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = rw.Close() })
+	if err := Migrate(rw); err != nil {
+		t.Fatalf("Migrate 失败: %v", err)
+	}
+
+	ro, err := OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnly 失败: %v", err)
+	}
+	if ro == nil {
+		t.Fatal("OpenReadOnly 对落盘库返回 nil")
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+
+	if got := ro.Stats().MaxOpenConnections; got != readMaxOpenConns {
+		t.Errorf("MaxOpenConnections = %d, want %d", got, readMaxOpenConns)
+	}
+	var tempStore, queryOnly, cacheSize, busyTimeout int
+	if err := ro.QueryRow("PRAGMA temp_store").Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Errorf("ro temp_store = %d (err=%v), want 2 (MEMORY)", tempStore, err)
+	}
+	if err := ro.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Errorf("ro query_only = %d (err=%v), want 1", queryOnly, err)
+	}
+	if err := ro.QueryRow("PRAGMA cache_size").Scan(&cacheSize); err != nil || cacheSize != -pageCacheKiB {
+		t.Errorf("ro cache_size = %d (err=%v), want %d", cacheSize, err, -pageCacheKiB)
+	}
+	if err := ro.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil || busyTimeout != busyTimeoutMS {
+		t.Errorf("ro busy_timeout = %d (err=%v), want %d", busyTimeout, err, busyTimeoutMS)
+	}
+
+	var cnt int
+	if err := ro.QueryRow("SELECT COUNT(*) FROM libraries").Scan(&cnt); err != nil || cnt != 0 {
+		t.Errorf("只读池 SELECT 失败: cnt=%d err=%v", cnt, err)
+	}
+	if _, err := ro.Exec("INSERT INTO kv_settings (key, value, updated_at) VALUES ('k', 'v', '2026-01-01T00:00:00.000Z')"); err == nil {
+		t.Error("只读池必须拒绝写操作，实际却执行成功")
 	}
 }

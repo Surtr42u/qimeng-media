@@ -255,15 +255,33 @@ function serverErrorText(xhr: XMLHttpRequest): string {
   return `上传失败（HTTP ${xhr.status}）`
 }
 
+/** 批量上传失效合并窗口（毫秒）：单批多文件连续入库时合并为一次 4 根键失效，并在 pump 结束立即刷出。 */
+const UPLOAD_INVALIDATE_COALESCE_MS = 400
+let uploadInvalidatePending = false
+let uploadInvalidateTimer: ReturnType<typeof setTimeout> | null = null
+
+function flushInvalidateUploaded(): void {
+  if (uploadInvalidateTimer !== null) {
+    clearTimeout(uploadInvalidateTimer)
+    uploadInvalidateTimer = null
+  }
+  if (!uploadInvalidatePending) return
+  uploadInvalidatePending = false
+  if (!queryClientRef) return
+  for (const key of [ASSETS_QUERY_KEY, LIBRARIES_QUERY_KEY, DIRS_QUERY_KEY, AUTHORS_QUERY_KEY]) {
+    void queryClientRef.invalidateQueries({ queryKey: key })
+  }
+}
+
 /** 上传入库成功后的本地失效（SseBridge 只覆盖其他端上传的场景——其注释约定
  *  本 store 负责本端失效）；资产族按根键失效：除列表外，类型徽标 total/筛选
  *  facets 也随新文件变化；作者族一并失效：新文件挂靠/来源并入改写作者
  *  fileCount 与来源区 */
 function invalidateUploaded(): void {
   if (!queryClientRef) return
-  for (const key of [ASSETS_QUERY_KEY, LIBRARIES_QUERY_KEY, DIRS_QUERY_KEY, AUTHORS_QUERY_KEY]) {
-    void queryClientRef.invalidateQueries({ queryKey: key })
-  }
+  uploadInvalidatePending = true
+  if (uploadInvalidateTimer !== null) return
+  uploadInvalidateTimer = setTimeout(flushInvalidateUploaded, UPLOAD_INVALIDATE_COALESCE_MS)
 }
 
 /** 发送单条；resolve 于终态（done/failed/attach-failed/canceled），供队列顺序推进。
@@ -278,7 +296,16 @@ function uploadOne(item: QueueEntry): Promise<void> {
       // 终态即清理持久化记录（不留孤儿；needs-file 不进本函数——恢复条目由
       // resumeWithFile 转 queued 后才入泵）
       persistDelete(item.id)
-      patchEntry(item.id, patch)
+      // 终态释放 File 句柄与归档目录 Promise，防止大批量上传后模块级数组持续泄漏内存。
+      const isTerminal =
+        patch.status === 'done' ||
+        patch.status === 'failed' ||
+        patch.status === 'canceled' ||
+        patch.status === 'attach-failed'
+      patchEntry(
+        item.id,
+        isTerminal ? { ...patch, file: null, archiveFolder: undefined } : patch,
+      )
       const final = entries.find((it) => it.id === item.id)
       // done/failed/attach-failed 通知（canceled 是用户主动行为，不再弹 toast打扰）
       if (final && final.status !== 'queued' && final.status !== 'uploading' && final.status !== 'canceled') {
@@ -421,6 +448,7 @@ async function pump(): Promise<void> {
     }
   } finally {
     draining = false
+    flushInvalidateUploaded()
   }
 }
 
@@ -453,8 +481,8 @@ function enqueue(inputs: readonly StagedFileInput[], batch: UploadBatchTarget): 
         targetDir: target === null ? undefined : target.dir,
         attach: it.attach,
         errorText: target === null ? '拖入路径不安全（含 .. 或绝对路径），已拦截' : undefined,
-        file: it.file,
-        archiveFolder: captureUploadArchive(),
+        file: target === null ? null : it.file,
+        archiveFolder: target === null ? undefined : captureUploadArchive(),
         archiveLibraryName: batch.libraryName,
         chunkSessionId: null,
         chunkOffset: 0,
@@ -465,7 +493,13 @@ function enqueue(inputs: readonly StagedFileInput[], batch: UploadBatchTarget): 
 
   // libraryId 协议必填：未选库整批拦截（组件层门禁已拦，这里是防御兜底）
   if (batch.libraryId === '') {
-    const blocked = created.map((it) => ({ ...it, status: 'failed' as const, errorText: '请先选择目标库' }))
+    const blocked = created.map((it) => ({
+      ...it,
+      status: 'failed' as const,
+      errorText: '请先选择目标库',
+      file: null,
+      archiveFolder: undefined,
+    }))
     writeItems((prev) => [...prev, ...blocked])
     for (const it of blocked) options.onItemSettled?.(it)
     return
@@ -476,7 +510,13 @@ function enqueue(inputs: readonly StagedFileInput[], batch: UploadBatchTarget): 
     limitMb != null
       ? created.map((it) =>
           it.sizeBytes > limitMb * BYTES_PER_MB
-            ? { ...it, status: 'failed' as const, errorText: `文件超过大小上限 ${limitMb} MB，已拦截` }
+            ? {
+                ...it,
+                status: 'failed' as const,
+                errorText: `文件超过大小上限 ${limitMb} MB，已拦截`,
+                file: null,
+                archiveFolder: undefined,
+              }
             : it,
         )
       : created
@@ -500,7 +540,13 @@ function cancelAll(): void {
     xhr.abort()
   }
   const queuedIds = entries.filter((it) => it.status === 'queued').map((it) => it.id)
-  writeItems((prev) => prev.map((it) => (it.status === 'queued' ? { ...it, status: 'canceled' } : it)))
+  writeItems((prev) =>
+    prev.map((it) =>
+      it.status === 'queued'
+        ? { ...it, status: 'canceled', file: null, archiveFolder: undefined }
+        : it,
+    ),
+  )
   for (const id of queuedIds) persistDelete(id)
 }
 

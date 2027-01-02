@@ -101,7 +101,7 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.closeOpened(f, rel)
 		} else {
 			defer func() { h.closeOpened(f, rel) }()
-			h.serveFile(w, r, rel, f)
+			h.serveFile(w, r, rel, f, info)
 			return
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -121,9 +121,9 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveFile 按内容类型设置缓存头后直发文件。
-// 缓存策略（web 构建约定）：/assets/**、/icons/** = hash 文件名 → immutable
+// 缓存策略（web 构建约定）：/assets/**、/icons/**、/fonts/** → immutable
 // 长缓存；HTML 与其他文件 → no-cache（短缓存/不缓存）。
-func (h *spaHandler) serveFile(w http.ResponseWriter, r *http.Request, rel string, f *os.File) {
+func (h *spaHandler) serveFile(w http.ResponseWriter, r *http.Request, rel string, f *os.File, info fs.FileInfo) {
 	w.Header().Set("Cache-Control", spaCacheControl(rel))
 	// 字体 MIME：Go 内置表与部分精简 Linux 镜像的 /etc/mime.types 不含 woff2，
 	// ServeContent 会按内容嗅探成 application/octet-stream。浏览器 @font-face
@@ -131,11 +131,10 @@ func (h *spaHandler) serveFile(w http.ResponseWriter, r *http.Request, rel strin
 	if ct, ok := webFontContentTypes[strings.ToLower(filepath.Ext(rel))]; ok {
 		w.Header().Set("Content-Type", ct)
 	}
-	// modTime 参与 ServeContent 的 If-Modified-Since 条件请求；
+	// modTime 参与 ServeContent 的 If-Modified-Since 条件请求（复用 ServeHTTP 已得的 info，免二次 f.Stat）；
 	// 文件名带扩展名喂给 ServeContent 做 Content-Type 推断（js/css/svg/...）。
-	info, statErr := f.Stat()
 	var mod time.Time
-	if statErr == nil {
+	if info != nil {
 		mod = info.ModTime()
 	}
 	http.ServeContent(w, r, filepath.Base(rel), mod, f)
@@ -151,7 +150,7 @@ var webFontContentTypes = map[string]string{
 
 // spaCacheControl 判定单文件缓存头（见 serveFile 注释）。
 func spaCacheControl(rel string) string {
-	if strings.HasPrefix(rel, "assets/") || strings.HasPrefix(rel, "icons/") {
+	if strings.HasPrefix(rel, "assets/") || strings.HasPrefix(rel, "icons/") || strings.HasPrefix(rel, "fonts/") {
 		return contentAddressedCacheControl
 	}
 	return noCacheControl
@@ -165,7 +164,11 @@ func (h *spaHandler) serveIndexFallback(w http.ResponseWriter, r *http.Request) 
 	if err == nil {
 		defer func() { h.closeOpened(f, "index.html") }()
 		w.Header().Set("Cache-Control", noCacheControl)
-		http.ServeContent(w, r, "index.html", time.Time{}, f)
+		var mod time.Time
+		if info, statErr := f.Stat(); statErr == nil {
+			mod = info.ModTime()
+		}
+		http.ServeContent(w, r, "index.html", mod, f)
 		return
 	}
 	if !errors.Is(err, fs.ErrNotExist) {

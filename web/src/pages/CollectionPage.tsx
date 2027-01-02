@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { MediaCard } from '@/components/media/MediaCard'
 import { InfiniteTail } from '@/components/media/InfiniteTail'
@@ -64,8 +64,8 @@ export default function CollectionPage() {
   const isAuthor = kind === 'author'
   const kindLabel = isAuthor ? '作者' : '标签'
 
-  const { data: tags, isLoading: tagsLoading } = useTags({ includeHidden: true })
-  const { data: authors, isLoading: authorsLoading } = useAuthors()
+  const { data: tags, isLoading: tagsLoading } = useTags({ includeHidden: true, enabled: !isAuthor })
+  const { data: authors, isLoading: authorsLoading } = useAuthors(isAuthor)
 
   // 按 tagId（跨池同名精确消歧）或名称反查标签；按 authorId 或显示名反查作者
   const tag = isAuthor
@@ -137,13 +137,14 @@ export default function CollectionPage() {
 
   // 胶囊计数（排自身口径）：作品/角色维请求缺自身参数（带类型选择），类型维
   // 请求缺 mediaType（带作品/角色选择）；authorId 恒传锁定该作者范围
+  const facetsEnabled = !!authorId && !showNewWorks
   const attrFacets = useAssetFacets(
     { authorId, ...(mediaType ? { mediaType } : {}) },
-    !!authorId,
+    facetsEnabled,
   )
   const typeFacets = useAssetFacets(
     { authorId, ...attrQueryParams },
-    !!authorId,
+    facetsEnabled,
   )
 
   // 作品/角色维候选：facets 角色行=常规角色（kind=character）∪ COS 作品
@@ -183,27 +184,32 @@ export default function CollectionPage() {
   }, [isAuthor, author, tag, attrQueryParams, mediaType])
 
   const {
-    data: pages, isFetchingNextPage, isPlaceholderData, fetchNextPage, hasNextPage,
+    data: pages, isFetchingNextPage, isPlaceholderData, fetchNextPage, hasNextPage, isError,
   } = useAssetsInfinite(listParams, !!found)
   const items = useMemo(() => pages?.pages.flatMap((pg) => pg.items ?? []) ?? [], [pages])
   // 稳定打开回调 + 批次导航上下文（不含 backdrop：集合页带路径参数，靠 URL 驱动返回保态）
   const collectionNav = useMemo(() => buildAssetNavContext(items), [items])
+  const collectionNavRef = useRef(collectionNav)
+  useEffect(() => {
+    collectionNavRef.current = collectionNav
+  }, [collectionNav])
   const openCard = useCallback(
     (id?: string) => {
       if (!id) return
-      const state = assetDetailNavState(collectionNav, id)
+      const state = assetDetailNavState(collectionNavRef.current, id)
       navigate(assetDetail(id), state ? { state } : undefined)
     },
-    [navigate, collectionNav],
+    [navigate],
   )
 
   // E3 无感加载哨兵：enabled 与原 pill 的 when 同口径（实体未定位不挂不拉）。
-  // onHit 双守卫：isFetchingNextPage 防重复拉页；isPlaceholderData 前瞻防混拼
-  // （useAssetsInfinite 已配 keepPreviousData——筛选胶囊/类型切换换键期间守卫
-  // 真实生效，防换键期 fetchNextPage 用旧游标打新键；同口径注释见 MinePage）。
-  const sentinelRef = useAutoMore(!!found && hasNextPage, () => {
-    if (!isFetchingNextPage && !isPlaceholderData) void fetchNextPage()
-  })
+  // 完成后重装观察器，防快速滚动中哨兵滞留提前区导致停拉；错误期停拉避免死循环。
+  const sentinelRef = useAutoMore(
+    !!found && hasNextPage && !isError && !isFetchingNextPage && !isPlaceholderData,
+    () => {
+      if (!isFetchingNextPage && !isPlaceholderData) void fetchNextPage()
+    },
+  )
 
   // 标题计数：**当前筛选下的列表总数**优先（首响 totalMatched，与尾部「共 N 项」
   // 同口径，App 端 AuthorCollectionScreen 同款）——实体 fileCount 是实体全量、

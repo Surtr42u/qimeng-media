@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -109,11 +110,17 @@ func PathWithinRoot(root, p string) bool {
 		if err != nil && !os.IsNotExist(err) {
 			return false
 		}
-		if _, linkErr := os.Readlink(current); linkErr == nil {
-			return false
-		}
-		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return false
+		if err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return false
+			}
+			// Unix 上常规文件/目录的 Lstat 已权威标记 ModeSymlink，跳过恒返 EINVAL 的
+			// 冗余 os.Readlink（系统调用减半）；Windows 保留 Readlink 兜底 junction/reparse point。
+			if runtime.GOOS == "windows" {
+				if _, linkErr := os.Readlink(current); linkErr == nil {
+					return false
+				}
+			}
 		}
 		parent := filepath.Dir(current)
 		if parent == current {

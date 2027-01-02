@@ -3,8 +3,8 @@
 # 本工程 SDK 数据类不挂 @JsonClass（仅部分嵌套 enum 挂），不能按注解收敛，按包 keep。
 -keep class media.qimeng.sdk.models.** { *; }
 
-# 领域模型类（含 DataStore 序列化的 StagingBatchConfig 等）
--keep class media.qimeng.app.core.model.** { *; }
+# 领域模型类（经 rg 核实仅 StagingBatchConfig 走 Moshi 反射 DataStore 持久化，收窄 keep 减小 APK）
+-keep class media.qimeng.app.core.model.StagingBatchConfig { *; }
 
 # SDK 包外走 KotlinJsonAdapterFactory 的模型：
 # ① 直传 DTO 嵌套于同文件顶层 object UploadApiBodies（AssetUploader.kt）

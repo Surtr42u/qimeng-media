@@ -13,7 +13,7 @@ from pathlib import Path
 def release_gate_errors(text):
     # 与现行模板绑定，意外改成不同 job/步骤布局时失败，要求重新审查。
     blocks = re.split(r"(?m)^      - ", text)
-    gate = [block for block in blocks if "./gradlew testDebugUnitTest :core:model:test lintRelease" in block]
+    gate = [block for block in blocks if "./gradlew testDebugUnitTest :core:model:test lintRelease assembleRelease" in block]
     uploads = [block for block in blocks if "uses: actions/upload-artifact@" in block]
     errors = []
     if len(gate) != 1 or len(uploads) != 1:
@@ -31,7 +31,7 @@ def release_gate_errors(text):
     # 固定 shell 片段，避免 || true / 后续成功命令吞掉 Gradle 退出状态。
     run = re.search(r"(?m)^        run: \|\n((?:          .*\n?)*)", gate)
     commands = [] if run is None else [line.strip() for line in run[1].splitlines() if line.strip()]
-    if commands != ["cd android", "./gradlew testDebugUnitTest :core:model:test lintRelease"]:
+    if commands != ["cd android", "./gradlew testDebugUnitTest :core:model:test lintRelease assembleRelease"]:
         errors.append("门禁命令不可跳过或掩盖退出码")
     return errors
 
@@ -45,11 +45,11 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertEqual(release_gate_errors(self.source), [])
 
     def test_controlled_swallowed_failure_is_rejected(self):
-        broken = self.source.replace("./gradlew testDebugUnitTest :core:model:test lintRelease", "./gradlew testDebugUnitTest :core:model:test lintRelease || true")
+        broken = self.source.replace("./gradlew testDebugUnitTest :core:model:test lintRelease assembleRelease", "./gradlew testDebugUnitTest :core:model:test lintRelease assembleRelease || true")
         self.assertIn("门禁命令不可跳过或掩盖退出码", release_gate_errors(broken))
 
     def test_controlled_continue_on_error_is_rejected(self):
-        broken = self.source.replace("      - name: 单测与 Release Lint", "      - continue-on-error: true\n        name: 单测与 Release Lint")
+        broken = self.source.replace("      - name: 单测与 Release Lint 并构建 release 包", "      - continue-on-error: true\n        name: 单测与 Release Lint 并构建 release 包")
         self.assertIn("候选上传前不得放宽失败", release_gate_errors(broken))
 
     def test_controlled_always_upload_is_rejected(self):

@@ -92,6 +92,53 @@ func Dir(libraryRoot, absAsset string) (string, error) {
 	return filepath.Join(filepath.Dir(root), DirName, filepath.Base(root), filepath.Dir(rel)), nil
 }
 
+// DirCache 在单次批量请求（如重复体检分页装配）内按字幕目录缓存 os.ReadDir 结果，
+// 消除同目录下多个视频资产重复扫描机械盘的 N+1 ReadDir 开销；非并发安全，仅供单请求复用。
+type DirCache struct {
+	dirs map[string]cachedDirResult
+}
+
+type cachedDirResult struct {
+	entries []os.DirEntry
+	err     error
+}
+
+// NewDirCache 创建单请求级字幕目录缓存。
+func NewDirCache() *DirCache {
+	return &DirCache{dirs: make(map[string]cachedDirResult)}
+}
+
+// Tracks 使用目录项缓存列出资产可用字幕轨；语义与包级 Tracks 完全一致。
+func (c *DirCache) Tracks(libraryRoot, absAsset string) ([]Track, error) {
+	if c == nil {
+		return Tracks(libraryRoot, absAsset)
+	}
+	dir, err := Dir(libraryRoot, absAsset)
+	if err != nil {
+		return nil, err
+	}
+	cached, ok := c.dirs[dir]
+	if !ok {
+		entries, readErr := os.ReadDir(dir)
+		if errors.Is(readErr, os.ErrNotExist) {
+			cached = cachedDirResult{}
+		} else if readErr != nil {
+			cached = cachedDirResult{err: fmt.Errorf("subtitle: 读取字幕目录: %w", readErr)}
+		} else {
+			cached = cachedDirResult{entries: entries}
+		}
+		c.dirs[dir] = cached
+	}
+	if cached.err != nil {
+		return nil, cached.err
+	}
+	if len(cached.entries) == 0 {
+		return nil, nil
+	}
+	stem := strings.TrimSuffix(filepath.Base(absAsset), filepath.Ext(absAsset))
+	return tracksFromEntries(dir, stem, cached.entries)
+}
+
 // Tracks 列出资产可用的字幕轨：语言段按 BCP 47 归并（zh/zh_cn/chs 视为同一语言
 // zh-Hans），同语言多格式只保留优先级最高的一条（ass > ssa > srt > vtt >
 // sub > sbv > lrc > smi）——多格式同语言同时下发给播放器会叠加渲染，同一句
@@ -111,6 +158,10 @@ func Tracks(libraryRoot, absAsset string) ([]Track, error) {
 	if err != nil {
 		return nil, fmt.Errorf("subtitle: 读取字幕目录: %w", err)
 	}
+	return tracksFromEntries(dir, stem, entries)
+}
+
+func tracksFromEntries(dir, stem string, entries []os.DirEntry) ([]Track, error) {
 	best := make(map[string]Track, len(entries))
 	for _, entry := range entries {
 		// 目录、符号链接一律跳过：字幕是普通文件，链接会让「字幕目录内」

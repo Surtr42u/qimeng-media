@@ -76,8 +76,8 @@
 ## 库级媒体类型白名单、编号序列、批量整理与批量入库（Phase 5 D-18 / D-19）
 
 - **库级媒体白名单 `PUT /api/v1/libraries/{libraryId}/allowed-media-types`**（亦可建库指定，`GET /libraries` 回显）：数组值 `image`/`animated_image`/`video`（空=不限）。写入前按文件头魔数拦截（GIF 与动画 WebP 归 `animated_image`），拒收返回 `400 LIBRARY_MEDIA_TYPE_DISALLOWED` 并附 `detectedMediaType`/`allowedMediaTypes`/`suggestedLibraries`。
-- **编号与缺号分析 `GET /api/v1/assets/sequence-gaps`**：必填 `libraryId`，可选 `source`/`character`/`directory`/`mediaType`/`limit`（默认 100，最大 200）；复用 `internal/filing` 返回 `existing`/`gaps`（上限 200 截断）/`next` 及外挂字幕摘要（严格遵循 `<库父>/5  字幕/<库名>/...`，D-19）。
-- **批量整理 `POST /api/v1/assets/batch-organize`**：单次 1..100 项，支持 `dryRun=true`、跨库双 `os.Root` 校验移动、按库 ID 升序加锁防死锁、`namingPrefix`+`fillGaps` 补号、白名单校验、字幕随迁（失败回滚）与单事务路径/TXT 更新。
+- **编号与缺号分析 `GET /api/v1/assets/sequence-gaps`**：必填 `libraryId`，可选 `source`/`character`/`directory`/`mediaType`/`limit`（默认 100，最大 200）；复用 `internal/filing` 返回 `existing`/`gaps`（上限 200 截断）/`next`（**强制优先最小缺号 `gaps[0]`**，无缺号才取最大正常编号 +1）及外挂字幕摘要（严格遵循 `<库父>/5  字幕/<库名>/...`，D-19）。
+- **批量整理 `POST /api/v1/assets/batch-organize`**：单次 1..100 项，支持 `dryRun=true`、跨库双 `os.Root` 校验移动、按库 ID 升序加锁防死锁、`namingPrefix` 强制启用 `fillGaps=true`（按 `(libraryId, mediaBucket, normPrefix)` 精确前缀隔离并优先补最小空号，高序号在存在更小空号时强制回填、无更小空号原地 `unchanged`）、白名单校验、字幕随迁（失败回滚）与单事务路径/TXT 更新。
 - **批量本机入库 `POST /api/v1/libraries/{libraryId}/ingest-local/batch`**：单条与批量（1..100 项，支持 `defaults`）均支持初始 `source`/`characters`/`characterEntries`（`source_origin='explicit'`）/`tags`/`authorIds`/`newAuthorNames`（仅常规库）。逐项报告 `ingested`/`already_present`/`duplicate_skipped`/`failed`，单项失败不中断整批，保留 D-09 快路径。
 
 ## 同指纹重复体检与事务合并（Phase 4 D-11 / ADR-0059）

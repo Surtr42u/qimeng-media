@@ -10,8 +10,15 @@ import { registerSW } from 'virtual:pwa-register'
 
 /**
  * autoUpdate 模式（与 vite.config.ts registerType 对应）：
- * 检测到新版本时后台下载并立即接管，无需用户点击"更新"，
- * 叠加 optimizePreload 默认关闭——应用壳静态资源由 workbox 预缓存。
- * immediate: true = 页面加载即注册（不等 idle），首次安装更快可用。
+ * 检测到新版本时后台下载并立即接管，无需用户点击"更新"。
+ * 延后至 window load 后再注册 SW，避免冷启首屏与关键 JS/CSS/API 抢带宽和主线程。
  */
-registerSW({ immediate: true })
+function registerWhenLoaded(): void {
+  registerSW({ immediate: true })
+}
+
+if (typeof document !== 'undefined' && document.readyState === 'complete') {
+  registerWhenLoaded()
+} else if (typeof window !== 'undefined') {
+  window.addEventListener('load', registerWhenLoaded, { once: true })
+}

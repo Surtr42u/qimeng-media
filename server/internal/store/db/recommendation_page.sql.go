@@ -12,7 +12,7 @@ import (
 
 const listRecommendationPageSummaries = `-- name: ListRecommendationPageSummaries :many
 SELECT a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-       a.created_at, a.source, a.duration_ms,
+       a.created_at, a.source, a.cos_work, a.duration_ms,
        EXISTS(SELECT 1 FROM favorites f WHERE f.asset_id = a.asset_id) AS is_favorite,
        (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count
 FROM json_each(?1) p
@@ -42,6 +42,7 @@ type ListRecommendationPageSummariesRow struct {
 	Mtime      string
 	CreatedAt  string
 	Source     sql.NullString
+	CosWork    sql.NullString
 	DurationMs sql.NullInt64
 	IsFavorite bool
 	LikeCount  int64
@@ -66,6 +67,7 @@ func (q *Queries) ListRecommendationPageSummaries(ctx context.Context, arg ListR
 			&i.Mtime,
 			&i.CreatedAt,
 			&i.Source,
+			&i.CosWork,
 			&i.DurationMs,
 			&i.IsFavorite,
 			&i.LikeCount,

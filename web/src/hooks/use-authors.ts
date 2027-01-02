@@ -50,10 +50,11 @@ import {
 } from '@/lib/query-keys'
 
 /** 作者全量列表（含文件数/关注态/浏览数） */
-export function useAuthors() {
+export function useAuthors(enabled = true) {
   return useQuery({
     queryKey: AUTHORS_QUERY_KEY,
-    queryFn: () => unwrapSdkResult(getApiV1Authors()),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1Authors({ signal })),
+    enabled,
   })
 }
 
@@ -124,7 +125,7 @@ export function useDeleteAuthor() {
 export function useTxtImportedFiles() {
   return useQuery({
     queryKey: TXT_FILES_QUERY_KEY,
-    queryFn: () => unwrapSdkResult(getApiV1AuthorsImportTxt()),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1AuthorsImportTxt({ signal })),
   })
 }
 
@@ -211,9 +212,9 @@ export function useAuthorSuggest(q: string, enabled = true) {
   const trimmed = q.trim()
   return useQuery({
     queryKey: [...AUTHOR_SUGGEST_QUERY_KEY, trimmed],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       unwrapSdkResult(
-        getApiV1AuthorsSuggest({ query: { q: trimmed, limit: AUTHOR_SUGGEST_LIMIT } }),
+        getApiV1AuthorsSuggest({ query: { q: trimmed, limit: AUTHOR_SUGGEST_LIMIT }, signal }),
       ),
     enabled: enabled && trimmed !== '',
   })
@@ -226,7 +227,7 @@ export function useAuthorSuggest(q: string, enabled = true) {
 export function useSourceVocabulary() {
   return useQuery({
     queryKey: SOURCE_VOCABULARY_QUERY_KEY,
-    queryFn: () => unwrapSdkResult(getApiV1AuthorsSourceVocabulary()),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1AuthorsSourceVocabulary({ signal })),
     staleTime: SOURCE_VOCABULARY_STALE_MS,
   })
 }
@@ -248,8 +249,8 @@ export function useSaveSourceVocabulary() {
 export function useAuthorSourcesById(authorId: string | null | undefined) {
   return useQuery({
     queryKey: [...AUTHOR_SOURCES_BY_ID_QUERY_KEY, authorId ?? ''],
-    queryFn: () =>
-      unwrapSdkResult(getApiV1AuthorsByAuthorIdSources({ path: { authorId: authorId! } })),
+    queryFn: ({ signal }) =>
+      unwrapSdkResult(getApiV1AuthorsByAuthorIdSources({ path: { authorId: authorId! }, signal })),
     enabled: !!authorId,
   })
 }
@@ -300,7 +301,7 @@ export function useReplaceAssetAuthors() {
 export function useAuthorMirror() {
   return useQuery({
     queryKey: AUTHOR_MIRROR_QUERY_KEY,
-    queryFn: () => unwrapSdkResult(getApiV1AuthorsMirror()),
+    queryFn: ({ signal }) => unwrapSdkResult(getApiV1AuthorsMirror({ signal })),
   })
 }
 

@@ -15,6 +15,8 @@ WHERE a.library_id = sqlc.arg(library_id)
   AND (sqlc.narg(character) IS NULL OR EXISTS (
       SELECT 1 FROM asset_characters ac
       WHERE ac.asset_id = a.asset_id AND ac.character_name = sqlc.narg(character)))
+  AND a.rel_path >= CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN '' ELSE sqlc.narg(directory) || '/' END
+  AND a.rel_path < CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN char(1114111) ELSE sqlc.narg(directory) || '0' END
   AND (sqlc.narg(directory) IS NULL
        OR a.rel_path = CASE
            WHEN sqlc.narg(directory) = '' THEN a.file_name

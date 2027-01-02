@@ -189,8 +189,8 @@ WHERE
     -- dateTo -> T23:59:59.999Z).
     AND (sqlc.narg(mtime_from) IS NULL OR a.mtime >= sqlc.narg(mtime_from))
     AND (sqlc.narg(mtime_to) IS NULL OR a.mtime <= sqlc.narg(mtime_to))
-    AND (sqlc.narg(year_from) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= sqlc.narg(year_from))
-    AND (sqlc.narg(year_to) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= sqlc.narg(year_to))
+    AND (sqlc.narg(year_from) IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', sqlc.narg(year_from)))
+    AND (sqlc.narg(year_to) IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', sqlc.narg(year_to)))
     -- viewRange / playRange buckets (DOMAIN_RULES 3 literal boundaries:
     -- low = 1-5, mid = 5-20 -- the value 5 falls in both, by the book).
     AND (sqlc.narg(view_range) IS NULL OR (
@@ -218,39 +218,22 @@ WHERE
             WHEN 'gt50m'   THEN a.size_bytes >= 52428800
             ELSE 1
         END))
-    -- Full-text search (DOMAIN_RULES 3): q is split on spaces by the
-    -- caller (internal/search) into a JSON array; keywords are
-    -- AND-combined and each one must match at least one dimension
-    -- (file/folder/tags/author/characters/source) through the shared
-    -- qimeng_search_token(all_text, token)=1 scalar function
-    -- (internal/store/searchtoken; same function for list/count/facets):
-    --   - literal keywords keep the old ASCII-folded substring semantics
-    --     (LIKE wildcards %/_ in user input have no magic meaning);
-    --   - all-digit keywords match a STANDALONE digit run (no ASCII digit
-    --     immediately before/after), so "11" no longer hits 110/2011/1080;
-    --   - a bare number does NOT match a group-page number right after an
-    --     opening bracket of any style -- bracketed tokens own that form;
-    --   - bracketed page tokens like (2) match the group-page number,
-    --     accepting ASCII/full-width bracket variants on either side.
-    -- assets_fts is maintained by triggers (migrations/0002_search_fts);
-    -- the trigram index currently only backs fast terms -- the function
-    -- scan is bounded by library size, measured ~100ms @ 30k rows
-    -- (2026-08-29); revisit with MATCH if profiling says so.
+    -- Full-text search (DOMAIN_RULES 3): optional FTS5 trigram MATCH pre-filter
+    -- narrows candidates to rowids matching eligible >=3-rune literal phrases
+    -- before exact qimeng_search_token verification preserves digit/bracket rules.
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
-    -- directory filter (openapi GET /assets directory param; file-manager
-    -- directory-tree "file rows"): exact match on the library-relative
-    -- dir, DIRECT children only (no recursion). rel_path is rebuilt from
-    -- file_name: dir='' (library root) means rel_path IS the bare
-    -- file_name, else dir||'/'||file_name -- the file_name tail invariant
-    -- holds for all three write paths (scanner / filing move / upload).
-    -- NULL (param absent) = no filter; '' is a VALID value meaning the
-    -- library root. The caller normalizes the path (filing.NormalizeRelPath)
-    -- and maps invalid input to 400 before this query runs.
+    -- directory filter (openapi GET /assets directory param; direct children only).
+    -- Sargable CASE bounds enable (library_id, rel_path) index range seeks for
+    -- non-empty directories while preserving exact direct-child semantics.
+    AND a.rel_path >= CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN '' ELSE sqlc.narg(directory) || '/' END
+    AND a.rel_path < CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN char(1114111) ELSE sqlc.narg(directory) || '0' END
     AND (sqlc.narg(directory) IS NULL
          OR a.rel_path = CASE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
@@ -293,7 +276,7 @@ LIMIT sqlc.arg(row_limit)
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source, a.source_origin,
+    a.created_at, a.source, a.source_origin, a.cos_work,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -394,8 +377,8 @@ WHERE
         END))
     AND (sqlc.narg(mtime_from) IS NULL OR a.mtime >= sqlc.narg(mtime_from))
     AND (sqlc.narg(mtime_to) IS NULL OR a.mtime <= sqlc.narg(mtime_to))
-    AND (sqlc.narg(year_from) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= sqlc.narg(year_from))
-    AND (sqlc.narg(year_to) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= sqlc.narg(year_to))
+    AND (sqlc.narg(year_from) IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', sqlc.narg(year_from)))
+    AND (sqlc.narg(year_to) IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', sqlc.narg(year_to)))
     AND (sqlc.narg(view_range) IS NULL OR (
         CASE sqlc.narg(view_range)
             WHEN 'none' THEN (SELECT COUNT(*) FROM view_events v4 WHERE v4.asset_id = a.asset_id AND v4.kind = 'open') = 0
@@ -422,6 +405,8 @@ WHERE
         END))
     -- Full-text search (DOMAIN_RULES 3) -- keep in sync with the DESC
     -- variant above (same AND clause; see its comment for semantics).
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
@@ -430,6 +415,8 @@ WHERE
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- directory filter -- keep in sync with the DESC variant above
     -- (same AND clause; see its comment for semantics).
+    AND a.rel_path >= CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN '' ELSE sqlc.narg(directory) || '/' END
+    AND a.rel_path < CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN char(1114111) ELSE sqlc.narg(directory) || '0' END
     AND (sqlc.narg(directory) IS NULL
          OR a.rel_path = CASE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
@@ -470,7 +457,7 @@ LIMIT sqlc.arg(row_limit)
 )
 SELECT
     a.asset_id, a.file_name, a.media_type, a.size_bytes, a.mtime,
-    a.created_at, a.source, a.source_origin,
+    a.created_at, a.source, a.source_origin, a.cos_work,
     EXISTS(SELECT 1 FROM favorites fv WHERE fv.asset_id = a.asset_id) AS is_favorite,
     (SELECT COUNT(*) FROM likes l WHERE l.asset_id = a.asset_id) AS like_count,
     a.duration_ms, page.sort_key AS sort_key
@@ -561,8 +548,8 @@ WHERE
         END))
     AND (sqlc.narg(mtime_from) IS NULL OR a.mtime >= sqlc.narg(mtime_from))
     AND (sqlc.narg(mtime_to) IS NULL OR a.mtime <= sqlc.narg(mtime_to))
-    AND (sqlc.narg(year_from) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= sqlc.narg(year_from))
-    AND (sqlc.narg(year_to) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= sqlc.narg(year_to))
+    AND (sqlc.narg(year_from) IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', sqlc.narg(year_from)))
+    AND (sqlc.narg(year_to) IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', sqlc.narg(year_to)))
     AND (sqlc.narg(view_range) IS NULL OR (
         CASE sqlc.narg(view_range)
             WHEN 'none' THEN (SELECT COUNT(*) FROM view_events v4 WHERE v4.asset_id = a.asset_id AND v4.kind = 'open') = 0
@@ -589,6 +576,8 @@ WHERE
         END))
     -- Full-text search (DOMAIN_RULES 3) -- keep in sync with the two list
     -- queries above (same AND clause).
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
@@ -597,6 +586,8 @@ WHERE
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
     -- directory filter -- keep in sync with the two list queries above
     -- (same AND clause; see the DESC variant's comment for semantics).
+    AND a.rel_path >= CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN '' ELSE sqlc.narg(directory) || '/' END
+    AND a.rel_path < CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN char(1114111) ELSE sqlc.narg(directory) || '0' END
     AND (sqlc.narg(directory) IS NULL
          OR a.rel_path = CASE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
@@ -693,8 +684,8 @@ WHERE
         END))
     AND (sqlc.narg(mtime_from) IS NULL OR a.mtime >= sqlc.narg(mtime_from))
     AND (sqlc.narg(mtime_to) IS NULL OR a.mtime <= sqlc.narg(mtime_to))
-    AND (sqlc.narg(year_from) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) >= sqlc.narg(year_from))
-    AND (sqlc.narg(year_to) IS NULL OR CAST(substr(a.mtime, 1, 4) AS INTEGER) <= sqlc.narg(year_to))
+    AND (sqlc.narg(year_from) IS NULL OR a.mtime >= printf('%04d-01-01T00:00:00.000Z', sqlc.narg(year_from)))
+    AND (sqlc.narg(year_to) IS NULL OR a.mtime <= printf('%04d-12-31T23:59:59.999Z', sqlc.narg(year_to)))
     AND (sqlc.narg(view_range) IS NULL OR (
         CASE sqlc.narg(view_range)
             WHEN 'none' THEN (SELECT COUNT(*) FROM view_events v4 WHERE v4.asset_id = a.asset_id AND v4.kind = 'open') = 0
@@ -719,12 +710,16 @@ WHERE
             WHEN 'gt50m'   THEN a.size_bytes >= 52428800
             ELSE 1
         END))
+    AND (sqlc.narg(q_fts_match) IS NULL OR a.rowid IN (
+        SELECT rowid FROM assets_fts WHERE all_text MATCH sqlc.narg(q_fts_match)))
     AND (sqlc.narg(q_json) IS NULL OR NOT EXISTS (
         SELECT 1 FROM json_each(sqlc.narg(q_json)) qk
         WHERE NOT EXISTS (
             SELECT 1 FROM assets_fts f
             WHERE f.rowid = a.rowid
               AND qimeng_search_token(f.all_text, qk.value) = 1)))
+    AND a.rel_path >= CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN '' ELSE sqlc.narg(directory) || '/' END
+    AND a.rel_path < CASE WHEN sqlc.narg(directory) IS NULL OR sqlc.narg(directory) = '' THEN char(1114111) ELSE sqlc.narg(directory) || '0' END
     AND (sqlc.narg(directory) IS NULL
          OR a.rel_path = CASE
              WHEN sqlc.narg(directory) = '' THEN a.file_name
@@ -758,7 +753,7 @@ SELECT
     a.asset_id, a.library_id, a.rel_path, a.file_name, a.media_type,
     a.size_bytes, a.mtime, a.duration_ms, a.width, a.height,
     a.video_codec, a.audio_codec, a.last_position_seconds, a.source,
-    a.source_origin,
+    a.source_origin, a.cos_work, a.content_sha256, a.content_version,
     a.created_at, a.updated_at, l.root_path
 FROM assets a
 JOIN libraries l ON l.id = a.library_id
@@ -818,6 +813,27 @@ WHERE asset_id = ? AND kind = 'open';
 -- name: SumBrowseSeconds :one
 SELECT COALESCE(SUM(seconds), 0) FROM view_events
 WHERE asset_id = ? AND kind = 'dwell';
+
+-- SummarizeAssetViewEvents: single covering-index pass over view_events
+-- (idx_view_events_recommend_cover) returning open/play counts, last open
+-- timestamp, and total dwell seconds for GET /api/v1/assets/{assetId}.
+-- name: SummarizeAssetViewEvents :one
+SELECT
+    CAST(COALESCE(SUM(CASE WHEN kind = 'open' THEN 1 ELSE 0 END), 0) AS INTEGER) AS view_count,
+    CAST(COALESCE(SUM(CASE WHEN kind = 'play' THEN 1 ELSE 0 END), 0) AS INTEGER) AS play_count,
+    CAST(COALESCE(MAX(CASE WHEN kind = 'open' THEN started_at END), '') AS TEXT) AS last_viewed_at,
+    CAST(COALESCE(SUM(CASE WHEN kind = 'dwell' THEN COALESCE(seconds, 0) ELSE 0 END), 0) AS INTEGER) AS browse_seconds
+FROM view_events
+WHERE asset_id = ?;
+
+-- SummarizeAssetLikes: single PK-prefix pass over likes returning lifetime
+-- like count and whether the asset was liked on the given local calendar day.
+-- name: SummarizeAssetLikes :one
+SELECT
+    CAST(COUNT(*) AS INTEGER) AS like_count,
+    CAST(COALESCE(SUM(CASE WHEN day = CAST(sqlc.arg(day) AS TEXT) THEN 1 ELSE 0 END), 0) AS INTEGER) AS liked_today
+FROM likes
+WHERE asset_id = CAST(sqlc.arg(asset_id) AS TEXT);
 
 -- RemoveLikeOnDay: the un-like half of the daily like toggle
 -- (openapi PUT .../like is a toggle; DOMAIN_RULES 5 daily reset is

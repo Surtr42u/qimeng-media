@@ -57,8 +57,12 @@ var version = buildinfo.Current().Display()
 
 // shutdownTimeout 是优雅退出的最长等待时间。
 // 为什么定 10s：覆盖慢客户端把响应读完 + 在途缩略图任务让出，
-// 同时给容器编排（默认 30s 强杀）留出余量。
+// 同时给容器编排（stop_grace_period: 30s）留出余量。
 const shutdownTimeout = 10 * time.Second
+
+// thumbCloseTimeout 约束关服时等待在途 ffmpeg 缩略图进程退出的独立短超时（8s）：
+// 替代 thumbs.Close() 默认 60s frameTimeout，确保 HTTP(10s)+后台(10s)+缩略图(8s)≤28s 严格落入 30s 强杀窗内。
+const thumbCloseTimeout = 8 * time.Second
 
 // readHeaderTimeout 是客户端发完请求 header 的时间上限（Slowloris 防御：
 // 恶意客户端"连接后慢慢滴 header"占住连接不做事，不设上限连接池会被
@@ -126,10 +130,20 @@ func main() {
 
 	configPath := flag.String("config", "config.yaml", "配置文件路径（yaml，可不存在；环境变量始终优先于文件）")
 	showVersion := flag.Bool("version", false, "输出构建身份 JSON 后退出；不加载配置、不创建数据目录")
+	runHealthcheck := flag.Bool("healthcheck", false, "向本服务 /api/v1/healthz 发起轻量探活并按 0/1 退出（供容器 HEALTHCHECK 替代 curl）")
+	healthcheckURL := flag.String("healthcheck-url", "", "显式指定 -healthcheck 探测 URL（缺省按配置端口访问 127.0.0.1:<port>/api/v1/healthz）")
 	flag.Parse()
 	if *showVersion {
 		if err := json.NewEncoder(os.Stdout).Encode(buildinfo.Current()); err != nil {
 			bootLogger.Error("输出构建身份失败", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *runHealthcheck {
+		target := resolveHealthcheckURL(*healthcheckURL, *configPath)
+		if err := runHealthcheckProbe(context.Background(), target); err != nil {
+			bootLogger.Error("健康检查失败", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -190,6 +204,14 @@ func main() {
 		os.Exit(1)
 	}
 	queries := db.New(conn)
+	readConn, readErr := store.OpenReadOnly(dbPath)
+	if readErr != nil {
+		logger.Warn("打开只读数据库连接池失败，回落共用主连接池", "error", readErr, "dbPath", dbPath)
+	}
+	var readQueries *db.Queries
+	if readConn != nil {
+		readQueries = db.New(readConn)
+	}
 
 	// 显式本地维护请求只在扫描/监听启动前执行，不开放网络写入口。
 	if requestPath := os.Getenv("QIMENG_UPLOAD_TIME_REPAIR_REQUEST"); requestPath != "" {
@@ -221,6 +243,7 @@ func main() {
 		LongSide:          cfg.Thumbnail.LongSide,
 		FFmpegPath:        cfg.Thumbnail.FFmpegPath,
 		FFprobePath:       cfg.Thumbnail.FFprobePath,
+		HWAccel:           cfg.Thumbnail.HWAccel,
 		BgBudget:          ioBudget,
 	})
 	ioBudget.SetThumbProbe(thumbs.HasPendingWork)
@@ -288,6 +311,8 @@ func main() {
 	// 事务宿主接线：富化写入（资产+角色行）单资产单事务的 BeginTx 宿主，
 	// 漏接线会退回逐语句 autocommit（中间态窗口回归，见 scanner.SetConn）。
 	scan.SetConn(conn)
+	// 独立回收站目录接线（QIMENG_TRASH_DIR）：扫描跳过该目录并从中读取恢复意图。
+	scan.SetTrashDir(cfg.EffectiveTrashDir())
 	// 扫描让路接线：前台活跃窗口内对新增/变更探测与搬家哈希温和退避让路 P0，
 	// 保留扫描器五参构造函数签名稳定（与 SetConn 同款模式）。
 	scan.SetBudget(ioBudget)
@@ -377,6 +402,8 @@ func main() {
 		Revision:        revisionService, Writes: writeService, TXT: txtService,
 		Conn:        conn,
 		Queries:     queries,
+		ReadConn:    readConn,
+		ReadQueries: readQueries,
 		Bus:         bus,
 		Cfg:         cfg,
 		Thumbs:      thumbs,
@@ -457,6 +484,10 @@ func main() {
 		logger.Warn("写入运行时端点文件失败（不影响服务监听）", "file", runtimeEndpointFile, "error", epErr)
 	}
 
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+
 	srv := &http.Server{
 		Addr:    actualListen,
 		Handler: handler,
@@ -466,6 +497,9 @@ func main() {
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
+		// Go 1.24+ 原生同时支持 HTTP/1.1 与明文 HTTP/2（h2c），提升 Tailscale Serve /
+		// Caddy / Nginx 反代及多路并发缩略图拉取复用效率。
+		Protocols: protocols,
 	}
 
 	creatorDone := make(chan struct{})
@@ -541,10 +575,12 @@ func main() {
 	apiSrv.ShutdownSSE()
 	shutdownHTTPServer(logger, srv, shutdownTimeout)
 
-	// 先关闭推荐共享计算，再让 6 个无相互依赖的后台扫描/自愈/回填任务并发共享同一个
-	// 新鲜 shutdownTimeout 收敛（与 HTTP 优雅关闭合计 ≤20s，留出容器 30s SIGKILL 余量），
-	// 随后依次关缩略图工作池、上传会话、事件总线与库指标，最后关数据库连接。
+	// 先关闭推荐共享计算并排空异步 daily_shown 写入队列，再让 6 个无相互依赖的后台
+	// 扫描/自愈/回填任务并发共享同一个新鲜 shutdownTimeout 收敛，随后在独立 8s 超时内
+	// 收敛缩略图工作池（合计 ≤28s，严格落入容器 stop_grace_period=30s 强杀窗内），
+	// 最后清理上传会话、事件总线、库指标与数据库连接。
 	apiSrv.CloseRecommendCache()
+	apiSrv.CloseDailyShown()
 	waitAllWithTimeout(logger, shutdownTimeout,
 		shutdownWaitTask{name: "作者公开资料维护", wait: waitDone(creatorDone)},
 		shutdownWaitTask{name: "媒体库扫描调度", wait: waitDone(scanDone)},
@@ -553,7 +589,11 @@ func main() {
 		shutdownWaitTask{name: "存量 SHA-256 补算", wait: hashBackfill.Wait},
 		shutdownWaitTask{name: "感知哈希后台补算", wait: phashBackfill.Wait},
 	)
-	thumbs.Close()
+	thumbCloseCtx, thumbCloseCancel := context.WithTimeout(context.Background(), thumbCloseTimeout)
+	if err := thumbs.CloseContext(thumbCloseCtx); err != nil {
+		logger.Warn("缩略图工作池关闭超时（已取消在途任务，继续收尾）", "timeout", thumbCloseTimeout, "error", err)
+	}
+	thumbCloseCancel()
 	// 在途上传会话与临时分片文件的关停清理（ADR-0028）：尽力而为，删不掉
 	// 的遗留由下轮孤儿清理兜底；须在 HTTP 已 Shutdown（无在途 PATCH）后执行。
 	apiSrv.CloseUploadSessions()
@@ -561,6 +601,11 @@ func main() {
 	writeService.CloseLibraryMetrics()
 	if rmErr := removeRuntimeEndpointIfOwner(cfg.DataDir, os.Getpid()); rmErr != nil {
 		logger.Warn("清理运行时端点文件失败", "error", rmErr)
+	}
+	if readConn != nil {
+		if err := readConn.Close(); err != nil {
+			logger.Error("关闭只读数据库连接池失败", "error", err)
+		}
 	}
 	if err := conn.Close(); err != nil {
 		logger.Error("关闭数据库失败", "error", err)

@@ -365,23 +365,72 @@ class ThumbnailPrefetcher internal constructor(
             imageLoader.execute(request)
         }
 
+        /**
+         * 可在纯 JVM 单测中直接验证的等待原语：
+         * - 仅当 `NET_CAPABILITY_NOT_METERED` 为 true 时触发完成；
+         * - 在恢复协程前以 [AtomicBoolean] 原子确保注销回调至多一次，彻底杜绝蜂窝网下
+         *   `registerDefaultNetworkCallback` 立即回调导致的泄漏与 `TooManyRequestsException` 空转。
+         */
+        internal suspend fun awaitUnmeteredTransition(
+            register: (onCapabilitiesChanged: (hasNotMetered: Boolean) -> Unit) -> (() -> Unit)?,
+        ): Boolean = suspendCancellableCoroutine { continuation ->
+            val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val unregisterRef = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+            val cleanup = {
+                unregisterRef.getAndSet(null)?.let { runCatching { it() } }
+                Unit
+            }
+            val unregister = register { hasNotMetered ->
+                if (!hasNotMetered) return@register
+                if (completed.compareAndSet(false, true)) {
+                    cleanup()
+                    if (continuation.isActive) continuation.resume(true)
+                }
+            }
+            if (unregister == null) {
+                if (completed.compareAndSet(false, true) && continuation.isActive) {
+                    continuation.resume(false)
+                }
+                return@suspendCancellableCoroutine
+            }
+            // 先原子发布注销句柄再检查 completed，杜绝 ConnectivityThread 回调落在两步之间导致泄漏。
+            unregisterRef.set(unregister)
+            if (completed.get()) {
+                cleanup()
+                return@suspendCancellableCoroutine
+            }
+            continuation.invokeOnCancellation {
+                if (completed.compareAndSet(false, true)) {
+                    cleanup()
+                }
+            }
+        }
+
         private suspend fun awaitDefaultNetworkChange(context: Context) {
             val cm = context.getSystemService(ConnectivityManager::class.java)
             if (cm == null) {
                 delay(NETWORK_POLL_FALLBACK_MS)
                 return
             }
-            suspendCancellableCoroutine { continuation ->
+            val registered = awaitUnmeteredTransition { onCapabilitiesChanged ->
                 val callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                        if (continuation.isActive) continuation.resume(Unit)
+                        onCapabilitiesChanged(
+                            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                        )
                     }
                 }
-                cm.registerDefaultNetworkCallback(callback)
-                continuation.invokeOnCancellation {
-                    runCatching { cm.unregisterNetworkCallback(callback) }
+                val ok = runCatching {
+                    cm.registerDefaultNetworkCallback(callback)
+                    true
+                }.getOrDefault(false)
+                if (!ok) {
+                    null
+                } else {
+                    { runCatching { cm.unregisterNetworkCallback(callback) } }
                 }
             }
+            if (!registered) delay(NETWORK_POLL_FALLBACK_MS)
         }
     }
 }

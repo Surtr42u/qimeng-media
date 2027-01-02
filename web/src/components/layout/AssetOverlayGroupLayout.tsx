@@ -22,8 +22,10 @@
  * 会触发 react-refresh(only-export-components)。
  */
 
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { setBackdropOccluded } from '@/lib/query-invalidation'
 import {
   ALBUMS_PATH,
   HOME_PATH,
@@ -43,10 +45,20 @@ const DuplicatesPage = lazy(() => import('@/pages/DuplicatesPage'))
 
 export function AssetOverlayGroupLayout() {
   const { pathname, state } = useLocation()
+  const queryClient = useQueryClient()
   const overlayOpen = isAssetDetailPath(pathname)
   const activeKey = overlayOpen
     ? (readBackdropKey(state) ?? HOME_PATH)
     : listKeyFromPath(pathname)
+
+  useEffect(() => {
+    setBackdropOccluded(overlayOpen, queryClient)
+  }, [overlayOpen, queryClient])
+
+  useEffect(() => () => {
+    setBackdropOccluded(false, queryClient)
+  }, [queryClient])
+
   return (
     <>
       {/* 详情打开期间底衬槽 inert：覆盖层不透明本就点不到，主要防 Tab 焦点

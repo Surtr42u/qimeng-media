@@ -103,7 +103,23 @@ def _assert_complete_local_file(file_name: str, size_bytes: int, label: str, *, 
     )
 
 
-def _validate_local_file(raw_path: str, roots: dict[str, Path], libraries: dict[str, dict], label: str) -> dict:
+def _resolve_library_roots(libraries: dict[str, dict]) -> list[tuple[object, Path]]:
+    resolved: list[tuple[object, Path]] = []
+    for lib in libraries.values():
+        lib_root = lib.get("rootPath")
+        if isinstance(lib_root, str) and lib_root.strip():
+            resolved.append((lib.get("id"), Path(lib_root).resolve(strict=False)))
+    return resolved
+
+
+def _validate_local_file(
+    raw_path: str,
+    roots: dict[str, Path],
+    libraries: dict[str, dict],
+    label: str,
+    *,
+    resolved_libraries: list[tuple[object, Path]] | None = None,
+) -> dict:
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise errors.invalid_input(f"{label} 必须是非空路径字符串")
     text = raw_path.strip()
@@ -133,15 +149,13 @@ def _validate_local_file(raw_path: str, roots: dict[str, Path], libraries: dict[
         raise errors.path_unsafe(f"{label} 是符号链接/junction，禁止入库")
     if not stat.S_ISREG(info.st_mode):
         raise errors.invalid_input(f"{label} 必须是普通文件")
-    for lib in libraries.values():
-        lib_root = lib.get("rootPath")
-        if isinstance(lib_root, str) and lib_root.strip():
-            resolved_lib = Path(lib_root).resolve(strict=False)
-            if _within(resolved, resolved_lib) or _within(candidate, resolved_lib):
-                raise errors.source_in_library_root(
-                    f"{label} 位于已注册媒体库 {lib.get('id')} 根内，请改用 asset.organize",
-                    {"libraryId": lib.get("id")},
-                )
+    lib_roots = resolved_libraries if resolved_libraries is not None else _resolve_library_roots(libraries)
+    for lib_id, resolved_lib in lib_roots:
+        if _within(resolved, resolved_lib) or _within(candidate, resolved_lib):
+            raise errors.source_in_library_root(
+                f"{label} 位于已注册媒体库 {lib_id} 根内，请改用 asset.organize",
+                {"libraryId": lib_id},
+            )
     size_bytes = int(info.st_size)
     _assert_complete_local_file(candidate.name, size_bytes, label, storage_id=storage_id)
     return {
@@ -323,6 +337,7 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
     if len(raw_items) > MAX_BATCH_ITEMS:
         raise errors.invalid_input(f"单批最多入库 {MAX_BATCH_ITEMS} 项，当前 {len(raw_items)} 项")
 
+    resolved_libraries = _resolve_library_roots(libraries)
     batch_items: list[dict] = []
     preview_items: list[dict] = []
     for idx, entry in enumerate(raw_items):
@@ -332,7 +347,10 @@ def _local_ingest(ctx: ToolContext, payload: dict, library: dict, libraries: dic
         if not src and entry.get("fileRef"):
             resolved_ref = fileref.resolve_input(None, entry["fileRef"], env=ctx.env)
             src = str(resolved_ref)
-        checked = _validate_local_file(src, roots, libraries, f"items[{idx}]")
+        checked = _validate_local_file(
+            src, roots, libraries, f"items[{idx}]",
+            resolved_libraries=resolved_libraries,
+        )
         file_name = entry.get("fileName") or checked["fileName"]
         if not isinstance(file_name, str) or file_name != os.path.basename(file_name) \
                 or any(c in file_name for c in ("/", "\\", "\ufffd")):

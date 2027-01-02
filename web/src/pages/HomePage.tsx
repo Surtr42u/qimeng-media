@@ -1,5 +1,5 @@
 import { DEFAULT_PAGE_SIZE } from '@/lib/constants'
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import type { AssetSummary } from '@/api/generated'
 import { MediaCard } from '@/components/media/MediaCard'
@@ -38,17 +38,22 @@ export default function HomePage() {
   const tab = parseHomeTab(searchParams.get('tab'))
   const period = parseRankPeriod(searchParams.get('period'))
 
+  const searchStringRef = useRef(searchParams.toString())
+  useEffect(() => {
+    searchStringRef.current = searchParams.toString()
+  }, [searchParams])
+
   // E5：nav = 当前已加载流的 id 快照 + 所点下标（StreamCards 组装），经
   // location.state 交给详情页做上一件/下一件批次导航；无则按无上下文打开
-  const openDetail = (id?: string, nav?: AssetNavState): void => {
+  const openDetail = useCallback((id?: string, nav?: AssetNavState): void => {
     if (!id) return
     // E1 叠加打开携带当前查询串（tab/period）：详情期间底衬 HomePage 保持
     // 同一条流（tab 子组件不换挂、换一批 seed 不丢），浏览器返回的历史条目
     // 与离开时完全一致。与详情右栏 upnext 行（UpNextList）共用统一入口
     // assetDetailWithSearch；recommend 缺省无参数则不加 ?（空查询串不污染 URL）。
-    const q = searchParams.toString()
+    const q = searchStringRef.current
     navigate(assetDetailWithSearch(id, q ? `?${q}` : ''), nav ? { state: nav } : undefined)
-  }
+  }, [navigate])
 
   return (
     <div className="page" id="page-home">
@@ -106,7 +111,7 @@ function useRecommendationStream(seed: number, cosOnly: boolean) {
   const q = useRecommendations(DEFAULT_PAGE_SIZE, seed, cosOnly)
   const items = useMemo(() => dedupeByAssetId(q.data?.pages ?? []), [q.data])
   // 每页完成后重新观察：空页/全重复页不改变网格高度，仍须继续下一个 offset。
-  const sentinelRef = useAutoMore(q.hasNextPage && !q.isFetchingNextPage && !q.isPlaceholderData, () => {
+  const sentinelRef = useAutoMore(q.hasNextPage && !q.isError && !q.isFetchingNextPage && !q.isPlaceholderData, () => {
     if (!q.isFetchingNextPage) void q.fetchNextPage()
   })
   return {
@@ -159,16 +164,21 @@ function StreamCards({ stream, onOpen, emptyHint, title, onRefresh, refreshLabel
     }
     return { ids, indexAt }
   }, [items])
-  // 稳定打开回调（MediaCard memo 生效前提）：items 不变的渲染 tick 中引用不变
+  const navContextRef = useRef(navContext)
+  useEffect(() => {
+    navContextRef.current = navContext
+  }, [navContext])
+  // 稳定打开回调（MediaCard memo 生效前提）：无限滚动追加页时引用保持不变
   const openCard = useCallback(
     (id?: string) => {
       if (id === undefined) {
         onOpen(undefined)
         return
       }
-      onOpen(id, { ids: navContext.ids, index: navContext.indexAt.get(id) ?? 0 })
+      const currentNav = navContextRef.current
+      onOpen(id, { ids: currentNav.ids, index: currentNav.indexAt.get(id) ?? 0 })
     },
-    [onOpen, navContext],
+    [onOpen],
   )
 
   return (
@@ -253,7 +263,7 @@ function HotRankTab({ period, onOpen }: { period: HomeRankPeriod; onOpen: (id?: 
   const q = useRankingsInfinite(period, DEFAULT_PAGE_SIZE, reloadKey)
   const items = useMemo(() => dedupeByAssetId(q.data?.pages ?? []), [q.data])
   // 与推荐流同一触发契约：即使本页全被资格复核移除，也要恢复触底观察。
-  const sentinelRef = useAutoMore(q.hasNextPage && !q.isFetchingNextPage && !q.isPlaceholderData, () => {
+  const sentinelRef = useAutoMore(q.hasNextPage && !q.isError && !q.isFetchingNextPage && !q.isPlaceholderData, () => {
     if (!q.isFetchingNextPage) void q.fetchNextPage()
   })
   const stream: RecommendationStream = {

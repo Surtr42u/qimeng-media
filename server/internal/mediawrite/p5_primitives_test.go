@@ -452,3 +452,103 @@ func TestIngestLocalInitialMetadataPrecheckAndPostFailureTruth(t *testing.T) {
 		t.Fatalf("批量后置失败必须如实回报 assetId 且 SourceKept=false: %+v", item)
 	}
 }
+
+func TestBatchOrganizeMandatorySmallestGapAndBackfill(t *testing.T) {
+	svc, libID, libRoot, _ := ingestLocalFixture(t, nil)
+	ctx := context.Background()
+	now := store.FormatTimestamp(time.Now())
+
+	seedVideo := func(fn string) string {
+		t.Helper()
+		body := writeMinimalMP4(t, filepath.Join(libRoot, fn))
+		id := uuid.NewString()
+		if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+			AssetID: id, LibraryID: libID, RelPath: fn, FileName: fn,
+			MediaType: filing.MediaCategoryVideo, SizeBytes: int64(len(body)),
+			Mtime: now, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	seedImage := func(fn string) string {
+		t.Helper()
+		body := writePNG(t, filepath.Join(libRoot, fn), 4)
+		id := uuid.NewString()
+		if _, err := svc.q.UpsertAsset(ctx, db.UpsertAssetParams{
+			AssetID: id, LibraryID: libID, RelPath: fn, FileName: fn,
+			MediaType: filing.MediaCategoryImage, SizeBytes: int64(len(body)),
+			Mtime: now, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	// 1) 省略 FillGaps（零值 false）仍强制补最小空号 2，且同名子前缀与图片桶均不干扰视频编号。
+	seedVideo("原神 甘雨 1.mp4")
+	seedVideo("原神 甘雨 3.mp4")
+	seedVideo("原神 甘雨特写 2.mp4")
+	seedImage("原神 甘雨 2.png")
+	rawForGap2 := seedVideo("incoming_a.mp4")
+	res1, err := svc.BatchOrganize(ctx, BatchOrganizeRequest{
+		DryRun: false,
+		Items:  []BatchOrganizeItem{{AssetID: rawForGap2, NamingPrefix: "原神 甘雨"}}, // FillGaps 省略（默认 false）
+	})
+	if err != nil || res1.Applied != 1 || res1.Items[0].ToRelPath != "原神 甘雨 2.mp4" {
+		t.Fatalf("省略 FillGaps 应强制补 2 且不被子前缀/图片桶干扰: res=%+v err=%v", res1, err)
+	}
+
+	// 2) {1, 2, 3} 对 2.mp4 重跑 BatchOrganize(NamingPrefix) 保持 unchanged，绝不误升为 4。
+	resUnchanged, err := svc.BatchOrganize(ctx, BatchOrganizeRequest{
+		DryRun: false,
+		Items:  []BatchOrganizeItem{{AssetID: rawForGap2, NamingPrefix: "原神 甘雨"}},
+	})
+	if err != nil || resUnchanged.Skipped != 1 || resUnchanged.Items[0].Status != BatchOrganizeUnchanged ||
+		resUnchanged.Items[0].ToRelPath != "原神 甘雨 2.mp4" {
+		t.Fatalf("无更小空号重跑整理应保持 unchanged: res=%+v err=%v", resUnchanged, err)
+	}
+
+	// 3) {3..7} 新合并版视频强制占 1（而非最大号 8），且图片桶已有 1.png 不干扰视频 1.mp4。
+	seedImage("星铁 流萤 1.png")
+	seedVideo("星铁 流萤特写 1.mp4")
+	for _, fn := range []string{"星铁 流萤 3.mp4", "星铁 流萤 4.mp4", "星铁 流萤 5.mp4", "星铁 流萤 6.mp4", "星铁 流萤 7.mp4"} {
+		seedVideo(fn)
+	}
+	mergedNew := seedVideo("merged_download.mp4")
+	resMerged, err := svc.BatchOrganize(ctx, BatchOrganizeRequest{
+		DryRun: true,
+		Items:  []BatchOrganizeItem{{AssetID: mergedNew, NamingPrefix: "星铁 流萤"}},
+	})
+	if err != nil || resMerged.Applied != 1 || resMerged.Items[0].ToRelPath != "星铁 流萤 1.mp4" {
+		t.Fatalf("{3..7} 新合并版应强制占 1: res=%+v err=%v", resMerged, err)
+	}
+
+	// 4) {3..7, 8} 已先落库为高号 8.mp4，调用 BatchOrganize(NamingPrefix) 强制回填为 1.mp4。
+	highEight := seedVideo("星铁 流萤 8.mp4")
+	resBackfill, err := svc.BatchOrganize(ctx, BatchOrganizeRequest{
+		DryRun: false,
+		Items:  []BatchOrganizeItem{{AssetID: highEight, NamingPrefix: "星铁 流萤"}},
+	})
+	if err != nil || resBackfill.Applied != 1 || resBackfill.Items[0].Status != BatchOrganizeMoved ||
+		resBackfill.Items[0].ToRelPath != "星铁 流萤 1.mp4" {
+		t.Fatalf("{3..7, 8} 对 8.mp4 整理应强制回填 1.mp4: res=%+v err=%v", resBackfill, err)
+	}
+
+	// 5) 单批多件同家族整理：{2.mp4, 3.mp4}（仅缺 1）同批传入 [2.mp4, 3.mp4]：
+	//    2→1 moved，3 因原 2.mp4 在规划期仍在磁盘上不得误撞 TARGET_EXISTS，保持 unchanged 且 Failed=0。
+	v2 := seedVideo("绝区零 雅 2.mp4")
+	v3 := seedVideo("绝区零 雅 3.mp4")
+	resMulti, err := svc.BatchOrganize(ctx, BatchOrganizeRequest{
+		DryRun: false,
+		Items: []BatchOrganizeItem{
+			{AssetID: v2, NamingPrefix: "绝区零 雅"},
+			{AssetID: v3, NamingPrefix: "绝区零 雅"},
+		},
+	})
+	if err != nil || resMulti.Failed != 0 || resMulti.Applied != 1 || resMulti.Skipped != 1 ||
+		resMulti.Items[0].Status != BatchOrganizeMoved || resMulti.Items[0].ToRelPath != "绝区零 雅 1.mp4" ||
+		resMulti.Items[1].Status != BatchOrganizeUnchanged || resMulti.Items[1].ToRelPath != "绝区零 雅 3.mp4" {
+		t.Fatalf("同批多件回填不应误报 TARGET_EXISTS: res=%+v err=%v", resMulti, err)
+	}
+}

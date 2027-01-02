@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"qimeng-media/server/internal/filing"
@@ -20,6 +21,7 @@ import (
 	"qimeng-media/server/internal/mediawrite"
 	"qimeng-media/server/internal/search"
 	"qimeng-media/server/internal/store"
+	"qimeng-media/server/internal/store/db"
 )
 
 // dateToBoundSkew 把按日粒度传入的 DateTo（含当日）转为时间戳上界的
@@ -239,6 +241,7 @@ type assetFilters struct {
 	ViewRange      any
 	PlayRange      any
 	SizeRange      any
+	QFtsMatch      any
 	QJson          any
 	// Directory 目录过滤（openapi GET /assets directory）：*请*用
 	// sql.NullString{Valid:true} 直接落值，禁止走 nullStr——nullStr 把
@@ -363,8 +366,10 @@ func newAssetFilters(params gen.GetApiV1AssetsParams, directory *string, tzOffse
 	}
 	if params.Q != nil {
 		// 全文搜索：词法与语义（空格分词、多词 AND）见 search.ParseQuery；
-		// 谓词语义（instr 子串）见 browse.sql 的 q_json 注释。
-		f.QJson = jsonString(search.ParseQuery(*params.Q))
+		// FTS5 trigram 短语预筛由 search.BuildFTSMatch 构造，qimeng_search_token 复核精确语义。
+		tokens := search.ParseQuery(*params.Q)
+		f.QJson = jsonString(tokens)
+		f.QFtsMatch = nullStr(search.BuildFTSMatch(tokens))
 	}
 	if directory != nil {
 		// 空串=库根，必须 Valid（rel_path=file_name 的尾段不变量，
@@ -380,6 +385,86 @@ func newAssetFilters(params gen.GetApiV1AssetsParams, directory *string, tzOffse
 	return f
 }
 
+// allTagsCache 按库修订号缓存全量标签树（供 GET /assets?tagIds= 子树展开复用），
+// 并在标签/库写操作后同步失效（附带 gen 代次校验防在途慢读回填陈旧快照），
+// 免除每次按标签筛选都全表读取 tags。
+type allTagsCache struct {
+	mu     sync.Mutex
+	loaded bool
+	rev    int64
+	gen    uint64
+	tags   []db.Tag
+}
+
+func newAllTagsCache() *allTagsCache {
+	return &allTagsCache{}
+}
+
+func (c *allTagsCache) get(rev int64) ([]db.Tag, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loaded || c.rev != rev {
+		return nil, false
+	}
+	return c.tags, true
+}
+
+func (c *allTagsCache) generation() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
+func (c *allTagsCache) set(rev int64, gen uint64, tags []db.Tag) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
+	}
+	c.rev = rev
+	c.tags = tags
+	c.loaded = true
+}
+
+func (c *allTagsCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loaded = false
+	c.tags = nil
+	c.gen++
+}
+
+func (s *Server) listAllTagsCached(ctx context.Context) ([]db.Tag, error) {
+	var rev int64
+	if s.rev != nil {
+		if r, err := s.rev.Get(ctx); err == nil {
+			rev = r
+		}
+	}
+	if tags, ok := s.allTagsCache.get(rev); ok {
+		return tags, nil
+	}
+	gen := s.allTagsCache.generation()
+	allTags, err := s.readQueries().ListAllTags(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.allTagsCache.set(rev, gen, allTags)
+	return allTags, nil
+}
+
 // expandTagFilterGroups 在列表/计数/日期桶查询之前，将请求的 tagIds 经内存标签树
 // 展开为二维 JSON 数组 [["root","child1"],["tag2"]]（ADR-0060 子树筛选语义）。
 // 未传 tagIds 时保持 f.TagIdsJson 为 nil（不触发额外查库，也不破坏 fileDate 窄路径）。
@@ -387,7 +472,7 @@ func (s *Server) expandTagFilterGroups(ctx context.Context, tagIDs *[]string, f 
 	if tagIDs == nil || len(*tagIDs) == 0 {
 		return nil
 	}
-	allTags, err := s.q.ListAllTags(ctx)
+	allTags, err := s.listAllTagsCached(ctx)
 	if err != nil {
 		return err
 	}

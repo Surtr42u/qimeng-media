@@ -54,6 +54,12 @@ type TrashMeta struct {
 // 本包存在的意义（见 doc.go）——即使库里混入脏数据（人工改库、迁移 bug），也绝不
 // 能让回收站自身被路径穿越。
 func TrashPathFor(dataDir, originalRelPath string, deletedAt time.Time, assetID string) (trashFilePath, metaFilePath string, err error) {
+	return TrashPathInDir(filepath.Join(dataDir, TrashRootName), originalRelPath, deletedAt, assetID)
+}
+
+// TrashPathInDir 按显式回收站根目录计算文件删除后的落点（支持 QIMENG_TRASH_DIR 将回收站
+// 置于与媒体库同卷的目录，实现原子 rename(2)）；布局与 TrashPathFor 保持完全一致。
+func TrashPathInDir(trashRootDir, originalRelPath string, deletedAt time.Time, assetID string) (trashFilePath, metaFilePath string, err error) {
 	rel, err := NormalizeRelPath(originalRelPath)
 	if err != nil {
 		return "", "", err
@@ -61,8 +67,11 @@ func TrashPathFor(dataDir, originalRelPath string, deletedAt time.Time, assetID 
 	if assetID == "" {
 		return "", "", errors.New("filing: assetID 为空")
 	}
+	if trashRootDir == "" {
+		return "", "", errors.New("filing: 回收站根目录为空")
+	}
 	stamp := fmt.Sprintf("%019d", deletedAt.UnixNano())
-	trashFilePath = filepath.Join(dataDir, TrashRootName, stamp, assetID, filepath.FromSlash(rel))
+	trashFilePath = filepath.Join(trashRootDir, stamp, assetID, filepath.FromSlash(rel))
 	metaFilePath = trashFilePath + TrashMetaSuffix
 	return trashFilePath, metaFilePath, nil
 }

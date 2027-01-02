@@ -17,7 +17,7 @@
         "type": "array",
         "maxItems": 100,
         "items": {"type": "object"},
-        "description": "批量整理项（每项含 assetId 及目标库/目录/newName 或 namingPrefix+fillGaps）"
+        "description": "批量整理项（每项含 assetId 及目标库/目录/newName 或 namingPrefix；非空 namingPrefix 强制 fillGaps=true 优先占最小空号）"
       }
     },
     "required": ["libraryId", "items"]
@@ -26,24 +26,24 @@
     {
       "id": "gaps",
       "tool": "asset.sequence_gaps",
-      "note": "查询权威编号序列、空号、下一编号与外挂字幕摘要",
+      "note": "查询权威编号序列、空号与最小空号 next（合并版替代旧分段须先删旧分段再分配；已先落高号则须立即回填）",
       "input": {"libraryId": "$inputs.libraryId", "source": "$inputs.source", "character": "$inputs.character"}
     },
     {
       "id": "dryRun",
       "tool": "asset.organize",
-      "note": "dryRun 预检目标路径、冲突与目标库白名单",
+      "note": "dryRun 预检目标路径、强制补最小空号结果、冲突与目标库白名单",
       "input": {"dryRun": true, "items": "$inputs.items"}
     },
     {
       "id": "confirmOrganize",
       "gate": true,
-      "message": "核对补号结果、目标路径与字幕随迁预期；确认后执行批量整理。"
+      "message": "核对强制补最小空号结果（删旧分段后合并版应占最小空号如 1，高号须回填）、目标路径与字幕随迁预期；确认后执行批量整理。"
     },
     {
       "id": "apply",
       "tool": "asset.organize",
-      "note": "经 Go batch-organize 一步批量改名/移动并随迁外挂字幕",
+      "note": "经 Go batch-organize 强制补最小空号批量改名/移动并随迁外挂字幕",
       "input": {"dryRun": false, "items": "$inputs.items"}
     },
     {
@@ -54,5 +54,5 @@
     }
   ],
   "artifacts": ["缺号清单", "dryRun 预检", "批量整理结果"],
-  "readback": ["所有整理项路径与字幕随迁符合预期，冲突 warnings 已人工确认"]
+  "readback": ["所有整理项路径与字幕随迁符合预期，已强制填补最小空号且冲突 warnings 已人工确认"]
 }

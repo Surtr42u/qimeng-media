@@ -25,25 +25,27 @@ artifact 仅为候选包。AI 部署前必须核对产物来源 SHA 对应的 ci
 
 ## NAS 云端候选包（build-nas.yml）
 
-手动按需触发 [build-nas.yml](../.github/workflows/build-nas.yml)（仅 `workflow_dispatch`，不增加日常 PR CI 耗时；`arch` 可选 `all` / `amd64` / `arm64`，默认 `all`），在 `ubuntu-latest` 生成 Go/Web 接口层并构建 `web/dist` 后静态交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=<arch>`），打包 `qimeng-server`、`web-dist/`、`deploy/{Dockerfile,config-docker.yaml,docker-compose.yml,docker-compose.hardened.yml}` 与 `release-manifest.json`（`arm64` 经 `qemu-user-static` 仿真运行 `-version` 核验身份），上传 `nas-linux-amd64` / `nas-linux-arm64`（7 天保留）。
+手动按需触发 [build-nas.yml](../.github/workflows/build-nas.yml)（仅 `workflow_dispatch`，不增加日常 PR CI 耗时；`arch` 可选 `all` / `amd64` / `arm64`，默认 `all`），在 `ubuntu-latest` 生成 Go/Web 接口层并构建 `web/dist` 后静态交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=<arch> -ldflags="-s -w"`），打包 `qimeng-server`、`web-dist/`、`deploy/{Dockerfile,config-docker.yaml,docker-compose.yml,docker-compose.hardened.yml}` 与 `release-manifest.json`（`arm64` 经 `qemu-user-static` 仿真运行 `-version` 核验身份），上传 `nas-linux-amd64` / `nas-linux-arm64`（7 天保留）。另提供可选 `publish_ghcr`（默认 `false`）：开启后由独立 `publish-ghcr` 任务（仅此任务授 `packages: write`）复用既有 artifact 以 `APT_MIRROR=deb.debian.org` 推送多架构摘要并通过 `docker buildx imagetools create` 合并至 `ghcr.io/<repo-lower>:v<version>` 与 `:sha-<short12>`（支持单架构触发）。
 
-> **候选产物边界**：artifact **仅为候选产物**（不含用户数据、配置或预建镜像）；正式部署前必须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁与清单逐文件哈希，解压后目录即可直接作为 `docker build -f Dockerfile -t qimeng-media:1.0 .` 构建上下文，并在目标 NAS 硬件完成实机验收。
+> **候选产物边界**：artifact / 镜像 **仅为候选产物**（不含用户数据或私有配置）；正式部署前必须核对同一 commit SHA 的完整 `ci.yml`/`security.yml`/`docs.yml` 门禁与清单逐文件哈希，解压后目录即可直接作为 `docker build -f Dockerfile -t qimeng-media:1.0 .` 构建上下文，并在目标 NAS 硬件完成实机验收。
 
 ## NAS 文件清单
 
 | 文件 | 用途 |
 |---|---|
-| `Dockerfile` | 服务端镜像构建（debian-slim + ffmpeg + 静态二进制 + SPA 产物） |
+| `Dockerfile` | 服务端镜像构建（`debian:bookworm-slim` + `ffmpeg` + 静态二进制 + SPA 产物；`STOPSIGNAL SIGTERM`，可选 `ARG APT_MIRROR=mirrors.ustc.edu.cn`，已移除 `curl` 改用内置 `qimeng-server -healthcheck`） |
 | `config-docker.yaml` | 打进镜像的兜底配置（生产安全基线，部署差异走环境变量） |
-| `docker-compose.yml` | 生产样例：端口/卷挂载/健康检查/自动重启 |
+| `docker-compose.yml` | 生产样例：端口/NVMe 与 HDD 分卷挂载/`TZ: Asia/Shanghai`/`stop_grace_period: 30s`/内置 `-healthcheck`（`60s` 间隔、`start_period: 10s`）/自动重启与 NAS 可选调优注释 |
 | `docker-compose.hardened.yml` | 可选非 root / `cap_drop: [ALL]` / `no-new-privileges` 安全叠加配置 |
 
 ## 第一步 · 开发机构建产物
 
 ```bash
 make web-build             # -> web/dist（SPA 静态产物）
-make server-linux-amd64    # -> build/linux/amd64/qimeng-server（CGO_ENABLED=0 纯 Go 静态）
+make server-linux-amd64    # -> build/linux/amd64/qimeng-server（CGO_ENABLED=0 纯 Go 静态，-ldflags="-s -w"）
 ```
+
+（亦可在仓库根直接执行 `make docker-build`，自动组装 `build/docker-ctx` 并构建镜像。）
 
 ## 第二步 · 组装构建上下文并构建镜像
 
@@ -65,42 +67,47 @@ Dockerfile 的 `FROM` 时保留 digest，不能回退为裸 tag（虚拟机实�
 docker pull docker.m.daocloud.io/library/debian:bookworm-slim
 ```
 
+海外或 CI 构建可传 `--build-arg APT_MIRROR=deb.debian.org`（或留空使用官方源）。
+
 ## 第三步 · NAS 上部署
 
 1. 把镜像导入 NAS（`docker save qimeng-media:1.0 | ssh ... docker load`，或 NAS 能联网时直接构建）；
 2. 把 `deploy/docker-compose.yml` 放到 NAS（如 `/vol1/1000/qimeng/`），改两处卷路径：
-   - 媒体库根（挂到容器 `/media`，读写——上传/回收站要写权限）；
-   - 服务端数据目录（挂到容器 `/data`，**绝不能指向媒体库目录内**）；
+   - 媒体库根（推荐大容量 SATA HDD 阵列，挂到容器 `/media`，读写——上传/回收站要写权限）；
+   - 服务端数据目录（推荐 NVMe SSD，挂到容器 `/data`，**绝不能指向媒体库目录内**）；
 3. `docker compose up -d`，浏览器访问 `http://<NAS IP>:8420` 即可注册媒体库（填 `/media` 下子目录）。
 
 ## 配置调整
 
-扫描调度支持 `QIMENG_SCANNER_POLL_INTERVAL`（默认 `5m`，非正回默认）与 `QIMENG_SCANNER_WATCH_ENABLED`（默认 `true`），启动生效。网络挂载可能静默漏通知，仍需轮询；确认本地监听和可接受延迟后才能显式调长周期。配置格式、事件处理与成本边界统一见 [服务端扫描说明](../server/README.md#媒体库后台扫描)。本次不代表未来 NAS 硬件已验收。
+扫描调度支持 `QIMENG_SCANNER_POLL_INTERVAL`（默认 `5m`；本地存储启用 `fsnotify` 时可设 `off` 或 `0` 关闭周期全盘轮询以利机械盘休眠，监听异常自动回落 `5m`；负值回默认）与 `QIMENG_SCANNER_WATCH_ENABLED`（默认 `true`），启动生效。SMB/NFS 网络挂载可能静默漏通知，仍须保持 `5m` 或更长轮询周期。配置格式、事件处理与成本边界统一见 [服务端扫描说明](../server/README.md#媒体库后台扫描)。本次不代表未来 NAS 硬件已验收。
 
 镜像内 yaml 只是兜底基线；所有部署差异用 `QIMENG_*` 环境变量覆盖（compose `environment:`），
 可覆盖项清单见 `server/internal/config/config.go` 的 `applyEnv`。常用：
 
 | 变量 | 说明 |
 |---|---|
+| `TZ` / `QIMENG_TIMEZONE` | 时区设置（compose 默认 `TZ: Asia/Shanghai`；服务端已内嵌 Go `time/tzdata`，精简容器无需安装 `tzdata` 包） |
 | `QIMENG_AUTH_DEV_MODE` | 免密直进开关。**仅限内网测试，生产必须保持关闭（默认）** |
 | `QIMENG_UPLOAD_MAX_BYTES` | **已退役（仅格式校验兼容）**：单文件业务大小上限已取消，环境变量仍校验正整数格式但不拦截单文件大小；空间与分片总预算走 `QIMENG_UPLOAD_MAX_TEMP_BYTES` / `MIN_FREE_BYTES` |
 | `QIMENG_THUMBNAIL_WARMUP_CONCURRENCY` | 缩略图后台预热并发（默认 `2`，机械盘友好，范围 `1–16`；`QIMENG_THUMBNAIL_WORKERS` 仅兼容旧配） |
+| `QIMENG_THUMBNAIL_HWACCEL` | 视频抽帧硬件加速：`off`（默认）/ `vaapi` / `auto`（失败自动回落 CPU；Intel UHD 等 NAS 开启时需同步透传 `/dev/dri:/dev/dri` 与 `group_add: [render]`） |
 | `QIMENG_ALLOWED_LIBRARY_ROOTS` | 库注册白名单（镜像基线为 `/media`） |
 | `QIMENG_INGEST_LOCAL_ROOTS` | 本机直接入库（`ingest-local`）允许作为源的绝对目录列表（逗号/分号分隔；默认空=拒绝；原 `QIMENG_LOCAL_SYNC_*` 已于 Phase 1 退役） |
+| `QIMENG_TRASH_DIR` | 独立回收站目录（默认空=`/data/trash`）；NVMe 放 `/data`、SATA HDD 放 `/media` 时设为 `/media/.qimeng-trash` 可同卷 `<1ms` 原子 `rename`（避免跨盘整文件拷贝与 SSD 写放大） |
 | `QIMENG_TRASH_RETENTION_DAYS` | 回收站保留天数（默认 30；到期自动物理清除） |
 | `QIMENG_TRASH_SWEEP_INTERVAL` | 回收站到期巡检间隔（默认 1h） |
 | `QIMENG_TRUSTED_HOSTS` | 允许的 Host 域名白名单（默认只放行 IP 直连与 localhost；用域名/魔法 DNS 访问时配置） |
 | `QIMENG_BACKUP_ENABLED` / `QIMENG_BACKUP_INTERVAL` / `QIMENG_BACKUP_RETENTION` | 备份调度（compose 注释亦引用此族）：库文件热备快照 开关（默认 true）/ 间隔（默认 24h）/ 轮转保留份数（默认 7 份）。通过 `PUT /api/v1/backups/schedule` 保存过调度参数后（kv 覆盖），这三键即不再生效（优先级 kv>env>yaml>默认，热生效免重启；Web 调度卡已撤下，详见 [备份专题](../docs/api/backup.md)） |
-| `GOMEMLIMIT` | Go 运行时内存软上限（可选，不在程序内硬编码）：低内存 NAS 建议按宿主机余量显式配置（如 1 GiB 内存设 `256MiB`、4 GiB N100 设 `512MiB`）；服务端默认 SQLite 32 MiB 页缓存 + 10m 空闲连接回收（连接池 `8 open / 4 idle`，面向 8 GiB+ NAS 如 DXP4800 Plus 与 PC） |
+| `GOMEMLIMIT` | Go 运行时内存软上限（可选，不在程序内硬编码）：建议设为容器可用内存的 ~70%（如 1 GiB 设 `256MiB`、4 GiB N100 设 `512MiB`、2 GiB 容器上限可设 `1536MiB`）；服务端默认 SQLite 32 MiB 页缓存 + 10m 空闲连接回收（写池/只读池各 `8 open / 4 idle`） |
 
-### Linux / NAS 内核网络调优（推荐，防空闲后慢启动）
+### Linux / NAS 内核网络与监听调优（推荐）
 
-内网浏览原图/视频通常存在数秒思考或切换空窗；Linux 内核默认启用 `tcp_slow_start_after_idle = 1`，连接空闲超过 1 个 RTO 后会将拥塞窗口重置回初始慢启动，导致大原图首屏与连续翻图重启慢。在宿主机（Linux / NAS）执行并持久化以下参数，可保持高带宽内网窗口不回落（需宿主机权限，容器内默认只读不代改，未来 NAS 硬件仍须现场实测）：
+内网浏览原图/视频通常存在数秒思考或切换空窗；Linux 内核默认启用 `tcp_slow_start_after_idle = 1`，连接空闲超过 1 个 RTO 后会将拥塞窗口重置回初始慢启动，导致大原图首屏与连续翻图重启慢。大目录库同时建议调高 `fs.inotify.max_user_watches` 以防 `fsnotify` 触发 `ENOSPC`（触发时服务端会记告警并退避 `30m`）。在宿主机（Linux / NAS）执行并持久化以下参数（需宿主机权限，容器内默认只读不代改，未来 NAS 硬件仍须现场实测）：
 
 ```bash
-sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0
+sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0 fs.inotify.max_user_watches=524288
 # 持久化写入 /etc/sysctl.d/99-qimeng-network.conf
-echo 'net.ipv4.tcp_slow_start_after_idle = 0' | sudo tee /etc/sysctl.d/99-qimeng-network.conf
+printf 'net.ipv4.tcp_slow_start_after_idle = 0\nfs.inotify.max_user_watches = 524288\n' | sudo tee /etc/sysctl.d/99-qimeng-network.conf
 ```
 
 ## 安全红线（部署时逐条自查）

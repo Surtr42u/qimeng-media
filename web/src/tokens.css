@@ -159,7 +159,7 @@
   --qm-z-modal-panel: 51;
 
   /* 字体栈：Geist Variable 打头（web/index.html 与 @fontsource 引入），中文回退系统字体 */
-  --qm-font: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --qm-font: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
 
   /* ================================================================
    * 四、旧名兼容别名（全部指向 --qm-* 单源，新代码禁止使用）

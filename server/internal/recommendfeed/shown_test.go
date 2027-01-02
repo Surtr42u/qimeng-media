@@ -86,3 +86,35 @@ func TestRecordDailyShown_BatchAndAtomicRollback(t *testing.T) {
 		t.Fatalf("失败批次未整体回滚: asset-2 got=%d want=1", got)
 	}
 }
+
+func TestDailyShownWriter_CoalesceFlushAndClose(t *testing.T) {
+	conn, _ := openShownTestDB(t)
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	day := "2026-12-12"
+
+	w := NewDailyShownWriter(conn, discardLogger)
+	// 连续合并入队（含并发已删资产 ID）：有效资产必须正常累加，不被过期 ID 拖累。
+	w.Enqueue([]string{"asset-1", "asset-2"}, day)
+	w.Enqueue([]string{"asset-1", "non-existent-asset"}, day)
+	w.Flush()
+
+	if got := queryDailyShownCount(t, conn, "asset-1", day); got != 2 {
+		t.Fatalf("asset-1 合并计数不符: got=%d want=2", got)
+	}
+	if got := queryDailyShownCount(t, conn, "asset-2", day); got != 1 {
+		t.Fatalf("asset-2 合并计数不符: got=%d want=1", got)
+	}
+
+	// Close 必须排空剩余缓冲且幂等，关闭后新入队被安全忽略。
+	w.Enqueue([]string{"asset-2"}, day)
+	w.Close()
+	w.Close()
+	w.Enqueue([]string{"asset-1"}, day)
+
+	if got := queryDailyShownCount(t, conn, "asset-1", day); got != 2 {
+		t.Fatalf("Close 后不应继续写入: asset-1 got=%d want=2", got)
+	}
+	if got := queryDailyShownCount(t, conn, "asset-2", day); got != 2 {
+		t.Fatalf("Close 未排空待写计数: asset-2 got=%d want=2", got)
+	}
+}

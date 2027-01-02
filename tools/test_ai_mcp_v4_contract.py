@@ -1073,6 +1073,12 @@ class PilotRegressionTests(unittest.TestCase):
         self.assertEqual("applied", ok["status"])
         self.assertEqual(1, len(client.calls))
 
+        # 2b) 非空 namingPrefix 强制带 fillGaps=True（无论漏传或显式传 false）
+        tools_organize.asset_organize(ctx, {"assetId": "a-1", "namingPrefix": "原神  甘雨"})
+        tools_organize.asset_organize(ctx, {"assetId": "a-1", "namingPrefix": "原神  甘雨", "fillGaps": False})
+        self.assertTrue(client.calls[-2][2]["items"][0]["fillGaps"])
+        self.assertTrue(client.calls[-1][2]["items"][0]["fillGaps"])
+
         # 3) 通过真实 MCPServer：非法改名返回 isError=True + INVALID_INPUT；服务端 failed>0 返回 isError=True
         env = {
             "QIMENG_API_BASE": "http://127.0.0.1:18080",

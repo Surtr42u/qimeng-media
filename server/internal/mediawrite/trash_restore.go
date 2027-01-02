@@ -114,7 +114,7 @@ func (s *Service) commitTrashRestore(ctx context.Context, e TrashEntry, lib db.L
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
-	filing.InvalidateRestoreIntents(s.cfg.DataDir, lib.ID)
+	filing.InvalidateRestoreIntentsInDir(s.trashRootDir(), lib.ID)
 	if err := os.Remove(e.MetaFile); err != nil {
 		return "", fmt.Errorf("清除已提交恢复意图: %w", err)
 	}
@@ -164,7 +164,7 @@ func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *Trash
 	if err := root.MkdirAll(filepath.FromSlash(path.Dir(targetRel)), dirPerm); err != nil {
 		return "", fmt.Errorf("创建恢复目录: %w", err)
 	}
-	trashRootPath := filepath.Join(s.cfg.DataDir, filing.TrashRootName)
+	trashRootPath := s.trashRootDir()
 	trashRoot, err := os.OpenRoot(trashRootPath)
 	if err != nil {
 		return "", fmt.Errorf("打开回收站根: %w", err)
@@ -181,7 +181,7 @@ func (s *Service) restoreTrashFile(ctx context.Context, trashID string, e *Trash
 		e.Meta.RestorePath = targetRel
 		e.Meta.RestoreSize = fi.Size()
 		e.Meta.RestoreMtime = fi.ModTime()
-		filing.InvalidateRestoreIntents(s.cfg.DataDir, lib.ID)
+		filing.InvalidateRestoreIntentsInDir(trashRootPath, lib.ID)
 		if err := writeTrashMeta(e.MetaFile, e.Meta); err != nil {
 			return "", err
 		}

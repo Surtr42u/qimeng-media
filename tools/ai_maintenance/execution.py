@@ -11,8 +11,10 @@ CLI 与 MCP 适配器共用这里的 execute_tool：
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
+import threading
 
 from . import client as http_client
 from . import errors, openapi, plans, registry, rulepack, schema, versions, task_controls
@@ -53,6 +55,7 @@ class RuntimeConfig:
         self.granted_permissions = (frozenset({"read"})
                                     if granted_permissions is None else granted_permissions)
         self.budget = task_controls.SessionBudget({})
+        self._openapi_lock = threading.Lock()
         self._document = None
         self._openapi_sha256 = ""
         self._openapi_paths: list[str] = []
@@ -83,22 +86,30 @@ class RuntimeConfig:
         """按 spec.id 缓存当前不可变 OpenAPI 快照的能力核对结果，避免每次调用重复扫描。"""
         if not spec.requirements:
             return []
-        cached = self._capability_cache.get(spec.id)
-        if cached is not None:
-            return cached
-        checks = registry.capability_checks(spec, self.document())
-        self._capability_cache[spec.id] = checks
+        with self._openapi_lock:
+            cached = self._capability_cache.get(spec.id)
+            if cached is not None:
+                return cached
+        doc = self.document()
+        checks = registry.capability_checks(spec, doc)
+        with self._openapi_lock:
+            self._capability_cache[spec.id] = checks
         return checks
 
     def _load_openapi(self) -> None:
-        try:
-            document, raw = openapi.parse_file(self.openapi_path)
-        except openapi.OpenAPIParseError as exc:
-            raise errors.configuration_error(str(exc)) from None
-        import hashlib
-        self._document = document
-        self._openapi_sha256 = hashlib.sha256(raw).hexdigest()
-        self._openapi_paths = document.paths()
+        with self._openapi_lock:
+            if self._document is not None:
+                return
+            try:
+                document, raw = openapi.parse_file(self.openapi_path)
+            except openapi.OpenAPIParseError as exc:
+                raise errors.configuration_error(str(exc)) from None
+            sha256 = hashlib.sha256(raw).hexdigest()
+            paths = document.paths()
+            # 先写元数据再发布 _document，确保无锁快路径可见完整一致快照。
+            self._openapi_sha256 = sha256
+            self._openapi_paths = paths
+            self._document = document
 
 
 def _parse_list(value: str) -> list[str]:
@@ -471,7 +482,12 @@ def _execute_tool(tool_id, payload, *, env, config, skip_capability, mark_starte
         cancel_event=cancel_event,
     )
     mark_started()
-    result = handler(context, payload)
+    try:
+        result = handler(context, payload)
+    finally:
+        if not spec.read_only or spec.side_effects:
+            from . import tools_query
+            tools_query.invalidate_authors_cache()
     output_problems = schema.validate(result, spec.output_schema)
     if output_problems:
         raise errors.internal_error("工具输出不符合声明的 outputSchema",

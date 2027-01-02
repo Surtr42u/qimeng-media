@@ -392,7 +392,7 @@ internal fun DetailAuthorSheet(
                                     name = author.displayName,
                                     bytes = visibleImages[author.id],
                                     loading = !visibleImages.containsKey(author.id),
-                                    cacheKey = "${images.scope}|${author.id}",
+                                    cacheKey = "${images.server}|${author.id}",
                                     size = 44.dp,
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))

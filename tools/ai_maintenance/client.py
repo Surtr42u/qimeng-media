@@ -457,6 +457,17 @@ def decode_body(raw: bytes):
         return raw.decode("utf-8", "replace")
 
 
+def _decode_json_redacted(raw: bytes, token: str):
+    """JSON 解码与脱敏快路径：原始字节不含 token（且无 \\u 转义）时跳过整树深遍历。"""
+    decoded = json.loads(raw.decode("utf-8"))
+    if not token:
+        return decoded
+    token_bytes = token.encode("utf-8")
+    if token_bytes not in raw and b"\\u" not in raw:
+        return decoded
+    return redact(decoded, token)
+
+
 def send(opener, req, *, token: str, timeout: float, max_bytes: int = MAX_RESPONSE_BYTES):
     """执行请求并返回解码后的 JSON；错误分类统一且已脱敏。"""
     try:
@@ -479,7 +490,7 @@ def send(opener, req, *, token: str, timeout: float, max_bytes: int = MAX_RESPON
     if not raw:
         return None
     try:
-        return redact(json.loads(raw.decode("utf-8")), token)
+        return _decode_json_redacted(raw, token)
     except (UnicodeError, ValueError):
         raise ResponseError("invalid_json_response") from None
 
@@ -918,7 +929,7 @@ class ApiClient:
         if not raw:
             return None
         try:
-            return redact(json.loads(raw.decode("utf-8")), self.token)
+            return _decode_json_redacted(raw, self.token)
         except (UnicodeError, ValueError):
             raise ResponseError("invalid_json_response") from None
 

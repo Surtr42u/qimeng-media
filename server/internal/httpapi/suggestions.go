@@ -19,8 +19,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 
 	"qimeng-media/server/internal/httpapi/gen"
 	"qimeng-media/server/internal/sourcematcher"
@@ -63,7 +67,86 @@ const (
 	coldRichAssetFactor       = 0.45
 	coldQualityAssetCap       = 25.0
 	minMaxAssetsForGenericPen = 4
+
+	suggestionPoolConcurrency   = 6
+	weightedSuggestionsCacheTTL = 45 * time.Second
 )
+
+type weightedSuggestionsSnapshot struct {
+	nonTagPools [][]weightedCandidate
+	tagPool     []weightedCandidate
+	day         string
+	rev         int64
+	at          time.Time
+}
+
+type weightedSuggestionsCache struct {
+	mu   sync.Mutex
+	snap *weightedSuggestionsSnapshot
+	gen  uint64
+	now  func() time.Time
+	sf   singleflight.Group
+}
+
+func newWeightedSuggestionsCache(now func() time.Time) *weightedSuggestionsCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &weightedSuggestionsCache{now: now}
+}
+
+func (c *weightedSuggestionsCache) get(day string, rev int64) ([][]weightedCandidate, []weightedCandidate, bool) {
+	if c == nil {
+		return nil, nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.snap == nil || c.snap.day != day || c.snap.rev != rev {
+		return nil, nil, false
+	}
+	if c.now().Sub(c.snap.at) >= weightedSuggestionsCacheTTL {
+		c.snap = nil
+		return nil, nil, false
+	}
+	return c.snap.nonTagPools, c.snap.tagPool, true
+}
+
+func (c *weightedSuggestionsCache) generation() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
+func (c *weightedSuggestionsCache) put(day string, rev int64, gen uint64, nonTagPools [][]weightedCandidate, tagPool []weightedCandidate) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
+	}
+	c.snap = &weightedSuggestionsSnapshot{
+		nonTagPools: nonTagPools,
+		tagPool:     tagPool,
+		day:         day,
+		rev:         rev,
+		at:          c.now(),
+	}
+}
+
+func (c *weightedSuggestionsCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.snap = nil
+	c.gen++
+}
 
 type suggestionMatchRank int
 
@@ -94,6 +177,7 @@ type weightedCandidate struct {
 // GetApiV1SearchSuggestions 搜索框补全：q 非空走 6 维三阶补全 + 父→子展开；
 // q 为空且 recommend=true 走 70%/30% 加权推荐，否则返回空列表。
 func (s *Server) GetApiV1SearchSuggestions(w http.ResponseWriter, r *http.Request, params gen.GetApiV1SearchSuggestionsParams) {
+	s.touchForeground()
 	limit := defaultSuggestionLimit
 	if params.Limit != nil {
 		if *params.Limit < 1 || *params.Limit > maxSuggestionLimit {
@@ -114,7 +198,7 @@ func (s *Server) GetApiV1SearchSuggestions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	rows, err := s.q.ListSearchSuggestionCandidates(r.Context(), q)
+	rows, err := s.readQueries().ListSearchSuggestionCandidates(r.Context(), q)
 	if err != nil {
 		s.internalErr(w, "聚合搜索建议", err)
 		return
@@ -186,7 +270,7 @@ func (s *Server) appendChildTagSuggestions(
 	if err != nil {
 		return items, err
 	}
-	children, err := s.q.ListChildTagSuggestions(ctx, string(payload))
+	children, err := s.readQueries().ListChildTagSuggestions(ctx, string(payload))
 	if err != nil {
 		return items, err
 	}
@@ -246,51 +330,114 @@ func (s *Server) appendBuiltinRelatedSuggestions(
 	seenItems map[string]bool,
 ) []gen.SearchSuggestion {
 	related := sourcematcher.FindBuiltinRelatedTerms(q)
-	for _, char := range related.CanonicalCharacters {
-		if len(items) >= limit {
-			break
+	if len(items) < limit && len(related.CanonicalCharacters) > 0 {
+		candidates := make([]string, 0, len(related.CanonicalCharacters))
+		for _, char := range related.CanonicalCharacters {
+			if !seenItems[suggestionKey(gen.SearchSuggestionTypeCharacter, char)] {
+				candidates = append(candidates, char)
+			}
 		}
-		key := suggestionKey(gen.SearchSuggestionTypeCharacter, char)
-		if seenItems[key] {
-			continue
-		}
-		var exists int
-		err := s.conn.QueryRowContext(ctx,
-			`SELECT 1 FROM asset_characters ac
-			 JOIN assets a ON a.asset_id = ac.asset_id
-			 JOIN libraries le ON le.id = a.library_id AND le.enabled = 1
-			 WHERE ac.character_name = ? LIMIT 1`, char).Scan(&exists)
-		if err == nil && exists == 1 {
-			seenItems[key] = true
-			items = append(items, gen.SearchSuggestion{
-				Type: gen.SearchSuggestionTypeCharacter,
-				Name: char,
-			})
+		if len(candidates) > 0 {
+			existing := s.queryExistingCharacterNames(ctx, candidates)
+			for _, char := range candidates {
+				if len(items) >= limit {
+					break
+				}
+				if _, ok := existing[char]; !ok {
+					continue
+				}
+				key := suggestionKey(gen.SearchSuggestionTypeCharacter, char)
+				if seenItems[key] {
+					continue
+				}
+				seenItems[key] = true
+				items = append(items, gen.SearchSuggestion{
+					Type: gen.SearchSuggestionTypeCharacter,
+					Name: char,
+				})
+			}
 		}
 	}
 
-	for _, src := range related.CanonicalSources {
-		if len(items) >= limit {
-			break
+	if len(items) < limit && len(related.CanonicalSources) > 0 {
+		candidates := make([]string, 0, len(related.CanonicalSources))
+		for _, src := range related.CanonicalSources {
+			if !seenItems[suggestionKey(gen.SearchSuggestionTypeSource, src)] {
+				candidates = append(candidates, src)
+			}
 		}
-		key := suggestionKey(gen.SearchSuggestionTypeSource, src)
-		if seenItems[key] {
-			continue
-		}
-		var exists int
-		err := s.conn.QueryRowContext(ctx,
-			`SELECT 1 FROM assets a
-			 JOIN libraries le ON le.id = a.library_id AND le.enabled = 1
-			 WHERE a.source = ? LIMIT 1`, src).Scan(&exists)
-		if err == nil && exists == 1 {
-			seenItems[key] = true
-			items = append(items, gen.SearchSuggestion{
-				Type: gen.SearchSuggestionTypeSource,
-				Name: src,
-			})
+		if len(candidates) > 0 {
+			existing := s.queryExistingSourceNames(ctx, candidates)
+			for _, src := range candidates {
+				if len(items) >= limit {
+					break
+				}
+				if _, ok := existing[src]; !ok {
+					continue
+				}
+				key := suggestionKey(gen.SearchSuggestionTypeSource, src)
+				if seenItems[key] {
+					continue
+				}
+				seenItems[key] = true
+				items = append(items, gen.SearchSuggestion{
+					Type: gen.SearchSuggestionTypeSource,
+					Name: src,
+				})
+			}
 		}
 	}
 	return items
+}
+
+func (s *Server) queryExistingCharacterNames(ctx context.Context, names []string) map[string]struct{} {
+	payload, err := json.Marshal(names)
+	if err != nil {
+		return nil
+	}
+	rows, err := s.readDB().QueryContext(ctx, `
+SELECT DISTINCT ac.character_name
+FROM asset_characters ac
+JOIN assets a ON a.asset_id = ac.asset_id
+JOIN libraries le ON le.id = a.library_id AND le.enabled = 1
+WHERE ac.character_name IN (SELECT value FROM json_each(?))`, string(payload))
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]struct{}, len(names))
+	for rows.Next() {
+		var name string
+		if scanErr := rows.Scan(&name); scanErr == nil {
+			out[name] = struct{}{}
+		}
+	}
+	return out
+}
+
+func (s *Server) queryExistingSourceNames(ctx context.Context, names []string) map[string]struct{} {
+	payload, err := json.Marshal(names)
+	if err != nil {
+		return nil
+	}
+	rows, err := s.readDB().QueryContext(ctx, `
+SELECT DISTINCT a.source
+FROM assets a
+JOIN libraries le ON le.id = a.library_id AND le.enabled = 1
+WHERE a.source IS NOT NULL
+  AND a.source IN (SELECT value FROM json_each(?))`, string(payload))
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]struct{}, len(names))
+	for rows.Next() {
+		var name string
+		if scanErr := rows.Scan(&name); scanErr == nil {
+			out[name] = struct{}{}
+		}
+	}
+	return out
 }
 
 // rankSuggestionCandidates 对 6 维补全候选执行三阶相关度排序（纯函数）：
@@ -366,30 +513,103 @@ func (s *Server) writeWeightedEmptySuggestions(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) fetchWeightedSuggestionPools(ctx context.Context) ([][]weightedCandidate, []weightedCandidate, error) {
-	recentSince := store.FormatTimestamp(s.now().AddDate(0, 0, -recentSuggestionWindowDay))
+	now := s.now()
+	day := store.FormatDay(now)
+	var rev int64
+	if s.rev != nil {
+		if r, err := s.rev.Get(ctx); err == nil {
+			rev = r
+		}
+	}
+	if s.suggestionsCache != nil {
+		if nonTagPools, tagPool, ok := s.suggestionsCache.get(day, rev); ok {
+			return nonTagPools, tagPool, nil
+		}
+		gen := s.suggestionsCache.generation()
+		sfKey := fmt.Sprintf("%d|%s|%d", gen, day, rev)
+		v, err, _ := s.suggestionsCache.sf.Do(sfKey, func() (any, error) {
+			if nonTagPools, tagPool, ok := s.suggestionsCache.get(day, rev); ok {
+				return weightedSuggestionsSnapshot{nonTagPools: nonTagPools, tagPool: tagPool}, nil
+			}
+			nonTagPools, tagPool, err := s.queryWeightedSuggestionPools(ctx, now)
+			if err != nil {
+				return weightedSuggestionsSnapshot{}, err
+			}
+			s.suggestionsCache.put(day, rev, gen, nonTagPools, tagPool)
+			return weightedSuggestionsSnapshot{nonTagPools: nonTagPools, tagPool: tagPool}, nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		snap := v.(weightedSuggestionsSnapshot)
+		return snap.nonTagPools, snap.tagPool, nil
+	}
+	return s.queryWeightedSuggestionPools(ctx, now)
+}
 
-	sources, err := s.q.ListWeightedSourceSuggestionPool(ctx, recentSince)
-	if err != nil {
-		return nil, nil, err
-	}
-	characters, err := s.q.ListWeightedCharacterSuggestionPool(ctx, recentSince)
-	if err != nil {
-		return nil, nil, err
-	}
-	cosAuthors, err := s.q.ListWeightedCosAuthorSuggestionPool(ctx, recentSince)
-	if err != nil {
-		return nil, nil, err
-	}
-	cosWorks, err := s.q.ListWeightedCosWorkSuggestionPool(ctx, recentSince)
-	if err != nil {
-		return nil, nil, err
-	}
-	authors, err := s.q.ListWeightedAuthorSuggestionPool(ctx, recentSince)
-	if err != nil {
-		return nil, nil, err
-	}
-	tags, err := s.q.ListWeightedTagSuggestionPool(ctx, recentSince)
-	if err != nil {
+func (s *Server) queryWeightedSuggestionPools(ctx context.Context, now time.Time) ([][]weightedCandidate, []weightedCandidate, error) {
+	recentSince := store.FormatTimestamp(now.AddDate(0, 0, -recentSuggestionWindowDay))
+	rq := s.readQueries()
+
+	var (
+		sources    []db.ListWeightedSourceSuggestionPoolRow
+		characters []db.ListWeightedCharacterSuggestionPoolRow
+		cosAuthors []db.ListWeightedCosAuthorSuggestionPoolRow
+		cosWorks   []db.ListWeightedCosWorkSuggestionPoolRow
+		authors    []db.ListWeightedAuthorSuggestionPoolRow
+		tags       []db.ListWeightedTagSuggestionPoolRow
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(suggestionPoolConcurrency)
+	g.Go(func() error {
+		v, err := rq.ListWeightedSourceSuggestionPool(gctx, recentSince)
+		if err != nil {
+			return err
+		}
+		sources = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := rq.ListWeightedCharacterSuggestionPool(gctx, recentSince)
+		if err != nil {
+			return err
+		}
+		characters = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := rq.ListWeightedCosAuthorSuggestionPool(gctx, recentSince)
+		if err != nil {
+			return err
+		}
+		cosAuthors = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := rq.ListWeightedCosWorkSuggestionPool(gctx, recentSince)
+		if err != nil {
+			return err
+		}
+		cosWorks = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := rq.ListWeightedAuthorSuggestionPool(gctx, recentSince)
+		if err != nil {
+			return err
+		}
+		authors = v
+		return nil
+	})
+	g.Go(func() error {
+		v, err := rq.ListWeightedTagSuggestionPool(gctx, recentSince)
+		if err != nil {
+			return err
+		}
+		tags = v
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		return nil, nil, err
 	}
 

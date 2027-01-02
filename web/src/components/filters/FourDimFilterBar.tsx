@@ -74,31 +74,35 @@ export function FourDimFilterBar({
                 ))}
                 {trailing}
               </div>
-              <div
-                id={valuesId}
-                role="group"
-                aria-label={`${DIM_LABELS[dim]}选项`}
-                className={`pill-row value-row${expanded ? ' expanded' : ''}${filterOpen ? '' : ' collapsed'}`}
-              >
-                {dimValues.map((opt) => (
-                  <Pill
-                    key={`${opt.kind ?? ''}:${opt.value}:${opt.sourceName ?? ''}`}
-                    active={isFourDimOptionActive(filters, dim, opt)}
-                    onClick={() => onPickValue(opt)}
+              {filterOpen ? (
+                <>
+                  <div
+                    id={valuesId}
+                    role="group"
+                    aria-label={`${DIM_LABELS[dim]}选项`}
+                    className={`pill-row value-row${expanded ? ' expanded' : ''}`}
                   >
-                    {opt.label}
-                    {opt.count !== undefined ? (
-                      <span className="pill-count">{opt.count.toLocaleString(LOCALE_ZH)}</span>
-                    ) : null}
-                  </Pill>
-                ))}
-              </div>
-              {filterOpen && dimValues.length > VALUE_COLLAPSE_THRESHOLD ? (
-                <div className="expand-row">
-                  <button className="expand-btn" type="button" onClick={onToggleExpanded}>
-                    {expanded ? '收起 ⌃' : '展开 ⌄'}
-                  </button>
-                </div>
+                    {dimValues.map((opt) => (
+                      <Pill
+                        key={`${opt.kind ?? ''}:${opt.value}:${opt.sourceName ?? ''}`}
+                        active={isFourDimOptionActive(filters, dim, opt)}
+                        onClick={() => onPickValue(opt)}
+                      >
+                        {opt.label}
+                        {opt.count !== undefined ? (
+                          <span className="pill-count">{opt.count.toLocaleString(LOCALE_ZH)}</span>
+                        ) : null}
+                      </Pill>
+                    ))}
+                  </div>
+                  {dimValues.length > VALUE_COLLAPSE_THRESHOLD ? (
+                    <div className="expand-row">
+                      <button className="expand-btn" type="button" onClick={onToggleExpanded}>
+                        {expanded ? '收起 ⌃' : '展开 ⌄'}
+                      </button>
+                    </div>
+                  ) : null}
+                </>
               ) : null}
             </>
           ) : null}

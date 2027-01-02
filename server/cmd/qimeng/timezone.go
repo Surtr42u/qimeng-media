@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"time"
+	_ "time/tzdata"
 )
 
 // Android's Go runtime defaults time.Local to UTC even when the phone uses

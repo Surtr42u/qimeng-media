@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -11,6 +13,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import media.qimeng.app.core.data.repository.MediaRepository
@@ -29,6 +36,7 @@ import media.qimeng.app.core.model.AssetQuery
 import media.qimeng.app.core.model.AssetSort
 import media.qimeng.app.core.model.FacetOption
 import media.qimeng.app.core.model.FacetsResult
+import media.qimeng.app.core.model.GridSection
 import media.qimeng.app.core.model.LIST_LOAD_FAILED_MESSAGE
 import media.qimeng.app.core.model.LIST_PAGE_SIZE
 import media.qimeng.app.core.model.MediaAsset
@@ -36,8 +44,28 @@ import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.PARTITION_KEY_ALL
 import media.qimeng.app.core.model.SortOrder
 import media.qimeng.app.core.model.Zone
+import media.qimeng.app.core.model.groupByDateLabel
 import media.qimeng.app.core.model.withOtherBucketLast
+import media.qimeng.app.core.ui.component.GridCell
+import media.qimeng.app.core.ui.component.flattenGridCells
 import media.qimeng.app.feature.favorite.R
+
+/** 收藏页后台预计算网格产物（消除翻页追加时主线程 O(N) 分组与扁平化）。 */
+data class FavoriteGridContent(
+    val sections: List<GridSection> = emptyList(),
+    val cells: List<GridCell> = emptyList(),
+    val reloadTick: Int = 0,
+)
+
+private data class FavoriteGroupingInput(
+    val items: List<MediaAsset>,
+    val dateCounts: Map<String, Int>,
+)
+
+private data class FavoriteGridPipelineInput(
+    val grouping: FavoriteGroupingInput,
+    val reloadTick: Int,
+)
 
 /**
  * 收藏页状态：四维同相册口径 + 基础约束 favorite=true & sort=favoriteAt 降序
@@ -81,6 +109,7 @@ data class FavoriteUiState(
 }
 
 /** 收藏页 ViewModel：相册同款四维状态机，facets 加 favorite 子集约束（收藏计数只数收藏） */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class FavoriteViewModel @Inject constructor(
     private val mediaRepository: MediaRepository,
@@ -100,6 +129,40 @@ class FavoriteViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(FavoriteUiState())
     val uiState: StateFlow<FavoriteUiState> = _uiState.asStateFlow()
+
+    /** 会话内固定时间快照：保持日期分组标签稳定，不做跨日跳动。 */
+    private val sessionNowMs: Long = System.currentTimeMillis()
+
+    /** 后台派生网格分组与扁平化单元（须在 init 之前声明，防 Main.immediate 初始化顺序问题）。 */
+    val gridContent: StateFlow<FavoriteGridContent> = flow {
+        var cachedInput: FavoriteGroupingInput? = null
+        var cachedContent: FavoriteGridContent? = null
+        _uiState
+            .map { FavoriteGridPipelineInput(FavoriteGroupingInput(it.items, it.dateCounts), it.reloadTick) }
+            .distinctUntilChanged()
+            .mapLatest { input ->
+                val base = if (input.grouping == cachedInput && cachedContent != null) {
+                    cachedContent!!
+                } else {
+                    val computed = if (input.grouping.items.isEmpty()) {
+                        FavoriteGridContent()
+                    } else {
+                        val sections = input.grouping.items.groupByDateLabel(
+                            sessionNowMs,
+                            input.grouping.dateCounts,
+                        ) { it.modifiedAtMs }
+                        FavoriteGridContent(sections = sections, cells = flattenGridCells(sections))
+                    }
+                    cachedInput = input.grouping
+                    cachedContent = computed
+                    computed
+                }
+                base.copy(reloadTick = input.reloadTick)
+            }
+            .collect(::emit)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, FavoriteGridContent())
 
     /**
      * 筛选代际号：筛选变化即递增。弱网下仓库响应可能乱序归位（与相册页同族缺陷，

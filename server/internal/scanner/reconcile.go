@@ -46,55 +46,84 @@ func (s *Scanner) reconcile(ctx context.Context, lib db.Library, existing []db.L
 		}
 	}()
 
+	// reconcileDeleteBatchSize 控制对账删除的微批次上限（64 条/事务），
+	// 批次间释放库锁、检查取消并让路前台，避免删除整目录时产生数百次独立 fsync。
+	const reconcileDeleteBatchSize = 64
+
+	missing := make([]db.ListScanAssetSnapshotsRow, 0)
 	for _, gone := range existing {
+		if _, ok := seen[gone.RelPath]; !ok {
+			missing = append(missing, gone)
+		}
+	}
+	yieldStreak := 0
+	for start := 0; start < len(missing); start += reconcileDeleteBatchSize {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, ok := seen[gone.RelPath]; ok {
-			continue
+		if err := s.yieldForForeground(ctx, &yieldStreak); err != nil {
+			return err
 		}
+		end := min(start+reconcileDeleteBatchSize, len(missing))
+		chunk := missing[start:end]
+
 		// 仅在存在同大小新增候选且旧资产已有哈希时，在库锁外惰性计算候选哈希，
 		// 避免持库锁长时间读盘阻塞同库写入，也避免无候选时的任何磁盘 IO。
-		if bucket := sizeBuckets[gone.SizeBytes]; len(bucket) > 0 {
-			if snap, err := s.q.GetAsset(ctx, gone.AssetID); err == nil && snap.ContentSha256.Valid && snap.ContentSha256.String != "" {
-				s.ensureBucketHashes(ctx, lib.RootPath, &libRoot, bucket, consumed, candHashes)
+		for _, gone := range chunk {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if bucket := sizeBuckets[gone.SizeBytes]; len(bucket) > 0 {
+				if snap, err := s.q.GetAsset(ctx, gone.AssetID); err == nil && snap.ContentSha256.Valid && snap.ContentSha256.String != "" {
+					s.ensureBucketHashes(ctx, lib.RootPath, &libRoot, bucket, consumed, candHashes)
+				}
 			}
 		}
+
 		err := filing.WithLibraryGate(lib.ID, func() error {
-			current, err := s.q.GetAsset(ctx, gone.AssetID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if current.RelPath != gone.RelPath || current.UpdatedAt != gone.UpdatedAt {
-				return nil
-			}
-			_, err = os.Stat(filepath.Join(lib.RootPath, filepath.FromSlash(gone.RelPath)))
-			if err == nil {
-				return nil
-			}
-			if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			cand, found, err := s.takeLiveMergeCandidate(ctx, lib, current, sizeBuckets[current.SizeBytes], consumed, candHashes)
-			if err != nil {
-				return err
-			}
-			if !found {
-				if err := s.deleteGone(ctx, lib, current); err != nil {
+			toDelete := make([]db.Asset, 0, len(chunk))
+			for _, gone := range chunk {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
-				res.Removed++
-				return nil
+				current, err := s.q.GetAsset(ctx, gone.AssetID)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if current.RelPath != gone.RelPath || current.UpdatedAt != gone.UpdatedAt {
+					continue
+				}
+				_, err = os.Stat(filepath.Join(lib.RootPath, filepath.FromSlash(gone.RelPath)))
+				if err == nil {
+					continue
+				}
+				if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				cand, found, err := s.takeLiveMergeCandidate(ctx, lib, current, sizeBuckets[current.SizeBytes], consumed, candHashes)
+				if err != nil {
+					return err
+				}
+				if !found {
+					toDelete = append(toDelete, current)
+					continue
+				}
+				if err := s.applyMoveMerge(ctx, lib, current, cand); err != nil {
+					return err
+				}
+				consumed[cand.AssetID] = struct{}{}
+				res.Moved++
+				res.Added--
 			}
-			if err := s.applyMoveMerge(ctx, lib, current, cand); err != nil {
-				return err
+			if len(toDelete) > 0 {
+				if err := s.deleteGoneBatch(ctx, lib, toDelete); err != nil {
+					return err
+				}
+				res.Removed += len(toDelete)
 			}
-			consumed[cand.AssetID] = struct{}{}
-			res.Moved++
-			res.Added--
 			return nil
 		})
 		if err != nil {
@@ -266,24 +295,35 @@ func (s *Scanner) verifyLiveCandidate(ctx context.Context, lib db.Library, cand 
 	return true, nil
 }
 
-// deleteGone 删除一条消失记录（view_events 无外键，事件流天然保留）。
-// TXT 作品行与资产行同一事务清理：先按当前关联/文件名删行，再删资产行
+// deleteGoneBatch 在单个短事务内批量清理消失资产及其作者 TXT 作品行（保持 synchronous=FULL 不变，
+// view_events 无外键，事件流天然保留）。TXT 作品行与资产行同事务先删行再删资产
 // （反过来外键级联清空关联后就无法知道该删哪些作者块）。
-func (s *Scanner) deleteGone(ctx context.Context, lib db.Library, gone db.Asset) error {
+func (s *Scanner) deleteGoneBatch(ctx context.Context, lib db.Library, items []db.Asset) error {
+	if len(items) == 0 {
+		return nil
+	}
 	if s.conn == nil {
 		return errors.New("scanner: 删除对账需要事务连接")
 	}
 	if err := s.runAssetTx(ctx, func(q *db.Queries) error {
-		if err := (&authorattach.Service{Logger: s.logger}).DropAssetWorks(
-			ctx, q, s.now(), gone.AssetID, gone.FileName); err != nil {
-			return fmt.Errorf("清理作者TXT作品行: %w", err)
+		attacher := &authorattach.Service{Logger: s.logger}
+		now := s.now()
+		for _, gone := range items {
+			if err := attacher.DropAssetWorks(ctx, q, now, gone.AssetID, gone.FileName); err != nil {
+				return fmt.Errorf("清理作者TXT作品行 %s: %w", gone.RelPath, err)
+			}
+			if err := q.DeleteAsset(ctx, gone.AssetID); err != nil {
+				return fmt.Errorf("删除消失资产 %s: %w", gone.RelPath, err)
+			}
 		}
-		return q.DeleteAsset(ctx, gone.AssetID)
+		return nil
 	}); err != nil {
-		return fmt.Errorf("scanner: 删除消失资产 %s: %w", gone.RelPath, err)
+		return fmt.Errorf("scanner: 批量删除消失资产（%d 条）: %w", len(items), err)
 	}
-	s.logger.Info("scanner: 文件消失，删除记录与TXT作品行（view_events 事件流保留）",
-		"libraryId", lib.ID, "relPath", gone.RelPath, "assetId", gone.AssetID)
+	for _, gone := range items {
+		s.logger.Info("scanner: 文件消失，删除记录与TXT作品行（view_events 事件流保留）",
+			"libraryId", lib.ID, "relPath", gone.RelPath, "assetId", gone.AssetID)
+	}
 	return nil
 }
 

@@ -133,12 +133,12 @@ SCENE_CARDS: dict[str, dict] = {
         "title": "常规媒体库批量入库",
         "tools": ["library.manage", "files.browse", "asset.sequence_gaps", "asset.ingest", "author.query"],
         "rules": [
-            "先 library.manage(list) 核 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查缺号；打标先 library.manage(tags, scope='video'|'image')（image/动图归 image 池，禁跨池）。",
-            "files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local'，≤100，Go 需 library.write) 传元数据。",
+            "先 library.manage(list) 核 kind=normal 与 allowedMediaTypes；asset.sequence_gaps(compact=true) 查最小空号（强制优先最小空号，合并版替代旧分段先删旧再占1）；打标先查双域标签树禁跨池。",
+            "files.browse 标 likelyIncomplete=true 禁急入库；默认 asset.ingest(mode='local'，≤100，library.write) 传元数据。",
             "硬门禁与自愈：SOURCE_BUSY/INCOMPLETE_MEDIA/VIDEO_PROBE_TIMEOUT/LIBRARY_MEDIA_TYPE_DISALLOWED/DUPLICATE_ASSET/TARGET_EXISTS 按 nextAction 处置。",
-            "localIngestReady=false 或跨机兜底 mode='upload'（≤100 串联 asset.update，Go 需 asset.upload）；未识别作者关联「其他搁置」。",
-            "图集打标纪律：先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选具体 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。",
-            "新建作者闭环：author.upsert(create→profile) 若设 avatarUrl，必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true) 缓存离线头像。",
+            "localIngestReady=false 或跨机兜底 mode='upload'（≤100 串联 asset.update，asset.upload）；未识别作者关联「其他搁置」。",
+            "图集打标：先 library.manage(action='tags', scope='image') 查 13 根树，优先 L2/L3，禁造扁平根标签。",
+            "新建作者闭环：author.upsert 若设 avatarUrl，必跑 research.tool(avatar_fetch)→author.avatar.update(..., verifyReadback=true)。",
         ],
     },
     "cos_pack_ingest": {
@@ -204,10 +204,11 @@ SCENE_CARDS: dict[str, dict] = {
         "title": "批量整理、改名与缺号补位",
         "tools": ["asset.sequence_gaps", "asset.organize", "asset.update", "library.manage"],
         "rules": [
-            "先 asset.sequence_gaps(libraryId, source/character/directory) 拿权威 existing/gaps/next。",
-            "用 asset.organize 批量改名/移动（≤100项），支持 namingPrefix + fillGaps 自动补号与字幕随迁。",
-            "建议先 dryRun=true 核对目标路径、冲突与白名单建议，再直执行。",
-            "图集补标纪律：改标先 library.manage(action='tags', scope='image') 查 13 根层级树；优先选 L2/L3 子/孙标签（Go 自动补齐祖先），严禁另造扁平根标签割裂顶层分类。",
+            "先 asset.sequence_gaps 拿权威 existing/gaps/next（强制优先最小空号，无空号才取 max+1）。",
+            "asset.organize（≤100项）：非空 namingPrefix 强制 fillGaps=true 填补最小空号并随迁字幕。",
+            "合并版替代旧分段：先删旧分段再分配编号（如删1、2后占1）；已先落高号须立刻调 asset.organize 回填。",
+            "先 dryRun=true 核对路径、冲突与白名单，再直执行。",
+            "图集补标先查 library.manage(action='tags', scope='image') 13 根树优先 L2/L3，禁造扁平根标签。",
         ],
     },
     "duplicates": {

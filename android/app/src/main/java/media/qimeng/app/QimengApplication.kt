@@ -9,6 +9,7 @@ import coil3.SingletonImageLoader
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import media.qimeng.app.core.data.diagnostics.DiagnosticBundleManager
 import media.qimeng.app.core.data.diagnostics.DiagnosticsBootstrapper
 import media.qimeng.app.core.data.diagnostics.FrameJankTracker
@@ -92,6 +93,16 @@ class QimengApplication :
     @Inject
     lateinit var gridPrefetchCoordinator: GridPrefetchCoordinator
 
+    @Inject
+    lateinit var diskCache: dagger.Lazy<coil3.disk.DiskCache>
+
+    @Inject
+    lateinit var originalDiskCacheHolder: dagger.Lazy<media.qimeng.app.core.data.di.OriginalDiskCacheHolder>
+
+    @Inject
+    @media.qimeng.app.core.network.di.ApplicationScope
+    lateinit var appScope: kotlinx.coroutines.CoroutineScope
+
     override val gridPrefetchPort: GridPrefetchPort by lazy {
         object : GridPrefetchPort {
             override fun isThumbnailDiskCached(url: String): Boolean =
@@ -116,6 +127,10 @@ class QimengApplication :
 
     override fun onCreate() {
         super.onCreate()
+        appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { diskCache.get() }
+            runCatching { originalDiskCacheHolder.get() }
+        }
         serverFailoverCoordinator.onAppCreate()
         eventSyncBootstrapper.onAppCreate()
         diagnosticsBootstrapper.onAppCreate()

@@ -85,7 +85,7 @@ python -X utf8 tools/ai_maintenance/package.py doctor --bundle <bundle>
 
 ## 6. MCP stdio 适配器配置
 
-`mcp_server.py` 暴露 JSON-RPC 2.0 over stdio（`initialize`/`ping`/`tools/list`/`tools/call`/`notifications/cancelled`），与 CLI 共用同一注册表、权限门禁与错误结构；对宿主自动投影单类型 `inputSchema`（消除联合类型数组与无 `items` 数组，兼容 Antigravity/Gemini 等 OpenAPI 3.0 子集宿主）、仅高危确认工具标 `destructiveHint=true`、只读/禁用模式自动裁剪 `tools/list` 纯写工具、按不可变快照缓存 OpenAPI 能力核对，并在只读调用取消或超时时协作终止本地研究子进程。建议先以只读配置验证连接（占位符不含真实 token）：
+`mcp_server.py` 暴露 JSON-RPC 2.0 over stdio（`initialize`/`ping`/`tools/list`/`tools/call`/`notifications/cancelled`），与 CLI 共用同一注册表、权限门禁与错误结构；对宿主自动投影并缓存单类型 `_mcp_input_schema`（`tools/list` 懒加载、消除联合类型数组与无 `items` 数组，兼容 Antigravity/Gemini 等 OpenAPI 3.0 子集宿主）、仅高危确认工具标 `destructiveHint=true`、只读/禁用模式自动裁剪 `tools/list` 纯写工具、通过 `threading.Condition` 等待与 `_cancel_cond` + `_write_tool_lock` 线性化写入超时/取消判定（未开跑即超时的排队写任务直接中止并返回 `operationMayHaveCompleted: false`）、按锁保护的不可变快照缓存 OpenAPI 能力核对（`execution.py` 写后失效 `tools_query.py` `15s` TTL 作者列表缓存，`client.py` 启用含 `\u` 转义校验的脱敏字节快路径，`tools_ingest_v2.py` 批内预解析库根），并在只读调用取消或超时时协作终止本地研究子进程。建议先以只读配置验证连接（占位符不含真实 token）：
 
 ```json
 {

@@ -23,7 +23,6 @@ import media.qimeng.app.core.model.FourDimPills
 import media.qimeng.app.core.model.MediaAsset
 import media.qimeng.app.core.model.MediaKind
 import media.qimeng.app.core.model.PillSpec
-import media.qimeng.app.core.model.groupByDateLabel
 import media.qimeng.app.core.ui.component.QimengChipRow
 import media.qimeng.app.core.ui.component.QimengEmptyState
 import media.qimeng.app.core.ui.component.QimengMediaGrid
@@ -57,6 +56,7 @@ fun AuthorCollectionScreen(
     var showDetails by rememberSaveable { mutableStateOf(false) }
     var showNewWorks by rememberSaveable { mutableStateOf(false) }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val gridContent by viewModel.gridContent.collectAsStateWithLifecycle()
     val profileState by profileViewModel.state.collectAsStateWithLifecycle()
     LifecycleResumeEffect(profileViewModel) {
         profileViewModel.reload()
@@ -68,8 +68,6 @@ fun AuthorCollectionScreen(
     val pinchColumns by viewModel.pinchColumns.collectAsStateWithLifecycle()
     val displayColumns = pinchColumns ?: columns
     val animatedUrlResolver = remember(viewModel) { viewModel.origUrlResolver::origUrl }
-    // nowMs 一次快照：会话内分组标签稳定（与相册/收藏页同思路，不跨日跳动）
-    val nowMs = remember { System.currentTimeMillis() }
     // 维度子集（常规=作品/角色/类型；COS=角色/类型）——单源在 VM（路由 authorId 前缀判定）
     val dims = viewModel.dims
 
@@ -172,12 +170,9 @@ fun AuthorCollectionScreen(
                     ),
             ) {
                 QimengMediaGrid(
-                    // 分组 O(n) 计算包 remember（镜像 AllScreen 修复D-1）：按参与变量
-                    // （items/nowMs/dateCounts）缓存，重组零重算、数据变化才重算——分组键=文件时间；
-                    // dateCounts=服务端按本地日精确计数（组头不再随分页跳增）
-                    sections = if (showNewWorks) emptyList() else remember(state.items, nowMs, state.dateCounts) {
-                        state.items.groupByDateLabel(nowMs, state.dateCounts) { it.modifiedAtMs }
-                    },
+                    // 后台 Dispatchers.Default 预计算分组与去重扁平化格子，切换「作者新作」时双空避免渲染旧格子。
+                    sections = if (showNewWorks) emptyList() else gridContent.sections,
+                    precomputedCells = if (showNewWorks) emptyList() else gridContent.cells,
                     columns = displayColumns,
                     leadingContent = collectionHeader,
                     animatedUrlResolver = animatedUrlResolver,
@@ -185,8 +180,8 @@ fun AuthorCollectionScreen(
                     // 已无遮挡末行之忧，保留作列表底部呼吸区（与相册页 G5 后口径一致）
                     bottomContentPadding = QimengDimens.ListBottomContentPadding,
                     onNearBottom = { if (!showNewWorks) viewModel.onNearBottom() },
-                    // 问题A（2026-09-28）：加载结束重评估信号（KDoc 见 QimengMediaGrid.reloadTick）
-                    reloadTick = state.reloadTick,
+                    // 问题A（2026-09-28）：与后台已就绪 gridContent.cells 原子对齐的加载结束信号。
+                    reloadTick = gridContent.reloadTick,
                     // 修复C（2026-09-14 用户反馈「下面的文件时间离胶囊过远」）：间距链=
                     // 组件网格顶距 SpaceM=8dp + 组头上距 18dp（旧版 GroupedMediaAdapter
                     // setPadding(4,18,4,10) 对齐档，语义=与上一组末卡隔断）——列表顶部无

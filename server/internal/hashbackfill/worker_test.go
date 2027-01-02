@@ -321,3 +321,46 @@ func TestWorkerProgressCacheTTLAndInvalidation(t *testing.T) {
 		t.Fatalf("TTL 过期后应刷新进度，实际: %+v err=%v", expired, err)
 	}
 }
+
+func TestWorkerFailureQuarantineBackoffAndRecovery(t *testing.T) {
+	conn, q, lib := openBackfillTestEnv(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	// 注册一个磁盘缺失的资产，首次 RunOnce 触发打开失败并进入退避隔离。
+	nowStr := store.FormatTimestamp(now)
+	if _, err := q.UpsertAsset(ctx, db.UpsertAssetParams{
+		AssetID: "missing-1", LibraryID: lib.ID, RelPath: "missing.jpg", FileName: "missing.jpg",
+		MediaType: "image", SizeBytes: 12, Mtime: nowStr, CreatedAt: nowStr, UpdatedAt: nowStr,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := New(Options{
+		Conn:            conn,
+		RateMBps:        100,
+		DisableDebounce: true,
+		Now:             func() time.Time { return now },
+	})
+	st1, err := w.RunOnce(ctx)
+	if err != nil || st1.Scanned != 1 || st1.Skipped != 1 {
+		t.Fatalf("首次失败应扫描并跳过: %+v err=%v", st1, err)
+	}
+	// 退避窗口内再次 RunOnce：直接跳过，不再触碰磁盘（Scanned==0）。
+	now = now.Add(15 * time.Minute)
+	st2, err := w.RunOnce(ctx)
+	if err != nil || st2.Scanned != 0 || st2.Skipped != 1 {
+		t.Fatalf("退避期内应零触盘跳过: %+v err=%v", st2, err)
+	}
+	// 越过初始 30m 退避窗口后重新尝试；若此时文件已修复则成功补算。
+	wantHash, _ := writeAssetFile(t, q, lib, "missing-1", "missing.jpg", []byte("repaired-bytes"))
+	now = now.Add(20 * time.Minute)
+	st3, err := w.RunOnce(ctx)
+	if err != nil || st3.Updated != 1 {
+		t.Fatalf("文件修复后应成功补算: %+v err=%v", st3, err)
+	}
+	got, ok, err := store.GetAssetContentSHA256(ctx, conn, "missing-1")
+	if err != nil || !ok || got != wantHash {
+		t.Fatalf("修复后哈希不符: got=%q want=%q ok=%v err=%v", got, wantHash, ok, err)
+	}
+}

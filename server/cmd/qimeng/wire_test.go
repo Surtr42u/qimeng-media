@@ -89,3 +89,45 @@ func TestSysStatusAdapterCoalescesAndCaches(t *testing.T) {
 		t.Fatalf("过期后应触发第 2 次采集: calls=%d cpu=%v", calls.Load(), stFresh.CPUPercent)
 	}
 }
+
+func TestDedupMountPaths(t *testing.T) {
+	base := t.TempDir()
+	// 同一临时目录树下的不同子路径位于同一底层设备/卷，应去重为 1 项且保留首项顺序。
+	got := dedupMountPaths([]string{base, base, base + "/sub-nonexistent"})
+	if len(got) < 1 || got[0] != base {
+		t.Fatalf("去重应保留首项 %q，实际 %v", base, got)
+	}
+	// 两个真实存在的同盘目录应严格去重为 1 项。
+	subA := t.TempDir()
+	subB := t.TempDir()
+	deduped := dedupMountPaths([]string{subA, subB})
+	if len(deduped) != 1 || deduped[0] != subA {
+		t.Fatalf("同设备目录应去重为 1 项，实际 %v", deduped)
+	}
+}
+
+func TestSysStatusAdapterDiskCacheTTL(t *testing.T) {
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	adapter := &sysStatusAdapter{
+		diskCacheTTL: sysStatusDiskCacheTTL,
+		now:          func() time.Time { return now },
+	}
+	if _, ok := adapter.cachedDisksIfFresh(); ok {
+		t.Fatal("初始态不应命中磁盘缓存")
+	}
+	adapter.storeCachedDisks([]sysmon.DiskUsage{{Mount: "/media", UsedBytes: 10, TotalBytes: 100}})
+	disks, ok := adapter.cachedDisksIfFresh()
+	if !ok || len(disks) != 1 || disks[0].Mount != "/media" {
+		t.Fatalf("写入后应命中磁盘缓存: ok=%v disks=%+v", ok, disks)
+	}
+	// 外部修改返回切片不得污染缓存。
+	disks[0].UsedBytes = 999
+	disks2, ok := adapter.cachedDisksIfFresh()
+	if !ok || disks2[0].UsedBytes != 10 {
+		t.Fatalf("缓存应返回深拷贝隔离切片: %+v", disks2)
+	}
+	now = now.Add(sysStatusDiskCacheTTL)
+	if _, ok := adapter.cachedDisksIfFresh(); ok {
+		t.Fatal("到达 30s TTL 后磁盘缓存应过期")
+	}
+}

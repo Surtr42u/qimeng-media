@@ -1,9 +1,11 @@
 package media.qimeng.app.core.network
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -11,8 +13,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import media.qimeng.app.core.network.di.ApplicationScope
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -418,73 +424,162 @@ class ServerFailoverCoordinator internal constructor(
             ?: ensureInstanceBound()
             ?: return FailoverOutcome.UnboundInstance
 
-        val probed = mutableSetOf(activeUrl)
-        var sawInstanceMismatch = false
+        val probed = ConcurrentHashMap.newKeySet<String>().apply { add(activeUrl) }
+        val sawInstanceMismatch = AtomicBoolean(false)
         val effectivePool = ServerEndpointSelector.buildEffectivePool(primaryUrl, fallbackUrl, savedEndpoints)
 
-        suspend fun tryCandidate(targetUrl: String, learnedLan: Boolean): FailoverOutcome? {
+        suspend fun probeCandidate(targetUrl: String, learnedLan: Boolean): CandidateProbeResult? {
             if (!probed.add(targetUrl)) return null
             val instanceResult = identityProbe.fetchInstance(targetUrl)
             if (instanceResult !is InstanceProbeResult.Ok) {
                 return null
             }
             if (instanceResult.identity.instanceId != expectedInstanceId) {
-                sawInstanceMismatch = true
+                sawInstanceMismatch.set(true)
                 return null // 零发送 Bearer Token
             }
-            when (identityProbe.verifyToken(targetUrl, tokenSnapshot)) {
-                TokenVerifyResult.Valid -> Unit
-                TokenVerifyResult.Unauthorized -> {
-                    recordFailure(activeUrl)
-                    return FailoverOutcome.TokenRejected
-                }
-                TokenVerifyResult.Unavailable -> return null
+            return when (identityProbe.verifyToken(targetUrl, tokenSnapshot)) {
+                TokenVerifyResult.Valid -> CandidateProbeResult.Verified(targetUrl, learnedLan)
+                TokenVerifyResult.Unauthorized -> CandidateProbeResult.TokenRejected
+                TokenVerifyResult.Unavailable -> null
             }
-            return commitSwitch(
+        }
+
+        suspend fun probeConcurrently(candidates: List<String>, learnedLan: Boolean): CandidateProbeResult? {
+            val distinct = candidates.distinct()
+            if (distinct.isEmpty()) return null
+            if (distinct.size == 1) return probeCandidate(distinct[0], learnedLan)
+            return coroutineScope {
+                val winner = CompletableDeferred<CandidateProbeResult?>()
+                val remaining = AtomicInteger(distinct.size)
+                val jobs = distinct.map { url ->
+                    launch {
+                        try {
+                            val outcome = probeCandidate(url, learnedLan)
+                            if (outcome != null) {
+                                winner.complete(outcome)
+                            }
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) {
+                                winner.complete(null)
+                            }
+                        }
+                    }
+                }
+                val result = winner.await()
+                jobs.forEach { it.cancel() }
+                result
+            }
+        }
+
+        suspend fun probeLanPhases(): CandidateProbeResult? {
+            // ① 已存局域网端点
+            for (url in plan.savedLanCandidates) {
+                probeCandidate(url, learnedLan = false)?.let { return it }
+            }
+            // ② 同局域网主机确定性短备选端口（8420/18420/28420/38420）：并发探测消除 3×4s 串行卡死
+            probeConcurrently(plan.sameHostPortCandidates, learnedLan = true)?.let { return it }
+            // ③ Wi-Fi / 以太网下 UDP 18421 局域网广播发现（仍强制先匿名验 instanceId）
+            if (plan.allowUdpDiscovery) {
+                val hints = effectivePool
+                    .filter { it.kind.isLanLike() || ServerAddress.isPrivateLanAddress(it.url) }
+                    .map { it.url }
+                val discovered = try {
+                    lanDiscoverer.discover(hints)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IOException) {
+                    emptyList()
+                } catch (_: SecurityException) {
+                    emptyList()
+                }
+                for (raw in discovered) {
+                    val normalized = ServerAddress.normalize(raw) ?: continue
+                    if (!ServerAddress.isPrivateLanAddress(normalized)) continue
+                    probeCandidate(normalized, learnedLan = true)?.let { return it }
+                }
+            }
+            return null
+        }
+
+        val hasLanWork = plan.savedLanCandidates.isNotEmpty() ||
+            plan.sameHostPortCandidates.isNotEmpty() ||
+            plan.allowUdpDiscovery
+
+        val winningProbe: CandidateProbeResult? = if (plan.remoteCandidates.isEmpty()) {
+            probeLanPhases()
+        } else if (!hasLanWork) {
+            var remoteResult: CandidateProbeResult? = null
+            for (url in plan.remoteCandidates) {
+                remoteResult = probeCandidate(url, learnedLan = false)
+                if (remoteResult != null) break
+            }
+            remoteResult
+        } else {
+            // LAN 与远程分阶段竞速：并发分支内只做纯只读探活，选出唯一胜者后再单次提交切服。
+            coroutineScope {
+                val winner = CompletableDeferred<CandidateProbeResult?>()
+                val lanFinished = CompletableDeferred<Unit>()
+                val remaining = AtomicInteger(2)
+                val lanJob = launch {
+                    try {
+                        val outcome = probeLanPhases()
+                        if (outcome != null) {
+                            winner.complete(outcome)
+                        }
+                    } finally {
+                        lanFinished.complete(Unit)
+                        if (remaining.decrementAndGet() == 0) {
+                            winner.complete(null)
+                        }
+                    }
+                }
+                val remoteJob = launch {
+                    try {
+                        withTimeoutOrNull(LAN_HEAD_START_MS) { lanFinished.await() }
+                        if (winner.isCompleted) return@launch
+                        for (url in plan.remoteCandidates) {
+                            val outcome = probeCandidate(url, learnedLan = false)
+                            if (outcome != null) {
+                                winner.complete(outcome)
+                                break
+                            }
+                        }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            winner.complete(null)
+                        }
+                    }
+                }
+                val result = winner.await()
+                lanJob.cancel()
+                remoteJob.cancel()
+                result
+            }
+        }
+        return when (winningProbe) {
+            is CandidateProbeResult.Verified -> commitSwitch(
                 activeUrl = activeUrl,
-                targetUrl = targetUrl,
+                targetUrl = winningProbe.targetUrl,
                 tokenSnapshot = tokenSnapshot,
                 expectedInstanceId = expectedInstanceId,
                 effectivePool = effectivePool,
-                learnedLan = learnedLan,
+                learnedLan = winningProbe.learnedLan,
             )
-        }
-
-        // ① 已存局域网端点
-        for (url in plan.savedLanCandidates) {
-            tryCandidate(url, learnedLan = false)?.let { return it }
-        }
-        // ② 同局域网主机确定性短备选端口（8420/18420/28420/38420）
-        for (url in plan.sameHostPortCandidates) {
-            tryCandidate(url, learnedLan = true)?.let { return it }
-        }
-        // ③ Wi-Fi / 以太网下 UDP 18421 局域网广播发现（仍强制先匿名验 instanceId）
-        if (plan.allowUdpDiscovery) {
-            val hints = effectivePool
-                .filter { it.kind.isLanLike() || ServerAddress.isPrivateLanAddress(it.url) }
-                .map { it.url }
-            val discovered = try {
-                lanDiscoverer.discover(hints)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: IOException) {
-                emptyList()
-            } catch (_: SecurityException) {
-                emptyList()
+            CandidateProbeResult.TokenRejected -> {
+                recordFailure(activeUrl)
+                FailoverOutcome.TokenRejected
             }
-            for (raw in discovered) {
-                val normalized = ServerAddress.normalize(raw) ?: continue
-                if (!ServerAddress.isPrivateLanAddress(normalized)) continue
-                tryCandidate(normalized, learnedLan = true)?.let { return it }
+            null -> {
+                recordFailure(activeUrl)
+                if (sawInstanceMismatch.get()) FailoverOutcome.InstanceMismatch else FailoverOutcome.TargetUnreachable
             }
         }
-        // ④ 远程端点（Tailscale > 公网 HTTPS 穿透域名 > 自定义）
-        for (url in plan.remoteCandidates) {
-            tryCandidate(url, learnedLan = false)?.let { return it }
-        }
+    }
 
-        recordFailure(activeUrl)
-        return if (sawInstanceMismatch) FailoverOutcome.InstanceMismatch else FailoverOutcome.TargetUnreachable
+    private sealed interface CandidateProbeResult {
+        data class Verified(val targetUrl: String, val learnedLan: Boolean) : CandidateProbeResult
+        data object TokenRejected : CandidateProbeResult
     }
 
     private suspend fun commitSwitch(
@@ -538,6 +633,8 @@ class ServerFailoverCoordinator internal constructor(
     companion object {
         const val DEFAULT_NETWORK_DEBOUNCE_MS = 300L
         const val DEFAULT_FAILURE_COOLDOWN_MS = 10_000L
+        /** LAN 优先窗口（毫秒）：超时未出结果则并行拉起 Tailscale/穿透端点竞速，防止黑洞 IP 串行卡顿。 */
+        const val LAN_HEAD_START_MS = 700L
         private const val NOT_RECORDED_SENTINEL = Long.MIN_VALUE
     }
 }

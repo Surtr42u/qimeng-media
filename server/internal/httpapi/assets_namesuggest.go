@@ -16,11 +16,11 @@ import (
 )
 
 // GetApiV1AssetsNameSuggestions 作品名序号联想（上传暂存作品名输入框）：
-// 该库现存文件名按规范化前缀命中命名族，各族按既有编号风格返回「最大序号
-// +1」的建议基名（不含扩展名，客户端拼接锁定扩展名）。libraryId 必填
-// （空 400、库不存在 404）；q 规范化后为空或无命中 → 200 空列表。cos 库
-// 同样可用：文件名联想服务的是上传通道，与作者挂靠的 normal-only 能力边界
-// 无关。
+// 该库现存文件名按规范化前缀命中命名族，各族按既有编号风格强制优先返回
+// 「最小未占用空号」（无空号时取最大序号 +1）的建议基名（不含扩展名，客户端
+// 拼接锁定扩展名）。libraryId 必填（空 400、库不存在 404）；q 规范化后为
+// 空或无命中 → 200 空列表。cos 库同样可用：文件名联想服务的是上传通道，
+// 与作者挂靠的 normal-only 能力边界无关。
 //
 // 取数口径：只投影该库全部 file_name，不装载扫描对账所需的整行资产。
 // 不做 SQL 粗过滤的理由：联想匹配是「去扩展名 + 空白折叠 + 移除空白前缀 +
@@ -31,7 +31,8 @@ func (s *Server) GetApiV1AssetsNameSuggestions(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, codeInvalidParam, "libraryId 必填")
 		return
 	}
-	lib, err := s.q.GetLibrary(r.Context(), params.LibraryId)
+	rq := s.readQueries()
+	lib, err := rq.GetLibrary(r.Context(), params.LibraryId)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, codeNotFound, "库不存在")
 		return
@@ -40,7 +41,7 @@ func (s *Server) GetApiV1AssetsNameSuggestions(w http.ResponseWriter, r *http.Re
 		s.internalErr(w, "查询库", err)
 		return
 	}
-	names, err := s.q.ListFileNamesForSuggestions(r.Context(), lib.ID)
+	names, err := rq.ListFileNamesForSuggestions(r.Context(), lib.ID)
 	if err != nil {
 		s.internalErr(w, "载入库文件名", err)
 		return

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 
+	"golang.org/x/sync/errgroup"
+
 	"qimeng-media/server/internal/store/db"
 )
 
@@ -107,20 +109,36 @@ func LoadRecommendationInputs(ctx context.Context, q *db.Queries, day string, me
 		}
 	}
 
-	tagsByAsset, tagDetailsByAsset, err := loadRecommendationTagDetails(ctx, q, sparse, assetIDsJSON, allowed)
-	if err != nil {
-		return RecommendationInputs{}, err
-	}
-	charactersByAsset, err := loadRecommendationCharacters(ctx, q, sparse, assetIDsJSON, allowed)
-	if err != nil {
-		return RecommendationInputs{}, err
-	}
-	authorsByAsset, err := loadRecommendationAuthors(ctx, q, sparse, assetIDsJSON, allowed)
-	if err != nil {
-		return RecommendationInputs{}, err
-	}
-	datedEventsByAsset, err := loadRecommendationDatedEvents(ctx, q, sparse, assetIDsJSON, allowed)
-	if err != nil {
+	var (
+		tagsByAsset        map[string][]string
+		tagDetailsByAsset  map[string][]RecommendationTagDetail
+		charactersByAsset  map[string][]string
+		authorsByAsset     map[string][]RecommendationAuthor
+		datedEventsByAsset map[string][]RecommendationDatedEvent
+	)
+	// 四支特征只读查询完全独立且共享只读的 assetIDsJSON / allowed，WAL 下并发读取可显著缩短冷算耗时。
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		tagsByAsset, tagDetailsByAsset, err = loadRecommendationTagDetails(gctx, q, sparse, assetIDsJSON, allowed)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		charactersByAsset, err = loadRecommendationCharacters(gctx, q, sparse, assetIDsJSON, allowed)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		authorsByAsset, err = loadRecommendationAuthors(gctx, q, sparse, assetIDsJSON, allowed)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		datedEventsByAsset, err = loadRecommendationDatedEvents(gctx, q, sparse, assetIDsJSON, allowed)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		return RecommendationInputs{}, err
 	}
 

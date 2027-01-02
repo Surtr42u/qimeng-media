@@ -2,6 +2,7 @@ package media.qimeng.app.core.network
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import media.qimeng.app.core.network.di.AnonymousProbeClient
 import media.qimeng.sdk.apis.DefaultApi
 import media.qimeng.sdk.infrastructure.ClientException
 import media.qimeng.sdk.models.AuthSetupRequest
@@ -80,14 +81,27 @@ class SdkAuthApi(
 /** 按任意 base URL 构造 [AuthApi]（登录时地址来自用户输入、尚未持久化，故不能只依赖「当前地址」）。 */
 interface AuthApiFactory {
     fun create(baseUrl: String): AuthApi
+
+    /**
+     * 构造短超时匿名探针专用 [AuthApi]（供 `/api/v1/healthz` 等免鉴权探活使用，
+     * 避免不可达局域网地址拖满主客户端 10s 超时）；默认回落 [create] 兼容测试替身。
+     */
+    fun createProbe(baseUrl: String): AuthApi = create(baseUrl)
 }
 
 /**
  * SDK 版工厂：OkHttp 客户端全 App 单例（AuthInterceptor 统一注入 Bearer——登录两端点免鉴权，注入无副作用）。
+ * [probeOkHttpClient] 复用 `@AnonymousProbeClient`（3s/4s 短超时、零 Auth、禁重定向）。
  */
 @Singleton
 class SdkAuthApiFactory @Inject constructor(
     private val okHttpClient: OkHttpClient,
+    @AnonymousProbeClient private val probeOkHttpClient: OkHttpClient,
 ) : AuthApiFactory {
+    /** 兼容单测 1 参构造（无独立探针客户端时回落主客户端）。 */
+    constructor(okHttpClient: OkHttpClient) : this(okHttpClient, okHttpClient)
+
     override fun create(baseUrl: String): AuthApi = SdkAuthApi(DefaultApi(baseUrl, okHttpClient))
+
+    override fun createProbe(baseUrl: String): AuthApi = SdkAuthApi(DefaultApi(baseUrl, probeOkHttpClient))
 }

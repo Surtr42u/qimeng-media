@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { FolderInput, Trash2 } from 'lucide-react'
 import type { AssetSummary, MediaType } from '@/api/generated'
 import { MoveDialog } from '@/components/manage/MoveDialog'
@@ -17,6 +18,15 @@ import { useDeleteAsset, useMoveAsset } from '@/hooks/use-file-ops'
 import { useMultiSelect } from '@/hooks/use-multi-select'
 import { runBatchWithToast } from '@/lib/batch-run'
 import { dirLabel, formatBytes } from '@/lib/format'
+import {
+  ASSETS_QUERY_KEY,
+  AUTHORS_QUERY_KEY,
+  DIRS_QUERY_KEY,
+  RECOMMENDATIONS_QUERY_KEY,
+  SOURCES_QUERY_KEY,
+  STATS_QUERY_KEY,
+  TRASH_QUERY_KEY,
+} from '@/lib/query-keys'
 import { ManageQueryError } from './ManagePageHeader'
 
 /**
@@ -31,7 +41,7 @@ import { ManageQueryError } from './ManagePageHeader'
  * F6 批量多选：工具行「多选」切换钮进入多选态（行首 checkbox；Esc/再点退出），
  * MultiSelectBar 提供全选本目录 + 批量删除/批量移动；批量执行走共享
  * useBatchRunner 逐条循环既有单条 mutation（协议零改动，失败不中断整批，
- * 进度/失败汇总见 BatchOpsPanel），失效链路 = 各 mutation 自身 onSuccess + SSE。
+ * 进度/失败汇总见 BatchOpsPanel），批内抑制逐条失效、终局统一失效一次。
  */
 
 /** MediaType 协议枚举 → 行内类型文案（单点定义；协议加枚举须同步此处） */
@@ -57,8 +67,9 @@ export function DirFileList({ libraryId, directory }: { libraryId: string; direc
   // 批量弹窗态（删除确认 / 移动目标目录）
   const [batchDialog, setBatchDialog] = useState<BatchDialog>('none')
 
-  const deleteAsset = useDeleteAsset()
-  const moveAsset = useMoveAsset()
+  const queryClient = useQueryClient()
+  const deleteAsset = useDeleteAsset({ invalidateOnSuccess: false })
+  const moveAsset = useMoveAsset({ invalidateOnSuccess: false })
   const runner = useBatchRunner()
 
   // 批量执行期/批量弹窗展开期冻结选集：checkbox/全选禁改，计数与提交目标一致
@@ -93,7 +104,7 @@ export function DirFileList({ libraryId, directory }: { libraryId: string; direc
   }
 
   // 批量执行胶水收敛（lib/batch-run.ts）：id 守卫/toast/selectOnly 收口共享，
-  // 调用点只留差异部分（action 文案 + 单条 mutateAsync）；targets = 选集快照
+  // 调用点只留差异部分（action 文案 + 单条 mutateAsync + 终局统一失效）；targets = 选集快照
   const runBatchDelete = (): void => {
     if (unavailable || runner.state.running) return
     const targets = selectedFiles
@@ -103,6 +114,12 @@ export function DirFileList({ libraryId, directory }: { libraryId: string; direc
       targets,
       runOneById: (id) => deleteAsset.mutateAsync(id),
       selectOnly: select.selectOnly,
+      onSettled: (outcome) => {
+        if (outcome.succeeded === 0) return
+        for (const key of [ASSETS_QUERY_KEY, TRASH_QUERY_KEY, RECOMMENDATIONS_QUERY_KEY, DIRS_QUERY_KEY, STATS_QUERY_KEY]) {
+          void queryClient.invalidateQueries({ queryKey: key })
+        }
+      },
     })
   }
 
@@ -114,6 +131,12 @@ export function DirFileList({ libraryId, directory }: { libraryId: string; direc
       targets,
       runOneById: (id) => moveAsset.mutateAsync({ assetId: id, targetDir }),
       selectOnly: select.selectOnly,
+      onSettled: (outcome) => {
+        if (outcome.succeeded === 0) return
+        for (const key of [ASSETS_QUERY_KEY, DIRS_QUERY_KEY, SOURCES_QUERY_KEY, AUTHORS_QUERY_KEY]) {
+          void queryClient.invalidateQueries({ queryKey: key })
+        }
+      },
     })
   }
 

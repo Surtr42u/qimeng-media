@@ -28,6 +28,7 @@ type listRowView struct {
 	CreatedAt    string
 	Source       sql.NullString
 	SourceOrigin string
+	CosWork      sql.NullString
 	IsFavorite   bool
 	LikeCount    int64
 	DurationMs   sql.NullInt64
@@ -43,6 +44,7 @@ func (s *Server) queryListRows(ctx context.Context, w http.ResponseWriter, asc b
 	if sortKey == sortKeyFileDate && canUseFileDatePage(filters) {
 		return s.queryFileDatePage(ctx, w, asc, limit, cur, filters)
 	}
+	rq := s.readQueries()
 	if asc {
 		p := db.ListAssetsFilteredAscParams{
 			Sort: sortKey, RowLimit: int64(limit) + 1, // 多取 1 行探测下一页
@@ -50,7 +52,7 @@ func (s *Server) queryListRows(ctx context.Context, w http.ResponseWriter, asc b
 			CursorID:  sql.NullString{String: cur.I, Valid: cur.K != ""},
 		}
 		applyFilters(&p, filters)
-		raw, err := s.q.ListAssetsFilteredAsc(ctx, p)
+		raw, err := rq.ListAssetsFilteredAsc(ctx, p)
 		if err != nil {
 			s.logger.Error("查询资产列表失败", "err", err)
 			writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
@@ -68,7 +70,7 @@ func (s *Server) queryListRows(ctx context.Context, w http.ResponseWriter, asc b
 		CursorID:  sql.NullString{String: cur.I, Valid: cur.K != ""},
 	}
 	applyFilters(&p, filters)
-	raw, err := s.q.ListAssetsFilteredDesc(ctx, p)
+	raw, err := rq.ListAssetsFilteredDesc(ctx, p)
 	if err != nil {
 		s.logger.Error("查询资产列表失败", "err", err)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "内部错误")
@@ -96,6 +98,10 @@ func buildListPage(s *Server, rows []listRowView, limit int) (items []gen.AssetS
 		item := buildSummary(s, row.AssetID, row.FileName, row.MediaType,
 			row.SizeBytes, row.Mtime, row.CreatedAt, row.Source, row.IsFavorite, row.LikeCount, nil, nil)
 		item.SourceOrigin = sourceOriginPtr(row.SourceOrigin)
+		if row.CosWork.Valid && row.CosWork.String != "" {
+			w := row.CosWork.String
+			item.CosWork = &w
+		}
 		if row.DurationMs.Valid {
 			item.DurationMs = ptr(row.DurationMs.Int64) // 卡片时长角标数据（仅视频有值）
 		}

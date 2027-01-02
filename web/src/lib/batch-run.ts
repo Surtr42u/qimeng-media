@@ -47,9 +47,11 @@ export function runBatchWithToast<T extends BatchSelectableItem>(
     runOneById: (id: string) => Promise<unknown>
     /** 终局选集收口（传 useMultiSelect 的 selectOnly，useCallback 稳定引用） */
     selectOnly: (ids: readonly string[]) => void
+    /** 可选终局通知（如批量完成后统一执行一次缓存失效） */
+    onSettled?: (outcome: BatchOutcome) => void
   },
 ): void {
-  const { action, targets, runOneById, selectOnly } = opts
+  const { action, targets, runOneById, selectOnly, onSettled } = opts
   void runner.run(targets, {
     action,
     // 回调内取常量守卫（TS 收窄不进回调参数）：防御兜底 reject = runner 记
@@ -70,6 +72,7 @@ export function runBatchWithToast<T extends BatchSelectableItem>(
         toast.success(formatBatchSummary(action, outcome))
       }
       selectOnly(outcome.failures.map((f) => f.id))
+      onSettled?.(outcome)
     },
   })
 }

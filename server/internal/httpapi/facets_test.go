@@ -232,6 +232,28 @@ func TestFacetsPartitionPills(t *testing.T) {
 		got := bucketMap(t, getFacets(t, env, tc.query), "partitions")
 		assertCounts(t, got, tc.want, "分区栏"+tc.query)
 	}
+
+	// ETag / If-None-Match 304 条件请求验证。
+	resp1 := env.do(t, http.MethodGet, "/api/v1/assets/facets?partition=all", "")
+	etag := resp1.Header.Get("ETag")
+	closeBody(resp1)
+	if etag == "" {
+		t.Fatal("GET /assets/facets 应返回弱 ETag")
+	}
+	req2, err := http.NewRequest(http.MethodGet, env.ts.URL+"/api/v1/assets/facets?partition=all", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req2.Header.Set("Authorization", "Bearer "+env.token)
+	req2.Header.Set("If-None-Match", etag)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBody(resp2)
+	if resp2.StatusCode != http.StatusNotModified {
+		t.Fatalf("携带匹配 If-None-Match 期望 304，得到 %d", resp2.StatusCode)
+	}
 }
 
 // TestFacetsOtherDims：作者/角色/类型三栏在两种分区下的候选与计数。

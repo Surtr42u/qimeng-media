@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Qualifier
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -271,7 +272,7 @@ object CoilModule {
         @ApplicationContext context: Context,
         diskCachePrefs: DiskCachePrefsRepository,
     ): DiskCache {
-        val quotaBytes = runBlocking {
+        val quotaBytes = runBlocking(Dispatchers.IO) {
             runCatching { diskCachePrefs.quota.first().bytes }
                 .onFailure { Log.w(LOG_TAG, "读缩略图缓存档位失败，回落默认档", it) }
                 .getOrDefault(DiskCacheQuota.DEFAULT.bytes)
@@ -299,7 +300,7 @@ object CoilModule {
         @ApplicationContext context: Context,
         originalDiskCachePrefs: OriginalDiskCachePrefsRepository,
     ): OriginalDiskCacheHolder {
-        val quotaBytes = runBlocking {
+        val quotaBytes = runBlocking(Dispatchers.IO) {
             runCatching { originalDiskCachePrefs.quota.first().bytes }
                 .onFailure { Log.w(LOG_TAG, "读原图缓存档位失败，回落默认档", it) }
                 .getOrDefault(OriginalDiskCacheQuota.DEFAULT.bytes)
@@ -391,14 +392,10 @@ class RealOriginalImageLoaderAccess @javax.inject.Inject constructor(
     @ApplicationScope private val appScope: CoroutineScope,
 ) : OriginalImageLoaderAccess {
 
-    private val diskCacheEnabled = AtomicBoolean(
-        runBlocking {
-            runCatching { originalPrefs.quota.first() != OriginalDiskCacheQuota.OFF }.getOrDefault(true)
-        },
-    )
+    private val diskCacheEnabled = AtomicBoolean(true)
 
     init {
-        appScope.launch {
+        appScope.launch(Dispatchers.IO) {
             originalPrefs.quota.collect { quota ->
                 diskCacheEnabled.set(quota != OriginalDiskCacheQuota.OFF)
             }

@@ -26,7 +26,7 @@ func (s *Server) GetApiV1Dirs(w http.ResponseWriter, r *http.Request, params gen
 		writeErr(w, http.StatusBadRequest, codeInvalidParam, "libraryId 必填（目录树锚定单一库）")
 		return
 	}
-	lib, err := s.q.GetLibrary(r.Context(), params.LibraryId)
+	lib, err := s.readQueries().GetLibrary(r.Context(), params.LibraryId)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, codeNotFound, "库不存在")
 		return
@@ -36,15 +36,10 @@ func (s *Server) GetApiV1Dirs(w http.ResponseWriter, r *http.Request, params gen
 		return
 	}
 	// R3（审计 2026-09-20）：树构建=全量递归遍历磁盘，按 libraryId 做 10s
-	// TTL 进程内缓存。命中直接写回；未命中构建后先 put 再写回——树只构建
-	// 一次、写回两次共用同一棵（dirsCacheEntry 内共享同一 *gen.DirTree
-	// 指针字段，序列化只读安全）。
-	if tree, ok := s.dirs.get(params.LibraryId); ok {
-		writeJSON(w, http.StatusOK, tree)
-		return
-	}
-	tree := buildDirTree(lib.RootPath, "")
-	s.dirs.put(params.LibraryId, tree)
+	// TTL + singleflight 进程内缓存，合并并发冷请求避免重复遍历机械盘。
+	tree := s.dirs.getOrBuild(params.LibraryId, func() gen.DirTree {
+		return buildDirTree(lib.RootPath, "")
+	})
 	writeJSON(w, http.StatusOK, tree)
 }
 
@@ -75,10 +70,15 @@ func buildDirTreeInRoot(root *os.Root, rel string) gen.DirTree {
 	dirs := make([]gen.DirTree, 0, len(entries))
 	fileCount := 0
 	for _, e := range entries {
-		if e.Type()&os.ModeSymlink != 0 || !filing.PathWithinRoot(root.Name(), filepath.Join(root.Name(), filepath.FromSlash(rel), e.Name())) {
+		// os.Root 已把遍历锚定在库根内；符号链接直接由 DirEntry.Type() 过滤，
+		// 仅对子目录追加 PathWithinRoot 校验（兼顾 Windows 目录联接点），免除每个普通文件的逐层 Lstat/Readlink。
+		if e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		if e.IsDir() {
+			if !filing.PathWithinRoot(root.Name(), filepath.Join(root.Name(), filepath.FromSlash(rel), e.Name())) {
+				continue
+			}
 			child := e.Name()
 			if rel != "" {
 				child = rel + "/" + e.Name()

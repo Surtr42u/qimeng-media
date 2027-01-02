@@ -140,31 +140,41 @@ const (
 	// 单页 3s 轮询仍每次拿到新采样，多标签页/多端并发轮询时避免触发重复 gopsutil
 	// （含 Windows GetIfTable2/CPU/磁盘系统调用）风暴，同时防止毫秒级相邻采样污染 CPU 差分基线。
 	sysStatusCacheTTL = 2 * time.Second
+	// sysStatusDiskCacheTTL 磁盘容量（statfs）与挂载点清单独立缓存 30s：
+	// 磁盘空间变化远慢于 CPU/网络，30s 缓存并按底层设备去重可避免同盘多库每 2s 重复 statfs 机械盘。
+	sysStatusDiskCacheTTL = 30 * time.Second
 	// sysStatusSampleTimeout 约束共享采集单飞体的最长执行时间，防止慢盘/离线挂载无限阻塞等待者。
 	sysStatusSampleTimeout = 5 * time.Second
 )
 
 // sysStatusAdapter 把 sysmon.Collector 适配成 httpapi.Deps.SysStatus 闭包。
 //
-// 挂载点每次真实采样现查库表（DataDir + 全部库根）：库增删后磁盘面板自动
+// 挂载点按 30s 周期现查库表并按底层设备去重（DataDir + 全部库根）：库增删后磁盘面板自动
 // 跟随，无需重启或注册回调；并发请求经 singleflight 合并并复享 2s 短缓存。
 // 查库失败降级为只报 DataDir、错误并入聚合返回——面板部分可用优于整体 500
 // （与 sysmon.Snapshot 同一错误哲学）。
 type sysStatusAdapter struct {
-	collector *sysmon.Collector
-	q         *db.Queries
-	dataDir   string
-	version   string
-	cacheTTL  time.Duration
-	now       func() time.Time
-	sampleFn  func(context.Context) (sysmon.SystemStatus, error)
+	collector    *sysmon.Collector
+	q            *db.Queries
+	dataDir      string
+	version      string
+	cacheTTL     time.Duration
+	diskCacheTTL time.Duration
+	now          func() time.Time
+	sampleFn     func(context.Context) (sysmon.SystemStatus, error)
 
 	mu        sync.Mutex
 	hasCache  bool
 	cachedAt  time.Time
 	cachedSt  sysmon.SystemStatus
 	cachedErr error
-	sf        singleflight.Group
+
+	diskMu       sync.Mutex
+	hasDiskCache bool
+	diskCachedAt time.Time
+	cachedDisks  []sysmon.DiskUsage
+
+	sf singleflight.Group
 }
 
 type sysStatusResult struct {
@@ -174,12 +184,13 @@ type sysStatusResult struct {
 
 func newSysStatusAdapter(c *sysmon.Collector, q *db.Queries, dataDir, version string) *sysStatusAdapter {
 	a := &sysStatusAdapter{
-		collector: c,
-		q:         q,
-		dataDir:   dataDir,
-		version:   version,
-		cacheTTL:  sysStatusCacheTTL,
-		now:       time.Now,
+		collector:    c,
+		q:            q,
+		dataDir:      dataDir,
+		version:      version,
+		cacheTTL:     sysStatusCacheTTL,
+		diskCacheTTL: sysStatusDiskCacheTTL,
+		now:          time.Now,
 	}
 	a.sampleFn = a.collect
 	return a
@@ -233,20 +244,83 @@ func (a *sysStatusAdapter) cached() (sysmon.SystemStatus, error, bool) {
 	return cloneSystemStatus(a.cachedSt), a.cachedErr, true
 }
 
+func (a *sysStatusAdapter) cachedDisksIfFresh() ([]sysmon.DiskUsage, bool) {
+	if a.diskCacheTTL <= 0 {
+		return nil, false
+	}
+	a.diskMu.Lock()
+	defer a.diskMu.Unlock()
+	if !a.hasDiskCache || a.now().Sub(a.diskCachedAt) >= a.diskCacheTTL {
+		return nil, false
+	}
+	out := make([]sysmon.DiskUsage, len(a.cachedDisks))
+	copy(out, a.cachedDisks)
+	return out, true
+}
+
+func (a *sysStatusAdapter) storeCachedDisks(disks []sysmon.DiskUsage) {
+	if a.diskCacheTTL <= 0 {
+		return
+	}
+	cloned := make([]sysmon.DiskUsage, len(disks))
+	copy(cloned, disks)
+	a.diskMu.Lock()
+	a.cachedDisks = cloned
+	a.diskCachedAt = a.now()
+	a.hasDiskCache = true
+	a.diskMu.Unlock()
+}
+
+// dedupMountPaths 按底层设备/卷标去重挂载路径，保持首次出现顺序，
+// 避免同盘多个媒体库重复 statfs(2) 并在前端累加同一磁盘容量。
+func dedupMountPaths(paths []string) []string {
+	if len(paths) <= 1 {
+		return paths
+	}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		key := mountIdentityKey(p)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, p)
+	}
+	return out
+}
+
 func (a *sysStatusAdapter) collect(ctx context.Context) (sysmon.SystemStatus, error) {
-	mounts := []string{a.dataDir}
+	if cachedDisks, ok := a.cachedDisksIfFresh(); ok {
+		st, snapErr := a.collector.Snapshot(ctx, sysmon.Options{
+			Mounts:  nil, // 磁盘容量仍在 30s 缓存期内，跳过全部 statfs 系统调用
+			Version: a.version,
+		})
+		st.Disks = cachedDisks
+		return st, snapErr
+	}
+	rawMounts := []string{a.dataDir}
 	var libsErr error
-	if libs, err := a.q.ListLibraries(ctx); err != nil {
-		libsErr = fmt.Errorf("查询库挂载点: %w", err)
-	} else {
-		for _, l := range libs {
-			mounts = append(mounts, l.RootPath)
+	if a.q != nil {
+		if libs, err := a.q.ListLibraries(ctx); err != nil {
+			libsErr = fmt.Errorf("查询库挂载点: %w", err)
+		} else {
+			for _, l := range libs {
+				rawMounts = append(rawMounts, l.RootPath)
+			}
 		}
 	}
+	mounts := dedupMountPaths(rawMounts)
 	st, snapErr := a.collector.Snapshot(ctx, sysmon.Options{
 		Mounts:  mounts,
 		Version: a.version,
 	})
+	if libsErr == nil {
+		a.storeCachedDisks(st.Disks)
+	}
 	return st, errors.Join(libsErr, snapErr)
 }
 
