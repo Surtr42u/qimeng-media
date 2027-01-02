@@ -3,9 +3,9 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"syscall"
 )
 
@@ -15,7 +15,7 @@ func mountIdentityKey(p string) string {
 	clean := filepath.Clean(p)
 	if fi, err := os.Stat(clean); err == nil {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-			return "dev:" + strconv.FormatUint(uint64(st.Dev), 10)
+			return fmt.Sprintf("dev:%d", st.Dev)
 		}
 	}
 	return "path:" + clean

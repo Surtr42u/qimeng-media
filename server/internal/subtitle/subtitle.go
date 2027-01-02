@@ -120,11 +120,12 @@ func (c *DirCache) Tracks(libraryRoot, absAsset string) ([]Track, error) {
 	cached, ok := c.dirs[dir]
 	if !ok {
 		entries, readErr := os.ReadDir(dir)
-		if errors.Is(readErr, os.ErrNotExist) {
+		switch {
+		case errors.Is(readErr, os.ErrNotExist):
 			cached = cachedDirResult{}
-		} else if readErr != nil {
+		case readErr != nil:
 			cached = cachedDirResult{err: fmt.Errorf("subtitle: 读取字幕目录: %w", readErr)}
-		} else {
+		default:
 			cached = cachedDirResult{entries: entries}
 		}
 		c.dirs[dir] = cached
